@@ -868,7 +868,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         const cycles = switch (kind) {
             inline else => |width| self.accessRam(
                 bus,
-                .work,
+                .work_and_video,
                 width,
                 transfer.address,
                 transfer.register,

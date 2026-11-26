@@ -626,6 +626,52 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
     }
 }
 
+test "cartridge Thumb VRAM batches match single stepping through HBlank" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x88, // LDRH r0, [r1]
+        0x01, 0x30, // ADDS r0, #1
+        0x08, 0x80, // STRH r0, [r1]
+        0x0A, 0x68, // LDR r2, [r1]
+        0x0A, 0x60, // STR r2, [r1]
+        0x0B, 0x78, // LDRB r3, [r1]
+        0xFE, 0xE7, // B to self
+    };
+    // Cover unaligned mapped accesses, a bitmap mirror hole, and an OBJ mirror.
+    for ([_]u32{ 0x0001, 0x18000, 0x1C002 }) |offset| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.bus.writeData(u16, Bus.dispcnt_address, 0x0403);
+            batched.bus.writeData(u32, Bus.vram_base + offset, 0x1234_5678);
+            batched.cpu.registers[1] = Bus.vram_base + offset;
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.pipeline = .{
+                batched.bus.fetch16(Bus.rom_base, .nonsequential),
+                batched.bus.fetch16(Bus.rom_base + 2, .sequential),
+            };
+            batched.elapsed_cycles = timing.hblank_start - 13;
+            batched.bus.display_phase = batched.elapsed_cycles;
+            var reference = batched;
+            var remaining: usize = 7;
+            while (remaining != 0) {
+                const count = try batched.stepBatch(remaining);
+                for (0..count) |_| try reference.stepTimed();
+                remaining -= count;
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqualSlices(
+                    video.Rgb,
+                    &reference.rendered_frame[0],
+                    &batched.rendered_frame[0],
+                );
+            }
+        }
+    }
+}
+
 test "Thumb display polling samples the correct bus beat across display edges" {
     const std = @import("std");
     var rom = [_]u8{

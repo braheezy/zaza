@@ -300,3 +300,38 @@ After caching, 929 of 1,118 XM samples were in CPU and bus work.
 `cpu.runArmIwram` was the highest identified host symbol. Map its samples to
 the guest mixer routines before choosing another optimization. Raw timings,
 audio, and profiles are in `.zig-cache/bench/maxmod-study/`.
+
+### mGBA suite menu
+
+The suite rewrites 640 tile-map entries every display frame and waits for
+VBlank. On Zaza `28b8de6`, CPU and bus work accounted for 535 of 675
+idle-menu samples. The cartridge Thumb runner was the hottest host symbol.
+The mGBA scanline diagnostic skipped 479,355 of 479,874 draw callbacks,
+but forcing redraw raised median CPU time by only 0.061 s over 3,000 frames.
+That accounts for about a quarter of the original 0.259 s gap.
+
+Zaza now uses its existing mapped VRAM access path for halfword and word
+transfers in cartridge Thumb batches. Byte accesses and unmapped VRAM
+still use the ordinary bus. Six alternating ReleaseFast pairs measured
+both an idle start and navigation. The navigation replay starts with
+120 idle frames, then alternates groups of eight Down and eight Up presses.
+Each press lasts one frame and is followed by 59 released frames.
+
+| 3,000-frame replay | Original Zaza CPU s | Optimized Zaza CPU s | Median paired CPU reduction | Matching captures |
+| --- | ---: | ---: | ---: | ---: |
+| Suite menu idle | 0.619 | 0.465 | 24.8% | 22 |
+| Suite menu navigation | 0.620 | 0.465 | 24.8% | 97 |
+| Zeleste fresh start | 1.326 | 1.313 | 1.0% | 22 |
+| Bad Apple | 0.877 | 0.874 | 0.3% | 22 |
+
+Direct retiming against mGBA put the optimized idle menu at 0.464 s versus
+0.349 s and navigation at 0.466 s versus 0.351 s. All nine sampled frames
+matched mGBA at GBA color depth. The optimized build also passed the suite's
+1,552 Memory checks and matched the original build's results screen.
+A regression test compares batched and single-step VRAM access through
+HBlank with prefetch on and off.
+
+The cartridge Thumb runner remains the largest identified CPU cost. An
+idle-menu profile of guest PCs can locate the next common instruction
+sequence before changing dispatch further. Raw timings, captures, and
+samples are in `.zig-cache/bench/suite-menu-study/`.
