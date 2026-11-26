@@ -414,25 +414,27 @@ pub const Display = struct {
         const Tile = struct { cycle: u16, entry: u16, layer: u8, index: u8 };
         const cycle_count = 260 * 4;
         words: [cycle_count]u16 = undefined,
-        driven: [(cycle_count + 63) / 64]u64 = @splat(0),
+        driven: [(cycle_count + 31) / 32 + 1]u32 = @splat(0),
         missing: [4 * 32]Tile = undefined,
         count: usize = 0,
 
-        fn put(self: *TextBusDrives, cycle: usize, word: u16) void {
-            self.words[cycle] = word;
-            self.driven[cycle / 64] |= @as(u64, 1) << @intCast(cycle % 64);
+        // Each tile starts 32 cycles after its predecessor, so both halves of
+        // its drive mask can be prepared once for the entire background row.
+        fn mark(self: *TextBusDrives, cycle: usize, mask: u64) void {
+            self.driven[cycle / 32] |= @truncate(mask);
+            self.driven[cycle / 32 + 1] |= @truncate(mask >> 32);
         }
 
         fn previous(self: *const TextBusDrives, cycle: usize) u16 {
-            var block = cycle / 64;
-            var bits = self.driven[block] & (@as(u64, std.math.maxInt(u64)) >> @as(u6, @intCast(63 - cycle % 64)));
+            var block = cycle / 32;
+            var bits = self.driven[block] & (@as(u32, std.math.maxInt(u32)) >> @as(u5, @intCast(31 - cycle % 32)));
             if (bits == 0) {
                 // The tile's own map entry drove the bus within the preceding eight dots.
                 block -= 1;
                 bits = self.driven[block];
             }
             std.debug.assert(bits != 0);
-            return self.words[block * 64 + 63 - @clz(bits)];
+            return self.words[block * 32 + 31 - @clz(bits)];
         }
 
         fn resolve(self: *const TextBusDrives, comptime bits: usize, tile: Tile, fine: usize, pixels: *[video.width]u8) void {
@@ -458,6 +460,12 @@ pub const Display = struct {
         const map_row = bg.screen_base + block_row * 0x800 + ((y >> 3) & 31) * 64;
         const first_cycle = (8 - fine) * 4 + layer;
         const tile_cycles = 8 * 4;
+        const entry_mask = @as(u64, 1) << @intCast(first_cycle % tile_cycles);
+        const tile_mask = comptime blk: {
+            var mask: u64 = 1;
+            for (0..bits / 2) |beat| mask |= @as(u64, 1) << (4 + beat * (16 / bits) * 4);
+            break :blk mask;
+        };
         const entry_count = (text_entry_cutoff - 1 - first_cycle) / tile_cycles + 1;
         const data_count = (text_data_cutoff - 1 - first_cycle) / tile_cycles + 1;
         var decoded: [32][8]u8 = undefined;
@@ -474,18 +482,20 @@ pub const Display = struct {
             for (tile..data_end, 0..) |i, j| {
                 const entry = readHalf(self.vram, map + j * 2);
                 const cycle = first_cycle + i * tile_cycles;
-                if (record_drives) slots.put(cycle, entry);
+                if (record_drives) slots.words[cycle] = entry;
                 const bytes = self.textRowBytes(bits, bg.character_base, y, entry) orelse {
                     if (!record_drives) return false;
+                    slots.mark(cycle, entry_mask);
                     slots.missing[slots.count] = .{ .cycle = @intCast(cycle), .entry = entry, .index = @intCast(i), .layer = @intCast(layer) };
                     slots.count += 1;
                     decoded[i] = @splat(0);
                     continue;
                 };
                 if (record_drives) {
+                    slots.mark(cycle, tile_mask * entry_mask);
                     for (0..bits / 2) |beat| {
                         const offset = if (entry & 0x400 == 0) beat * 2 else bits - 2 - beat * 2;
-                        slots.put(cycle + 4 + beat * (16 / bits) * 4, readHalf(bytes, offset));
+                        slots.words[cycle + 4 + beat * (16 / bits) * 4] = readHalf(bytes, offset);
                     }
                 }
                 decoded[i] = decodeTextRow(bits, bytes, entry);
@@ -495,7 +505,10 @@ pub const Display = struct {
                 const entry = readHalf(self.vram, map + (end - tile - 1) * 2);
                 var cycle = first_cycle + (end - 1) * tile_cycles;
                 var word = entry;
-                if (record_drives) slots.put(cycle, entry);
+                if (record_drives and entry_count > data_count) {
+                    slots.words[cycle] = entry;
+                    slots.mark(cycle, entry_mask);
+                }
                 if (entry_count == data_count) {
                     if (self.textRowBytes(bits, bg.character_base, y, entry)) |bytes| {
                         cycle += (1 + 8 - 16 / bits) * 4;
