@@ -778,6 +778,42 @@ test "Thumb literal loads preserve Game Pak data timing at the end of a cartridg
     }
 }
 
+test "streamed Thumb ROM data loads match timed reads at each alignment and width" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x01, 0x68, // LDR r1, [r0]
+        0x02, 0x88, // LDRH r2, [r0]
+        0x03, 0x78, // LDRB r3, [r0]
+        0xC4, 0x57, // LDRSB r4, [r0, r7]
+        0xC5, 0x5F, // LDRSH r5, [r0, r7]
+        0,    0,
+        0,    0,
+        0,    0,
+        0x80, 0x91,
+        0xA2, 0xB3,
+        0xC4,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for ([_]u32{ 0x0800_0010, 0x0800_0011, 0x0800_0012, 0x0800_0013, 0x0800_0014, 0x0A00_0011 }) |address| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.registers[0] = address;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+            var reference = batched;
+            // Observe the prefetch FIFO and next Game Pak data address after every width.
+            for (0..5) |_| {
+                try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+                try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
+        }
+    }
+}
+
 test "streamed Thumb copy instructions match timed bus and register updates" {
     const std = @import("std");
     const rom = [_]u8{

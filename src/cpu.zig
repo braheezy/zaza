@@ -761,7 +761,8 @@ pub fn runRomAluSpan(self: *Cpu, bus: anytype, comptime T: type, limit: usize, c
 
 const ThumbStep = packed struct(u8) {
     // The runner charges Game Pak cycles after the handler returns.
-    extra_cycles: u6 = 0,
+    // ROM loads use this field for the number of Game Pak halfword transfers.
+    cost: u6 = 0,
     flow: enum(u2) { next, branch, rom_load, handoff } = .next,
 };
 
@@ -825,7 +826,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         const address = self.registers[base] +% offset;
         const cycles = self.accessRam(bus, .work, .byte, address, source, false, budget) orelse
             return .{ .flow = .handoff };
-        return .{ .extra_cycles = @intCast(cycles) };
+        return .{ .cost = @intCast(cycles) };
     }
     if (opcode == 0xC800) {
         const list: u8 = @truncate(op);
@@ -837,16 +838,16 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         const aligned = address & ~@as(u32, 3);
         const cycles = self.accessRam(bus, .work, .word, aligned, destination, true, budget);
         const result: ThumbStep = if (cycles) |cost|
-            .{ .extra_cycles = @intCast(cost) }
+            .{ .cost = @intCast(cost) }
         else
-            self.loadCartridgeWord(bus, aligned, destination);
+            self.loadCartridge(bus, .word, aligned, destination);
         if (result.flow != .handoff and base != destination) self.registers[base] = address +% 4;
         return result;
     }
     if (opcode >= 0xB100) return .{ .flow = .handoff };
     if (opcode == 0x4800) {
         const address = thumbLiteralAddress(self.instruction_address + 4, op);
-        return self.loadCartridgeWord(bus, address, @truncate(op >> 8));
+        return self.loadCartridge(bus, .word, address, @truncate(op >> 8));
     }
     if (self.decodeThumbTransfer(opcode, op)) |transfer| {
         const kind: ArmTransfer.Operation = switch (transfer.operation) {
@@ -869,13 +870,16 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
                 transfer.register,
                 load,
                 budget,
-            ) orelse return .{ .flow = .handoff },
+            ) orelse {
+                if (load) return self.loadCartridge(bus, width, transfer.address, transfer.register);
+                return .{ .flow = .handoff };
+            },
         };
-        return .{ .extra_cycles = @intCast(cycles) };
+        return .{ .cost = @intCast(cycles) };
     }
     const before = self.internal_cycles;
     self.executeThumbLowAlu(opcode, op) catch return .{ .flow = .handoff };
-    return .{ .extra_cycles = @intCast(self.internal_cycles - before) };
+    return .{ .cost = @intCast(self.internal_cycles - before) };
 }
 
 inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
@@ -913,17 +917,26 @@ fn romThumbStack(self: *Cpu, bus: anytype, op: u16, comptime load: bool) ThumbSt
     const data_cycles = count * timing.ramAccessCycles(u32, region);
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);
-    return .{ .extra_cycles = @intCast(data_cycles + @intFromBool(load)) };
+    return .{ .cost = @intCast(data_cycles + @intFromBool(load)) };
 }
 
-inline fn loadCartridgeWord(self: *Cpu, bus: anytype, address: u32, destination: u3) ThumbStep {
-    const offset = address & 0x01FF_FFFF;
-    // Use the fetch window's known wait states. The high region can synchronize peripherals.
+inline fn loadCartridge(
+    self: *Cpu,
+    bus: anytype,
+    comptime op: ArmTransfer.Operation,
+    address: u32,
+    destination: u3,
+) ThumbStep {
+    const T = op.Data();
+    const aligned = address & ~@as(u32, @sizeOf(T) - 1);
+    const offset = aligned & 0x01FF_FFFF;
+    // Use the fetch window's wait states and leave EEPROM and unbacked reads to the bus.
     if ((address ^ self.instruction_address) >> 25 != 0 or
-        address >= 0x0D00_0000 or offset + 4 > bus.rom.len) return .{ .flow = .handoff };
-    self.finishThumbLoad(destination, std.mem.readInt(u32, bus.rom[offset..][0..4], .little));
-    bus.next_rom_data_address = address + 4;
-    return .{ .flow = .rom_load, .extra_cycles = 1 };
+        address >= 0x0D00_0000 or offset + @sizeOf(T) > bus.rom.len) return .{ .flow = .handoff };
+    const value = std.mem.readInt(T, bus.rom[offset..][0..@sizeOf(T)], .little);
+    self.finishThumbLoad(destination, op.loadValue(value, address));
+    bus.next_rom_data_address = (aligned & ~@as(u32, 1)) + @max(2, @sizeOf(T));
+    return .{ .flow = .rom_load, .cost = if (T == u32) 2 else 1 };
 }
 
 const ThumbRun = struct { steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
@@ -968,12 +981,11 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, limit: usize, deadline: u64) ThumbR
             const refill = first + sequential;
             fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
         } else self.instruction_address += 2;
-        var other: u8 = executed.extra_cycles;
+        var other: u8 = executed.cost;
         continues = executed.flow != .rom_load;
         if (!continues) {
-            // The instruction fetch runs first. The data word then takes the Game Pak
-            // bus for one nonsequential and one sequential halfword.
-            other += fifo.stop() + first + sequential;
+            // After the opcode fetch, ROM data starts a new sequence on the 16-bit bus.
+            other = 1 + fifo.stop() + first + (if (executed.cost == 2) sequential else 0);
         }
         fifo.advance(other);
         nonsequential = other != 0;
