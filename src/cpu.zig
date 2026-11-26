@@ -871,6 +871,8 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
                 load,
                 budget,
             ) orelse {
+                if (width == .halfword and !load and bus.tryWriteOam(u16, transfer.address, @truncate(self.registers[transfer.register])))
+                    return .{ .cost = @intCast(timing.ramAccessCycles(u16, 7)) };
                 if (load) return self.loadCartridge(bus, width, transfer.address, transfer.register);
                 return .{ .flow = .handoff };
             },

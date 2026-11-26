@@ -910,11 +910,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         }
         return;
     }
-    if (oamOffset(aligned_address)) |offset| {
-        // The OAM bus ignores byte stores, including stores through mirrored addresses.
-        if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
-        return;
-    }
+    if (self.tryWriteOam(T, aligned_address, value)) return;
     // The gap between DMA and timers is unused.
     if (aligned_address >= DMA.end and
         aligned_address + @sizeOf(T) <= 0x0400_0100) return;
@@ -973,6 +969,13 @@ fn iwramOffset(address: u32) ?u32 {
 fn paletteOffset(address: u32) ?u32 {
     if (address >> 24 != palette_base >> 24) return null;
     return address % palette_size_bytes;
+}
+
+pub inline fn tryWriteOam(self: *Bus, comptime T: type, address: u32, value: T) bool {
+    const offset = oamOffset(alignDataAddress(T, address)) orelse return false;
+    // Byte stores are ignored throughout the OAM mirrors.
+    if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+    return true;
 }
 
 fn oamOffset(address: u32) ?u32 {

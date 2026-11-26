@@ -1912,3 +1912,32 @@ test "Mode 0 shares open bus between text layers and across invalid map reads" {
     machine.currentDisplay().renderLine(0, &row, &machine.text_bg_latch);
     try std.testing.expectEqual(video.decodeColor(0x001F), row[0]);
 }
+
+test "Thumb OAM stores across HBlank match timed execution" {
+    const std = @import("std");
+    const rom = [_]u8{ 0x08, 0x80, 0x88, 0x52, 0x00, 0x20, 0x00, 0x20, 0, 0, 0, 0 };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for (1..12) |before_edge| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.registers[0] = 0x1234;
+            batched.cpu.registers[1] = Bus.oam_base + 0x7ff;
+            batched.cpu.registers[2] = 2;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+            batched.advanceClock(timing.hblank_start - before_edge);
+            var reference = batched;
+            var remaining: usize = 3;
+            while (remaining != 0) {
+                const n = try batched.stepBatch(remaining);
+                for (0..n) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                remaining -= n;
+            }
+            try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12 }, batched.bus.oam[0..2]);
+        }
+    }
+}
