@@ -13,6 +13,7 @@ const Menu = @import("macos_menu.zig");
 const SaveFile = @import("save_file.zig");
 const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
+const Recording = @import("desktop_recording.zig");
 const screenshot = @import("screenshot.zig");
 
 const frame_period_ns = @import("libzaza").frame_period_ns;
@@ -22,7 +23,7 @@ const window_height = video.height * window_scale;
 const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 
 const Modules = mach.Modules(.{ mach.Core, App });
-const Storage = struct { states: []const u8, saves: []const u8 };
+const Storage = struct { states: []const u8, saves: []const u8, recordings: []const u8 };
 
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: u8) !void {
     const arena = init.arena.allocator();
@@ -44,6 +45,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
     const storage: Storage = .{
+        .recordings = try std.fs.path.join(arena, &.{ data_root, "Recordings" }),
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
@@ -69,6 +71,7 @@ const Game = struct {
     states: Store,
     refresh_frame: bool = false,
     first_frame: bool = true,
+    recording: ?Recording = null,
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -126,7 +129,18 @@ const Game = struct {
         if (self.save) |*session| try session.flush(io, self.machine.saveMemory());
     }
 
+    fn stopRecording(self: *Game, io: std.Io) !void {
+        if (self.recording) |*recording| {
+            defer {
+                recording.close(io);
+                self.recording = null;
+            }
+            try recording.finish(io, self.machine);
+        }
+    }
+
     fn deinit(self: *Game, io: std.Io) void {
+        if (self.recording) |*recording| recording.close(io);
         if (self.save) |session| session.close(io);
         self.arena.deinit();
     }
@@ -264,6 +278,12 @@ const App = struct {
         switch (action) {
             .save_state => try game.states.save(core.allocator, core.io, slot, game.machine),
             .load_state => {
+                if (game.recording != null) {
+                    try game.stopRecording(core.io);
+                    core.windows.lock();
+                    defer core.windows.unlock();
+                    try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
+                }
                 try game.states.load(core.allocator, core.io, slot, game.machine);
                 game.frames_to_advance = 0;
                 if (app.audio) |audio| audio.discardQueued();
@@ -281,7 +301,12 @@ const App = struct {
         };
         core.windows.lock();
         defer core.windows.unlock();
-        if (slot == 0) try core.fmtTitle(app.window_id, "{s} · Quick state {s}", .{ game.title, status }) else try core.fmtTitle(app.window_id, "{s} · Slot {d} {s}", .{ game.title, slot, status });
+        const recording_status = if (game.recording != null) " · Recording session" else "";
+        if (slot == 0) {
+            try core.fmtTitle(app.window_id, "{s} · Quick state {s}{s}", .{ game.title, status, recording_status });
+        } else {
+            try core.fmtTitle(app.window_id, "{s} · Slot {d} {s}{s}", .{ game.title, slot, status, recording_status });
+        }
     }
 
     fn openRom(app: *App, path: []const u8) !void {
@@ -308,6 +333,7 @@ const App = struct {
             defer core.windows.unlock();
             try core.fmtTitle(app.window_id, "{s}", .{next.title});
         }
+        if (app.game) |*current| try current.stopRecording(core.io);
         if (loaded.reused_save) |session| {
             // The active cartridge owns the lock until the replacement is ready.
             app.game.?.save = null;
@@ -321,6 +347,28 @@ const App = struct {
         app.options.save = .{};
     }
 
+    fn toggleRecording(app: *App) !void {
+        const core = app.core;
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        const game = if (app.game) |*current| current else return;
+        const stopping = game.recording != null;
+        if (stopping) {
+            try game.stopRecording(core.io);
+        } else {
+            const directory = try std.fmt.allocPrint(game.arena.allocator(), "{s}/{d}", .{
+                app.storage.recordings, std.Io.Clock.real.now(core.io).nanoseconds,
+            });
+            game.recording = try Recording.start(core.allocator, core.io, directory, game.machine);
+            std.log.info("recording session to {s}", .{directory});
+        }
+        core.windows.lock();
+        defer core.windows.unlock();
+        try core.fmtTitle(app.window_id, "{s} · {s}", .{
+            game.title, if (stopping) "Recording saved" else "Recording session",
+        });
+    }
+
     pub fn pollInput(app: *App, core: *mach.Core) void {
         var events = core.events(.default);
         while (events.next()) |event| {
@@ -329,6 +377,12 @@ const App = struct {
                 .focus_lost => app.keys = .{},
                 .key_press => |key| if (shortcutAction(&app.config, key.key, key.mods)) |action| {
                     switch (action) {
+                        .recordSession => app.toggleRecording() catch |err| {
+                            std.log.err("session recording failed: {s}", .{@errorName(err)});
+                            core.windows.lock();
+                            defer core.windows.unlock();
+                            core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
+                        },
                         .quit => core.exit(),
                         .showFps => app.config.show_fps = !app.config.show_fps,
                     }
@@ -371,12 +425,23 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.machine;
-        machine.runFrame(app.keys.sample()) catch |err| {
+        const buttons = app.keys.sample();
+        machine.runFrame(buttons) catch |err| {
             std.log.err("live emulation stopped at 0x{x:0>8}", .{machine.instructionAddress()});
             app.failure = err;
             core.exit();
             return;
         };
+        if (game.recording) |*recording| {
+            recording.frame(io, buttons) catch |err| {
+                std.log.err("recording input failed: {s}", .{@errorName(err)});
+                recording.close(io);
+                game.recording = null;
+                core.windows.lock();
+                defer core.windows.unlock();
+                core.fmtTitle(app.window_id, "{s} · Recording failed", .{game.title}) catch {};
+            };
+        }
         if (app.audio) |audio| {
             if (audio.capture.failure) |err| {
                 app.failure = err;
@@ -457,6 +522,8 @@ const App = struct {
         app.app_thread.join();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
+            game.stopRecording(io) catch |err|
+                std.log.err("finishing session recording failed: {s}", .{@errorName(err)});
             try game.flush(io);
             game.deinit(io);
             app.game = null;

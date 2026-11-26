@@ -2,7 +2,7 @@ const std = @import("std");
 const ini = @import("ini");
 const Config = @This();
 
-pub const Action = enum { showFps, quit };
+pub const Action = enum { showFps, quit, recordSession };
 const Section = enum { other, settings, shortcuts };
 /// Physical key names accepted in zaza.ini.
 pub const Key = enum {
@@ -182,6 +182,7 @@ const Shortcut = struct {
 show_fps: bool = false,
 shortcuts: std.EnumArray(Action, ?Shortcut) = .init(.{
     .showFps = .{ .key = .f3 },
+    .recordSession = .{ .key = .grave },
     .quit = .{ .key = .escape },
 }),
 
@@ -223,9 +224,13 @@ fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
         },
         .enumeration => {},
     };
-    if (config.shortcuts.get(.showFps)) |fps| {
-        if (config.shortcuts.get(.quit)) |quit| {
-            if (std.meta.eql(fps, quit)) return error.DuplicateShortcut;
+    const tags = std.meta.tags(Action);
+    for (tags, 0..) |tag, index| {
+        const binding = config.shortcuts.get(tag) orelse continue;
+        for (tags[index + 1 ..]) |other| {
+            if (config.shortcuts.get(other)) |candidate| {
+                if (std.meta.eql(binding, candidate)) return error.DuplicateShortcut;
+            }
         }
     }
     return config;
@@ -245,4 +250,19 @@ test "mGBA-style project settings match exact shortcuts and allow unbinding" {
 
 test {
     _ = @import("fps.zig");
+}
+
+test "recording shortcut defaults, remapping, unbinding and conflicts" {
+    const defaults: Config = .{};
+    try std.testing.expectEqual(Action.recordSession, defaults.action(.grave, .{}).?);
+    try std.testing.expectEqual(null, defaults.action(.grave, .{ .shift = true }));
+    var reader = std.Io.Reader.fixed("[shortcutKey]\nrecordSession=Ctrl+R\n");
+    const custom = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(null, custom.action(.grave, .{}));
+    try std.testing.expectEqual(Action.recordSession, custom.action(.r, .{ .ctrl = true }).?);
+    reader = .fixed("[shortcutKey]\nrecordSession=\n");
+    const disabled = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(null, disabled.action(.grave, .{}));
+    reader = .fixed("[shortcutKey]\nrecordSession=F3\n");
+    try std.testing.expectError(error.DuplicateShortcut, parse(std.testing.allocator, &reader));
 }

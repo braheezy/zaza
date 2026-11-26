@@ -96,6 +96,43 @@ Shortcuts use physical key names such as `F3`, `X`, and `Left`, with optional
 disables that action’s binding. A matching emulator shortcut takes precedence
 over a GBA button on the same key. Toggling affects the current session.
 
+## Recording desktop sessions for bug reports
+
+Press **backtick (`)**, the unshifted tilde key on a US keyboard, to start or
+stop recording the current game. The window title shows **Recording session**
+while active and **Recording saved** when stopped. No cartridge means no recording.
+To change or disable the binding, set `recordSession=Ctrl+R` or `recordSession=`
+in the `[shortcutKey]` section of `zaza.ini`. Key repeat does not toggle recording.
+
+Each recording gets its own timestamp-named folder under
+`~/Library/Application Support/Zaza/Recordings/`. It contains a starting machine
+state (including battery save memory) and `recording.zaza-session`, which records
+the buttons sampled for each emulated frame. This is a reproducible input recording,
+not a video. Pauses add no frames; advancing one frame records that frame normally.
+Stopping, closing the player, successfully switching ROMs, or requesting a state
+load finishes the recording. State loads end the recording before restoring;
+press backtick again to record from the restored state.
+
+Replay with the same ROM, BIOS, and a compatible Zaza build:
+
+```sh
+zig-out/bin/zaza-cli replay-session game.gba "/path/to/recording/recording.zaza-session" final.png
+```
+
+For a custom BIOS, put `--bios /path/to/bios.bin` before `replay-session`.
+The starting state supplies save memory and boot progress, so `--save`,
+`--save-type`, and `--boot` are unnecessary for desktop recordings.
+For a bug report, attach the **whole recording folder**, the Zaza commit/build,
+the game identification, and a short description of the expected and observed
+behavior. ROM and BIOS bytes are not bundled. The state does include your game
+progress. Replay verifies the final frame number and image digest; an interrupted
+recording without its final marker is rejected as incomplete.
+
+Desktop transcripts use `zaza-session 2`, then `save-type <kind>`, followed by
+`step` commands and the same `end` marker as version 1. A version 1 state file
+lives at `<cartridge-identity>/Quick.state` beside the transcript. Keep the
+folder structure intact when moving or sharing the bundle.
+
 ## Operating a game from an agent
 
 Start `zaza-cli session game.gba` as a subprocess and keep its stdin and stdout

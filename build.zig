@@ -101,7 +101,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     options.addOption(bool, "external_checkpoint", checkpoint != null);
     module.addOptions("test_options", options);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} })).step);
 }
 
 fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
