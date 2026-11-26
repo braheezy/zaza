@@ -173,6 +173,24 @@ pub const Display = struct {
         }
     }
 
+    /// Return the source bytes when the complete output row is a plain palette lookup.
+    pub fn plainMode4Row(self: Display, y: usize) ?*const [video.width]u8 {
+        // Exclude forced blank, sprites, and windows. BG2 must be active.
+        if (self.control & 0xF487 != 0x0404 or self.green_swap) return null;
+        if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        const mosaic = self.registers.stored(0x0400_004C);
+        const bg = AffineLine.init(self, 0, y, mosaic);
+        if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
+        const source_y = bg.start_y >> 8;
+        if (bg.start_x >> 8 != 0 or source_y < 0 or source_y >= video.height) return null;
+        return self.mode4SourceRow(@intCast(source_y));
+    }
+
+    fn mode4SourceRow(self: Display, y: usize) *const [video.width]u8 {
+        const page: usize = if (self.control & (1 << 4) != 0) 0xA000 else 0;
+        return self.vram[page + y * video.width ..][0..video.width];
+    }
+
     // A horizontal affine span samples a single palette-indexed row. Check both
     // ends once so negative steps and fractional scaling use the same inner loop.
     fn fetchMode4Row(self: Display, background: ?AffineLine, pixels: *[video.width]PalettePixel) bool {
@@ -186,9 +204,7 @@ pub const Display = struct {
         if (sy < 0 or sy >= video.height or @min(bg.start_x, last_x) < 0 or
             @max(bg.start_x, last_x) >= video.width << 8) return false;
 
-        const page: usize = if (self.control & (1 << 4) != 0) 0xA000 else 0;
-        const offset = page + @as(usize, @intCast(sy)) * video.width;
-        const source = self.vram[offset..][0..video.width];
+        const source = self.mode4SourceRow(@intCast(sy));
         var sx = bg.start_x;
         for (pixels) |*pixel| {
             const index = source[@intCast(sx >> 8)];

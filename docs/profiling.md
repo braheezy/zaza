@@ -226,3 +226,39 @@ captures were taken in separate runs and matched byte for byte.
 Raw data and the replay driver are in `.zig-cache/bench/bgAffine-optimization/`.
 Profile the optimized rotation route before changing the remaining tile
 lookups or palette conversion.
+
+### Mode 4 page-flip deep dive
+
+The ziggba `mode4fliplz` ROM decompresses two images at startup,
+copies them into the Mode 4 pages, and flips every 120 VBlanks.
+Holding Start pauses the flip counter. The pause replay steps 121 frames
+with no input, holds Start for 119 frames, then releases for 2,760.
+Zaza and mGBA matched at all nine captured frames across the pause and
+flip sequence.
+
+On Zaza `4ab65c3`, 1,435 of 1,780 host samples were in LCD rendering
+over frames 501–30,000. The mGBA `feeea8f5c` scanline diagnostic from the
+earlier SM64 experiment skipped 475,404 of 479,874 callbacks (99.1%).
+Forcing the same mGBA diagnostic build to redraw each row raised its median
+CPU time from 0.037 s to 0.185 s over 3,000 frames in six alternating pairs.
+
+Zaza now reuses a completed RGB row for plain Mode 4 when its live source
+indices and background palette match. Each scanline still samples the
+current page and affine registers at HBlank. The cache adds about 38 KiB
+per machine and is rebuilt after loading a desktop save state.
+
+| 3,000-frame replay | Original Zaza CPU s | Cached Zaza CPU s | Median paired CPU change | Matching captures |
+| --- | ---: | ---: | ---: | ---: |
+| mode4fliplz automatic flips | 0.161 | 0.044 | −72.8% | 22 |
+| mode4fliplz Start pause | 0.162 | 0.044 | −72.8% | 23 |
+| Bad Apple | 0.957 | 0.861 | −10.0% | 22 |
+| SM64 tour | 1.424 | 1.420 | −0.5% | 22 |
+| bgAffine rotation | 0.365 | 0.363 | −0.6% | 24 |
+
+In direct timing pairs with the optimized build, the Start-pause replay
+took 0.0436 s on Zaza and 0.0342 s on mGBA. Over frames 501–30,000,
+Zaza took 0.353 s and mGBA took 0.319 s. On the longer run, byte comparisons
+for reuse accounted for 54 of 357 Zaza samples and device timing and service
+accounted for 110. Measure the palette and row comparisons separately
+before expanding the cache or adding write-side invalidation.
+Raw timings, samples, and captures are in `.zig-cache/bench/mode4fliplz-study/`.

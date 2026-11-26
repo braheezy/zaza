@@ -1,3 +1,4 @@
+const Mode4ValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const Audio = @import("audio.zig");
@@ -20,8 +21,38 @@ text_bg_latch: u16 = 0,
 line_oam: [1024]u8 = @splat(0),
 rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
+mode4_cache: Mode4Cache = .{},
 
 const vblank_start = timing.vblank_start;
+
+// A valid row's RGB data is already in rendered_frame. Compare live inputs
+// so DMA and direct VRAM writes cannot leave a stale row behind.
+const Mode4Cache = struct {
+    valid: Mode4ValidRows = .initEmpty(),
+    indices: [video.height][video.width]u8 = undefined,
+    palette: [512]u8 = @splat(0),
+
+    fn reuse(
+        self: *Mode4Cache,
+        line: usize,
+        source: ?*const [video.width]u8,
+        palette: *const [512]u8,
+    ) bool {
+        const indices = source orelse {
+            if (self.valid.isSet(line)) self.valid.unset(line);
+            return false;
+        };
+        const mem = @import("std").mem;
+        if (!mem.eql(u8, &self.palette, palette)) {
+            self.valid = .initEmpty();
+            self.palette = palette.*;
+        }
+        if (self.valid.isSet(line) and mem.eql(u8, &self.indices[line], indices)) return true;
+        self.indices[line] = indices.*;
+        self.valid.set(line);
+        return false;
+    }
+};
 
 /// In-process checkpoint taken between machine steps. All mutable state is
 /// copied. The caller must keep the immutable ROM and BIOS images alive.
@@ -352,7 +383,9 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
-    display.renderLine(@intCast(line), &self.rendered_frame[line], &self.text_bg_latch);
+    if (!self.mode4_cache.reuse(line, display.plainMode4Row(line), self.bus.palette[0..512])) {
+        display.renderLine(line, &self.rendered_frame[line], &self.text_bg_latch);
+    }
     self.rendered_lines += 1;
     if (self.rendered_lines == video.height) {
         self.rendered_frame_number = edge / timing.cycles_per_frame;
@@ -1940,4 +1973,51 @@ test "Thumb OAM stores across HBlank match timed execution" {
             try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12 }, batched.bus.oam[0..2]);
         }
     }
+}
+
+test "timed Mode 4 rows use live data across page flips and cache invalidation" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0404;
+    bus.bg_enable_ready = 4;
+    bus.bg_enable_previous = 4;
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03E0);
+    bus.writeData(u16, Bus.vram_base, 0x0101);
+    bus.writeData(u16, Bus.vram_base + video.width, 0x0101);
+    bus.writeData(u16, Bus.vram_base + 0xA000, 0x0202);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    const blue = video.decodeColor(0x7C00);
+
+    machine.renderAtHBlank(timing.hblank_start);
+    machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
+    try std.testing.expect(machine.mode4_cache.valid.isSet(0));
+    try std.testing.expect(machine.mode4_cache.valid.isSet(1));
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+
+    bus.writeData(u16, Bus.palette_base + 2, 0x7C00);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    try std.testing.expect(!machine.mode4_cache.valid.isSet(1));
+    machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
+    try std.testing.expectEqual(blue, machine.rendered_frame[1][0]);
+
+    bus.writeData(u8, Bus.dispcnt_address, 0x14);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    // Simulate a direct VRAM mutation without passing through the regular bus write handler.
+    bus.vram[0xA000] = 1;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+
+    bus.writeData(u8, Bus.dispcnt_address, 0x94);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x7FFF), machine.rendered_frame[0][0]);
+    try std.testing.expect(!machine.mode4_cache.valid.isSet(0));
+    bus.writeData(u8, Bus.dispcnt_address, 0x14);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
 }

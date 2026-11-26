@@ -1,7 +1,8 @@
 //! Desktop save states. See docs/input.md for the version 1 format.
 const std = @import("std");
 const Emulator = @import("libzaza").Emulator;
-const Bus = @TypeOf(@as(Emulator, undefined).machine.bus);
+const Machine = @TypeOf(@as(Emulator, undefined).machine);
+const Bus = @TypeOf(@as(Machine, undefined).bus);
 const Audio = @TypeOf(@as(Bus, undefined).audio);
 const Store = @This();
 const Hash = std.crypto.hash.Blake3;
@@ -88,9 +89,15 @@ fn transfer(stream: anytype, value: anytype) !void {
     const reading = @TypeOf(stream) == *std.Io.Reader;
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
-            if (comptime !(T == Bus and (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios"))) and
+            if (comptime T == Machine and std.mem.eql(u8, f.name, "mode4_cache")) {
+                // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
+                if (reading) value.mode4_cache = .{};
+            } else if (comptime !(T == Bus and
+                (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
+            {
                 try transfer(stream, &@field(value.*, f.name));
+            }
         },
         .array => |a| if (a.child == u8) {
             if (reading) try stream.readSliceAll(value) else try stream.writeAll(value);
@@ -124,4 +131,23 @@ fn transfer(stream: anytype, value: anytype) !void {
         },
         else => @compileError("Missing state encoding for " ++ @typeName(T)),
     }
+}
+
+test "desktop state data is independent of the Mode 4 scanline cache" {
+    var emulator: Emulator = undefined;
+    try emulator.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    var original: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer original.deinit();
+    try transfer(&original.writer, &emulator.machine);
+
+    emulator.machine.mode4_cache.valid.set(0);
+    var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer cached.deinit();
+    try transfer(&cached.writer, &emulator.machine);
+    try std.testing.expectEqualSlices(u8, original.written(), cached.written());
+
+    var reader = std.Io.Reader.fixed(original.written());
+    try transfer(&reader, &emulator.machine);
+    try std.testing.expectEqual(original.written().len, reader.seek);
+    try std.testing.expect(!emulator.machine.mode4_cache.valid.isSet(0));
 }
