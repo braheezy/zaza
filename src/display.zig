@@ -69,7 +69,17 @@ pub const Display = struct {
         }
 
         const effect = Effects.init(self.registers);
-        const front_only = self.canComposeFrontOnly(effect);
+        const front_mask = self.frontLayerMask(effect);
+        const front_only = front_mask != null;
+        if (front_mask) |mask| {
+            // Windows affect composition after the text fetches update the bus latch.
+            for (&backgrounds, 0..) |*bg, i| {
+                if (mask & (@as(u8, 1) << @intCast(i)) == 0) bg.* = null;
+            }
+            for (&affine, 0..) |*bg, i| {
+                if (mask & (@as(u8, 4) << @intCast(i)) == 0) bg.* = null;
+            }
+        }
         var pixels: [video.width]PalettePixel = undefined;
         const bitmap_row = mode == 4 and front_only and self.fetchMode4Row(affine[0], &pixels);
         if (!bitmap_row) {
@@ -80,7 +90,7 @@ pub const Display = struct {
                 }
             }
         }
-        if (self.control & (1 << 12) != 0) self.drawObjects(y, mosaic, &pixels);
+        if (self.control & (1 << 12) != 0 and (front_mask orelse 0x1F) & 0x10 != 0) self.drawObjects(y, mosaic, &pixels);
 
         if (front_only) {
             if (bitmap_row or (affine[0] == null and affine[1] == null)) {
@@ -442,13 +452,15 @@ pub const Display = struct {
         return indices;
     }
 
-    fn canComposeFrontOnly(self: Display, effect: Effects) bool {
-        if (self.bg_pixel_mask != null) return false;
-        const mask = self.uniformWindowMask() orelse return false;
-        const layers: u8 = @truncate((self.control >> 8) & 0x1F);
-        if (mask & layers != layers) return false;
-        // A semitransparent OBJ can blend even when BLDCNT selects no regular effect.
-        return mask & 0x20 == 0 or effect.control & 0x3FC0 == 0;
+    fn frontLayerMask(self: Display, effect: Effects) ?u8 {
+        if (self.bg_pixel_mask != null) return null;
+        const mask = self.uniformWindowMask() orelse return null;
+        if (mask & 0x20 == 0) return mask;
+        // A semitransparent OBJ can use a second target in any effect mode.
+        if (effect.control & 0x3F00 != 0) return null;
+        const mode: u2 = @truncate(effect.control >> 6);
+        if (mode >= 2 and effect.brightness != 0 and effect.control & 0x3F != 0) return null;
+        return mask;
     }
 
     // The first covering window decides visibility for the entire row.

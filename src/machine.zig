@@ -1637,11 +1637,9 @@ test "full-width windows match per-pixel composition in every mode" {
     var random = std.Random.DefaultPrng.init(73);
     random.random().bytes(&bus.vram);
     random.random().bytes(&bus.palette);
-    // WIN0 covers the screen and disables effects even though BLDCNT requests fading.
+    // WIN0 covers the screen. Vary its visible layers and fade below.
     bus.writeData(u16, 0x0400_0040, 0x00FF);
-    bus.writeData(u16, 0x0400_0048, 0x001F);
     bus.writeData(u16, 0x0400_0050, 0x00BF);
-    bus.writeData(u16, 0x0400_0054, 8);
     const all_backgrounds: [video.width]u8 = @splat(0x0F);
     // Overlap sprites with all four BG priorities, including across an eight-pixel boundary.
     for (0..4) |i| {
@@ -1666,7 +1664,9 @@ test "full-width windows match per-pixel composition in every mode" {
                 const priority = if (mosaic_width == 7) 0 else 3 - bg;
                 bus.writeData(u16, address, @intCast(0xC0 | priority | (bg << 8)));
             }
-            for ([_]usize{ 0, 5, 47, 159 }) |y| {
+            for ([_]usize{ 0, 5, 47, 159 }, [_]u16{ 0x1F, 0x3E, 0x20, 0x33 }) |y, mask| {
+                bus.writeData(u16, 0x0400_0048, mask);
+                bus.writeData(u16, 0x0400_0054, if (y == 0 or y == 159) 8 else 0);
                 var actual: [video.width]video.Rgb = undefined;
                 var expected: [video.width]video.Rgb = undefined;
                 plain.renderLine(y, &actual, &plain_latch);
