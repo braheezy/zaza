@@ -323,19 +323,40 @@ pub const Display = struct {
     fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
         // Mapped fetches are independent. An unmapped read needs the bus value
         // from the immediately preceding slot, which may belong to another BG.
+        if (!self.fetchMappedMaps(backgrounds, pixels, latch, null)) {
+            self.fetchMixedTextLine(backgrounds, pixels, latch);
+        }
+    }
+
+    fn fetchMappedMaps(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, slots: anytype) bool {
         var last: LastFetch = .{ .cycle = 0, .word = latch.* };
         for (backgrounds, 0..) |maybe_bg, layer| {
             const bg = maybe_bg orelse continue;
             const mapped = if (bg.eight_bit)
-                self.fetchTileRows(8, bg, layer, &pixels[layer], &last)
+                self.fetchTileRows(8, bg, layer, &pixels[layer], &last, slots)
             else
-                self.fetchTileRows(4, bg, layer, &pixels[layer], &last);
-            if (!mapped) break;
-        } else {
-            latch.* = last.word;
+                self.fetchTileRows(4, bg, layer, &pixels[layer], &last, slots);
+            if (!mapped) return false;
+        }
+        latch.* = last.word;
+        return true;
+    }
+
+    fn fetchMixedTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
+        var slots: TextBusDrives = .{};
+        if (self.fetchMappedMaps(backgrounds, pixels, latch, &slots)) {
+            for (slots.missing[0..slots.count]) |tile| {
+                const bg = backgrounds[tile.layer].?;
+                const fine = bg.scroll_x & 7;
+                if (bg.eight_bit) {
+                    slots.resolve(8, tile, fine, &pixels[tile.layer]);
+                } else {
+                    slots.resolve(4, tile, fine, &pixels[tile.layer]);
+                }
+            }
             return;
         }
-
+        // An open-bus map entry determines which tile will be fetched next.
         self.fetchTextBusSlots(backgrounds, pixels, latch);
     }
 
@@ -387,7 +408,50 @@ pub const Display = struct {
         word: u16,
     };
 
-    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch) bool {
+    // With backed map entries, every tile address is known before resolving open bus.
+    // Mark the cycles that drove VRAM data so an unmapped read can find its predecessor.
+    const TextBusDrives = struct {
+        const Tile = struct { cycle: u16, entry: u16, layer: u8, index: u8 };
+        const cycle_count = 260 * 4;
+        words: [cycle_count]u16 = undefined,
+        driven: [(cycle_count + 63) / 64]u64 = @splat(0),
+        missing: [4 * 32]Tile = undefined,
+        count: usize = 0,
+
+        fn put(self: *TextBusDrives, cycle: usize, word: u16) void {
+            self.words[cycle] = word;
+            self.driven[cycle / 64] |= @as(u64, 1) << @intCast(cycle % 64);
+        }
+
+        fn previous(self: *const TextBusDrives, cycle: usize) u16 {
+            var block = cycle / 64;
+            var bits = self.driven[block] & (@as(u64, std.math.maxInt(u64)) >> @as(u6, @intCast(63 - cycle % 64)));
+            if (bits == 0) {
+                // The tile's own map entry drove the bus within the preceding eight dots.
+                block -= 1;
+                bits = self.driven[block];
+            }
+            std.debug.assert(bits != 0);
+            return self.words[block * 64 + 63 - @clz(bits)];
+        }
+
+        fn resolve(self: *const TextBusDrives, comptime bits: usize, tile: Tile, fine: usize, pixels: *[video.width]u8) void {
+            var bytes: [bits]u8 = undefined;
+            for (0..bits / 2) |beat| {
+                const offset = if (tile.entry & 0x400 == 0) beat * 2 else bits - 2 - beat * 2;
+                const cycle = tile.cycle + 4 + beat * (16 / bits) * 4;
+                std.mem.writeInt(u16, bytes[offset..][0..2], self.previous(cycle), .little);
+            }
+            const decoded = decodeTextRow(bits, &bytes, tile.entry);
+            const start = @as(usize, tile.index) * 8;
+            const lo = @max(start, fine);
+            const hi = @min(start + 8, fine + video.width);
+            if (lo < hi) @memcpy(pixels[lo - fine .. hi - fine], decoded[lo - start .. hi - start]);
+        }
+    };
+
+    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch, slots: anytype) bool {
+        const record_drives = @TypeOf(slots) != @TypeOf(null);
         const fine = bg.scroll_x & 7;
         const y = bg.sample_y & bg.yMask();
         const block_row = (y >> 8) * @as(usize, if (bg.wide) 2 else 1);
@@ -409,7 +473,21 @@ pub const Display = struct {
             const data_end = @min(end, data_count);
             for (tile..data_end, 0..) |i, j| {
                 const entry = readHalf(self.vram, map + j * 2);
-                const bytes = self.textRowBytes(bits, bg.character_base, y, entry) orelse return false;
+                const cycle = first_cycle + i * tile_cycles;
+                if (record_drives) slots.put(cycle, entry);
+                const bytes = self.textRowBytes(bits, bg.character_base, y, entry) orelse {
+                    if (!record_drives) return false;
+                    slots.missing[slots.count] = .{ .cycle = @intCast(cycle), .entry = entry, .index = @intCast(i), .layer = @intCast(layer) };
+                    slots.count += 1;
+                    decoded[i] = @splat(0);
+                    continue;
+                };
+                if (record_drives) {
+                    for (0..bits / 2) |beat| {
+                        const offset = if (entry & 0x400 == 0) beat * 2 else bits - 2 - beat * 2;
+                        slots.put(cycle + 4 + beat * (16 / bits) * 4, readHalf(bytes, offset));
+                    }
+                }
                 decoded[i] = decodeTextRow(bits, bytes, entry);
             }
             if (end == entry_count) {
@@ -417,10 +495,12 @@ pub const Display = struct {
                 const entry = readHalf(self.vram, map + (end - tile - 1) * 2);
                 var cycle = first_cycle + (end - 1) * tile_cycles;
                 var word = entry;
+                if (record_drives) slots.put(cycle, entry);
                 if (entry_count == data_count) {
-                    const bytes = self.textRowBytes(bits, bg.character_base, y, entry).?;
-                    cycle += (1 + 8 - 16 / bits) * 4;
-                    word = readHalf(bytes, if (entry & 0x400 != 0) 0 else bits - 2);
+                    if (self.textRowBytes(bits, bg.character_base, y, entry)) |bytes| {
+                        cycle += (1 + 8 - 16 / bits) * 4;
+                        word = readHalf(bytes, if (entry & 0x400 != 0) 0 else bits - 2);
+                    }
                 }
                 if (cycle > last.cycle) last.* = .{ .cycle = cycle, .word = word };
             }
@@ -920,14 +1000,14 @@ test "tile row fetches match ordered bus slots through the end of the scanline" 
         .oam = undefined,
     };
     // Four individual layers, all mapped layers, an unmapped screen block, and unmapped tile data.
-    for (0..7) |scene| {
+    for (0..8) |scene| {
         const unmapped_map = scene == 5;
         const start_x: usize = if (scene % 2 == 0 and scene != 4) 504 else 248;
         for (0..8) |fine| {
             var layers: [4]?Background = undefined;
             for (&layers, 0..) |*layer, i| {
                 layer.* = .{
-                    .character_base = if (scene == 6 and i == 3) 0xC000 else 0,
+                    .character_base = if ((scene == 6 and i == 3) or scene == 7) 0xC000 else 0,
                     .screen_base = if (unmapped_map and i == 0) 0xF800 else i * 0x1000,
                     .wide = i & 1 == 0,
                     .tall = true,
