@@ -679,7 +679,8 @@ test "streamed Thumb execution matches single steps across Game Pak pages and de
         data[start + 36] = 3;
         break :blk data;
     };
-    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+    // Exercise disabled, five-cycle, and two-cycle prefetch in cartridge window 1.
+    for ([_]u16{ 0, 0x4317, 0x4397 }) |waitcnt| {
         var batched: Machine = undefined;
         batched.initCartridge(&rom);
         batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
