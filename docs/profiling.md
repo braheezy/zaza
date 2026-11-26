@@ -1,0 +1,228 @@
+# Profiling Zaza against mGBA
+
+Use the headless runners for host throughput, CPU time and peak resident
+memory. Each runner advances GBA display frames with software video, no
+frameskip, and no desktop presentation or audio playback. Both cores still
+emulate the audio hardware. The stock benchmark starts at cartridge entry with
+no saved progress or controller input. Each result is the median of three
+alternating pairs, including process startup and shutdown. This is a
+fresh-start comparison. Workloads that stay on a title screen need a separate
+gameplay replay.
+
+## Local cartridges
+
+Paths beginning with `../` assume the command runs from the Zaza checkout.
+Use the built ROMs at these paths and record their hashes, since builds can
+change independently of Zaza. Keep ROMs, BIOS images, saves and generated
+profiles out of Git.
+
+| Workload | Local path |
+| --- | --- |
+| Harvest Moon, USA | `~/Games/gba/Harvest Moon - Friends of Mineral Town (USA).gba` |
+| Pokémon LeafGreen, USA/Europe Rev 1 | `~/Games/gba/Pokemon - LeafGreen Version (USA, Europe) (Rev 1).gba` |
+| Zeleste | `~/Games/gba/zeleste.gba`, also built in `../celeste-demake/zeleste/zig-out/` |
+| SM64 adaptive-quality tour | `../sm64-gba/build/demo/sm64bench.gba` |
+| Bad Apple video and audio | `../gbadapp/zig-out/gbadapp.gba` |
+| All Ten | `../all-ten-demake/zig-out/allten.gba` |
+| Maxmod tracker and effects demos | `../maxmod-zig/zig-out/{xm,sfx}.gba` |
+| ziggba affine, bitmap and audio examples | `../ziggba/zig-out/{bgAffine,mode4fliplz,audio}.gba` |
+| mGBA suite menu | `../mgba-emu-suite/deploy/suite.gba` |
+
+The suite menu is a throughput workload. Use the suite's individual tests for
+conformance. The SM64 ROM runs a finite tour then displays its results. Use
+the first 3,000 display frames to cover the tour with a short results-screen
+tail. Compare the ROM's frame-hit and quality results alongside emulator
+throughput.
+
+## Repeat the fresh-start comparison
+
+The script needs Python 3, the Zig version pinned in `build.zig.zon`, CMake, a
+native C toolchain and the sibling `../mgba` checkout. It builds Zaza
+`ReleaseFast` and mGBA `Release` with `BUILD_PERF=ON` under
+`.zig-cache/bench/` and prints cartridge and BIOS SHA-256 hashes. Pass the same
+BIOS to both emulators. mGBA uses idle-loop detection.
+
+```bash
+bios=$(find zig-pkg -name gba_bios.bin -print -quit)
+for rom in "$HOME"/Games/gba/*.gba \
+  ../sm64-gba/build/demo/sm64bench.gba \
+  ../gbadapp/zig-out/gbadapp.gba ../all-ten-demake/zig-out/allten.gba \
+  ../maxmod-zig/zig-out/{xm,sfx}.gba \
+  ../ziggba/zig-out/{bgAffine,mode4fliplz,audio}.gba \
+  ../mgba-emu-suite/deploy/suite.gba; do
+  python3 scripts/bench.py "$rom" 10000 --bios "$bios" || break
+done
+```
+
+The BIOS above is the bundled emibios dependency. Run
+`zig build cli -Doptimize=ReleaseFast` first if the dependencies are missing.
+For a clean mGBA configuration, set `XDG_CONFIG_HOME` to a new temporary
+directory before invoking the script. Use `--baseline /path/to/zaza-cli` to
+compare a candidate against an earlier Zaza build.
+
+## Profile a scene
+
+Use the same starting battery save, BIOS, input schedule and frame range on
+both cores. Copy each save to a temporary directory before every run. Use Zaza
+`session` with `step <frames> <buttons>` and a local copy of mGBA's
+`src/platform/test/perf-main.c` that calls `core->setKeys` before the
+corresponding `core->runFrame` and `mCoreAutoloadSave` before reset for cases
+with a battery save. Stock `mgba-perf` has no frame-indexed input option.
+Generate screenshots separately and check that both replays reach the intended
+scene. The [input guide](input.md) describes the Zaza commands.
+
+Collect host stacks in separate runs to keep profiling overhead out of the
+timings. On macOS, use Instruments Time Profiler or
+`sample <pid> 5 1 -mayDie -file profile.txt` on a sufficiently long run.
+For gameplay routes, restrict the samples to the measured frames. Keep
+the sampled binary and its symbols alongside the trace for reproducible
+symbolization. See [prior experiments](performance-experiments.md)
+for scene-specific findings.
+
+The local scene runs reused the earlier `zeleste-1-4/host.dylib` sampler
+and the host symbols and category rules from `guest-profile/analyze.py`
+under `.zig-cache/bench/`. The earlier guest-PC studies also mapped samples
+to the ROM's ELF. The runs below attribute time to host code. For an
+optimization A/B, use the earlier paired workflow with six alternating
+pairs and separate framebuffer checks. Where a route has a long setup,
+checkpoint it before timing Zaza and use the corresponding frame window
+in mGBA.
+
+### Gameplay inputs
+
+Pairs below give a duration in display frames and the buttons held during that
+interval. Apply the same pairs to each core.
+
+- **Pallet Town.** Start with the local `zig-out/agent/leafgreen/pallet-town.sav`
+  described in [Embedding libzaza](embedding.md). Step 700 with no input,
+  repeat `4 A, 32 none` thirty times, then step 180 with no input. Measure
+  from frame 1,960.
+- **Harvest Moon farmhouse.** Use a copy of the `.sav` alongside the library
+  ROM. Start with
+  `450 none, 3 Start, 100 none, 3 A, 100 none, 3 A, 100 none`. Then for each
+  button in the sequence below, hold it for 3 frames and release for 80.
+  Follow it with another 120 presses of A using the same cadence. Measure
+  from frame 12,628.
+- **Pallet Town and farmhouse movement.** Repeat
+  `32 Down, 48 Right, 48 Left, 32 Up, 40 none` fifteen times to measure
+  3,000 frames.
+- **Zeleste room (1, 4).** Use the local start-in-room build identified by
+  the hash in the results below. The previously built copy lives at
+  `.zig-cache/bench/zeleste-1-4/zeleste.gba`. Zeleste's build accepts the
+  development start override `-- 1 4`. Step 120 with no input, then
+  repeat `12 Right, 11 Right+A, 9 Right+B, 20 Right, 48 none, 12 Left, 14 Left+A, 54 none`
+  sixteen times, for 3,000 frames including the initial pause. In Zaza
+  session commands, hold multiple buttons by passing them as separate words.
+
+```text
+A Start A A A A A A Start A A A Start A A A Start A A Start Start Start Start
+```
+
+## November 26, 2026 baseline
+
+Apple M3 Pro, macOS 27.2.1, native arm64. Zaza used core sources from
+`ae113c7` and a worktree with local build targets for the embedding examples.
+Zig was
+`0.16.0-dev.3142+5ccfeb926` and mGBA was `feeea8f5c`. Both runners used
+emibios SHA-256 `95e6c8a6c236ed8e2629bdb60bc75791434c4f08ca69ad2305e30ca3f3c29d1b`.
+
+### Fresh start, 10,000 display frames
+
+Higher frames/s and lower CPU ms/frame indicate less time spent emulating
+the workload. Each metric has its own median. ROM hashes are SHA-256
+prefixes.
+
+| ROM | SHA-256 prefix | Zaza frames/s | mGBA frames/s | Zaza CPU ms/frame | mGBA CPU ms/frame | Zaza RSS MiB | mGBA RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Harvest Moon | `ca6cebe7211b` | 3,163 | 4,618 | 0.315 | 0.216 | 11.00 | 15.78 |
+| Pokémon LeafGreen | `2f978f635b95` | 2,230 | 3,407 | 0.448 | 0.292 | 19.00 | 55.91 |
+| Zeleste | `0a307df32f7b` | 2,245 | 3,124 | 0.444 | 0.320 | 11.69 | 25.19 |
+| SM64 tour plus results screen | `e4430508f8a2` | 4,499 | 2,810 | 0.222 | 0.355 | 3.97 | 9.75 |
+| Bad Apple | `d0700df61998` | 2,827 | 2,666 | 0.353 | 0.374 | 31.11 | 64.03 |
+| All Ten | `a89d07b3932f` | 7,492 | 5,360 | 0.133 | 0.186 | 3.02 | 7.89 |
+| Maxmod XM | `90a784e0a228` | 3,990 | 9,159 | 0.250 | 0.109 | 3.11 | 8.11 |
+| Maxmod SFX | `637359ddc9fd` | 8,235 | 24,581 | 0.121 | 0.040 | 3.03 | 7.92 |
+| ziggba bgAffine | `4c5b44fce425` | 7,839 | 13,179 | 0.127 | 0.076 | 2.98 | 7.84 |
+| ziggba mode4fliplz | `083213a059d9` | 18,793 | 84,550 | 0.053 | 0.012 | 2.98 | 7.80 |
+| ziggba audio | `0c273d724415` | 3,652 | 3,979 | 0.274 | 0.251 | 3.25 | 8.30 |
+| mGBA suite menu | `8cf68cd31c54` | 4,867 | 8,365 | 0.205 | 0.119 | 3.53 | 8.28 |
+
+### Scene timings and host profiles
+
+Each timing is the median of three alternating pairs over 3,000 display
+frames. The farmhouse and Pallet Town timings begin after their setup inputs.
+Three separate profiling runs per emulator and scene recorded host program
+counters and stacks using `SIGPROF` at nominal intervals of 701, 1,021 and
+1,381 µs. The hotspot columns list prominent CPU or renderer symbols from
+those runs.
+
+| Scene | Zaza CPU s | mGBA CPU s | Zaza hotspot | mGBA hotspot |
+| --- | ---: | ---: | --- | --- |
+| Harvest Moon farmhouse | 0.950 | 0.762 | Cartridge Thumb and IWRAM ARM execution | Mode 0 background rendering, ARM run loop |
+| LeafGreen Pallet Town | 1.255 | 0.948 | Cartridge Thumb and IWRAM ARM execution | ARM run loop, Mode 0 background rendering |
+| Zeleste room (1, 4) | 1.009 | 0.759 | Cartridge Thumb execution | ARM run loop |
+| SM64 tour through frame 3,000 | 1.450 | 1.471 | IWRAM ARM execution | ARM run loop, Mode 4 rendering |
+| Bad Apple through frame 3,000 | 0.983 | 1.175 | Bus reads and writes | ARM run loop, Thumb conditional branches |
+| Maxmod XM through frame 3,000 | 0.614 | 0.250 | Affine row composition and sampling | ARM run loop, device events |
+| ziggba bgAffine through frame 3,000 | 0.386 | 0.226 | Affine row composition and sampling | Mode 2 background rendering |
+
+Pallet Town matched at frames 1,960 and 4,960 with a 117-pixel difference at
+frame 1,992. The farmhouse captures showed the same room with differences
+in dialogue, camera position and the player position. Zeleste started with
+35 differing pixels and matched at frame 3,000. The SM64 runners showed
+the same final results at frame 3,000, with 1,228 game frames and a 99.7%
+frame-hit rate at 30 fps. Bad Apple matched at frame 3,000 after smaller
+differences at frames 500 and 1,500. Maxmod XM and bgAffine matched at
+frames 500, 1,500 and 3,000. The Maxmod XM snapshots were single-color frames.
+Audio output was outside the capture comparison.
+
+The farmhouse save hash starts with `ba170d765d84` and the Pallet Town save
+hash starts with `e8576216306f`. The Zeleste room ROM SHA-256 is
+`8a651febf0129a8ccbdbd319a8275209056ba88d859ec60f2d3b0f0ca5678f04`.
+Local raw timings, captures, drivers and samples are in
+`.zig-cache/bench/2026-11-26/`.
+
+### bgAffine follow-up
+
+Use ziggba's bgAffine demo as the primary affine renderer workload. It uses
+Mode 1 with tiled affine BG2 under a regular BG0 text overlay. With no input,
+it stays at angle zero. For a second workload, step
+`120 none, 600 Right, 480 none, 1200 Left, 600 Right` to exercise rotation in
+both directions and hold a nonzero angle.
+
+Each workload used six alternating 3,000-frame timing pairs and six
+separate sample runs per core at the intervals from the earlier Zeleste room
+profile.
+
+| bgAffine workload | Zaza median CPU s | mGBA median CPU s | Zaza samples in `composeAffineRow` and `AffineLine.pixel` |
+| --- | ---: | ---: | ---: |
+| Angle zero | 0.402 | 0.231 | 832/1,291 (64%) |
+| Rotation | 0.524 | 0.345 | 799/1,342 (60%) |
+
+Both emulators matched at all three angle-zero checkpoints and at rotation
+frames 120, 720, 1,200, 2,400 and 3,000. Local timings and captures are in
+`.zig-cache/bench/bgAffine-followup/`.
+
+### Tiled affine scanline optimization
+
+The tiled affine path computes the map layout and, for non-wrapping maps,
+the visible span once per scanline. It advances source coordinates across the
+span and retains palette indices until the final color conversion. It
+shares clipping with affine sprites and uses the per-pixel path for bitmap
+backgrounds, horizontal mosaic, and composition that needs effects.
+
+The table compares the original Zaza build against the optimized build using
+six alternating 3,000-frame pairs. Time is median process CPU. The change
+column uses the median of the paired differences in percentage terms. Frame
+captures were taken in separate runs and matched byte for byte.
+
+| Workload | Original CPU s | Optimized CPU s | Paired change | Matching captures |
+| --- | ---: | ---: | ---: | ---: |
+| bgAffine at angle zero | 0.380 | 0.255 | −32.9% | 22 |
+| bgAffine with rotation | 0.507 | 0.362 | −28.5% | 24 |
+| Maxmod XM | 0.601 | 0.600 | −0.2% | 22 |
+| Zeleste fresh start | 1.332 | 1.332 | −0.2% | 22 |
+
+Raw data and the replay driver are in `.zig-cache/bench/bgAffine-optimization/`.
+Profile the optimized rotation route before changing the remaining tile
+lookups or palette conversion.

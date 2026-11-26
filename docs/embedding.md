@@ -50,3 +50,58 @@ The public distribution is a Zig module. Its build fetches the pinned emibios
 image on cache miss. Ship the emibios license and notice with binaries that
 embed it. Mach, OS audio devices, configuration files and window creation all
 belong to the desktop host.
+
+## Benchmarking agent branches
+
+From the repository root, supply a ROM and the frame where exploration should start.
+
+```sh
+zig build bench-branches -Doptimize=ReleaseFast -- game.gba 120
+zig build bench-branches -Doptimize=ReleaseFast -- game.gba 120 --shared
+```
+
+Use `--save game.sav` to load a battery save read-only and `--input-file setup.txt`
+to drive menus during warmup using the [replay input format](input.md).
+Choose a starting frame where the game responds to movement.
+
+Each run evaluates 32 two-second paths serially. By default, the first 60 frames hold one
+of four directions. The next 60 hold one of four directions with A pressed or
+released. Direct mode restores the starting checkpoint for each path. Shared
+mode runs each common prefix once and reuses a second checkpoint for its eight
+continuations. This executes 2,160 guest frames across the same paths that
+require 3,840 guest frames in direct mode.
+
+Add `--deep` to either command for a three-stage search with less shared input.
+The first 10 frames hold a direction with A pressed or released. The next 20
+hold Up or Down, and the last 90 hold Left or Right. Shared mode keeps a
+checkpoint at each branch depth and reuses the slots as it visits successive
+paths. It executes 3,280 frames using three live checkpoints. Direct mode
+executes 3,840 using one checkpoint. The `guest_frames` field reports the
+actual number executed during the timed search.
+
+Elapsed time includes checkpoint copies, frame execution, and capturing and
+hashing the 32 final screens. Warmup and an independent replay of each complete
+path are outside the timer. The aggregate digest should match across modes for
+the same starting data. Distinct frame count shows how many different final
+screens the inputs produced. Peak RSS on Linux and macOS covers the process
+through the measured search, including the ROM and warmup.
+
+## Navigating Pallet Town from the framebuffer
+
+The LeafGreen example loads a battery save outside the player's house, explores
+movement inputs, and reads the town sign. It expects the English US/Europe
+Rev 1 cartridge and the Pallet Town save used for the overworld benchmark.
+Give it a new screenshot path.
+
+```sh
+zig build example-pallet-town -Doptimize=ReleaseFast -- \
+  "Pokemon - LeafGreen Version (USA, Europe) (Rev 1).gba" \
+  zig-out/agent/leafgreen/pallet-town.sav sign.png
+```
+
+The controller tracks a small patch of the sign as the camera moves. From
+each position it restores the same checkpoint to try all four directions,
+then keeps the candidate that brings the sign closest to the interaction
+tile. It checks the pixels of the resulting dialogue before writing the PNG.
+This greedy search works while at least one move reduces the distance. A map
+that requires a detour can return `NoImprovingMove`. The save is read-only.

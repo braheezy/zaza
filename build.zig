@@ -33,6 +33,14 @@ pub fn build(b: *Build) void {
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
+    const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const branches = b.addExecutable(.{ .name = "zaza-bench-branches", .root_module = branch_module });
+    runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
+
+    const navigation = frontendModule(b, target, optimize, "src/pallet_town_example.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const example = b.addExecutable(.{ .name = "pallet-town", .root_module = navigation });
+    runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
+
     // Tests
     const desktop_supported = target.result.os.tag == .macos and b.dep_prefix.len == 0;
     addTests(b, target, optimize, bios, parser.module("ini"));

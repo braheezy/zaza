@@ -93,7 +93,15 @@ pub const Display = struct {
         if (self.control & (1 << 12) != 0 and (front_mask orelse 0x1F) & 0x10 != 0) self.drawObjects(y, mosaic, &pixels);
 
         if (front_only) {
-            if (bitmap_row or (affine[0] == null and affine[1] == null)) {
+            const tiled_affine_row = (mode == 1 or mode == 2) and
+                (affine[0] == null or affine[0].?.mosaic_width == 1) and
+                (affine[1] == null or affine[1].?.mosaic_width == 1);
+            if (tiled_affine_row) {
+                for (affine) |layer| {
+                    if (layer) |bg| bg.composeTiles(self.vram, &pixels);
+                }
+            }
+            if (tiled_affine_row or bitmap_row or (affine[0] == null and affine[1] == null)) {
                 for (row, pixels) |*output, pixel| {
                     output.* = video.decodeColor(pixel.color(self.palette));
                 }
@@ -621,7 +629,7 @@ pub const Display = struct {
         const mosaic_width = if (use_mosaic) mosaicSize(mosaic, 8) else 1;
         if (mosaic_width == 1) {
             // A sprite is at most 128 pixels wide, so only one visible span can wrap in.
-            var span: ObjectSpan = if (attributes.x < video.width)
+            var span: ScanlineSpan = if (attributes.x < video.width)
                 .{ .first = 0, .end = @min(pixels, video.width - attributes.x) }
             else
                 .{ .first = 512 - attributes.x, .end = pixels };
@@ -707,20 +715,44 @@ const AffineLine = struct {
         };
     }
 
+    fn composeTiles(
+        self: AffineLine,
+        vram: *const [background_vram_size + object_vram_size]u8,
+        pixels: *[video.width]PalettePixel,
+    ) void {
+        std.debug.assert(self.mosaic_width == 1);
+        const tiles = AffineTiles.init(self.control);
+        var span: ScanlineSpan = .{ .first = 0, .end = video.width };
+        if (self.control & (1 << 13) == 0) {
+            if (!span.clipAxis(self.start_x, self.dx, tiles.size)) return;
+            if (!span.clipAxis(self.start_y, self.dy, tiles.size)) return;
+        }
+
+        // Advance in source space and keep the palette index until final composition.
+        const first: i32 = @intCast(span.first);
+        var source_x = self.start_x + self.dx * first;
+        var source_y = self.start_y + self.dy * first;
+        for (pixels[span.first..span.end]) |*pixel_out| {
+            if (self.rank < pixel_out.rank) {
+                const index = tiles.index(vram, source_x >> 8, source_y >> 8);
+                if (index != 0) pixel_out.* = .{ .index = index, .rank = self.rank };
+            }
+            source_x += self.dx;
+            source_y += self.dy;
+        }
+    }
+
     fn pixel(self: AffineLine, display: Display, x: usize) ?u16 {
         const screen_x: i32 = @intCast(x - x % self.mosaic_width);
         const sx = (self.start_x + self.dx * screen_x) >> 8;
         const sy = (self.start_y + self.dy * screen_x) >> 8;
         const mode = display.control & 7;
         if (mode <= 2) {
-            const size: usize = @as(usize, 128) << @intCast(self.control >> 14);
-            if (self.control & (1 << 13) == 0 and (sx < 0 or sy < 0 or sx >= size or sy >= size)) return null;
-            const tx = @as(u32, @bitCast(sx)) & (size - 1);
-            const ty = @as(u32, @bitCast(sy)) & (size - 1);
-            const screen_base = @as(usize, (self.control >> 8) & 31) * 0x800;
-            const tile = display.vram[(screen_base + (ty / 8) * (size / 8) + tx / 8) % background_vram_size];
-            const char_base = @as(usize, (self.control >> 2) & 3) * 0x4000;
-            const index = display.vram[char_base + @as(usize, tile) * 64 + (ty % 8) * 8 + tx % 8];
+            const tiles = AffineTiles.init(self.control);
+            if (self.control & (1 << 13) == 0) {
+                if (sx < 0 or sy < 0 or sx >= tiles.size or sy >= tiles.size) return null;
+            }
+            const index = tiles.index(display.vram, sx, sy);
             return if (index == 0) null else readHalf(display.palette, @as(usize, index) * 2);
         }
         const width: usize = if (mode == 5) 160 else video.width;
@@ -733,6 +765,33 @@ const AffineLine = struct {
             return if (index == 0) null else readHalf(display.palette, @as(usize, index) * 2);
         }
         return readHalf(display.vram, page + offset * 2);
+    }
+};
+
+const AffineTiles = struct {
+    size: usize,
+    screen_base: usize,
+    character_base: usize,
+
+    fn init(control: u16) AffineTiles {
+        return .{
+            .size = @as(usize, 128) << @intCast(control >> 14),
+            .screen_base = @as(usize, (control >> 8) & 31) * 0x800,
+            .character_base = @as(usize, (control >> 2) & 3) * 0x4000,
+        };
+    }
+
+    inline fn index(
+        self: AffineTiles,
+        vram: *const [background_vram_size + object_vram_size]u8,
+        source_x: i32,
+        source_y: i32,
+    ) u8 {
+        const x = @as(u32, @bitCast(source_x)) & (self.size - 1);
+        const y = @as(u32, @bitCast(source_y)) & (self.size - 1);
+        const entry = self.screen_base + (y / 8) * (self.size / 8) + x / 8;
+        const tile = vram[entry % background_vram_size];
+        return vram[self.character_base + @as(usize, tile) * 64 + (y % 8) * 8 + x % 8];
     }
 };
 
@@ -827,12 +886,12 @@ const Object = struct {
     }
 };
 
-const ObjectSpan = struct {
+const ScanlineSpan = struct {
     first: usize,
     end: usize,
 
     // Intersect the half-open column span with 0 <= origin + step * column < size * 256.
-    fn clipAxis(span: *ObjectSpan, origin: i32, step: i32, size: usize) bool {
+    fn clipAxis(span: *ScanlineSpan, origin: i32, step: i32, size: usize) bool {
         const limit = @as(i32, @intCast(size)) << 8;
         // Reflect negative steps so both endpoints can use the same inequalities.
         const start = if (step < 0) limit - 1 - origin else origin;
@@ -992,7 +1051,7 @@ test "affine sprite clipping keeps exactly the columns inside the source axis" {
     const steps = [_]i32{ -32768, -257, -256, -1, 0, 1, 255, 256, 32767 };
     for (origins) |origin| {
         for (steps) |step| {
-            var span: ObjectSpan = .{ .first = 3, .end = 67 };
+            var span: ScanlineSpan = .{ .first = 3, .end = 67 };
             const visible = span.clipAxis(origin, step, 8);
             for (3..67) |x| {
                 const source = origin + step * @as(i32, @intCast(x));
@@ -1102,6 +1161,54 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 // An all-visible mask selects the general compositor with the same layers.
                 display.bg_pixel_mask = &mask;
                 display.renderLine(7, &expected, &latch);
+                try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                try std.testing.expectEqual(@as(u16, 0xABCD), latch);
+            }
+        }
+    }
+}
+
+test "tiled affine scanlines match per-pixel composition across clipping and wrapping" {
+    var random = std.Random.DefaultPrng.init(112);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    for (vram[0..0x4000], 0..) |*index, i| {
+        if (i % 3 == 0) index.* = 0;
+    }
+
+    var regs: DisplayRegisters = .{};
+    var display: Display = .{
+        .control = 0x0C02,
+        .green_swap = false,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = undefined,
+    };
+    // BG2 starts left of its map. BG3 crosses it along a different source axis.
+    regs.write(0x0400_0028, 0xE000);
+    regs.write(0x0400_002A, 0x0FFF);
+    regs.write(0x0400_0034, @bitCast(@as(i16, -128)));
+    regs.write(0x0400_003C, 96 << 8);
+    const mask: [video.width]u8 = @splat(0x0F);
+    for ([_]u16{ 0, 0x2000 }) |wrap| {
+        for ([_]i16{ -192, 0, 192, 256, 512 }) |step| {
+            for ([_]u16{ 0, 2 }) |priority| {
+                regs.write(0x0400_000C, 0x5F00 | wrap | priority);
+                regs.write(0x0400_000E, 0x1C01);
+                regs.write(0x0400_0020, @bitCast(step));
+                regs.write(0x0400_0024, 133);
+                var actual: [video.width]video.Rgb = undefined;
+                var expected: @TypeOf(actual) = undefined;
+                var latch: u16 = 0xABCD;
+                display.bg_pixel_mask = null;
+                display.renderLine(65, &actual, &latch);
+                // An all-visible mask keeps the same layers in the per-pixel compositor.
+                display.bg_pixel_mask = &mask;
+                display.renderLine(65, &expected, &latch);
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
             }
