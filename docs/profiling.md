@@ -36,29 +36,30 @@ throughput.
 
 ## Repeat the fresh-start comparison
 
-The script needs Python 3, the Zig version pinned in `build.zig.zon`, CMake, a
-native C toolchain and the sibling `../mgba` checkout. It builds Zaza
-`ReleaseFast` and mGBA `Release` with `BUILD_PERF=ON` under
-`.zig-cache/bench/` and prints cartridge and BIOS SHA-256 hashes. Pass the same
-BIOS to both emulators. mGBA uses idle-loop detection.
+Pass any number of ROM paths. The script builds each emulator once and
+prints a combined FPS table after the per-ROM timings, memory measurements,
+and SHA-256 hashes.
 
 ```bash
-bios=$(find zig-pkg -name gba_bios.bin -print -quit)
-for rom in "$HOME"/Games/gba/*.gba \
-  ../sm64-gba/build/demo/sm64bench.gba \
-  ../gbadapp/zig-out/gbadapp.gba ../all-ten-demake/zig-out/allten.gba \
-  ../maxmod-zig/zig-out/{xm,sfx}.gba \
-  ../ziggba/zig-out/{bgAffine,mode4fliplz,audio}.gba \
-  ../mgba-emu-suite/deploy/suite.gba; do
-  python3 scripts/bench.py "$rom" 10000 --bios "$bios" || break
-done
+python3 scripts/bench.py "$HOME/Games/gba/zeleste.gba" ../mgba-emu-suite/deploy/suite.gba
+python3 scripts/bench.py --rom-list roms.txt
 ```
 
-The BIOS above is the bundled emibios dependency. Run
-`zig build cli -Doptimize=ReleaseFast` first if the dependencies are missing.
-For a clean mGBA configuration, set `XDG_CONFIG_HOME` to a new temporary
-directory before invoking the script. Use `--baseline /path/to/zaza-cli` to
-compare a candidate against an earlier Zaza build.
+Use one unquoted path per line in a ROM list. Blank lines are ignored.
+Relative paths resolve from the list file's directory, and `~` expands
+to the home directory. Add the paths from the table above to run the
+same local comparison.
+
+The default is 3,000 frames per ROM. Use `--frames 10000` to repeat the longer
+baseline. Both emulators use the bundled emibios image by default. Pass
+`--bios /path/to/gba_bios.bin` to select another shared BIOS.
+
+The runner needs Python 3, the Zig version pinned in `build.zig.zon`, CMake,
+a native C toolchain, and a sibling `../mgba` checkout. It builds Zaza
+`ReleaseFast` and mGBA `Release` with `BUILD_PERF=ON` under
+`.zig-cache/bench/`. Each ROM runs with a fresh temporary configuration
+directory. mGBA uses idle-loop detection. Use `--baseline /path/to/zaza-cli`
+to compare against an earlier Zaza build.
 
 ## Profile a scene
 
