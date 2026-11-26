@@ -52,6 +52,10 @@ const Flags = packed struct(u4) {
 pub fn refillArmPipeline(self: *Cpu, bus: anytype) void {
     std.debug.assert(self.cpsr & thumb_bit == 0);
     std.debug.assert(self.instruction_address & 3 == 0);
+    if (@hasDecl(@TypeOf(bus.*), "fetchArmPair")) {
+        self.pipeline = bus.fetchArmPair(self.instruction_address);
+        return;
+    }
     const current = bus.fetch32(self.instruction_address, .nonsequential);
     const next = bus.fetch32(self.instruction_address +% 4, .sequential);
     self.pipeline = .{ current, next };

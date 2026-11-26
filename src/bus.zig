@@ -508,6 +508,23 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
     return self.fetch(u32, address, access);
 }
 
+/// A cartridge refill reads two words back to back. The first fetch starts a new
+/// sequence, leaving an empty prefetch FIFO and a sequential second word.
+pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
+    if (romWindow(address)) |window| {
+        const offset = address & 0x01FF_FFFF;
+        if (self.immediate_dma_at == null and address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len) {
+            const words = std.mem.readInt(u64, self.rom[offset..][0..8], .little);
+            const first = self.romFetchCycles(u32, address, .nonsequential, window);
+            const second = timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
+            if (self.prefetchEnabled()) self.cartridge_prefetch.next_address = address + 8;
+            const next = self.finishRomFetch(u32, @truncate(words >> 32), first + second);
+            return .{ @truncate(words), next };
+        }
+    }
+    return .{ self.fetch32(address, .nonsequential), self.fetch32(address +% 4, .sequential) };
+}
+
 /// A Thumb branch refills two consecutive halfwords. Both bus beats are charged,
 /// but only the second value remains on the open bus once the refill completes.
 pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
@@ -1565,4 +1582,21 @@ test "timer IRQ propagates through IF to the CPU while repeated overflows keep t
     try std.testing.expect(!bus.irqLine());
     bus.advanceDevices(13, 3);
     try std.testing.expect(bus.irqLine());
+}
+
+test "ARM pipeline refill matches individual fetches in all cartridge windows" {
+    const rom = [_]u8{ 0x79, 0x41, 0x36, 0x18, 0x54, 0x32, 0x10, 0x81 } ** 0x4002;
+    for ([_]u16{ 0, 0x4317, 0x0397, 0x4397 }) |wait| {
+        for ([_]u32{ 0x0800_0004, 0x0A01_FFF8, 0x0A01_FFFC, 0x0C02_0000, 0x0802_000C }) |pc| {
+            var bus: Bus = .{ .rom = &rom, .waitcnt = wait };
+            _ = bus.fetch16(pc - 2, .sequential);
+            bus.cartridge_prefetch.advance(3);
+            bus.next_fetch_nonsequential = true;
+            var reference = bus;
+
+            const expected = [2]u32{ reference.fetch32(pc, .nonsequential), reference.fetch32(pc + 4, .sequential) };
+            try std.testing.expectEqual(expected, bus.fetchArmPair(pc));
+            try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
 }
