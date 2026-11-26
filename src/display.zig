@@ -56,9 +56,11 @@ pub const Display = struct {
                 background.* = self.backgroundForLine(index, y, mosaic);
             }
         }
+        const effect = Effects.init(self.registers);
+        const front_mask = self.frontLayerMask(effect);
         var text_pixels: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
-            self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch);
+            self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
         }
         var affine: [2]?AffineLine = @splat(null);
         for (&affine, 0..) |*layer, i| {
@@ -68,8 +70,6 @@ pub const Display = struct {
             }
         }
 
-        const effect = Effects.init(self.registers);
-        const front_mask = self.frontLayerMask(effect);
         const front_only = front_mask != null;
         if (front_mask) |mask| {
             // Windows affect composition after the text fetches update the bus latch.
@@ -320,22 +320,23 @@ pub const Display = struct {
         return latch.*;
     }
 
-    fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
+    fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8) void {
         // Mapped fetches are independent. An unmapped read needs the bus value
         // from the immediately preceding slot, which may belong to another BG.
-        if (!self.fetchMappedMaps(backgrounds, pixels, latch, null)) {
+        if (!self.fetchMappedMaps(backgrounds, pixels, latch, visible_layers, null)) {
             self.fetchMixedTextLine(backgrounds, pixels, latch);
         }
     }
 
-    fn fetchMappedMaps(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, slots: anytype) bool {
+    fn fetchMappedMaps(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8, slots: anytype) bool {
         var last: LastFetch = .{ .cycle = 0, .word = latch.* };
         for (backgrounds, 0..) |maybe_bg, layer| {
             const bg = maybe_bg orelse continue;
+            const visible = visible_layers & (@as(u8, 1) << @intCast(layer)) != 0;
             const mapped = if (bg.eight_bit)
-                self.fetchTileRows(8, bg, layer, &pixels[layer], &last, slots)
+                self.fetchTileRows(8, bg, layer, &pixels[layer], &last, visible, slots)
             else
-                self.fetchTileRows(4, bg, layer, &pixels[layer], &last, slots);
+                self.fetchTileRows(4, bg, layer, &pixels[layer], &last, visible, slots);
             if (!mapped) return false;
         }
         latch.* = last.word;
@@ -344,7 +345,7 @@ pub const Display = struct {
 
     fn fetchMixedTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
         var slots: TextBusDrives = .{};
-        if (self.fetchMappedMaps(backgrounds, pixels, latch, &slots)) {
+        if (self.fetchMappedMaps(backgrounds, pixels, latch, 0x0F, &slots)) {
             for (slots.missing[0..slots.count]) |tile| {
                 const bg = backgrounds[tile.layer].?;
                 const fine = bg.scroll_x & 7;
@@ -452,7 +453,7 @@ pub const Display = struct {
         }
     };
 
-    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch, slots: anytype) bool {
+    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch, visible: bool, slots: anytype) bool {
         const record_drives = @TypeOf(slots) != @TypeOf(null);
         const fine = bg.scroll_x & 7;
         const y = bg.sample_y & bg.yMask();
@@ -469,7 +470,9 @@ pub const Display = struct {
         const entry_count = (text_entry_cutoff - 1 - first_cycle) / tile_cycles + 1;
         const data_count = (text_data_cutoff - 1 - first_cycle) / tile_cycles + 1;
         var decoded: [32][8]u8 = undefined;
-        var tile: usize = 0;
+        // When visible tiles are backed, only the last drive from a hidden BG
+        // can affect the latch. A visible open-bus read retries with every layer.
+        var tile: usize = if (visible) 0 else entry_count - 1;
         while (tile < entry_count) {
             // Map entries are contiguous up to the next 32-tile screen block.
             const tile_x = (bg.scroll_x >> 3) + tile;
@@ -478,7 +481,7 @@ pub const Display = struct {
             const map = map_row + block * 0x800 + column * 2;
             if (map >= background_vram_size) return false;
             const end = @min(tile + 32 - column, entry_count);
-            const data_end = @min(end, data_count);
+            const data_end = if (visible) @min(end, data_count) else tile;
             for (tile..data_end, 0..) |i, j| {
                 const entry = readHalf(self.vram, map + j * 2);
                 const cycle = first_cycle + i * tile_cycles;
@@ -519,7 +522,7 @@ pub const Display = struct {
             }
             tile = end;
         }
-        pixels.* = std.mem.asBytes(&decoded)[fine..][0..video.width].*;
+        if (visible) pixels.* = std.mem.asBytes(&decoded)[fine..][0..video.width].*;
         return true;
     }
 
@@ -1038,12 +1041,16 @@ test "tile row fetches match ordered bus slots through the end of the scanline" 
             var expected: [4][video.width]u8 = undefined;
             var actual: [4][video.width]u8 = undefined;
             var expected_latch: u16 = 0xABCD;
-            var actual_latch = expected_latch;
             display.fetchTextBusSlots(&layers, &expected, &expected_latch);
-            display.fetchTextLine(&layers, &actual, &actual_latch);
-            try std.testing.expectEqual(expected_latch, actual_latch);
-            for (layers, 0..) |layer, i| {
-                if (layer != null) try std.testing.expectEqualSlices(u8, &expected[i], &actual[i]);
+            for (0..16) |mask| {
+                var actual_latch: u16 = 0xABCD;
+                display.fetchTextLine(&layers, &actual, &actual_latch, @intCast(mask));
+                try std.testing.expectEqual(expected_latch, actual_latch);
+                for (layers, 0..) |layer, i| {
+                    if (layer != null and mask & (@as(usize, 1) << @intCast(i)) != 0) {
+                        try std.testing.expectEqualSlices(u8, &expected[i], &actual[i]);
+                    }
+                }
             }
         }
     }
