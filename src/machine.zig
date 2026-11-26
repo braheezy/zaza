@@ -1,4 +1,4 @@
-const Mode4ValidRows = @import("std").StaticBitSet(video.height);
+const BitmapValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const Audio = @import("audio.zig");
@@ -21,36 +21,50 @@ text_bg_latch: u16 = 0,
 line_oam: [1024]u8 = @splat(0),
 rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
-mode4_cache: Mode4Cache = .{},
+bitmap_cache: BitmapCache = .{},
 
 const vblank_start = timing.vblank_start;
 
 // A valid row's RGB data is already in rendered_frame. Compare live inputs
 // so DMA and direct VRAM writes cannot leave a stale row behind.
-const Mode4Cache = struct {
-    valid: Mode4ValidRows = .initEmpty(),
-    indices: [video.height][video.width]u8 = undefined,
+const BitmapCache = struct {
+    valid: BitmapValidRows = .initEmpty(),
+    format: @import("std").meta.Tag(Display.BitmapRow) = .indexed,
+    source_bytes: [video.bitmap_size_bytes]u8 = undefined,
     palette: [512]u8 = @splat(0),
 
     fn reuse(
-        self: *Mode4Cache,
+        self: *BitmapCache,
         line: usize,
-        source: ?*const [video.width]u8,
+        source: ?Display.BitmapRow,
         palette: *const [512]u8,
     ) bool {
-        const indices = source orelse {
+        const row = source orelse {
             if (self.valid.isSet(line)) self.valid.unset(line);
             return false;
         };
         const mem = @import("std").mem;
-        if (!mem.eql(u8, &self.palette, palette)) {
-            self.valid = .initEmpty();
-            self.palette = palette.*;
+        switch (row) {
+            inline else => |bytes, format| {
+                if (self.format != format) {
+                    self.valid = .initEmpty();
+                    self.format = format;
+                }
+                if (comptime format == .indexed) {
+                    if (!mem.eql(u8, &self.palette, palette)) {
+                        self.valid = .initEmpty();
+                        self.palette = palette.*;
+                    }
+                }
+
+                const row_bytes = bytes.len;
+                const cached = self.source_bytes[line * row_bytes ..][0..row_bytes];
+                if (self.valid.isSet(line) and mem.eql(u8, cached, bytes)) return true;
+                cached.* = bytes.*;
+                self.valid.set(line);
+                return false;
+            },
         }
-        if (self.valid.isSet(line) and mem.eql(u8, &self.indices[line], indices)) return true;
-        self.indices[line] = indices.*;
-        self.valid.set(line);
-        return false;
     }
 };
 
@@ -383,7 +397,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
-    if (!self.mode4_cache.reuse(line, display.plainMode4Row(line), self.bus.palette[0..512])) {
+    if (!self.bitmap_cache.reuse(line, display.plainBitmapRow(line), self.bus.palette[0..512])) {
         display.renderLine(line, &self.rendered_frame[line], &self.text_bg_latch);
     }
     self.rendered_lines += 1;
@@ -1975,7 +1989,7 @@ test "Thumb OAM stores across HBlank match timed execution" {
     }
 }
 
-test "timed Mode 4 rows use live data across page flips and cache invalidation" {
+test "timed bitmap rows use live data across page flips and format changes" {
     const std = @import("std");
     var machine: Machine = undefined;
     machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
@@ -1994,14 +2008,14 @@ test "timed Mode 4 rows use live data across page flips and cache invalidation" 
 
     machine.renderAtHBlank(timing.hblank_start);
     machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
-    try std.testing.expect(machine.mode4_cache.valid.isSet(0));
-    try std.testing.expect(machine.mode4_cache.valid.isSet(1));
+    try std.testing.expect(machine.bitmap_cache.valid.isSet(0));
+    try std.testing.expect(machine.bitmap_cache.valid.isSet(1));
     try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
 
     bus.writeData(u16, Bus.palette_base + 2, 0x7C00);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
-    try std.testing.expect(!machine.mode4_cache.valid.isSet(1));
+    try std.testing.expect(!machine.bitmap_cache.valid.isSet(1));
     machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
     try std.testing.expectEqual(blue, machine.rendered_frame[1][0]);
 
@@ -2016,8 +2030,23 @@ test "timed Mode 4 rows use live data across page flips and cache invalidation" 
     bus.writeData(u8, Bus.dispcnt_address, 0x94);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(video.decodeColor(0x7FFF), machine.rendered_frame[0][0]);
-    try std.testing.expect(!machine.mode4_cache.valid.isSet(0));
+    try std.testing.expect(!machine.bitmap_cache.valid.isSet(0));
     bus.writeData(u8, Bus.dispcnt_address, 0x14);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+
+    // The same raw bytes have different meanings in direct and indexed color.
+    bus.writeData(u16, Bus.vram_base, 0x0201);
+    bus.writeData(u8, Bus.dispcnt_address, 0x04);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    bus.writeData(u8, Bus.dispcnt_address, 0x03);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x0201), machine.rendered_frame[0][0]);
+    bus.writeData(u16, Bus.vram_base, 0x03E0);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    bus.writeData(u8, Bus.dispcnt_address, 0x04);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[0][0]);
 }

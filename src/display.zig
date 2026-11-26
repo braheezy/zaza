@@ -173,17 +173,29 @@ pub const Display = struct {
         }
     }
 
-    /// Return the source bytes when the complete output row is a plain palette lookup.
-    pub fn plainMode4Row(self: Display, y: usize) ?*const [video.width]u8 {
+    pub const BitmapRow = union(enum) {
+        direct: *const [video.width * @sizeOf(u16)]u8,
+        indexed: *const [video.width]u8,
+    };
+
+    /// Return the complete source row when no other layer contributes to the output.
+    pub fn plainBitmapRow(self: Display, y: usize) ?BitmapRow {
+        const mode = self.control & 7;
+        if (mode != 3 and mode != 4) return null;
         // Exclude forced blank, sprites, and windows. BG2 must be active.
-        if (self.control & 0xF487 != 0x0404 or self.green_swap) return null;
+        if (self.control & 0xF480 != 0x0400 or self.green_swap) return null;
         if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
         const mosaic = self.registers.stored(0x0400_004C);
         const bg = AffineLine.init(self, 0, y, mosaic);
         if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
         const source_y = bg.start_y >> 8;
         if (bg.start_x >> 8 != 0 or source_y < 0 or source_y >= video.height) return null;
-        return self.mode4SourceRow(@intCast(source_y));
+        const row: usize = @intCast(source_y);
+        if (mode == 3) {
+            const row_bytes = video.width * @sizeOf(u16);
+            return .{ .direct = self.vram[row * row_bytes ..][0..row_bytes] };
+        }
+        return .{ .indexed = self.mode4SourceRow(row) };
     }
 
     fn mode4SourceRow(self: Display, y: usize) *const [video.width]u8 {

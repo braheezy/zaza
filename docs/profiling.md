@@ -262,3 +262,41 @@ for reuse accounted for 54 of 357 Zaza samples and device timing and service
 accounted for 110. Measure the palette and row comparisons separately
 before expanding the cache or adding write-side invalidation.
 Raw timings, samples, and captures are in `.zig-cache/bench/mode4fliplz-study/`.
+
+### Maxmod XM and SFX
+
+The local Maxmod demos use Mode 3 for a static screen. XM starts its track
+automatically. The SFX bank has two samples on A and B. The triggered replay
+starts with 120 frames of no input and alternates one-frame A and B presses
+every 30 frames through frame 3,000. Separate 600-frame captures confirmed
+audio on both cores for XM and triggered SFX. Idle SFX produced silence.
+The mGBA capture explicitly sets volume to 256 and mute to zero.
+
+With Zaza `4d0bd53`, the LCD renderer accounted for 794 of 2,092 host
+samples on XM and 573 of 897 on idle SFX. The mGBA redraw diagnostic
+skipped 479,520 of 479,874 draw callbacks for both ROMs. In six paired
+3,000-frame runs, forcing redraw added 0.192 CPU seconds on XM and 0.190
+seconds on idle SFX.
+
+The bitmap cache now also reuses plain Mode 3 scanlines by comparing their
+direct-color source bytes. The Mode 3 and Mode 4 paths share a buffer sized
+for Mode 3, adding 37.5 KiB per machine over the Mode 4-only implementation.
+Six alternating Zaza pairs measured the change. The final columns come from
+separate pairs against mGBA with volume set to 256 and mute set to zero.
+The triggered head-to-head comparison excludes the initial 120 frames.
+
+| Workload | Zaza CPU reduction | Current Zaza CPU s | mGBA CPU s |
+| --- | ---: | ---: | ---: |
+| XM playback | 35.3% | 0.392 | 0.248 |
+| SFX idle | 61.4% | 0.146 | 0.130 |
+| SFX triggered | 54.3% | 0.194 | 0.147 |
+
+The three Zaza replays produced 237 matching framebuffer captures and
+byte-identical WAV files before and after the change. Nine framebuffer samples
+also matched mGBA at GBA color depth. Mode 4 page flips and Bad Apple served as
+additional regressions, with 44 matching captures and CPU changes under 1%.
+
+After caching, 929 of 1,118 XM samples were in CPU and bus work.
+`cpu.runArmIwram` was the highest identified host symbol. Map its samples to
+the guest mixer routines before choosing another optimization. Raw timings,
+audio, and profiles are in `.zig-cache/bench/maxmod-study/`.
