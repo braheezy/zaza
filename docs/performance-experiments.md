@@ -24,3 +24,12 @@ Use this log when choosing a hotspot to revisit. Record the workload, what chang
 | Resume ARM batches after synchronizing each IRQ register access | Against `2973a40`, finishing each access on the device clock and then resuming the batch increased paired CPU time 1.2% on `interrupts`, 2.4% with keypad input, and 0.7% with redraws disabled. Six alternating 3,000-frame pairs per route and 70 matching captures. Dropped the trial. | Measure whether synchronization itself can be deferred within a known event window. |
 | Defer IRQ register synchronization before the next event | The broad ARM trial reduced paired CPU time 6.3% on `interrupts` and 9.3% with redraws disabled. It increased `gbadapp` CPU time 4.7%. Limiting eligibility to cartridge ARM or just IRQ mode and reusing the existing bus field still cost `gbadapp` 4.6–5.6%. Captures matched, and the last trial passed timer, HBlank, and IRQ entry differential checks. Dropped all variants. | Isolate the host cost in the shared bus path before retrying. Use `gbadapp` as a timing control. |
 | Route VRAM stores before generic bus writes | An early path for CPU and DMA stores saved 14.8% in `gbadapp` but increased `interrupts` CPU time 2.2%. Restricting the path to DMA kept the 14.8% gain with `interrupts` within 0.2% of baseline. Retained the DMA path. | Count stores taking the ordinary CPU path before moving its VRAM check. |
+| Defer ARM IRQ register synchronization after the DMA VRAM change | Against `63fe196`, median paired CPU time fell 7.4% on `interrupts`, 7.0% with keypad input, and 8.6% with redraws disabled. `gbadapp` was within 0.2%. Six alternating 3,000-frame pairs per route and 92 matching frames. Retained the change. | Reprofile IRQ service with redraws disabled to find the new bottleneck. |
+
+The retained IRQ deferral compares the register bus beat with the next device
+event and ends the batch when a store exposes an IRQ. The differential test
+checks timer overflow and HBlank in both orders, including a pending request
+exposed by writing IME. The derived deadline is omitted from the version 1
+desktop save-state format. The current and previous builds both resumed the
+other build's frame-300 state for `interrupts` and `gbadapp` and wrote identical
+state files at frame 600. [Local timing data](../.zig-cache/bench/irq-integration/compare.log)

@@ -92,6 +92,9 @@ fn transfer(stream: anytype, value: anytype) !void {
             if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
                 if (reading) value.scanline_cache = .{};
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
+                // Recalculate this deadline when an ARM batch starts.
+                if (reading) value.irq_access_deadline = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
@@ -133,7 +136,7 @@ fn transfer(stream: anytype, value: anytype) !void {
     }
 }
 
-test "desktop state data is independent of the scanline cache" {
+test "desktop state data excludes transient rendering and IRQ batching state" {
     var emulator: Emulator = undefined;
     try emulator.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
     var original: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -141,6 +144,7 @@ test "desktop state data is independent of the scanline cache" {
     try transfer(&original.writer, &emulator.machine);
 
     emulator.machine.scanline_cache.valid.set(0);
+    emulator.machine.bus.irq_access_deadline = 100;
     var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer cached.deinit();
     try transfer(&cached.writer, &emulator.machine);
@@ -150,4 +154,5 @@ test "desktop state data is independent of the scanline cache" {
     try transfer(&reader, &emulator.machine);
     try std.testing.expectEqual(original.written().len, reader.seek);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
 }

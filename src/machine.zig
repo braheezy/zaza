@@ -320,6 +320,14 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
     const bus = &self.bus;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = mode != .generic or self.cpu.inArmState();
+    const defer_irq_access = mode == .arm_dispatch or mode == .generic;
+    if (defer_irq_access and arm_state) {
+        bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
+            (bus.batch_deadline - self.elapsed_cycles);
+    }
+    defer if (defer_irq_access) {
+        bus.irq_access_deadline = 0;
+    };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
         if (mode == .iwram or mode == .rom) {
@@ -1611,6 +1619,59 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
+}
+
+test "batched ARM IRQ register accesses match timed steps at timer and HBlank edges" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xE591_2000, // LDR r2, [r1] reads IE and IF.
+        0xE1C1_00B2, // STRH r0, [r1, #2] acknowledges Timer 0.
+        0xE581_3008, // STR r3, [r1, #8] enables IME.
+        0xE284_4001, // ADD r4, r4, #1.
+        0xE1A0_0000, // NOP and lookahead.
+        0xE1A0_0000,
+        0xE1A0_0000,
+        0xE1A0_0000,
+    };
+    const rom = comptime blk: {
+        var bytes: [words.len * 4]u8 = undefined;
+        for (words, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+        break :blk bytes;
+    };
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    const offsets_per_order = 29;
+    for (0..2 * offsets_per_order) |index| {
+        const offset = index % offsets_per_order + 1;
+        const timer_first = index >= offsets_per_order;
+        const hblank_offset = offset + @as(usize, if (timer_first) 7 else 0);
+        const timer_offset = offset + @as(usize, if (timer_first) 0 else 7);
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        batched.cpu.registers[0] = 8;
+        batched.cpu.registers[1] = Bus.ie_address;
+        batched.cpu.registers[3] = 1;
+        batched.bus.writeData(u16, Bus.ie_address, 10);
+        batched.bus.writeData(u16, Bus.dispstat_address, 1 << 4);
+        batched.advanceClock(timing.hblank_start - hblank_offset);
+        const reload = 0x10000 - @as(u32, @intCast(timer_offset));
+        batched.bus.writeData(u32, 0x0400_0100, 0x00C0_0000 | reload);
+        // IME exposes the latched HBlank request before either device deadline.
+        const pending_hblank = index == offsets_per_order - 1;
+        if (pending_hblank) batched.bus.requestInterrupt(2);
+        var reference = batched;
+        var remaining: usize = 6;
+        while (remaining != 0) {
+            const count = try batched.stepBatch(remaining);
+            if (pending_hblank and remaining == 6) {
+                try std.testing.expectEqual(@as(usize, 3), count);
+            }
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= count;
+        }
+    }
 }
 
 test "Machine takes a pending IRQ at a Thumb instruction boundary" {

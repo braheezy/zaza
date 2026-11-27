@@ -85,6 +85,8 @@ vblank_irq_delay: u8 = 0,
 deferred_cycles: u64 = 0,
 // Absolute machine cycle. Zero ends a batch at the current instruction.
 batch_deadline: u64 = 0,
+// The same event deadline expressed in bus and CPU internal cycles.
+irq_access_deadline: u64 = 0,
 
 dispstat: u16 = vcount_match_status,
 vcount: u8 = 0,
@@ -181,6 +183,14 @@ fn syncPeripheralAccess(self: *Bus, address: u32) void {
     // I/O and cartridge save accesses can observe time or change a deadline.
     const region = address >> 24;
     if (region == 0x04 or region >= 0x0D) {
+        if (self.irq_access_deadline != 0 and self.batch_deadline != 0) {
+            if (address >= ie_address and address < waitcnt_address or
+                address >= ime_address and address < ime_address + 4)
+            {
+                // No device event can change IRQ state before this bus beat.
+                if (self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
+            }
+        }
         self.flushDeferred();
         self.batch_deadline = 0;
     }
@@ -815,6 +825,10 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
                 },
                 else => {}, // Unused halfwords at 0x206 and 0x20A.
             }
+        }
+        if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
+            // Sample the newly visible IRQ before dispatching another instruction.
+            self.batch_deadline = 0;
         }
         return;
     }
