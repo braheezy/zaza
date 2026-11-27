@@ -9,6 +9,7 @@ const DMA = @import("dma.zig");
 const Serial = @import("serial.zig");
 const SaveMemory = @import("save_memory.zig");
 const DebugPort = @import("debug_port.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 
 pub const rom_base: u32 = 0x0800_0000;
 pub const ewram_base: u32 = 0x0200_0000;
@@ -50,6 +51,7 @@ const unused_high_base: u32 = 0x1000_0000;
 
 // The caller owns both images and keeps them alive while the bus uses them.
 rom: []const u8,
+matrix: ?MatrixMemory = null,
 debug_port: DebugPort = .{},
 save: SaveMemory = .{},
 serial: Serial = .{},
@@ -482,6 +484,7 @@ const FetchSpan = struct { bytes: []const u8 = &.{}, cycles_per_fetch: u8 = 1 };
 /// A span of sequential instruction fetches with a constant cycle cost. A change
 /// of Game Pak wait state, a FIFO transition or unbacked ROM ends the span.
 pub fn romFetchSpan(self: *const Bus, comptime T: type, first: u32) FetchSpan {
+    if (self.matrix != null) return .{};
     const window = romWindow(first) orelse return .{};
     const offset = first & 0x01FF_FFFF;
     const within_page = first & 0x1_FFFF;
@@ -529,7 +532,9 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
 pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
-        if (self.immediate_dma_at == null and address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len) {
+        if (self.matrix == null and self.immediate_dma_at == null and
+            address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len)
+        {
             const words = std.mem.readInt(u64, self.rom[offset..][0..8], .little);
             const first = self.romFetchCycles(u32, address, .nonsequential, window);
             const second = timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
@@ -546,7 +551,8 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
 pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
-        if (self.immediate_dma_at == null and address & 0x1_FFFF != 0x1_FFFE and
+        if (self.matrix == null and self.immediate_dma_at == null and
+            address & 0x1_FFFF != 0x1_FFFE and
             offset + 4 <= self.rom.len)
         {
             const word = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
@@ -561,7 +567,9 @@ pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
 
 pub inline fn fetch16(self: *Bus, address: u32, access: timing.Access) u16 {
     // A continuing prefetch identifies the ROM window and already has its wait state.
-    if (self.immediate_dma_at == null and self.cartridge_prefetch.continues(address, access)) {
+    if (self.matrix == null and self.immediate_dma_at == null and
+        self.cartridge_prefetch.continues(address, access))
+    {
         const offset = address & 0x01FF_FFFF;
         if (offset + 2 <= self.rom.len) {
             const value = std.mem.readInt(u16, self.rom[offset..][0..2], .little);
@@ -786,8 +794,11 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
-    // BIOS, unused memory, and Game Pak ROM accept no stores.
-    if (aligned_address < ewram_base or aligned_address >= unused_high_base or romWindow(aligned_address) != null) return;
+    if (romWindow(aligned_address) != null) {
+        if (self.matrix) |*matrix| matrix.write(T, aligned_address & 0x01FF_FFFF, value);
+        return;
+    }
+    if (aligned_address < ewram_base or aligned_address >= unused_high_base) return;
     self.writeAligned(T, aligned_address, value);
 }
 
@@ -1054,21 +1065,25 @@ fn wordLane(comptime T: type, word: u32, address: u32) T {
 inline fn readRom(self: *const Bus, comptime T: type, address: u32) T {
     std.debug.assert(romWindow(address) != null);
     const offset = address & 0x01FF_FFFF;
+    if (self.matrix) |*matrix| {
+        if (offset < MatrixMemory.visible_size) return matrix.read(T, self.rom, offset);
+        return readUnbackedRom(T, &.{}, offset);
+    }
     if (offset + @sizeOf(T) <= self.rom.len) {
         return std.mem.readInt(T, self.rom[offset..][0..@sizeOf(T)], .little);
     }
 
-    return self.readUnbackedRom(T, offset);
+    return readUnbackedRom(T, self.rom, offset);
 }
 
-noinline fn readUnbackedRom(self: *const Bus, comptime T: type, offset: u32) T {
+noinline fn readUnbackedRom(comptime T: type, rom: []const u8, offset: u32) T {
     // Unbacked Game Pak ROM returns the low 16 bits of the halfword address.
     // Preserve file bytes in a transfer that straddles the end of the image.
     var result: T = 0;
     for (0..@sizeOf(T)) |index| {
         const byte_offset = offset + @as(u32, @intCast(index));
-        const byte = if (byte_offset < self.rom.len)
-            self.rom[byte_offset]
+        const byte = if (byte_offset < rom.len)
+            rom[byte_offset]
         else
             unbackedRomByte(rom_base + byte_offset);
         result |= @as(T, byte) << @intCast(index * 8);

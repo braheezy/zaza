@@ -1,6 +1,7 @@
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 const Audio = @import("audio.zig");
 const Machine = @This();
 const video = @import("video.zig");
@@ -88,7 +89,11 @@ pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
 pub fn initCartridge(self: *Machine, rom: []const u8) void {
     self.* = .{
         .cpu = .{ .instruction_address = Bus.rom_base },
-        .bus = .{ .rom = rom, .save = .{ .kind = SaveMemory.Kind.detect(rom) } },
+        .bus = .{
+            .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
+            .save = .{ .kind = SaveMemory.Kind.detect(rom) },
+        },
     };
     self.cpu.refillArmPipeline(&self.bus);
 }
@@ -113,6 +118,7 @@ pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_byt
         .cpu = .{},
         .bus = .{
             .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
             .save = .{ .kind = SaveMemory.Kind.detect(rom) },
             .bios = bios,
             .dispcnt = 0x0080,
@@ -259,6 +265,9 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
     const region = self.cpu.instruction_address >> 24;
+    // The cartridge runners assume immutable data at every CPU ROM address.
+    if (bus.matrix != null and region >= 0x08 and region <= 0x0D)
+        return self.runBatch(limit, .generic);
     if ((region == 0x03 or (region >= 0x08 and region <= 0x0D)) and self.cpu.inArmState() and !bus.irqLine())
         return if (region == 3) self.runBatch(limit, .iwram) else self.runBatch(limit, .rom);
     if (!self.cpu.inArmState() and region >= 0x08 and region <= 0x0D and !bus.irqLine())

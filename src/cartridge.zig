@@ -46,8 +46,15 @@ fn loadBios(io: std.Io, arena: std.mem.Allocator, path: []const u8) !*const [@si
 }
 
 pub fn loadRom(io: std.Io, arena: std.mem.Allocator, path: []const u8) ![]const u8 {
-    const rom = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(zaza.max_rom_size + 1));
-    if (rom.len < 8) return error.RomTooShort;
-    if (rom.len > zaza.max_rom_size) return error.RomTooLarge;
+    const rom = std.Io.Dir.cwd().readFileAlloc(
+        io,
+        path,
+        arena,
+        .limited(zaza.max_rom_size + 1),
+    ) catch |err| switch (err) {
+        error.StreamTooLong => return error.RomTooLarge,
+        else => return err,
+    };
+    try zaza.validateRom(rom);
     return rom;
 }
