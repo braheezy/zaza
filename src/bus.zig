@@ -67,7 +67,8 @@ executing_bios: bool = false,
 // Cartridge fast boot starts before any emulated BIOS instruction fetch.
 bios_fetch_word: u32 = 0,
 post_boot: bool = false,
-halted: bool = false,
+// Running and HALT retain their original save-state byte values.
+power_mode: enum(u8) { running = 0, halt = 1, stop = 2 } = .running,
 ewram: [ewram_size_bytes]u8 = @splat(0),
 iwram: [iwram_size_bytes]u8 = @splat(0),
 palette: [palette_size_bytes]u8 = @splat(0),
@@ -348,6 +349,12 @@ fn writeDisplayStatus(self: *Bus, value: u16) void {
         self.dispstat |= vcount_match_status;
         if (!previously_matching and self.dispstat & (1 << 5) != 0) self.requestInterrupt(4);
     }
+}
+
+pub fn waitingInStop(self: *const Bus) bool {
+    // The system clock is stopped. Only keypad, Game Pak and external serial IRQs can wake it.
+    const wake_sources = keypad_irq | (1 << 13) | (1 << 7);
+    return self.power_mode == .stop and self.irq_enable & self.irq_flags & wake_sources == 0;
 }
 
 pub fn hasEnabledInterrupt(self: *const Bus) bool {
@@ -834,8 +841,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     }
     if (T == u8 and aligned_address == haltcnt_address) {
         if (!self.executing_bios) return;
-        if (value & haltcnt_stop != 0) @panic("GBA STOP mode is unsupported");
-        self.halted = true;
+        self.power_mode = if (value & haltcnt_stop != 0) .stop else .halt;
         return;
     }
     if (aligned_address >= ie_address and aligned_address + @sizeOf(T) <= 0x0400_020C) {

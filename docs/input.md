@@ -59,7 +59,7 @@ restored changes to that memory are written on the usual cartridge-save flush.
 
 ### Disk format
 
-Version 1 begins with the six ASCII bytes `ZAZAST`, a zero byte, and a version
+Each state begins with the six ASCII bytes `ZAZAST`, a zero byte, and a version
 byte. Next come two 32-byte BLAKE3 digests. The first identifies the BIOS
 bytes, initial save-hardware kind byte, and ROM bytes concatenated in that order.
 The second covers the remaining machine-state payload. Files are replaced atomically.
@@ -71,7 +71,9 @@ to whole bytes, and signed values use two’s complement. Booleans use one byte
 (0 or 1). Optionals use a boolean followed by the value when present. Matrix
 Memory cartridges append their mapper registers and sector offsets after the
 common machine state. A change to field order, width, or meaning requires a
-format revision.
+format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
+A state saved in STOP uses v2 and stores 2 in that same byte. Running and
+halted machines still write v1.
 
 ## FPS and emulator hotkeys
 
@@ -131,7 +133,7 @@ progress. Replay verifies the final frame number and image digest; an interrupte
 recording without its final marker is rejected as incomplete.
 
 Desktop transcripts use `zaza-session 2`, then `save-type <kind>`, followed by
-`step` commands and the same `end` marker as version 1. A version 1 state file
+`step` commands and the same `end` marker as version 1. The starting state file
 lives at `<cartridge-identity>/Quick.state` beside the transcript. Keep the
 folder structure intact when moving or sharing the bundle.
 
@@ -154,6 +156,10 @@ Step, screen, checkpoint, and restore reply on stdout with `ok <current frame>`.
 Restoring before the first checkpoint returns `error NoCheckpoint` and leaves the game running.
 Invalid commands and capture errors reply with `error <reason>`; the session
 stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
+
+A session step counts input samples during cartridge sleep (STOP). The hardware
+clock stays frozen and the CLI keeps accepting buttons, so a recorded wake
+combination replays at the same input sample.
 
 ### Recording and replaying a session
 

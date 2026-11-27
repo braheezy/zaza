@@ -27,7 +27,9 @@ try emu.snapshotFrame(&pixels);
 ```
 
 Pass the complete held-button mask each frame, or zero to release all buttons.
-One call advances to the next VBlank. The host controls pacing
+One call advances to the next VBlank or returns when the ROM enters STOP.
+Keep supplying input at the usual cadence during STOP. The CPU, display and
+audio clocks stay frozen until an enabled wake interrupt arrives. The host controls pacing
 (`gba.frame_period_ns`) and serializes calls for each instance. A terminal host
 can combine two rows of the 240 × 160 frame per row of half-block characters.
 To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
