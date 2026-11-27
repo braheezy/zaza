@@ -652,6 +652,36 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
     return run;
 }
 
+// One sequential fetch, one data read, one internal cycle and two ARM refill fetches.
+pub const iwram_load_pc_cycles = 5;
+
+// Check the deadline and both mappings before committing the redirect.
+pub noinline fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
+    if (budget < iwram_load_pc_cycles or (self.instruction_address +% 8) >> 24 != 3) return false;
+    const queue = self.pipeline orelse return false;
+    const word = queue[0];
+    // Pre-indexed word load into PC without base writeback.
+    if (word & 0x0D70_F000 != 0x0510_F000) return false;
+    const condition: u4 = @truncate(word >> 28);
+    if (!conditionPassed(condition, self.readFlags())) return false;
+    const base = self.readRegister(@truncate(word >> 16));
+    const offset = if (word & (1 << 25) == 0) word & 0xFFF else offset: {
+        // Jump tables commonly use a register offset scaled by an immediate LSL.
+        if (word & 0x70 != 0) return false;
+        break :offset self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7));
+    };
+    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
+    if (address >> 24 != 3 or address & 3 != 0) return false;
+    const target = bus.iwramWord(address) & ~@as(u32, 3);
+    if (target >> 24 != 3 or (target +% 4) >> 24 != 3) return false;
+    self.pipeline = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+    self.instruction_address = target;
+    self.internal_cycles += 1;
+    bus.iwram_data_cycles += 1;
+    bus.finishIwramRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
+    return true;
+}
+
 // All bus beats must fit within one mapped bank and before the next device event.
 noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u64 {
     const base: u4 = @truncate(word >> 16);
@@ -698,6 +728,8 @@ fn runArmRamTransfer(
         const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
         return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
     }
+    // Leave indexed loads into PC to the redirect handler before evaluating the shifter.
+    if (!extra and word & 0x0210_F000 == 0x0210_F000) return null;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, extra }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;

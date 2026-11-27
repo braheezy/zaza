@@ -362,6 +362,11 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
             bus.deferred_cycles += run.cycles;
             index += run.steps;
             if (index == limit) return limit;
+            if (mode == .iwram and self.cpu.tryIwramLoadPc(bus, before_edge -| (run.cycles + 1))) {
+                self.elapsed_cycles += Cpu.iwram_load_pc_cycles;
+                bus.deferred_cycles += Cpu.iwram_load_pc_cycles;
+                continue;
+            }
         }
         const cycles = try self.stepInstruction(mode != .generic);
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
@@ -1384,6 +1389,61 @@ test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries 
         batched = reference;
         try std.testing.expectEqual(words.len, try batched.stepBatch(words.len));
         for (words) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
+test "IWRAM loads into PC commit the read and ARM refill together before the deadline" {
+    const std = @import("std");
+    const code = Bus.iwram_base;
+    const cases = [_]struct {
+        word: u32 = 0xE79C_F101, // LDR pc, [r12, r1, LSL #2]
+        address: u32 = code + 0x104,
+        target: u32 = code + 0x7FFF, // Align PC and refill across the physical IWRAM mirror.
+        budget: u64 = 5,
+        handled: bool = false,
+        mapped_refill: bool = true,
+    }{
+        .{ .handled = true },
+        .{ .word = 0xE59F_F0FC, .handled = true }, // LDR pc, [pc, #252]
+        .{ .word = 0x079C_F101 }, // Failed EQ.
+        .{ .budget = 4 },
+        .{ .address = code + 0x105 },
+        .{ .address = Bus.ewram_base + 4 },
+        .{ .target = Bus.ewram_base },
+        .{ .target = 0x03FF_FFFC, .mapped_refill = false }, // Second fetch would be in I/O.
+        .{ .word = 0xE49C_F004 }, // Post-indexed load must write back.
+        .{ .word = 0xE79C_F0A1 }, // LDR pc, [r12, r1, LSR #1]
+        .{ .word = 0xE78C_F101 }, // STR pc, [r12, r1, LSL #2]
+    };
+    for (cases) |case| {
+        var batched: Machine = undefined;
+        batched.initCartridge(&.{});
+        batched.cpu.cpsr = 0x1F;
+        batched.cpu.registers[1] = 1;
+        batched.cpu.registers[12] = case.address - 4;
+        batched.bus.writeData(u32, case.address - 4, case.target); // Post-indexed base.
+        // The scalar LDR rotates an unaligned read right before loading PC.
+        const table_word = std.math.rotl(u32, case.target, (case.address & 3) * 8);
+        batched.bus.writeData(u32, case.address, table_word);
+        batched.bus.writeData(u32, code, case.word);
+        batched.cpu.instruction_address = code;
+        batched.cpu.refillArmPipeline(&batched.bus);
+        if (case.budget == 4) batched.advanceClock(batched.next_display_edge - 5);
+        var reference = batched;
+
+        const loaded = batched.cpu.tryIwramLoadPc(&batched.bus, case.budget);
+        try std.testing.expectEqual(case.handled, loaded);
+        if (!loaded) {
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+        if (!case.mapped_refill) continue;
+        batched = reference;
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        try reference.stepTimed();
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);

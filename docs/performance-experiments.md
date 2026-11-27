@@ -582,3 +582,222 @@ Zaza and 19 ms in mGBA. The two stack restores alone accounted for
 27 ms versus 9 ms. Profile the two- and four-register `LDMIA sp!`
 instructions separately to distinguish IWRAM read costs from banked
 register writes before revisiting the earlier contiguous-RAM trial.
+
+### Corpus review after the IRQ work
+
+The six commits from `89a0853` through `bf67c8a` were timed again with
+the same BIOS and 31 ROMs as the original corpus sweep. Each ROM ran for
+3,000 frames from a fresh start. The two Zaza builds and mGBA ran on the
+same host with the order reversed on the middle of three runs.
+
+| Measure | Before the six commits | After |
+| --- | ---: | ---: |
+| Stock `interrupts.gba` FPS | 2,837 | 3,568 |
+| Stock interrupts FPS relative to mGBA (4,718 FPS) | 0.60× | 0.76× |
+| Geometric mean FPS relative to mGBA across 31 demos | 1.41× | 1.47× |
+| Demos ahead of mGBA on median wall time | 17 | 17 |
+
+Across the 30 other demos, the median per-ROM change in Zaza CPU time
+was −3.5%. The sum of their median CPU times fell 4.1%. The set measured
+here excludes `stopWake.gba`, which was absent from the original sweep.
+[Per-ROM timings](../.zig-cache/bench/corpus-bf67c8a/sweep.log)
+
+Using `1d0a520` as the baseline isolates the last three commits. They
+reduced stock interrupt-demo CPU time by 11.6%. Across the other 30
+demos the median reduction was 0.85%, and the sum of median CPU times
+fell 1.46%. This is the relevant comparison for deciding whether to
+continue tuning the IRQ wrapper.
+[Full results by ROM](../.zig-cache/bench/corpus-bf67c8a/roms.md)
+
+| Active 3,000-frame scene | All six commits, CPU time | Last three commits, CPU time |
+| --- | ---: | ---: |
+| Harvest Moon farmhouse walk | −1.7% | −0.9% |
+| Pokémon LeafGreen Pallet Town walk | −1.0% | +0.3% |
+| Zeleste room (1, 4) | −1.9% | −0.05% |
+
+Each comparison used six paired replays from in-memory checkpoints,
+with scene setup excluded. The three builds produced identical final
+framebuffers on each route. [Gameplay timings](../.zig-cache/bench/corpus-bf67c8a/scenes.log)
+
+Ten additional paired runs put `first` and `keydemo` within 0.2% of
+`1d0a520`. On SM64, the latest control-register change alone cost 1.1%
+CPU time (slower in eight of ten pairs). Across the last three commits
+SM64 used 0.4% more CPU time, and across all six it used 0.15% less.
+Bad Apple used 0.6% less across the last three.
+[Regression rechecks](../.zig-cache/bench/corpus-bf67c8a/recheck.log)
+
+Retire stock `interrupts.gba` as the optimization target and keep it
+as an IRQ timing and throughput control. Revisit its two stack restores
+if a representative gameplay profile identifies the same cost.
+
+### Looking for the next ROM after interrupts
+
+On `bf67c8a`, all 32 ROMs in `../ziggba/zig-out` finished the standard
+3,000-frame benchmark. Zaza was faster on 18. The median per-ROM FPS
+ratio was 1.17× mGBA and the geometric mean was 1.50×. The sweep also
+covered the ten ROMs in `~/Games/gba` and four neighboring project ROMs.
+Each result is the median of three runs per emulator with alternating
+order, a fresh boot, the same emibios and no input.
+[All 46 FPS and CPU results](../.zig-cache/bench/rom-gap-bf67c8a/results.md)
+
+| ROM | Zaza FPS | mGBA FPS | Zaza / mGBA | Extra Zaza CPU time over 3,000 frames |
+| --- | ---: | ---: | ---: | ---: |
+| ziggba hello | 55,616 | 75,738 | 0.73× | 14 ms |
+| ziggba interrupts | 3,598 | 4,707 | 0.76× | 196 ms |
+| Shrek, GBA Video Rev 6 | 1,943 | 6,248 | 0.31× | 1,062 ms |
+| Ohanaya-san Monogatari | 3,733 | 6,624 | 0.56× | 351 ms |
+| Classic NES Donkey Kong | 1,215 | 1,869 | 0.65× | 864 ms |
+
+At frames 500, 1,500 and 3,000, all 38,400 pixels on each of the three
+commercial ROMs matched between emulators at GBA color depth. Shrek
+reaches its Play menu, Ohanaya-san stays on its title screen, and Donkey
+Kong runs its attract sequence. Donkey Kong provides a repeatable
+gameplay workload from a fresh boot with no save or input script.
+
+Three 10,000-frame runs per build confirmed the no-input ratios for
+Shrek (0.308×), Ohanaya-san (0.557×) and Donkey Kong (0.656×). Compared
+with the Zaza build at `89a0853`, CPU time on `bf67c8a` fell 4.0% on
+Shrek and 1.1% on Ohanaya-san, and rose 3.4% on Donkey Kong.
+[Three-build timings](../.zig-cache/bench/rom-gap-bf67c8a/confirm.log)
+
+Shrek playback has a smaller gap than the Play menu. Wait 1,500 frames,
+press A for three, release for 180, then measure the next 3,000 frames.
+Across six alternating pairs, the movie took 2.376 CPU seconds in Zaza
+and 1.876 in mGBA (0.79× throughput). Both showed the same scenes. Of
+38,400 pixels, 0, 473 and 47 differed at frames 1,683, 2,183 and 4,683.
+[Playback timings](../.zig-cache/bench/rom-gap-bf67c8a/play.log) and
+[frame comparisons](../.zig-cache/bench/rom-gap-bf67c8a/play-screens.png).
+
+Four more runs of the 3,000-frame Donkey Kong attract sequence on each
+of the seven Zaza revisions localized the regression. Opcode dispatch
+specialization (`bbd0a67`) added 1.64% CPU time against its parent,
+and masked IRQ dispatch plus cartridge fetch changes (`e0f09d8`) added
+1.31%. Both were slower in all four pairs. The last two commits changed
+Donkey Kong by +0.01% and +0.09% respectively. Keep the six commits
+given the corpus gains. Profile Donkey Kong's attract sequence against
+mGBA next, using those two parent/child pairs to check whether a change
+to the hot path also recovers the measured regression.
+[Per-revision CPU timings](../.zig-cache/bench/rom-gap-bf67c8a/dk.log)
+
+### Classic NES Donkey Kong attract sequence
+
+On `bf67c8a`, the first 3,000 frames from a fresh boot with no input took
+2.486 CPU seconds in Zaza and 1.627 in mGBA `feeea8f5c`. Median wall
+throughput was 1,206 and 1,842 FPS respectively (0.65×). Four uninstrumented
+runs per build supplied the timings. Both cores used the same emibios and
+the USA/Europe cartridge with SHA-256
+`eb95e91780768410ed5236e9e19c30796b69b1f0386564045a2d2c11497c5d09`.
+
+| Host work over 3,000 frames | Zaza CPU ms | mGBA CPU ms | Difference |
+| --- | ---: | ---: | ---: |
+| ARM/Thumb execution and bus accesses | 2,155 | 1,263 | +892 |
+| Software rendering | 187 | 152 | +35 |
+| Device timing and service | 127 | 196 | −69 |
+| Other | 16 | 16 | 0 |
+
+These are sample estimates. Twelve replays per core used varied sampling
+intervals. Each replay's sample shares were scaled to its core's median
+uninstrumented CPU time, then averaged. The largest guest-code difference
+was the 256-byte page at `0x03004A00`, about 552 ms in Zaza and 271 ms
+in mGBA. At `0x03004A40` alone the saved guest PC accounted for about
+110 ms versus 21 ms. A PC can change during a pipeline refill, so attribution
+at a single instruction is approximate.
+[Host and guest samples](../.zig-cache/bench/donkey-kong-bf67c8a/whole.log)
+
+An independent mGBA instruction count found 295.95 million ARM instructions
+fetched from internal work RAM (IWRAM), 98.75% of all 299.71 million guest
+instructions. The ten-instruction sequence at `0x03004A1C–0x03004A40`
+ran 6.86 million times. It reads a byte from external work RAM, updates
+a byte in internal RAM and conditionally loads the next handler address
+from a jump table. Other handlers use the same dispatch instruction.
+
+Across the whole replay, mGBA counted 23,874,606 executions of
+`LDR pc, [r12, r1, LSL #2]` with the condition satisfied. A separate
+Zaza counter recorded exactly the same count. Zaza's fast ARM loop
+declines loads into PC, so it hands this instruction to the ordinary
+handler to decode the address, read the word and refill the pipeline.
+This one instruction form ended 23.79 million of the 27.28 million
+IWRAM runs (87.2%). On 23.45 million occasions the table word and both
+refill words were aligned and in IWRAM, with room for all five cycles
+before the deadline. The counter build matched stock Zaza framebuffers
+at frames 500, 1,500 and 3,000. The single-stepped mGBA run also matched
+stock Zaza at frame 3,000 at GBA color depth.
+[Instruction counts](../.zig-cache/bench/donkey-kong-bf67c8a/sites.log) and
+[Zaza loop counters](../.zig-cache/bench/donkey-kong-bf67c8a/counters.log).
+
+The two earlier regressions reproduced on this run. Median paired CPU
+time rose 2.0% across `ba29b4e..bbd0a67` and 1.2% across
+`1d0a520..e0f09d8`. Both parents already used roughly 2.4 CPU seconds.
+Eight host profiles per historical build still put most time in CPU and
+bus work. They do not resolve the small revision differences to a single
+function. [Revision timings](../.zig-cache/bench/donkey-kong-bf67c8a/time.json)
+
+A scratch build kept aligned `LDR pc, [Rn, Rm, LSL #2]` in the IWRAM
+runner when the table read and both refill words fit in that region and
+the five cycles fit the budget. It used the ordinary handler at other
+addresses and deadlines. Six fresh-start runs per build with the standard
+CLI rotated all six orderings of stock, trial and mGBA.
+
+| Same 3,000-frame comparison | Stock Zaza | IWRAM jump trial | mGBA |
+| --- | ---: | ---: | ---: |
+| Median FPS | 1,151 | 1,438 | 1,749 |
+| Median CPU seconds | 2.600 | 2.051 | 1.708 |
+| FPS relative to mGBA | 0.66× | 0.82× | 1.00× |
+
+The trial reduced Donkey Kong CPU time by 21.5% (median paired change)
+and recovered 62% of the stock-to-mGBA difference in median CPU time.
+Separate builds using the desktop save-state serializer produced identical
+state hashes and framebuffers at 12 Donkey Kong checkpoints and three each
+on `interrupts` and SM64. The standard CLI trial cost 1.27% CPU time on
+`interrupts` (all six pairs slower) and 0.95% on SM64 (five of six).
+The trial stays in the benchmark cache. Next, move the eligibility check
+to the existing load-into-PC fallback so ordinary transfers avoid the
+added check. Remeasure these three ROMs and the ziggba corpus before
+adopting it. [Timing results](../.zig-cache/bench/donkey-kong-bf67c8a/confirm.log)
+and [checkpoint comparisons](../.zig-cache/bench/donkey-kong-bf67c8a/trial.json).
+
+### Handling IWRAM jumps at the end of a batch span
+
+The placement of the redirect matters on other ROMs. The first version
+checked the destination in the inner transfer path. It saved 14.9% CPU
+time on Donkey Kong but cost 3.3% on `interrupts` and 2.8% on SM64.
+Moving the check to the point where an IWRAM span already hands an
+instruction to the scalar handler lets ordinary instructions run through
+the existing loop. The batch can continue at the target before the next
+device event. [Placement comparisons](../.zig-cache/bench/iwram-ldr-pc/controls.log)
+
+The redirect handles conditional, pre-indexed ARM word loads into PC
+with no writeback. The offset may be an immediate or a register shifted
+left by an immediate. The data word and both instruction refill words
+must be in IWRAM, the data address must be aligned, and all five cycles
+must fit before the next device event. Other addressing modes or mappings
+continue through the scalar handler. The handler reads the current table
+entry and target instructions each time, including through IWRAM mirrors.
+
+The retained version recognizes register-indexed loads into PC before
+the ordinary transfer handler evaluates the offset. Testing every PC
+destination at that point had slowed the audio demos and the IRQ control.
+
+| Donkey Kong, 3,000 frames | Stock `bf67c8a` | Updated Zaza | mGBA |
+| --- | ---: | ---: | ---: |
+| Median FPS | 1,191 | 1,473 | 1,824 |
+| Median host CPU seconds | 2.517 | 2.035 | 1.642 |
+| FPS relative to mGBA | 0.65× | 0.81× | 1.00× |
+
+Six fresh boots per build measured 19.0% less CPU time on Donkey Kong
+(median paired change), recovering 55% of the gap in median CPU time.
+The same comparison measured −1.1% on SM64, −0.04% on `interrupts` and
+−1.1% on `audio`. [Paired timings](../.zig-cache/bench/iwram-ldr-pc/indexed-shifter.log)
+
+Across all 32 ziggba ROMs, the median per-ROM CPU change was +0.33%,
+and the sum of the median CPU times rose 0.12%. Eight more alternating
+pairs on the three largest apparent slowdowns measured +0.68% on
+`save`, +0.10% on `stopWake` and −0.12% on `panic`.
+[All ROM results](../.zig-cache/bench/iwram-ldr-pc/results.md) and
+[repeat timings](../.zig-cache/bench/iwram-ldr-pc/indexed-recheck.log).
+
+Stock and updated Zaza produced identical framebuffers and serialized
+states at 12 Donkey Kong checkpoints and three each on SM64 and
+`interrupts`. Differential tests cover ARM condition flags, unaligned
+table reads, IWRAM mirrors, writeback and a load ending at HBlank.
+[Checkpoint comparisons](../.zig-cache/bench/iwram-ldr-pc/indexed-states.log)
