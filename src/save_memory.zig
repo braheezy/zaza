@@ -292,7 +292,6 @@ pub fn shiftEepromCommand(self: *SaveMemory, value: u16) void {
 pub fn finishEepromCommand(self: *SaveMemory, count: u32) void {
     if (self.eeprom.busy_cycles != 0) return;
     const command = self.eeprom.command;
-    if (command & 1 != 0) return;
     const received_kind: Kind = switch (count) {
         9, 73 => .eeprom512,
         17, 81 => .eeprom8k,
@@ -301,6 +300,8 @@ pub fn finishEepromCommand(self: *SaveMemory, count: u32) void {
     if (self.kind != .eeprom and self.kind != received_kind) return;
     const opcode = command >> @intCast(count - 2);
     const write = count >= 73;
+    // Some cartridge drivers clock a one as the trailing bit of a read request.
+    if (write and command & 1 != 0) return;
     if (opcode != @as(u128, if (write) 2 else 3)) return;
 
     self.kind = received_kind;

@@ -2,6 +2,7 @@ const std = @import("std");
 const Serial = @This();
 
 pub const base: u32 = 0x0400_0120;
+pub const rcnt_address: u32 = base + 0x14;
 // A disconnected port receives high bits on its serial input.
 remaining: u32 = 0,
 registers: [0x16]u8 = @splat(0),

@@ -1,6 +1,7 @@
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 const Audio = @import("audio.zig");
 const Machine = @This();
 const video = @import("video.zig");
@@ -9,6 +10,7 @@ const VerticalWindows = @import("display.zig").VerticalWindows;
 const timing = @import("timing.zig");
 const input = @import("input.zig");
 const SaveMemory = @import("save_memory.zig");
+const Serial = @import("serial.zig");
 
 cpu: Cpu,
 bus: Bus,
@@ -88,7 +90,11 @@ pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
 pub fn initCartridge(self: *Machine, rom: []const u8) void {
     self.* = .{
         .cpu = .{ .instruction_address = Bus.rom_base },
-        .bus = .{ .rom = rom, .save = .{ .kind = SaveMemory.Kind.detect(rom) } },
+        .bus = .{
+            .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
+            .save = .{ .kind = SaveMemory.Kind.detect(rom) },
+        },
     };
     self.cpu.refillArmPipeline(&self.bus);
 }
@@ -100,11 +106,12 @@ pub fn initCartridgeWithBios(
 ) void {
     self.initCartridge(rom);
     self.bus.bios = bios;
-    // Fast boot skips the BIOS routine that initializes the banked stacks.
+    // Reproduce the BIOS setup for the banked stacks and serial port.
     self.cpu.cpsr = 0x1F; // System mode, ARM state.
     self.cpu.registers[13] = 0x0300_7F00;
     self.cpu.banked.irq[0] = 0x0300_7FA0;
     self.cpu.banked.supervisor[0] = 0x0300_7FE0;
+    self.bus.serial.write(u16, Serial.rcnt_address, 0x8000);
     self.bus.post_boot = true;
 }
 
@@ -113,6 +120,7 @@ pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_byt
         .cpu = .{},
         .bus = .{
             .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
             .save = .{ .kind = SaveMemory.Kind.detect(rom) },
             .bios = bios,
             .dispcnt = 0x0080,
@@ -259,6 +267,9 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
     const region = self.cpu.instruction_address >> 24;
+    // The cartridge runners assume immutable data at every CPU ROM address.
+    if (bus.matrix != null and region >= 0x08 and region <= 0x0D)
+        return self.runBatch(limit, .generic);
     if ((region == 0x03 or (region >= 0x08 and region <= 0x0D)) and self.cpu.inArmState() and !bus.irqLine())
         return if (region == 3) self.runBatch(limit, .iwram) else self.runBatch(limit, .rom);
     if (!self.cpu.inArmState() and region >= 0x08 and region <= 0x0D and !bus.irqLine())
@@ -1535,6 +1546,16 @@ test "a BIOS SWI can read its literal and leaves a protected fetch word after re
     try std.testing.expectEqual(Bus.rom_base + 8, machine.cpu.instruction_address);
     try machine.step();
     try std.testing.expectEqual(@as(u32, 0xE1A0_0000), machine.cpu.readRegister(3));
+}
+
+test "fast boot starts with RCNT in the BIOS serial mode" {
+    var machine: Machine = undefined;
+    const bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    machine.initCartridgeWithBios(&.{}, &bios);
+    try @import("std").testing.expectEqual(
+        @as(u16, 0x8000),
+        machine.bus.readData(u16, Serial.rcnt_address),
+    );
 }
 
 test "cold boot executes BIOS reset code before the cartridge reads POSTFLG and the latch" {
