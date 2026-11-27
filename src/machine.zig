@@ -10,6 +10,7 @@ const VerticalWindows = @import("display.zig").VerticalWindows;
 const timing = @import("timing.zig");
 const input = @import("input.zig");
 const SaveMemory = @import("save_memory.zig");
+const Serial = @import("serial.zig");
 
 cpu: Cpu,
 bus: Bus,
@@ -105,11 +106,12 @@ pub fn initCartridgeWithBios(
 ) void {
     self.initCartridge(rom);
     self.bus.bios = bios;
-    // Fast boot skips the BIOS routine that initializes the banked stacks.
+    // Reproduce the BIOS setup for the banked stacks and serial port.
     self.cpu.cpsr = 0x1F; // System mode, ARM state.
     self.cpu.registers[13] = 0x0300_7F00;
     self.cpu.banked.irq[0] = 0x0300_7FA0;
     self.cpu.banked.supervisor[0] = 0x0300_7FE0;
+    self.bus.serial.write(u16, Serial.rcnt_address, 0x8000);
     self.bus.post_boot = true;
 }
 
@@ -1544,6 +1546,16 @@ test "a BIOS SWI can read its literal and leaves a protected fetch word after re
     try std.testing.expectEqual(Bus.rom_base + 8, machine.cpu.instruction_address);
     try machine.step();
     try std.testing.expectEqual(@as(u32, 0xE1A0_0000), machine.cpu.readRegister(3));
+}
+
+test "fast boot starts with RCNT in the BIOS serial mode" {
+    var machine: Machine = undefined;
+    const bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    machine.initCartridgeWithBios(&.{}, &bios);
+    try @import("std").testing.expectEqual(
+        @as(u16, 0x8000),
+        machine.bus.readData(u16, Serial.rcnt_address),
+    );
 }
 
 test "cold boot executes BIOS reset code before the cartridge reads POSTFLG and the latch" {
