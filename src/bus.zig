@@ -524,8 +524,7 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
     return self.fetch(u32, address, access);
 }
 
-/// A cartridge refill reads two words back to back. The first fetch starts a new
-/// sequence, leaving an empty prefetch FIFO and a sequential second word.
+/// Refill two consecutive ARM words. A cartridge refill starts a new sequence.
 pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
@@ -537,6 +536,16 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
             const next = self.finishRomFetch(u32, @truncate(words >> 32), first + second);
             return .{ @truncate(words), next };
         }
+    } else if (address <= bios_size_bytes - 8 and address & 3 == 0 and self.immediate_dma_at == null) {
+        const bios = self.bios orelse @panic("BIOS access without a BIOS image");
+        const words = std.mem.readInt(u64, bios[address..][0..8], .little);
+        self.next_rom_data_address = null;
+        self.cartridge_prefetch = .{};
+        self.next_fetch_nonsequential = false;
+        self.bus_cycles += 2;
+        self.bios_fetch_word = @truncate(words >> 32);
+        self.prefetch_word = self.bios_fetch_word;
+        return .{ @truncate(words), self.bios_fetch_word };
     }
     return .{ self.fetch32(address, .nonsequential), self.fetch32(address +% 4, .sequential) };
 }
@@ -1645,6 +1654,38 @@ test "timer IRQ propagates through IF to the CPU while repeated overflows keep t
     try std.testing.expect(!bus.irqLine());
     bus.advanceDevices(13, 3);
     try std.testing.expect(bus.irqLine());
+}
+
+test "ARM BIOS refills match two individual fetches" {
+    const bios = [_]u8{ 0x79, 0x41, 0x36, 0x18, 0x54, 0x32, 0x10, 0x81 } ** (bios_size_bytes / 8);
+    for ([_]u32{ 0x18, 0x17AC, bios_size_bytes - 8 }) |address| {
+        for ([_]bool{ false, true }) |dma_pending| {
+            var bus: Bus = .{
+                .bios = &bios,
+                .rom = &.{},
+                .next_fetch_nonsequential = true,
+                .next_rom_data_address = rom_base,
+                .cartridge_prefetch = .{ .next_address = rom_base + 4, .halfword_cycles = 3 },
+            };
+            if (dma_pending) {
+                bus.writeData(u16, iwram_base, 0xBEEF);
+                bus.writeData(u32, DMA.base, iwram_base);
+                bus.writeData(u32, DMA.base + 4, ewram_base);
+                bus.writeData(u32, DMA.base + 8, 0x8000_0001);
+                // The second refill beat should encounter the ready DMA.
+                _ = bus.fetch32(address - 4, .nonsequential);
+            }
+            var reference = bus;
+            const expected = [2]u32{
+                reference.fetch32(address, .nonsequential),
+                reference.fetch32(address + 4, .sequential),
+            };
+            const expected_latch: ?u32 = if (dma_pending) 0xBEEF_BEEF else null;
+            try std.testing.expectEqual(expected, bus.fetchArmPair(address));
+            try std.testing.expectEqual(expected_latch, bus.dma_bus_word);
+            try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
 }
 
 test "ARM pipeline refill matches individual fetches in all cartridge windows" {

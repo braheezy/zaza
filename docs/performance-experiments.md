@@ -85,3 +85,59 @@ matched across the six routes. Retained the ROM read change.
 The next experiment should measure BIOS wait, wake, and IRQ entry costs
 separately. The redraw-disabled replay executes BIOS code for 20% of
 its guest instructions and writes `HALTCNT` about 684,000 times.
+
+### BIOS wait, wake, and IRQ entry
+
+On `d931ed6`, a single-step trace covered frames 301–3,300 of the
+redraw-disabled IRQ replay. At frame 3,300, the frame image, machine clock,
+program counter, and EWRAM matched the ordinary batched replay.
+
+| Operation | Guest steps | Guest cycles | Tagged host samples |
+| --- | ---: | ---: | ---: |
+| BIOS `IntrWait` instructions | 7,584,154 | 15,141,308 | 263 / 2,604 (10.10%) |
+| HALT idle advancement | 684,124 | 456,606,024 | 121 / 2,604 (4.65%) |
+| HALT wake and synchronization | 684,124 | 684,124 | 7 / 2,604 (0.27%) |
+| CPU IRQ entry | 690,192 | 2,070,576 | 15 / 2,604 (0.58%) |
+| BIOS IRQ vector, trampoline, and return | 4,831,344 | 27,607,680 | 240 / 2,604 (9.22%) |
+
+There were 684,014 one-cycle wakeups plus 110 one-cycle synchronization
+steps. Every CPU IRQ entry took three guest cycles. The BIOS trampoline
+used another 40 cycles per IRQ, including its return. HALT idle accounted
+for 54.2% of the emulated window.
+
+Host shares come from twelve sampled replays with separate stack markers
+around each operation. The markers added 3.1% median paired CPU time in
+six calibration pairs. The table counts samples within the marked work.
+Shared dispatch and clock handling outside those scopes are included in
+the remaining samples. The measurement build matched the unmodified
+build at both frame checkpoints.
+
+The BIOS wait loop and IRQ trampoline together accounted for 19.3% of
+host samples. Measure their interpreter dispatch and memory access costs
+before changing wake or exception-entry scheduling.
+[Local trace and samples](../.zig-cache/bench/irq-bios/)
+
+### BIOS ARM dispatch and refill
+
+Against `d931ed6`, direct ARM dispatch for BIOS batches with no asserted
+IRQ saved 1.4% with redraws disabled. The full `interrupts` replay was
+within 0.2% of baseline. All 92 captures matched. Dropped the dispatcher
+trial. [Direct dispatch timings](../.zig-cache/bench/bios-arm-dispatch/compare.log)
+
+A paired BIOS refill reads two consecutive ARM words together when no
+immediate DMA is pending, charges two BIOS bus cycles, and latches the second word.
+Pending immediate DMA uses separate fetches so it can take the bus
+between beats. A differential test compares the complete bus state after
+both paths, including DMA becoming ready during the refill.
+
+| Workload | Before CPU s | After CPU s | Median paired change |
+| --- | ---: | ---: | ---: |
+| `interrupts` | 1.049 | 1.025 | −2.4% |
+| `interrupts` with keypad | 1.030 | 1.029 | <0.1% |
+| `interrupts` without recurring redraw | 0.797 | 0.787 | −1.2% |
+| `gbadapp` | 0.674 | 0.673 | −0.4% |
+
+Six alternating 3,000-frame pairs per route. Zeleste and SM64 stayed
+within 0.6% of baseline. All 136 captures across the six replays matched.
+Retained the paired BIOS refill.
+[BIOS refill timings](../.zig-cache/bench/bios-arm-refill/compare.log)
