@@ -12,6 +12,7 @@ pub const Action = enum(isize) {
     toggle_mute,
     open_rom,
     open_recent,
+    apply_patch,
     save_screenshot,
     toggle_pause,
     toggle_fast_forward,
@@ -40,6 +41,7 @@ pause_item: *Id,
 fast_forward_item: *Id,
 half_speed_item: *Id,
 advance_frame_item: *Id,
+patch_item: *Id,
 screenshot_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
@@ -79,6 +81,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
         send(item.*, "setRepresentedObject:", void, .{index});
     }
+    const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply IPS Patch…", "");
     const screenshot_item = addCommand(
         file_menu,
         target,
@@ -130,6 +133,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .fast_forward_item = fast_forward_item,
         .half_speed_item = half_speed_item,
         .advance_frame_item = advance_frame_item,
+        .patch_item = patch_item,
         .screenshot_item = screenshot_item,
         .state_items = items,
         .mute_item = mute_item,
@@ -218,6 +222,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.pause_item, "setEnabled:", void, .{loaded});
     send(menu.pause_item, "setTitle:", void, .{string(if (paused) "Resume" else "Pause")});
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
+    send(menu.patch_item, "setEnabled:", void, .{loaded});
     send(menu.screenshot_item, "setEnabled:", void, .{loaded});
 }
 
@@ -240,12 +245,18 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
     return item;
 }
 
+pub const FileKind = enum { rom, patch };
+
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseRom() ?[]const u8 {
+pub fn chooseFile(kind: FileKind) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
-    send(panel, "setTitle:", void, .{string("Open ROM")});
-    const gba = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("gba")});
-    send(panel, "setAllowedContentTypes:", void, .{send(class("NSArray"), "arrayWithObject:", *Id, .{gba})});
+    send(panel, "setTitle:", void, .{string(if (kind == .rom) "Open ROM" else "Apply IPS Patch")});
+    if (kind == .patch) {
+        send(panel, "setPrompt:", void, .{string("Apply and Restart")});
+        send(panel, "setMessage:", void, .{string("Choose a patch for the current game. Applying it restarts the game with the patch active.")});
+    }
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .rom) "gba" else "ips")});
+    send(panel, "setAllowedContentTypes:", void, .{send(class("NSArray"), "arrayWithObject:", *Id, .{file_type})});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
     return std.mem.span(url.fileSystemRepresentation());
@@ -271,7 +282,14 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     send(alert, "setMessageText:", void, .{string(message)});
     var buffer: [1024]u8 = undefined;
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
-        std.Io.Dir.path.basename(path), @errorName(err),
+        std.Io.Dir.path.basename(path),
+        switch (err) {
+            error.IpsPatchTooLarge => "Choose an IPS file of 64 MiB or smaller.",
+            error.InvalidIpsHeader => "Choose a classic IPS file with a PATCH header.",
+            error.IncompleteIpsPatch, error.InvalidIpsTrailer, error.EmptyIpsRun => "This IPS file is incomplete or damaged.",
+            error.RomTooShort => "The resulting cartridge image is too short to play.",
+            else => @errorName(err),
+        },
     }) catch @errorName(err);
     send(alert, "setInformativeText:", void, .{string(detail)});
     _ = send(alert, "runModal", isize, .{});

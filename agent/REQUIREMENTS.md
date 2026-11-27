@@ -245,6 +245,8 @@ Supported cartridge-specific devices and behaviors shall include commercially re
 
 The emulator shall support common patch formats, including IPS, UPS, and BPS, without requiring modification of the original ROM.
 
+The desktop player applies classic IPS patches in memory. UPS and BPS remain open.
+
 - [x] **REQ-053 — External BIOS and ROM ownership**
 
 The application shall not redistribute proprietary BIOS images, commercial ROMs, or copyrighted game assets without authorization.

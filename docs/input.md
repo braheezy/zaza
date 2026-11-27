@@ -14,6 +14,12 @@ current cartridge running. **File → Open Recent** lists the last ten successfu
 opened ROMs, newest first, across launches. Opening a ROM from the command
 line also adds it to the list.
 
+With a ROM running, choose **File → Apply IPS Patch…** and select a classic
+`.ips` file for that ROM revision. The game restarts and the window title shows
+the patch name. Zaza applies each patch to the current in-memory cartridge.
+Reopen the original ROM to play the unpatched game. Automatic battery saves and
+save states follow the resulting cartridge image.
+
 Choose **Emulation → Pause** or press **⌘P** to freeze the game. Choose
 **Resume** or press **⌘P** again to continue from the same frame. Opening a
 new cartridge starts it running.

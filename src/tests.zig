@@ -16,4 +16,5 @@ test {
     _ = @import("desktop_config.zig");
     _ = @import("state_file.zig");
     _ = @import("rewind.zig");
+    _ = @import("ips.zig");
 }

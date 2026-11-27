@@ -52,7 +52,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     };
     app.* = .{ .storage = storage, .options = options, .audio = live_audio, .config = config };
     if (path) |initial| {
-        const loaded = try Game.load(init.gpa, init.io, initial, options, live_audio, storage, config.rewind_seconds, null);
+        const loaded = try Game.load(init.gpa, init.io, initial, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.initial_rom = initial;
         app.options.save = .{};
@@ -68,6 +68,7 @@ const Game = struct {
     machine: *Machine,
     save: ?SaveSession,
     title: [:0]const u8,
+    rom_name: []const u8,
     paused: bool = false,
     speed: Config.Speed = .normal,
     speed_notice_until_ns: i96 = 0,
@@ -86,6 +87,7 @@ const Game = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         path: []const u8,
+        patch_base: ?*const Game,
         options: cartridge.Options,
         audio: ?*Playback,
         storage: Storage,
@@ -95,8 +97,20 @@ const Game = struct {
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const allocator = arena.allocator();
-        const rom = try cartridge.loadRom(io, allocator, path);
-        const title = try std.fmt.allocPrintSentinel(allocator, "Zaza — {s}", .{std.fs.path.basename(path)}, 0);
+        const filename = std.fs.path.basename(path);
+        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.rom_name else filename);
+        const rom = if (patch_base) |base| patched: {
+            const patch = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
+                error.StreamTooLong => return error.IpsPatchTooLarge,
+                else => return err,
+            };
+            defer gpa.free(patch);
+            break :patched try @import("ips.zig").apply(allocator, base.machine.machine.bus.rom, patch);
+        } else try cartridge.loadRom(io, allocator, path);
+        const title = if (patch_base != null)
+            try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
+        else
+            try std.fmt.allocPrintSentinel(allocator, "Zaza — {s}", .{rom_name}, 0);
         const machine = try allocator.create(Machine);
         try machine.init(rom, try options.emulatorOptions(io, allocator));
         const save_memory = machine.saveMemory();
@@ -109,6 +123,7 @@ const Game = struct {
             .machine = machine,
             .save = null,
             .title = title,
+            .rom_name = rom_name,
             .states = states,
             .history = try History.init(allocator, rewind_seconds),
         };
@@ -268,8 +283,12 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .open_rom, .open_recent => {
-                const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseRom() orelse return;
-                app.openRom(path) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+                const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
+                app.openCartridge(path, .rom) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+            },
+            .apply_patch => {
+                const path = Menu.chooseFile(.patch) orelse return;
+                app.openCartridge(path, .patch) catch |err| Menu.showError("Couldn’t apply the IPS patch", path, err);
             },
             .save_screenshot => {
                 var frame: video.Frame = undefined;
@@ -334,10 +353,14 @@ const App = struct {
         }
     }
 
-    fn openRom(app: *App, path: []const u8) !void {
+    fn openCartridge(app: *App, path: []const u8, kind: Menu.FileKind) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
+        const patch_base: ?*const Game = switch (kind) {
+            .rom => null,
+            .patch => if (app.game) |*current| current else return error.NoCartridge,
+        };
         const previous_save = if (app.game) |*current| previous: {
             try current.flush(core.io);
             break :previous current.save;
@@ -346,6 +369,7 @@ const App = struct {
             core.allocator,
             core.io,
             path,
+            patch_base,
             app.options,
             app.audio,
             app.storage,
@@ -367,7 +391,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
-        app.menu.rememberRom(core.io, path);
+        if (kind == .rom) app.menu.rememberRom(core.io, path);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);
         // Explicit save options belong to the first successfully opened cartridge.
