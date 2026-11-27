@@ -444,6 +444,11 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel)
         if (eeprom_input) {
             self.chargeDataAccess(T, destination);
             self.save.shiftEepromCommand(value);
+        } else if (destination >> 24 == vram_base >> 24) {
+            // The active DMA already owns the bus. VRAM has no MMIO side effects.
+            self.next_fetch_nonsequential = true;
+            self.chargeInternalAccess(T, vram_base >> 24);
+            self.writeVram(T, destination, value);
         } else {
             self.writeData(T, destination, value);
         }
@@ -917,15 +922,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         }
     }
     if (aligned_address >> 24 == vram_base >> 24) {
-        const offset = self.vramOffset(aligned_address) orelse return;
-        if (T == u8) {
-            // Byte writes duplicate in background VRAM and are ignored in sprite VRAM.
-            const sprite_start: u32 = if (self.bitmapMode()) 0x14000 else 0x10000;
-            if (offset >= sprite_start) return;
-            self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
-        } else {
-            std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
-        }
+        self.writeVram(T, aligned_address, value);
         return;
     }
     if (self.tryWriteOam(T, aligned_address, value)) return;
@@ -940,6 +937,18 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     if (aligned_address >= 0x0400_0110 and
         aligned_address + @sizeOf(T) <= 0x0400_0120) return;
     std.debug.panic("unmapped {d}-bit data write at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
+}
+
+inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
+    const offset = self.vramOffset(address) orelse return;
+    if (T == u8) {
+        // Byte writes duplicate in background VRAM and are ignored in sprite VRAM.
+        const sprite_start: u32 = if (self.bitmapMode()) 0x14000 else 0x10000;
+        if (offset >= sprite_start) return;
+        self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
+    } else {
+        std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
+    }
 }
 
 fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
@@ -1324,6 +1333,30 @@ test "HBlank DMA repeats with a running source and a reloaded destination" {
 
     bus.advanceDevices(timing.vblank_start, timing.hblank_start);
     try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
+}
+
+test "DMA3 beats into a bitmap VRAM hole still consume cycles and update the latch" {
+    inline for (.{ u16, u32 }) |T| {
+        var bus: Bus = .{ .rom = &.{} };
+        const channel = DMA.end - 12;
+        const destination = vram_base + 0x18000 - @sizeOf(T);
+        bus.writeData(u16, dispcnt_address, 3);
+        bus.writeData(u16, vram_base + 0x10000, 0xABCD);
+        bus.writeData(T, iwram_base, 0x1234);
+        bus.writeData(T, iwram_base + @sizeOf(T), 0x5678);
+        bus.writeData(u32, channel, iwram_base);
+        bus.writeData(u32, channel + 4, destination);
+        bus.writeData(u32, channel + 8, if (T == u16) 0x8000_0002 else 0x8400_0002);
+        _ = bus.readData(u16, ewram_base); // Let the startup delay expire.
+
+        const before = bus.bus_cycles;
+        bus.arbitrateDma();
+        try std.testing.expectEqual(@as(u64, if (T == u16) 6 else 8), bus.bus_cycles - before);
+        try std.testing.expectEqual(@as(?u32, if (T == u16) 0x5678_5678 else 0x5678), bus.dma_bus_word);
+        try std.testing.expectEqual(@as(T, 0x1234), bus.readData(T, destination));
+        try std.testing.expectEqual(@as(T, 0), bus.readData(T, vram_base + 0x18000));
+        try std.testing.expectEqual(@as(T, 0xABCD), bus.readData(T, vram_base + 0x10000));
+    }
 }
 
 test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
