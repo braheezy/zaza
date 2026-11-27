@@ -141,3 +141,32 @@ Six alternating 3,000-frame pairs per route. Zeleste and SM64 stayed
 within 0.6% of baseline. All 136 captures across the six replays matched.
 Retained the paired BIOS refill.
 [BIOS refill timings](../.zig-cache/bench/bios-arm-refill/compare.log)
+
+### `swiVsync` and sprite-free scanlines
+
+On `ad79a2e`, `swiVsync` took 0.716 CPU seconds in Zaza versus 0.530 in
+phase-aligned mGBA over frames 301–12,300. Rendering accounted for 1,129
+of 1,348 Zaza samples. CPU and bus work accounted for 46. A diagnostic
+ROM with OBJ disabled kept the BIOS wait and matrix updates and took
+0.218 seconds on Zaza versus 0.283 on mGBA. `objAffine` spent a larger
+share in CPU work due to its VCOUNT polling loop.
+
+The plain-row cache now accepts a line with OBJ enabled when the
+compositor's conservative candidate filter finds zero sprites in the
+latched OAM for that line. It still fetches live text data for the VRAM
+latch. A row test checks that a wrapped affine sprite can
+invalidate a cached line only once its attributes have latched.
+
+| Workload | Baseline CPU s | With row reuse CPU s | Median paired change |
+| --- | ---: | ---: | ---: |
+| `swiVsync` | 0.739 | 0.539 | −26.4% |
+| `objAffine` | 1.385 | 1.202 | −13.0% |
+| `swiVsync` with BG0 disabled | 0.628 | 0.451 | −28.4% |
+| `swiVsync` with OBJ disabled | 0.223 | 0.224 | +0.8% |
+
+Six alternating pairs per route, 12,000 frames each. Zeleste and SM64
+controls ran for 3,000 frames and stayed within 0.7% of baseline. All 140
+sampled frames matched across the six routes.
+In the stock 3,000-frame sweep procedure, `swiVsync` reached 21,719 FPS
+in Zaza versus 21,205 in mGBA.
+[Local profiles and benchmark data](../.zig-cache/bench/swi-vsync/)

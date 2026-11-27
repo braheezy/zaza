@@ -2214,6 +2214,37 @@ test "reused text rows still fetch VRAM and respect palette and backdrop effects
     try std.testing.expectEqual(white, machine.rendered_frame[0][0]);
 }
 
+test "plain row reuse checks latched OAM for vertically wrapped sprites" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x1040; // OBJ enabled with 1D mapping.
+    bus.writeData(u16, Bus.palette_base, 0x7C00);
+    bus.writeData(u16, Bus.palette_base + 514, 0x001F);
+    @memset(bus.vram[0x10000..][0..128], 0x11);
+    for (0..128) |index| {
+        bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(index * 8)), 0x0200);
+    }
+    machine.line_oam = bus.oam;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+
+    // A 16x16 affine sprite at Y=250 wraps into line zero once OAM is latched.
+    bus.writeData(u16, Bus.oam_base, 0x0100 | 250);
+    bus.writeData(u16, Bus.oam_base + 2, 1 << 14);
+    bus.writeData(u16, Bus.oam_base + 6, 0x0100);
+    bus.writeData(u16, Bus.oam_base + 30, 0x0100);
+    machine.renderAtHBlank(timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+
+    machine.renderAtHBlank(2 * timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+}
+
 test "timed bitmap rows use live data across page flips and format changes" {
     const std = @import("std");
     var machine: Machine = undefined;

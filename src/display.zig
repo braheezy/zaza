@@ -194,9 +194,15 @@ pub const Display = struct {
         } else {
             if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
         }
-        // Forced blank, sprites, and windows require the general compositor.
-        if (self.control & 0xF080 != 0 or self.green_swap) return null;
+        if (self.control & 0xE080 != 0 or self.green_swap) return null;
         if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        if (self.control & 0x1000 != 0) {
+            // OAM is already latched for this line. The same conservative Y filter
+            // used by the compositor can rule out every sprite before cache lookup.
+            for (0..16) |group| {
+                if (objectCandidates(self.oam, group * 8, @intCast(y)) != 0) return null;
+            }
+        }
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
         const mosaic = self.registers.stored(0x0400_004C);
         if (mode == 0) {
