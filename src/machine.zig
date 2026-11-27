@@ -1315,6 +1315,46 @@ test "IWRAM positive-offset word loads preserve PC reads, rotation and the devic
     try std.testing.expectEqual(@as(u32, 0x0401_0203), machine.cpu.readRegister(8));
 }
 
+test "IWRAM indexed byte transfers use the active registers and respect the RAM deadline" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const code = Bus.iwram_base;
+    const data = Bus.ewram_base;
+    const words = [_]u32{
+        0xE7DD_2001, // LDRB r2, [sp, r1]
+        0xE7CD_2003, // STRB r2, [sp, r3]
+        0xE7D4_500F, // LDRB r5, [r4, pc]
+        0xE7DD_6041, // LDRB r6, [sp, r1, ASR #32]
+        0xE7FD_7003, // LDRB r7, [sp, r3]!
+    };
+    for (words, 0..) |word, i| machine.bus.writeData(u32, code + @as(u32, @intCast(i * 4)), word);
+    machine.bus.writeData(u8, data, 0xA5);
+    machine.bus.writeData(u8, data + 1, 0x42);
+    machine.bus.writeData(u8, code + 0x100, 0x96);
+    machine.cpu.cpsr = 0x12; // IRQ mode has its own SP.
+    machine.cpu.banked.irq[0] = data;
+    machine.cpu.registers[1] = 1;
+    machine.cpu.registers[3] = 3;
+    machine.cpu.registers[4] = 0xF0; // The third instruction reads PC as code + 16.
+    machine.cpu.instruction_address = code;
+    machine.cpu.refillArmPipeline(&machine.bus);
+    var reference = machine;
+
+    // Fetch, EWRAM byte read and load completion need five cycles.
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
+    for (words) |_| try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(u32, 0x96), machine.cpu.readRegister(5));
+    try std.testing.expectEqual(@as(u32, 0xA5), machine.cpu.readRegister(6));
+    try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(7));
+}
+
 test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and internal cycles" {
     const words = [_]u32{
         0xE28D_8001, // ADD r8, sp, #1

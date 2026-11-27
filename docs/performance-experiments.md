@@ -801,3 +801,139 @@ states at 12 Donkey Kong checkpoints and three each on SM64 and
 `interrupts`. Differential tests cover ARM condition flags, unaligned
 table reads, IWRAM mirrors, writeback and a load ending at HBlank.
 [Checkpoint comparisons](../.zig-cache/bench/iwram-ldr-pc/indexed-states.log)
+
+### Donkey Kong after the IWRAM jump-table change
+
+On `7df6993`, the first 3,000 frames of the Donkey Kong attract sequence
+used **382.5 ms more host CPU time** in Zaza than in mGBA. The SM64 demo
+used 33 ms less in Zaza. Both ran from fresh boot with no input, the same
+emibios and software rendering. The table gives medians from six
+uninstrumented runs per ROM and core, alternating the run order.
+
+| ROM | Zaza FPS | mGBA FPS | Zaza CPU seconds | mGBA CPU seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Classic NES Donkey Kong (USA/Europe) | 1,475 | 1,816 | 2.032 | 1.649 |
+| `sm64bench.gba` | 2,066 | 2,016 | 1.450 | 1.483 |
+
+Twelve additional profiles per ROM and core sampled the host stack and
+guest PC at varied intervals. Each run's sample shares were scaled to its
+core's median uninstrumented CPU time before averaging. On Donkey Kong,
+CPU execution and bus access accounted for an estimated **409 ms** of
+excess time. Rendering added 43 ms, device service saved 74 ms, and
+other work added 4 ms. The page at `0x03004A00` still had the largest
+gap at 446 ms versus 284 ms. [Timings](../.zig-cache/bench/dk-post-ldr-pc/times.json)
+and [sample breakdown](../.zig-cache/bench/dk-post-ldr-pc/profile.log).
+
+| Selected ARM instructions executing in IWRAM | Donkey Kong Zaza ms | Donkey Kong mGBA ms | Difference |
+| --- | ---: | ---: | ---: |
+| Immediate-operand data processing | 410 | 300 | +110 |
+| Register-operand data processing | 324 | 218 | +107 |
+| Byte loads and stores with an unshifted register offset | 201 | 106 | +96 |
+| Register-indexed word loads into PC | 212 | 132 | +80 |
+| Post-increment byte loads with offset +1 | 246 | 241 | +6 |
+
+These are sampled guest-PC costs, including fetch, dispatch and retirement.
+The PC can advance during a multiply or refill, which limits attribution
+at adjacent instructions. Differences use unrounded estimates. The
+immediate and register ALU gaps combined were 217 and 216 ms in the two
+interleaved halves of the Donkey Kong profiles. The instruction census
+counted 44.32 million post-increment byte loads with offset +1, yet their
+total time was close in the two cores.
+
+This profile motivated the IWRAM ALU dispatch trial below. On Donkey Kong,
+samples at ALU guest PCs attributed 419 ms to Zaza's runner and data-processing decoder,
+versus 221 ms to mGBA's dispatch loop. SM64 showed the same pattern at
+253 ms versus 139 ms, and its register-operand ALU instructions alone
+accounted for 127 ms of excess time. Those host functions also perform
+other loop work, so measuring the savings from decode requires a trial.
+The narrower Donkey Kong candidate is unshifted register-offset byte access, particularly
+`ldrb r3, [sp, r0]` and `strb r3, [sp, r0]`.
+
+### Folding IWRAM arithmetic recognition into dispatch
+
+The fastest Donkey Kong trial used the existing 64-entry handler table for
+immediate operands and immediate shifts in user or system mode. Each
+handler supplied its known opcode bits to the scalar decoder. These forms
+need only the fetch cycle, so the runner could skip the register-shift
+deadline check. The Donkey Kong instruction census counted 142.31 million
+executed ALU instructions with these operand forms and a destination other
+than PC, out of 143.36 million executed ALU instructions in IWRAM.
+
+| Fresh boot, 3,000 frames | Stock `7df6993` FPS | Trial FPS | Paired CPU time change |
+| --- | ---: | ---: | ---: |
+| Classic NES Donkey Kong | 1,474 | 1,503 | −1.97% |
+| SM64 tour | 2,056 | 2,107 | −2.45% |
+| `interrupts` | 3,518 | 3,469 | +2.18% |
+| `audio` | 5,401 | 5,183 | +4.15% |
+| `soundDemo` | 6,854 | 6,575 | +4.63% |
+
+Six runs per build rotated the execution order. Both games improved in
+all six comparisons. Both sound demos slowed in all six, and `interrupts`
+slowed in five. The trial saved about 39 ms on Donkey Kong over 3,000 frames.
+Across all 32 ziggba ROMs,
+the median paired change per ROM was +0.01%, and the sum of median CPU
+times rose 0.76%. [Confirmation runs](../.zig-cache/bench/iwram-alu-dispatch/confirm.log)
+and [corpus timings](../.zig-cache/bench/iwram-alu-dispatch/corpus.log).
+The trial matched stock framebuffer and serialized state hashes at 12 Donkey Kong
+checkpoints and three each on SM64 and `interrupts`.
+[Replay checks](../.zig-cache/bench/iwram-alu-dispatch/states.log)
+
+Other ways to recognize the instruction also incurred costs. A 1,024-entry
+handler lookup increased Donkey Kong CPU time by 1.60% after the branch
+and transfer checks and by 2.26% before them. Classifying all IWRAM ARM
+instructions through a 4,096-entry family table cost 1.20%. Moving banked
+arithmetic, failed conditions and register-specified shifts into a
+separate helper cost 4.29% on Donkey Kong. [Lookup placement](../.zig-cache/bench/iwram-alu-dispatch/first-pass.log),
+[dispatch layouts](../.zig-cache/bench/iwram-alu-dispatch/layouts.log)
+and [helper and sound-demo comparisons](../.zig-cache/bench/iwram-alu-dispatch/final.log).
+
+The sound and interrupt regressions reproduced in separate comparisons,
+so the stock ALU dispatcher was retained.
+
+### Unshifted register offsets for IWRAM ARM byte transfers
+
+The preceding Donkey Kong profile attributed about 96 ms of excess time
+to ARM byte transfers with an unshifted register offset. The instruction
+census counted 11,527,595 loads and 8,640,281 stores of the form
+`LDRB/STRB Rd, [Rn, Rm]` in the 3,000-frame attract sequence. The IWRAM
+runner can read the two registers, add them and use the existing work-RAM
+access path, which checks the mapping and device deadline before updating
+memory or registers. This covers positive, pre-indexed byte transfers
+without writeback, including when the data is in external work RAM.
+
+Three ReleaseFast trials compared with `7df6993` over four fresh boots per
+build. Skipping the shifter for an offset encoded with `LSL #0` in the shared
+transfer decoder saved 1.68% CPU time on Donkey Kong. Using the
+immediate-shift helper for all register offsets cost 1.45%. Handling the
+byte instruction directly in the IWRAM runner saved 3.55%.
+[Screening runs](../.zig-cache/bench/iwram-byte-offset/screen.log)
+
+| Fresh boot, 3,000 frames | Stock FPS | IWRAM byte path FPS | mGBA FPS | Paired change in Zaza CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| Classic NES Donkey Kong | 1,462 | 1,522 | 1,811 | −4.08% |
+| SM64 tour | 1,998 | 1,966 | — | +0.56% |
+| `interrupts` | 3,419 | 3,412 | — | +0.02% |
+| `audio` | 5,433 | 5,465 | — | −0.69% |
+| `soundDemo` | 6,864 | 6,841 | — | +0.03% |
+
+Six runs per build rotated the execution order. FPS uses median wall time.
+The CPU column uses the median of the changes within each pair. Donkey
+Kong used less CPU time in all six comparisons. The medians were 2.050 s
+for stock, 1.968 s for the byte path and 1.654 s for mGBA. The change
+closed 21% of the remaining gap in host CPU time.
+[Confirmation runs](../.zig-cache/bench/iwram-byte-offset/confirm.log)
+
+Across 32 ziggba ROMs, the median per-ROM CPU change was −0.32% over
+three pairs each. The sum of median CPU times rose 0.05%. The three
+largest apparent slowdowns were `secondsTimer`, `objDemo` and `bgAffine`.
+Eight more pairs measured −0.22%, −0.74% and −0.03% respectively.
+SM64's eight-pair repeat measured +0.04%. The IWRAM byte path was retained.
+[Corpus timings](../.zig-cache/bench/iwram-byte-offset/corpus.log),
+[ziggba repeats](../.zig-cache/bench/iwram-byte-offset/recheck.log) and
+[SM64 repeat](../.zig-cache/bench/iwram-byte-offset/sm64-repeat.log).
+
+A differential test covers banked SP, PC as an offset, an EWRAM load
+crossing the device deadline, and neighboring shift and writeback
+encodings. All 165 unit tests passed. Framebuffers and serialized states
+matched stock at 12 Donkey Kong checkpoints and three each on SM64 and
+`interrupts`. [Replay checks](../.zig-cache/bench/iwram-byte-offset/states.log)

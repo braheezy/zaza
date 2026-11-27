@@ -728,6 +728,15 @@ fn runArmRamTransfer(
         const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
         return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
     }
+    // LDRB/STRB Rd, [Rn, Rm] use a plain register offset and no writeback.
+    if (!extra and word & 0x03E0_0FF0 == 0x03C0_0000) {
+        const destination: u4 = @truncate(word >> 12);
+        if (destination == program_counter) return null;
+        const base = self.readRegister(@truncate(word >> 16));
+        const address = base +% self.readRegister(@truncate(word));
+        const load = word & (1 << 20) != 0;
+        return self.accessRam(bus, .work, .byte, address, destination, load, budget);
+    }
     // Leave indexed loads into PC to the redirect handler before evaluating the shifter.
     if (!extra and word & 0x0210_F000 == 0x0210_F000) return null;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, extra }) catch return null;
