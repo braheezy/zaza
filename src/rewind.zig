@@ -72,6 +72,15 @@ pub fn select(self: *History, machine: *Emulator, next: usize) bool {
     return true;
 }
 
+fn offsetLabel(self: *const History, buf: *[16]u8) []const u8 {
+    const older = self.count - self.cursor.?;
+    if (older == 0) return "0.00s";
+    const frames = older * interval_frames - self.frames_until_capture;
+    const ns = @as(u64, frames) * @import("libzaza").frame_period_ns;
+    const hundredths = (ns + std.time.ns_per_s / 200) / (std.time.ns_per_s / 100);
+    return std.fmt.bufPrint(buf, "-{d}.{d:0>2}s", .{ hundredths / 100, hundredths % 100 }) catch unreachable;
+}
+
 pub fn finish(self: *History) void {
     const selected = self.cursor orelse return;
     if (selected < self.count) {
@@ -135,7 +144,12 @@ pub const Strip = struct {
                         source[(2 * y + 1) * video.height / (2 * height)][(2 * col + 1) * video.width / (2 * width)];
                 }
             }
-            if (position == selected) @memset(frame[top + tile_height + 1][x..][0..tile_width], highlight);
+            if (position == selected) {
+                @memset(frame[top + tile_height + 1][x..][0..tile_width], highlight);
+                var buf: [16]u8 = undefined;
+                const label = history.offsetLabel(&buf);
+                @import("fps.zig").drawLabelAt(frame, label, x + (tile_width - label.len * 4) / 2, top - 8, panel, highlight);
+            }
         }
     }
 };
@@ -171,6 +185,8 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     var screen: gba.video.Frame = undefined;
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[1]), std.mem.asBytes(&screen));
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("-0.02s", history.offsetLabel(&buf));
     const strip = history.drawStrip(&screen).?;
     const x = strip.left();
     for (&screens, 0..) |*saved_frame, tile| {
@@ -183,6 +199,7 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[1]), std.mem.asBytes(&screen));
     try std.testing.expect(history.select(machine, strip.hit(x + 2 * Strip.stride, Strip.top + 1).?));
+    try std.testing.expectEqualStrings("0.00s", history.offsetLabel(&buf));
     try std.testing.expect(!history.move(machine, .newer));
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[2]), std.mem.asBytes(&screen));
@@ -191,6 +208,7 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     try std.testing.expect(!history.move(machine, .older));
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[0]), std.mem.asBytes(&screen));
+    try std.testing.expectEqualStrings("-0.52s", history.offsetLabel(&buf));
     history.finish();
     history.beforeFrame(machine);
     try machine.runFrame(gba.input.Button.right.mask());

@@ -28,7 +28,11 @@ pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
 }
 
 pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, left: usize) void {
-    for (pixels[2..9]) |*row| @memset(row[left - 1 .. left + label.len * 4], .{ 0, 0, 0, 255 });
+    drawLabelAt(pixels, label, left, 2, .{ 0, 0, 0, 255 }, .{ 255, 255, 255, 255 });
+}
+
+pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, background: @TypeOf(pixels[0][0]), ink: @TypeOf(pixels[0][0])) void {
+    for (pixels[top..][0..7]) |*row| @memset(row[left - 1 .. left + label.len * 4], background);
     for (label, 0..) |c, i| {
         const glyph: u15 = switch (c) {
             '0' => 0b111_101_101_101_111,
@@ -42,6 +46,7 @@ pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, l
             '8' => 0b111_101_111_101_111,
             '9' => 0b111_101_111_001_111,
             'x' => 0b000_000_101_010_101,
+            's' => 0b000_011_100_010_110,
             'F' => 0b111_100_110_100_100,
             'P' => 0b110_101_110_100_100,
             '.' => 0b000_000_000_000_010,
@@ -50,7 +55,7 @@ pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, l
         };
         for (0..15) |bit| {
             if (glyph & (@as(u15, 1) << @intCast(14 - bit)) != 0)
-                pixels[3 + bit / 3][left + i * 4 + bit % 3] = .{ 255, 255, 255, 255 };
+                pixels[top + 1 + bit / 3][left + i * 4 + bit % 3] = ink;
         }
     }
 }

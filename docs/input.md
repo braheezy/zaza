@@ -61,7 +61,8 @@ at normal speed. The window title shows the selected position in the history.
 While holding Backspace, use **Left** or **Right**, or **click a thumbnail** to
 choose a checkpoint. Either action stops automatic scrolling. The strip shows
 up to five nearby frames, oldest on the left, with the selection outlined in
-gold. The newest checkpoint shows where you started rewinding.
+gold. The label above the selected thumbnail shows how many seconds of game time
+you have stepped back. The newest point reads `0.00s`, where you started rewinding.
 Release Backspace to play from the selected position. If you started paused,
 the game stays paused. Choosing an earlier point discards its later history.
 Rewinding also restores the cartridge’s battery memory and ends any active
