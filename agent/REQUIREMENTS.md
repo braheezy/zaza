@@ -259,7 +259,7 @@ Users shall be able to create, name, organize, load, and delete arbitrary emulat
 
 Save states shall use a documented, versioned format with compatibility validation and backward compatibility across releases where practical.
 
-- [ ] **REQ-056 — Rewind**
+- [x] **REQ-056 — Rewind**
 
 The emulator shall support configurable real-time rewind with a navigable history of recent gameplay.
 

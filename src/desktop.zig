@@ -13,6 +13,7 @@ const Menu = @import("macos_menu.zig");
 const SaveFile = @import("save_file.zig");
 const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
+const History = @import("rewind.zig");
 const Recording = @import("desktop_recording.zig");
 const screenshot = @import("screenshot.zig");
 
@@ -51,7 +52,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     };
     app.* = .{ .storage = storage, .options = options, .audio = live_audio, .config = config };
     if (path) |initial| {
-        const loaded = try Game.load(init.gpa, init.io, initial, options, live_audio, storage, null);
+        const loaded = try Game.load(init.gpa, init.io, initial, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.options.save = .{};
     }
@@ -74,6 +75,8 @@ const Game = struct {
     refresh_frame: bool = false,
     first_frame: bool = true,
     recording: ?Recording = null,
+    history: History,
+    next_rewind_ns: ?i96 = null,
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -84,6 +87,7 @@ const Game = struct {
         options: cartridge.Options,
         audio: ?*Playback,
         storage: Storage,
+        rewind_seconds: u8,
         previous_save: ?SaveSession,
     ) !Loaded {
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -104,6 +108,7 @@ const Game = struct {
             .save = null,
             .title = title,
             .states = states,
+            .history = try History.init(allocator, rewind_seconds),
         };
         var save_options = options.save;
         if (save_options.path == null and kind != .none) {
@@ -182,6 +187,7 @@ const App = struct {
     app_thread: mach.Thread = undefined,
     renderer: ?Renderer = null,
     keys: input.LiveKeys = .{},
+    rewind_key: ?mach.Core.KeyButtonID = null,
     fast_forward_key: ?mach.Core.KeyButtonID = null,
     next_frame_ns: ?i96 = null,
     pending: ?video.Frame = null,
@@ -255,7 +261,7 @@ const App = struct {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
-                if (game.paused) game.frames_to_advance +|= 1;
+                if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .open_rom => {
                 const path = Menu.chooseRom() orelse return;
@@ -297,6 +303,8 @@ const App = struct {
                     try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
                 }
                 try game.states.load(core.allocator, core.io, slot, game.machine);
+                game.history.clear();
+                game.next_rewind_ns = null;
                 game.frames_to_advance = 0;
                 if (app.audio) |audio| audio.discardQueued();
                 game.refresh_frame = true;
@@ -336,6 +344,7 @@ const App = struct {
             app.options,
             app.audio,
             app.storage,
+            app.config.rewind_seconds,
             previous_save,
         );
         var next = loaded.game;
@@ -364,6 +373,7 @@ const App = struct {
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*current| current else return;
+        if (game.history.cursor != null) return;
         const stopping = game.recording != null;
         if (stopping) {
             try game.stopRecording(core.io);
@@ -381,31 +391,92 @@ const App = struct {
         });
     }
 
+    fn rewindTitle(app: *App, game: *Game) void {
+        const core = app.core;
+        core.windows.lock();
+        defer core.windows.unlock();
+        if (game.history.cursor) |cursor| {
+            core.fmtTitle(app.window_id, "{s} · Rewind {d}/{d}", .{ game.title, cursor + 1, game.history.count + 1 }) catch {};
+        } else {
+            core.fmtTitle(app.window_id, "{s}", .{game.title}) catch {};
+        }
+    }
+
+    fn startRewind(app: *App, key: mach.Core.KeyButtonID) !void {
+        const io = app.core.io;
+        app.game_mutex.lockUncancelable(io);
+        defer app.game_mutex.unlock(io);
+        const game = if (app.game) |*current| current else return;
+        if (game.history.count == 0 or game.history.cursor != null) return;
+        try game.stopRecording(io);
+        game.history.begin(game.machine);
+        game.next_rewind_ns = std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms;
+        game.frames_to_advance = 0;
+        game.refresh_frame = true;
+        if (app.audio) |audio| audio.discardQueued();
+        app.rewind_key = key;
+        app.rewindTitle(game);
+    }
+
+    fn endRewind(app: *App) void {
+        if (app.rewind_key == null) return;
+        app.rewind_key = null;
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        const game = if (app.game) |*current| current else return;
+        if (game.history.cursor == null) return;
+        game.history.finish();
+        game.next_rewind_ns = null;
+        app.keys.pressed_since_sample = 0;
+        app.rewindTitle(game);
+    }
+
+    fn browseRewind(app: *App, key: mach.Core.KeyButtonID) bool {
+        if (app.rewind_key == null or (key != .left and key != .right)) return false;
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        const game = if (app.game) |*current| current else return false;
+        if (game.history.cursor == null) return false;
+        game.next_rewind_ns = null;
+        if (game.history.move(game.machine, if (key == .left) .older else .newer)) {
+            game.refresh_frame = true;
+            app.rewindTitle(game);
+        }
+        return true;
+    }
+
     pub fn pollInput(app: *App, core: *mach.Core) void {
         var events = core.events(.default);
         while (events.next()) |event| {
             switch (event) {
                 .close => core.exit(),
                 .focus_lost => {
+                    app.endRewind();
                     app.keys = .{};
                     app.fast_forward_key = null;
                 },
-                .key_press => |key| if (shortcutAction(&app.config, key.key, key.mods)) |action| {
-                    switch (action) {
-                        .recordSession => app.toggleRecording() catch |err| {
-                            std.log.err("session recording failed: {s}", .{@errorName(err)});
-                            core.windows.lock();
-                            defer core.windows.unlock();
-                            core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
-                        },
-                        .fastForward => app.fast_forward_key = key.key,
-                        .quit => core.exit(),
-                        .showFps => app.config.show_fps = !app.config.show_fps,
+                .key_repeat => |key| _ = app.browseRewind(key.key),
+                .key_press => |key| {
+                    if (app.browseRewind(key.key)) continue;
+                    if (shortcutAction(&app.config, key.key, key.mods)) |action| {
+                        switch (action) {
+                            .recordSession => app.toggleRecording() catch |err| {
+                                std.log.err("session recording failed: {s}", .{@errorName(err)});
+                                core.windows.lock();
+                                defer core.windows.unlock();
+                                core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
+                            },
+                            .rewind => app.startRewind(key.key) catch |err| std.log.err("rewind failed: {s}", .{@errorName(err)}),
+                            .fastForward => app.fast_forward_key = key.key,
+                            .quit => core.exit(),
+                            .showFps => app.config.show_fps = !app.config.show_fps,
+                        }
+                    } else if (mappedButton(key.key)) |button| {
+                        app.keys.press(button);
                     }
-                } else if (mappedButton(key.key)) |button| {
-                    app.keys.press(button);
                 },
                 .key_release => |key| {
+                    if (app.rewind_key == key.key) app.endRewind();
                     if (app.fast_forward_key == key.key) app.fast_forward_key = null;
                     if (mappedButton(key.key)) |button| app.keys.release(button);
                 },
@@ -413,6 +484,7 @@ const App = struct {
             }
         }
         if (core.outOfMemory()) {
+            app.endRewind();
             app.keys = .{};
             app.fast_forward_key = null;
         }
@@ -431,6 +503,15 @@ const App = struct {
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
         const speed = game.speed.effective(app.fast_forward_key != null, game.paused);
         if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
+        if (game.next_rewind_ns) |next| {
+            if (now_ns >= next) {
+                if (game.history.move(game.machine, .older)) {
+                    game.refresh_frame = true;
+                    app.rewindTitle(game);
+                }
+                game.next_rewind_ns = if (game.history.cursor == 0) null else now_ns + 250 * std.time.ns_per_ms;
+            }
+        }
         if (game.refresh_frame) {
             game.refresh_frame = false;
             app.keys.pressed_since_sample = 0;
@@ -441,6 +522,7 @@ const App = struct {
             app.pending = restored;
             return;
         }
+        if (game.history.cursor != null) return;
         if (game.paused) {
             if (game.frames_to_advance == 0) return;
             game.frames_to_advance -= 1;
@@ -455,6 +537,7 @@ const App = struct {
         if (speed == .fast) machine.setAudioCapture(null);
         defer if (app.audio) |audio| machine.setAudioCapture(&audio.capture);
         for (0..frames) |_| {
+            game.history.beforeFrame(machine);
             const buttons = app.keys.sample();
             machine.runFrame(buttons) catch |err| {
                 std.log.err("live emulation stopped at 0x{x:0>8}", .{machine.instructionAddress()});

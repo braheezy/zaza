@@ -2,7 +2,7 @@ const std = @import("std");
 const ini = @import("ini");
 const Config = @This();
 
-pub const Action = enum { showFps, quit, recordSession, fastForward };
+pub const Action = enum { showFps, quit, recordSession, fastForward, rewind };
 const Section = enum { other, settings, shortcuts };
 /// Physical key names accepted in zaza.ini.
 pub const Key = enum {
@@ -180,7 +180,9 @@ const Shortcut = struct {
 };
 
 show_fps: bool = false,
+rewind_seconds: u8 = 10,
 shortcuts: std.EnumArray(Action, ?Shortcut) = .init(.{
+    .rewind = .{ .key = .backspace },
     .fastForward = .{ .key = .tab },
     .showFps = .{ .key = .f3 },
     .recordSession = .{ .key = .grave },
@@ -217,6 +219,9 @@ fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
         .property => |kv| switch (section) {
             .settings => if (std.mem.eql(u8, kv.key, "showFps")) {
                 config.show_fps = if (std.mem.eql(u8, kv.value, "1")) true else if (std.mem.eql(u8, kv.value, "0")) false else return error.InvalidShowFps;
+            } else if (std.mem.eql(u8, kv.key, "rewindSeconds")) {
+                config.rewind_seconds = try std.fmt.parseInt(u8, kv.value, 10);
+                if (config.rewind_seconds > 60) return error.InvalidRewindDuration;
             },
             .shortcuts => if (std.meta.stringToEnum(Action, kv.key)) |tag| {
                 config.shortcuts.set(tag, try Shortcut.parse(kv.value));
@@ -332,4 +337,14 @@ test "desktop speed selection, hold override and paused stepping" {
         try std.testing.expectEqual(rate, selected.audioRate());
     }
     try std.testing.expectEqual(.double, Speed.half.cycleFastForward());
+}
+
+test "rewind buffer and shortcut can be configured or disabled" {
+    var reader = std.Io.Reader.fixed("[ports.qt]\nrewindSeconds=0\n[shortcutKey]\nrewind=F8\n");
+    const config = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(@as(u8, 0), config.rewind_seconds);
+    try std.testing.expectEqual(Action.rewind, config.action(.f8, .{}).?);
+    try std.testing.expectEqual(null, config.action(.backspace, .{}));
+    reader = .fixed("[ports.qt]\nrewindSeconds=61\n");
+    try std.testing.expectError(error.InvalidRewindDuration, parse(std.testing.allocator, &reader));
 }

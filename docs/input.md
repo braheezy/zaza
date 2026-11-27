@@ -52,6 +52,24 @@ restores the configured volume, or 30% if the player started muted.
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
+## Rewind
+
+Tap **Backspace** to step back to the previous checkpoint. Hold it to keep moving
+backward. Checkpoints are spaced 30 emulated frames apart, about half a second
+at normal speed. The window title shows the selected position in the history.
+
+For finer control, keep Backspace held and press **Left** or **Right**. This
+stops automatic scrolling. The rightmost position is where you started.
+Release Backspace to play from the selected position. If you started paused,
+the game stays paused. Choosing an earlier point discards its later history.
+Rewinding also restores the cartridge’s battery memory and ends any active
+input recording before moving the game.
+
+Zaza keeps about 10 seconds of history by default. In `zaza.ini`, set
+`rewindSeconds` in `[ports.qt]` to a value from 0 to 60 (0 disables rewind).
+Set `rewind` in `[shortcutKey]` to remap Backspace. Loading a disk state or
+opening a different ROM starts a fresh history.
+
 ## Save states
 
 Press **⌘S** before a difficult section and **⌘L** to retry from that frame.
