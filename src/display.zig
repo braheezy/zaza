@@ -209,6 +209,12 @@ pub const Display = struct {
             const layer = @ctz(enabled);
             const bg = self.backgroundForLine(layer, y, mosaic);
             if (bg.mosaic_width != 1) return null;
+            // The visible tiles and final bus fetch must fit in one screen block.
+            if (!bg.eight_bit and !bg.wide and bg.scroll_x & 255 <= 8 and bg.scroll_x & 7 == 0) {
+                if (self.fetchAlignedText4(bg, &text_pixels[layer], latch)) {
+                    return .{ .indexed = &text_pixels[layer] };
+                }
+            }
             var backgrounds: [4]?Background = @splat(null);
             backgrounds[layer] = bg;
             // Even a reused RGB row must drive the text VRAM bus in fetch order.
@@ -225,6 +231,23 @@ pub const Display = struct {
             return .{ .direct = self.vram[row * row_bytes ..][0..row_bytes] };
         }
         return .{ .indexed = self.mode4SourceRow(row) };
+    }
+
+    fn fetchAlignedText4(self: Display, bg: Background, pixels: *[video.width]u8, latch: *u16) bool {
+        const y = bg.sample_y & bg.yMask();
+        const map = bg.screen_base + (y >> 8) * 0x800 + ((y >> 3) & 31) * 64;
+        if (map >= background_vram_size) return false;
+        const start = map + ((bg.scroll_x & 255) >> 3) * 2;
+        for (0..video.width / 8) |column| {
+            const entry = readHalf(self.vram, start + column * 2);
+            const bytes = self.textRowBytes(4, bg.character_base, y, entry) orelse return false;
+            pixels[column * 8 ..][0..8].* = decodeTextRow(4, bytes, entry);
+        }
+        // The last bus drive comes from the tile fetched beyond the visible row.
+        const last = readHalf(self.vram, start + (video.width / 8) * 2);
+        const bytes = self.textRowBytes(4, bg.character_base, y, last) orelse return false;
+        latch.* = readHalf(bytes, if (last & 0x400 == 0) 2 else 0);
+        return true;
     }
 
     pub fn renderPlainRow(self: Display, row: *[video.width]video.Rgb, source: RowSource) void {

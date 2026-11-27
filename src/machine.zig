@@ -2235,6 +2235,37 @@ test "reused text rows still fetch VRAM and respect palette and backdrop effects
     try std.testing.expectEqual(white, machine.rendered_frame[0][0]);
 }
 
+test "aligned text rows match the compositor when the last tile changes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0100;
+    bus.bg_enable_ready = 1;
+    bus.bg_enable_previous = 1;
+    bus.display_registers.write(0x0400_0008, (31 << 8) | (3 << 2));
+    bus.display_registers.write(0x0400_0010, 8);
+    bus.writeData(u16, Bus.vram_base + 0xF802, 0x2C01); // Both flips, bank 2.
+    const offscreen_entry = Bus.vram_base + 0xF800 + 31 * 2;
+    bus.writeData(u16, offscreen_entry, 0x0402); // Flip the offscreen fetch.
+    bus.writeData(u32, Bus.vram_base + 0xC000 + 32 + 7 * 4, 0x8765_4321);
+    bus.writeData(u16, Bus.palette_base + (32 + 8) * 2, 0x001F);
+
+    for ([_]u16{ 0xABCD, 0x0123, 0xFFFF }, 0..) |word, frame| {
+        bus.writeData(u16, Bus.vram_base + 0xC000 + 64, word);
+        // An unbacked final tile uses the ordered open-bus fetch path.
+        if (frame == 2) bus.writeData(u16, offscreen_entry, 0x03FF);
+        var expected: [video.width]video.Rgb = undefined;
+        var latch = machine.text_bg_latch;
+        machine.currentDisplay().renderLine(0, &expected, &latch);
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[0]);
+        try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+        try std.testing.expectEqual(latch, machine.text_bg_latch);
+        if (frame < 2) try std.testing.expectEqual(word, machine.text_bg_latch);
+    }
+}
+
 test "plain row reuse checks latched OAM for vertically wrapped sprites" {
     const std = @import("std");
     var machine: Machine = undefined;

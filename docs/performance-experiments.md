@@ -170,3 +170,32 @@ sampled frames matched across the six routes.
 In the stock 3,000-frame sweep procedure, `swiVsync` reached 21,719 FPS
 in Zaza versus 21,205 in mGBA.
 [Local profiles and benchmark data](../.zig-cache/bench/swi-vsync/)
+
+### `memory` results-screen follow-up
+
+At `33f0e3a`, the first 300 frames took 11.3 ms of Zaza CPU time versus
+5.7 ms in mGBA. Over the next 12,000 frames, Zaza took 221.2 ms and mGBA
+took 123.2 ms. The earlier 13-pixel difference in the timing column was
+still present. Text fetching led the Zaza profile. `fetchTileRows`
+accounted for 59 of 253 samples, while CPU and bus work accounted for 26.
+
+An experiment compared packed 4bpp texels and attributes before decoding
+the row. It cut `memory` CPU time by 5.0%, while `panic` and `mode3draw`
+rose by 4.3% and 3.9%. All sampled frames matched. The packed source was
+dropped. [Local profiles and trials](../.zig-cache/bench/memory-followup/)
+
+The retained path decodes tile-aligned 4bpp rows whose map entries and
+offscreen fetch fit in one screen block. It writes indices into the
+existing row cache format and samples the final VRAM word, including
+horizontal flip. Unbacked tiles use the ordered text fetcher.
+
+In six alternating 12,000-frame pairs, `memory` fell from 226.5 ms to
+208.8 ms (7.9% median paired CPU reduction). `swiVsync` improved 2.2%.
+`panic`, `mode3draw`, scrolling `tileDemo`, and `gbadapp` stayed within
+0.9% of baseline. All 399 sampled frames matched across the six routes.
+The row test compares the optimized output and latch against full
+composition, including an offscreen tile that becomes unbacked.
+
+The final headless comparison measured `memory` at 51,865 FPS in Zaza
+and 75,292 FPS in mGBA (0.69×), and `panic` at 74,833 FPS and 81,300 FPS
+respectively (0.92×).
