@@ -95,7 +95,8 @@ fn ArmDispatch(comptime BusPtr: type) type {
             for (&handlers, 0..) |*entry, key| {
                 entry.* = switch (key) {
                     0x00...0x3f => dataHandler(@intCast(key)),
-                    0x40...0x7f => transfer,
+                    // Immediate pre-indexed LDR/STR without writeback.
+                    0x40...0x7f => if (key & 0x32 == 0x10) immediateTransfer(@intCast(key)) else transfer,
                     0x80...0x9f => blockTransfer,
                     0xa0...0xbf => branch,
                     0xc0...0xef => coprocessor,
@@ -122,13 +123,22 @@ fn ArmDispatch(comptime BusPtr: type) type {
                     const word = (instruction & 0xf00f_ffff) | (@as(u32, key) << 20);
                     if (try decodeArmDataProcessing(word)) |decoded| {
                         cpu.stepArmDataProcessing(bus, decoded);
-                    } else try cpu.stepArmMisc(bus, instruction);
+                    } else try cpu.stepArmMisc(bus, word);
+                }
+            }.run;
+        }
+
+        fn immediateTransfer(comptime key: u8) Handler {
+            return &struct {
+                fn run(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
+                    const word = (instruction & 0xf00f_ffff) | (@as(u32, key) << 20);
+                    return @call(.always_inline, executeArmTransfer, .{ cpu, bus, word, .immediate });
                 }
             }.run;
         }
 
         fn transfer(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
-            return cpu.executeArmTransfer(bus, instruction, false);
+            return cpu.executeArmTransfer(bus, instruction, .single);
         }
 
         fn blockTransfer(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
@@ -158,7 +168,7 @@ fn ArmDispatch(comptime BusPtr: type) type {
 }
 
 // These encodings overlap data processing and require additional opcode bits.
-noinline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{UnsupportedInstruction}!void {
+inline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{UnsupportedInstruction}!void {
     if (instruction & 0x0FFF_FFF0 == 0x012F_FF10) {
         try self.executeArmBx(bus, instruction);
         return;
@@ -189,7 +199,7 @@ noinline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{Unsupp
         return;
     }
     if (isArmExtraTransfer(instruction))
-        return self.executeArmTransfer(bus, instruction, true);
+        return self.executeArmTransfer(bus, instruction, .extra);
     return error.UnsupportedInstruction;
 }
 
@@ -350,18 +360,19 @@ fn executeArmTransfer(
     self: *Cpu,
     bus: anytype,
     instruction: u32,
-    extra: bool,
+    comptime form: enum { single, extra, immediate },
 ) error{UnsupportedInstruction}!void {
     const condition: u4 = @truncate(instruction >> 28);
     if (condition == 0xF) return error.UnsupportedInstruction;
-    if (!conditionPassed(condition, self.readFlags())) {
+    if (condition != 0xE and !conditionPassed(condition, self.readFlags())) {
         _ = self.advanceArmPipeline(bus);
         return;
     }
 
-    const transfer = try self.decodeArmTransfer(instruction, extra);
+    const modifier = if (form == .immediate) .always_inline else .auto;
+    const transfer = try @call(modifier, decodeArmTransfer, .{ self, instruction, form == .extra });
     _ = self.advanceArmPipeline(bus);
-    self.finishArmTransfer(bus, transfer);
+    @call(modifier, finishArmTransfer, .{ self, bus, transfer });
 }
 
 fn isArmMultiply(word: u32) bool {
@@ -778,14 +789,19 @@ fn RomThumbDispatch(comptime BusPtr: type) type {
         const table = blk: {
             @setEvalBranchQuota(20000);
             var handlers: [1024]Handler = undefined;
-            for (&handlers, 0..) |*entry, i| entry.* = handler(thumbOpcode(@as(u16, @intCast(i)) << 6));
+            for (&handlers, 0..) |*entry, i| entry.* = handler(@as(u16, @intCast(i)) << 6);
             break :blk handlers;
         };
 
-        fn handler(comptime opcode: u16) Handler {
+        fn handler(comptime prefix: u16) Handler {
             return &struct {
                 fn run(cpu: *Cpu, bus: BusPtr, op: u16) ThumbStep {
-                    return cpu.executeRomThumb(bus, opcode, op);
+                    if (prefix < 0x1800) {
+                        // This dispatch entry fixes the shift type and immediate amount.
+                        cpu.executeThumbLowAlu(prefix, prefix | (op & 0x3f)) catch unreachable;
+                        return .{};
+                    }
+                    return cpu.executeRomThumb(bus, thumbOpcode(prefix), op);
                 }
             }.run;
         }
@@ -796,7 +812,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
     // The runner checks its deadline after the complete instruction.
     const budget = std.math.maxInt(u8);
     if (opcode >= 0xD000 and opcode < 0xDF00 or opcode == 0xE000) {
-        if (opcode != 0xE000 and !conditionPassed(@truncate(opcode >> 8), self.readFlags())) return .{};
+        if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         return self.branchRomThumb(bus, target);
     }

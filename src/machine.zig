@@ -816,6 +816,28 @@ test "Thumb display polling samples the correct bus beat across display edges" {
     }
 }
 
+test "streamed Thumb immediate shifts and branches match timed execution" {
+    const std = @import("std");
+    // Start with a store so the mixed ROM runner executes the shift and branch.
+    var rom = [_]u8{ 0x08, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    for (0..96) |encoding| {
+        const shift: u16 = @intCast(encoding << 6);
+        std.mem.writeInt(u16, rom[2..4], shift | 2, .little); // Shift r0 into r2.
+        rom[5] = 0xD0 + @as(u8, @intCast(encoding % 15));
+        var batched: Machine = undefined;
+        batched.initCartridge(&rom);
+        batched.cpu.cpsr |= (1 << 5) | (1 << 29);
+        batched.cpu.registers[0] = 0x815A_0247;
+        batched.cpu.registers[1] = Bus.iwram_base;
+        batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(3));
+        for (0..3) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
 test "mixed Thumb run stops at MMIO and an exchange to ARM" {
     const std = @import("std");
     const rom = [_]u8{

@@ -302,3 +302,38 @@ CPU time (8 of 12 pairs faster). The redraw-disabled ROM used 5.5% less
 frame checkpoints across those six routes matched the baseline.
 [First timing run](../.zig-cache/bench/irq-versus-89a0853/compare-wait.log)
 and [confirmation run](../.zig-cache/bench/irq-versus-89a0853/confirm-wait.log).
+
+### ARM and Thumb dispatch on the stock interrupt demo
+
+Against `ba29b4e`, the retained change uses opcode bits already present in
+the dispatch table to specialize common ARM immediate loads and stores,
+overlapping ARM encodings, Thumb immediate shifts and conditional branches.
+The handlers use the existing transfer, ALU, and condition rules. The
+ReleaseFast CLI grew by 47,840 bytes.
+
+| 3,000-frame replay | Baseline CPU s | Candidate CPU s | Median paired change |
+| --- | ---: | ---: | ---: |
+| Stock `interrupts` | 1.017 | 0.983 | −3.2% |
+| With keypad input | 1.015 | 0.986 | −2.7% |
+| Redraw disabled | 0.741 | 0.710 | −3.7% |
+
+Six alternating pairs per route. A separate nine-round stock comparison
+measured a 3.4% reduction. An ARM fetch shortcut for the first cartridge
+window and word-wide IRQ register access each changed stock CPU time by
+less than 1%. Extending the IWRAM runner to execute BIOS instructions was
+flat on stock. Batching Thumb shift/branch pairs slowed stock by 4.5%
+despite improving the redraw-disabled replay by 2.1%.
+[Paired timings and control replays](../.zig-cache/bench/irq-stock-ba29b4e/final.log)
+
+The standard whole-process comparison measured 2,982 FPS for Zaza and
+4,594 FPS for mGBA (0.65×). Bad Apple, SM64 and Zeleste stayed within
+0.5% of baseline in the six-pair comparison. All 136 sampled frames
+matched across the six routes. All 50,000 ARM immediate-offset transfer
+vectors passed. The streamed Thumb test compares all 96 immediate shift
+encodings and subsequent branches against timed single stepping.
+
+In the final stock profile, 195 of 915 Zaza samples landed directly in
+`runRomThumb`, including 36 at its indirect opcode dispatch and 19 at
+the per-instruction deadline check. Measure how often the same Thumb
+instruction sequences recur between device deadlines before changing
+that loop. [Final host profile](../.zig-cache/bench/irq-stock-ba29b4e/hotspots.log)
