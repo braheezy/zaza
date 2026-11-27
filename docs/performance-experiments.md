@@ -226,3 +226,79 @@ The 13-pixel timing-column difference was unchanged. The standard
 3,000-frame benchmark measured 68,556 FPS for Zaza and 71,886 FPS for
 mGBA (0.95×).
 [Local write census and benchmark data](../.zig-cache/bench/memory-static/)
+
+### HBlank IRQ wrapper cost in `interrupts.gba`
+
+On `89a0853`, six alternating pairs measured host CPU time over frames
+301–3,300 with no input, the same emibios, and mGBA's initial display
+phase aligned to Zaza's. The ROM redraws 14 interrupt labels after
+`VBlankIntrWait` and records the frame number for each active IRQ flag.
+
+| ROM configuration | Zaza CPU ms | mGBA CPU ms | Gap ms |
+| --- | ---: | ---: | ---: |
+| Original | 1,054 | 627 | 427 |
+| HBlank IRQ disabled | 556 | 485 | 71 |
+| Recurring redraw disabled | 794 | 334 | 460 |
+| HBlank IRQ and recurring redraw disabled | 39 | 33 | 7 |
+| Redraw disabled, Thumb callback returns immediately | 704 | 248 | 457 |
+| Redraw disabled, ARM wrapper returns after IRQ acknowledgement and BIOS flag update | 363 | 140 | 223 |
+
+Both cores produced identical pixels at frames 300 and 3,300 for each
+configuration. A separate 30-frame instruction trace after warmup counted
+6,902 entries to the cartridge IRQ wrapper on each core for the original,
+redraw-disabled, empty-callback, and acknowledgement-only ROMs.
+
+Disabling HBlank IRQs removed 83% of the original gap. Removing the Thumb
+callback body saved about 90 ms in Zaza and 87 ms in mGBA, leaving the gap
+nearly unchanged. Skipping the rest of the ARM wrapper, including the
+callback round trip, narrowed the gap by a further 234 ms. That region
+saves and restores registers, changes CPU modes, and accesses IE and IME.
+The 223 ms remaining includes the acknowledgement, BIOS code, waiting,
+and ordinary frame work.
+
+CPU and bus work accounted for 1,273 of 1,366 Zaza samples and 797 of 914
+mGBA samples on the original ROM. With redraws disabled, Zaza's most
+frequent sampled functions were `bus.fetch`, `machine.runBatch`, and
+`timing.gamePakAccessCycles`. A further comparison can isolate the
+wrapper's stack transfers from its interrupt-register accesses.
+[Timings, host samples, and IRQ counts](../.zig-cache/bench/irq-versus-89a0853/)
+
+#### Separating the ARM wrapper operations
+
+At the same revision, nine scratch variants started from the redraw-disabled
+ROM with an empty Thumb callback. Six rounds rotated the variant order and
+alternated the emulator order. Each measured frames 301–3,300. Both cores
+entered the wrapper 6,902 times over a separate 30-frame trace in every
+variant. All frame-300 and frame-3,300 captures matched the control.
+
+| Wrapper variant | Zaza CPU ms | mGBA CPU ms | Median paired gap ms |
+| --- | ---: | ---: | ---: |
+| Empty callback | 692 | 249 | 443 |
+| Omit the callback call and return | 656 | 230 | 421 |
+| Also keep IRQs masked in system mode | 670 | 233 | 437 |
+| Masked, omit stack transfers | 606 | 222 | 385 |
+| Masked, omit IE and IME accesses and mask calculation | 613 | 206 | 406 |
+| Masked, omit both groups | 586 | 196 | 389 |
+| Omit callback and status-register operations, stay in IRQ mode | 668 | 225 | 444 |
+| Replace the entire wrapper tail with simple register instructions | 548 | 183 | 367 |
+| Return immediately after acknowledgement | 365 | 142 | 223 |
+
+The masked control keeps IRQ delivery disabled while testing the removal of
+IME writes. The stack variant restores the known IME value in a register.
+Omitted instructions otherwise occupy their original slots as ARM no-ops.
+The stack and interrupt-register effects interact, so their individual
+gap reductions cannot be added. Executing the 26 simple instructions
+between acknowledgement and return still contributed about 144 ms to the
+gap, including their effect on the remaining time spent halted.
+[Diagnostic harness](../.zig-cache/bench/irq-versus-89a0853/wrapper-split.py)
+
+Cartridge wait-state calculation accounted for 50 of 904 Zaza host samples
+with redraws disabled. A compile-time table now supplies the bus cycles
+for each ROM window, WAITCNT setting, access width and access sequence.
+In 12 alternating pairs against `89a0853`, the stock ROM used 2.0% less
+CPU time (8 of 12 pairs faster). The redraw-disabled ROM used 5.5% less
+(12 of 12 faster). Six-pair median reductions were 1.5% with keypad input,
+1.0% on Bad Apple, 0.4% on Zeleste and 1.4% on SM64. All 136 distinct
+frame checkpoints across those six routes matched the baseline.
+[First timing run](../.zig-cache/bench/irq-versus-89a0853/compare-wait.log)
+and [confirmation run](../.zig-cache/bench/irq-versus-89a0853/confirm-wait.log).
