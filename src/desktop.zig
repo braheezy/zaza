@@ -77,6 +77,7 @@ const Game = struct {
     recording: ?Recording = null,
     history: History,
     next_rewind_ns: ?i96 = null,
+    rewind_strip: ?History.Strip = null,
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -304,6 +305,7 @@ const App = struct {
                 }
                 try game.states.load(core.allocator, core.io, slot, game.machine);
                 game.history.clear();
+                game.rewind_strip = null;
                 game.next_rewind_ns = null;
                 game.frames_to_advance = 0;
                 if (app.audio) |audio| audio.discardQueued();
@@ -426,6 +428,8 @@ const App = struct {
         const game = if (app.game) |*current| current else return;
         if (game.history.cursor == null) return;
         game.history.finish();
+        game.rewind_strip = null;
+        game.refresh_frame = true;
         game.next_rewind_ns = null;
         app.keys.pressed_since_sample = 0;
         app.rewindTitle(game);
@@ -445,11 +449,29 @@ const App = struct {
         return true;
     }
 
+    fn clickRewind(app: *App, pos: mach.Core.Position) void {
+        if (app.rewind_key == null) return;
+        // Mach's macOS mouse-down event carries AppKit points measured from the bottom left.
+        const y = window_height - pos.y;
+        if (pos.x < 0 or pos.x >= window_width or y < 0 or y >= window_height) return;
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        const game = if (app.game) |*current| current else return;
+        const strip = game.rewind_strip orelse return;
+        const position = strip.hit(@intFromFloat(pos.x / window_scale), @intFromFloat(y / window_scale)) orelse return;
+        game.next_rewind_ns = null;
+        if (game.history.select(game.machine, position)) {
+            game.refresh_frame = true;
+            app.rewindTitle(game);
+        }
+    }
+
     pub fn pollInput(app: *App, core: *mach.Core) void {
         var events = core.events(.default);
         while (events.next()) |event| {
             switch (event) {
                 .close => core.exit(),
+                .mouse_press => |mouse| if (mouse.button == .left) app.clickRewind(mouse.pos),
                 .focus_lost => {
                     app.endRewind();
                     app.keys = .{};
@@ -519,6 +541,7 @@ const App = struct {
             game.machine.snapshotFrame(&restored) catch {
                 restored = @splat(@splat(black));
             };
+            game.rewind_strip = game.history.drawStrip(&restored);
             app.pending = restored;
             return;
         }

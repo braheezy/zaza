@@ -1,5 +1,6 @@
 //! Fixed-interval desktop checkpoints. The last slot also holds the live position while browsing.
 const std = @import("std");
+const video = @import("libzaza").video;
 const Emulator = @import("libzaza").Emulator;
 const History = @This();
 
@@ -54,6 +55,12 @@ pub fn move(self: *History, machine: *Emulator, direction: Direction) bool {
         .older => current -| 1,
         .newer => @min(self.count, current + 1),
     };
+    return self.select(machine, next);
+}
+
+pub fn select(self: *History, machine: *Emulator, next: usize) bool {
+    const current = self.cursor orelse return false;
+    if (next > self.count) return false;
     if (next == current) return false;
     const saved = self.slot(next);
     const previous = machine.saveMemory();
@@ -73,6 +80,71 @@ pub fn finish(self: *History) void {
         self.frames_until_capture = 0;
     }
     self.cursor = null;
+}
+
+// Only the visible checkpoints are sampled, and only when the selection changes.
+pub const Strip = struct {
+    first: usize,
+    visible: usize,
+
+    const max_visible = 5;
+    const width = 42;
+    const height = 28;
+    const border = 1;
+    const tile_width = width + 2 * border;
+    const tile_height = height + 2 * border;
+    const gap = 3;
+    const stride = tile_width + gap;
+    const top = video.height - tile_height - 4;
+    const panel: video.Rgb = .{ .red = 17, .green = 20, .blue = 25 };
+    const outline: video.Rgb = .{ .red = 98, .green = 105, .blue = 116 };
+    const highlight: video.Rgb = .{ .red = 255, .green = 215, .blue = 83 };
+
+    fn init(total: usize, selected: usize) Strip {
+        const visible = @min(total, max_visible);
+        return .{ .first = @min(selected -| (visible / 2), total - visible), .visible = visible };
+    }
+
+    fn left(self: Strip) usize {
+        return (video.width - (self.visible * stride - gap)) / 2;
+    }
+
+    pub fn hit(self: Strip, x: usize, y: usize) ?usize {
+        if (y < top or y >= top + tile_height or x < self.left()) return null;
+        const offset = x - self.left();
+        const tile = offset / stride;
+        if (tile >= self.visible or offset % stride >= tile_width) return null;
+        return self.first + tile;
+    }
+
+    fn draw(self: Strip, history: *History, frame: *video.Frame) void {
+        const selected = history.cursor.?;
+        for (frame[top - 3 ..]) |*row| @memset(row, panel);
+        var source: video.Frame = undefined;
+        for (0..self.visible) |tile| {
+            const position = self.first + tile;
+            history.slot(position).state.state.snapshotFrame(&source) catch {
+                source = @splat(@splat(.{ .red = 0, .green = 0, .blue = 0 }));
+            };
+            const x = self.left() + stride * tile;
+            const edge = if (position == selected) highlight else outline;
+            for (frame[top..][0..tile_height]) |*row| @memset(row[x..][0..tile_width], edge);
+            for (0..height) |y| {
+                for (0..width) |col| {
+                    frame[top + border + y][x + border + col] =
+                        source[(2 * y + 1) * video.height / (2 * height)][(2 * col + 1) * video.width / (2 * width)];
+                }
+            }
+            if (position == selected) @memset(frame[top + tile_height + 1][x..][0..tile_width], highlight);
+        }
+    }
+};
+
+pub fn drawStrip(self: *History, frame: *video.Frame) ?Strip {
+    const selected = self.cursor orelse return null;
+    const strip = Strip.init(self.count + 1, selected);
+    strip.draw(self, frame);
+    return strip;
 }
 
 test "rewind browses fixed frames and branches after the ring wraps" {
@@ -99,7 +171,18 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     var screen: gba.video.Frame = undefined;
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[1]), std.mem.asBytes(&screen));
-    try std.testing.expect(history.move(machine, .newer));
+    const strip = history.drawStrip(&screen).?;
+    const x = strip.left();
+    for (&screens, 0..) |*saved_frame, tile| {
+        const tile_x = x + tile * Strip.stride;
+        try std.testing.expectEqual(saved_frame[2][2], screen[Strip.top + 1][tile_x + 1]);
+        try std.testing.expectEqual(if (tile == 1) Strip.highlight else Strip.outline, screen[Strip.top][tile_x]);
+        try std.testing.expectEqual(tile, strip.hit(tile_x, Strip.top).?);
+    }
+    // Drawing on the presentation copy leaves the selected guest screenshot untouched.
+    try machine.snapshotFrame(&screen);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[1]), std.mem.asBytes(&screen));
+    try std.testing.expect(history.select(machine, strip.hit(x + 2 * Strip.stride, Strip.top + 1).?));
     try std.testing.expect(!history.move(machine, .newer));
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[2]), std.mem.asBytes(&screen));
@@ -116,4 +199,19 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     try std.testing.expectEqual(@as(usize, 1), history.count);
     history.clear();
     try std.testing.expectEqual(@as(usize, 0), history.count);
+}
+
+test "rewind thumbnail window scrolls and excludes gaps from click targets" {
+    const start = Strip.init(21, 0);
+    const middle = Strip.init(21, 10);
+    const end = Strip.init(21, 20);
+    try std.testing.expectEqual(@as(usize, 0), start.first);
+    try std.testing.expectEqual(@as(usize, 8), middle.first);
+    try std.testing.expectEqual(@as(usize, 16), end.first);
+    const x = middle.left();
+    try std.testing.expectEqual(@as(usize, 12), middle.hit(x + 4 * Strip.stride, Strip.top).?);
+    try std.testing.expectEqual(null, middle.hit(x + Strip.tile_width, Strip.top));
+    try std.testing.expectEqual(null, middle.hit(x - 1, Strip.top));
+    try std.testing.expectEqual(null, middle.hit(x, Strip.top - 1));
+    try std.testing.expectEqual(null, middle.hit(x, Strip.top + Strip.tile_height));
 }

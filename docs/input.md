@@ -58,8 +58,10 @@ Tap **Backspace** to step back to the previous checkpoint. Hold it to keep movin
 backward. Checkpoints are spaced 30 emulated frames apart, about half a second
 at normal speed. The window title shows the selected position in the history.
 
-For finer control, keep Backspace held and press **Left** or **Right**. This
-stops automatic scrolling. The rightmost position is where you started.
+While holding Backspace, use **Left** or **Right**, or **click a thumbnail** to
+choose a checkpoint. Either action stops automatic scrolling. The strip shows
+up to five nearby frames, oldest on the left, with the selection outlined in
+gold. The newest checkpoint shows where you started rewinding.
 Release Backspace to play from the selected position. If you started paused,
 the game stays paused. Choosing an earlier point discards its later history.
 Rewinding also restores the cartridge’s battery memory and ends any active
