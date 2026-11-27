@@ -337,3 +337,99 @@ In the final stock profile, 195 of 915 Zaza samples landed directly in
 the per-instruction deadline check. Measure how often the same Thumb
 instruction sequences recur between device deadlines before changing
 that loop. [Final host profile](../.zig-cache/bench/irq-stock-ba29b4e/hotspots.log)
+
+### Instruction mix inside the interrupt demo’s Thumb runner
+
+A per-PC counter on `bbd0a67` measured the stock 3,000-frame replay from
+boot. The ROM Thumb runner completed 103,760,838 instructions. Of these,
+94,233,925 immediately followed the instruction at the preceding halfword
+within the same call (90.8%). Six instructions at `0x08000AFC–0x08000B06`
+in the glyph loop accounted for about 13 million executions. The interrupt
+callback’s `BX r0` at `0x08000498` accounted for 689,693 of 844,745
+handoffs to scalar execution. Stack-relative word loads and stores
+accounted for 20.23 million completed instructions across the ROM.
+[Per-PC counts](../.zig-cache/bench/thumb-irq-bbd0a67/census.log)
+
+| Trial against `bbd0a67` | Stock CPU time change | Redraw disabled |
+| --- | ---: | ---: |
+| Track the sequential PC in a local across handler calls | +3.1% | +2.2% |
+| Dispatch queued Thumb BX directly | +0.5% | +3.1% |
+| Specialize immediate and three-operand ALU instructions by dispatch prefix | +0.2% | −0.5% |
+| Accumulate non-fetch cycles only on instructions that use them | +8.4% | +5.1% |
+| Resolve the active SP bank once per streamed run | +5.0% | +4.6% |
+| Execute conditional branches directly in the streaming loop | +3.6% | +2.4% |
+| Keep the ROM slice in a local and mask cartridge addresses | +0.9% | +0.1% |
+
+Each row uses six alternating ReleaseFast pairs per route. All 22 sampled
+frames per route matched the baseline. These trials were dropped.
+
+A compact dispatcher mapped the 1,024 prefix slots to 181 distinct
+handlers, so the compiler could inline a switch into the runner. Stock CPU
+time fell 3.2% across 12 alternating pairs (11 pairs faster). Keypad
+CPU time fell 1.7%, the redraw-disabled replay rose 0.5% and SM64 fell
+0.1%. Zeleste rose 4.9% and Bad Apple rose 2.2%. All 136 distinct frame
+checkpoints matched. Sharing shift amounts between handlers made stock
+flat and increased Zeleste CPU time 5.7%. Keeping memory handlers out of
+line increased it 2.9% on stock and 9.0% on Zeleste. All three variants
+were dropped. [Interrupt replays](../.zig-cache/bench/thumb-irq-bbd0a67/compact-check.log)
+and [confirmation and controls](../.zig-cache/bench/thumb-irq-bbd0a67/controls.log).
+
+Looking for consecutive untaken LSL/BMI pairs only after branch refills
+cost 1.1% on stock and 5.1% on Zeleste, despite saving 1.0% with redraws
+disabled. Restricting the search to taken sign branches left stock flat
+and cost 3.2% on Zeleste. Changing the prefetch FIFO’s progress calculation
+to an add followed by a clamp changed both stock and Zeleste by less than
+0.3%. These trials were also dropped.
+
+The final standard comparison on the retained build measured 2,923 FPS
+for Zaza and 4,650 FPS for mGBA (0.63×) on stock `interrupts.gba`.
+[Whole-process timings and ROM hash](../.zig-cache/bench/thumb-irq-bbd0a67/standard.log)
+
+Of the 20.23 million stack-relative transfers, 17.92 million were in
+`interrupts.drawInterruptNames` and 2.31 million in `TextLayout.layoutGlyph`.
+Across the replay, 6.43 million immediately followed another stack-relative
+transfer within the same streamed run. Specializing the transfer’s low
+register in the dispatch table changed stock CPU time by +0.1%. To narrow
+the remaining memory cost, measure the host time for these drawing
+routines’ aligned IWRAM accesses against the same guest PCs in mGBA.
+
+### Thumb stack accesses in the interrupt demo’s drawing routines
+
+On `bbd0a67`, 31 host-sampled replays per core recorded the active guest
+PC while the stock ROM ran frames 301–3,300. The guest ELF identifies the
+two drawing routines. The sample shares below are scaled to the median
+process CPU time from six separate, uninstrumented pairs (986 ms Zaza,
+625 ms mGBA). The captures at frames 300 and 3,300 matched across cores
+at GBA color depth. [Paired timings](../.zig-cache/bench/draw-stack-bbd0a67/aligned-timing.log)
+
+| Guest code | Zaza CPU ms, estimated | mGBA CPU ms, estimated |
+| --- | ---: | ---: |
+| `drawInterruptNames`, CPU and bus work | 288 | 254 |
+| Its aligned SP-relative IWRAM word handlers | 37 | 53 |
+| `TextLayout.layoutGlyph`, CPU and bus work | 46 | 34 |
+| Its aligned SP-relative IWRAM word handlers | 4 | 6 |
+| Cartridge ARM IRQ wrapper, CPU and bus work | 362 | 128 |
+
+The handler rows are subsets of their routines. They count samples inside
+the load or store handler and mGBA’s called memory function at matching
+guest opcodes. Fetch, dispatch and timing around the handler remain in
+the routine total. The sampler recovered a guest PC for 5,496 of 5,645
+Zaza samples and all 3,706 mGBA samples. The wrapper’s acknowledgement
+and masking instructions at `0x08000100–0x0800012C` accounted for about
+134 ms in Zaza versus 48 ms in mGBA. Trace the scalar ARM instruction
+fetches in that range when investigating the remaining gap.
+[Guest-PC attribution](../.zig-cache/bench/draw-stack-bbd0a67/attribution.log)
+and [wrapper breakdown](../.zig-cache/bench/draw-stack-bbd0a67/wrapper.log).
+
+The retained Thumb runner change sends aligned SP-relative IWRAM word
+loads and stores through the existing work RAM helper with their width
+and memory region known. In six alternating 3,000-frame ReleaseFast pairs
+against `bbd0a67`, stock CPU time fell 1.5% (median 1.013 s to 0.999 s),
+keypad fell 1.7%, and the redraw-disabled replay fell 0.7%. Zeleste fell
+1.7%, SM64 fell 0.5%, and Bad Apple rose 0.5%. All 136 framebuffer
+checkpoints matched. The timed single-step comparison also exercises
+banked SP, aligned and misaligned stack slots, IWRAM mirrors and EWRAM.
+[Paired controls](../.zig-cache/bench/draw-stack-bbd0a67/final.log)
+
+The standard fresh-boot comparison measured 3,012 FPS for Zaza and 4,671
+FPS for mGBA (0.64×). [Whole-process timings](../.zig-cache/bench/draw-stack-bbd0a67/standard.log)

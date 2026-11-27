@@ -872,6 +872,19 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         return self.loadCartridge(bus, .word, address, @truncate(op >> 8));
     }
     if (self.decodeThumbTransfer(opcode, op)) |transfer| {
+        // Aligned IWRAM stack slots need one data beat and no load rotation.
+        if (opcode >> 12 == 9 and transfer.address & 0xFF00_0003 == 0x0300_0000) {
+            const cycles = self.accessRam(
+                bus,
+                .work,
+                .word,
+                transfer.address,
+                transfer.register,
+                opcode == 0x9800,
+                budget,
+            ).?;
+            return .{ .cost = @intCast(cycles) };
+        }
         const kind: ArmTransfer.Operation = switch (transfer.operation) {
             .str, .ldr => .word,
             .strh, .ldrh => .halfword,

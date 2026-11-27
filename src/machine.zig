@@ -929,15 +929,20 @@ test "streamed Thumb calls and stack returns match timed execution" {
             // Save r4 and LR, call backwards to 0x10, restore, then BX r0.
             std.mem.writeInt(u16, data[0x1000 + 2 * i ..][0..2], op, .little);
         }
-        for ([_]u16{ 0xB5FF, 0x242A, 0xBCFF, 0xBC08, 0x4718 }, 0..) |op, i| {
-            // Save all low registers and LR, change r4, then return through r3.
+        // Store r4 and load the same slot into r1 at the largest SP-relative word offset.
+        for ([_]u16{ 0xB5FF, 0x94FF, 0x99FF, 0x242A, 0xBCFF, 0xBC08, 0x4718 }, 0..) |op, i| {
             std.mem.writeInt(u16, data[0x10 + 2 * i ..][0..2], op, .little);
         }
         break :blk data;
     };
     for ([_]u16{ 0, 0x4317 }) |waitcnt| {
         // Include a misaligned SP and a stack frame that wraps through an IWRAM mirror.
-        for ([_]u32{ Bus.ewram_base + 0x82, Bus.iwram_base + 0x80, Bus.iwram_base + 0x8010 }) |sp| {
+        for ([_]u32{
+            Bus.ewram_base + 0x82,
+            Bus.iwram_base + 0x80,
+            Bus.iwram_base + 0x82,
+            Bus.iwram_base + 0x8010,
+        }) |sp| {
             var batched: Machine = undefined;
             batched.initCartridge(&rom);
             batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
