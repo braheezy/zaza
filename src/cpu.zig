@@ -666,6 +666,7 @@ noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u6
             std.mem.writeInt(u32, location, self.readRegister(register), .little);
         }
     }
+    if (!load and region == 6) bus.noteVramWrite(range.address & ~@as(u32, 3), count, 4);
     if (word & (1 << 21) != 0) self.writeGeneralRegister(base, range.updated_base);
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);
@@ -724,6 +725,7 @@ inline fn accessRam(
         self.writeGeneralRegister(register, op.loadValue(std.mem.readInt(T, bytes, .little), address));
     } else {
         std.mem.writeInt(T, bytes, @truncate(self.readRegister(register)), .little);
+        if (memory == .work_and_video and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
     }
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += internal;

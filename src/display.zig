@@ -178,6 +178,21 @@ pub const Display = struct {
         indexed: *const [video.width]u8,
     };
 
+    pub const AlignedTextRow = struct {
+        revision: u64,
+        start: u16,
+        character_base: u16,
+        tile_y: u3,
+        latch: u16,
+    };
+
+    pub const TextRowCache = struct {
+        revision: u64,
+        previous: ?AlignedTextRow,
+        pixels: *const [video.width]u8,
+        next: ?AlignedTextRow = null,
+    };
+
     const backdrop_indices: [video.width]u8 = @splat(0);
 
     /// Return the source when at most one layer supplies the row without effects.
@@ -186,6 +201,7 @@ pub const Display = struct {
         y: usize,
         text_pixels: *[4][video.width]u8,
         latch: *u16,
+        cache: *TextRowCache,
     ) ?RowSource {
         const mode = self.control & 7;
         const enabled: u4 = @truncate(self.control >> 8);
@@ -211,8 +227,8 @@ pub const Display = struct {
             if (bg.mosaic_width != 1) return null;
             // The visible tiles and final bus fetch must fit in one screen block.
             if (!bg.eight_bit and !bg.wide and bg.scroll_x & 255 <= 8 and bg.scroll_x & 7 == 0) {
-                if (self.fetchAlignedText4(bg, &text_pixels[layer], latch)) {
-                    return .{ .indexed = &text_pixels[layer] };
+                if (self.fetchAlignedText4(bg, &text_pixels[layer], latch, cache)) |pixels| {
+                    return .{ .indexed = pixels };
                 }
             }
             var backgrounds: [4]?Background = @splat(null);
@@ -233,21 +249,45 @@ pub const Display = struct {
         return .{ .indexed = self.mode4SourceRow(row) };
     }
 
-    fn fetchAlignedText4(self: Display, bg: Background, pixels: *[video.width]u8, latch: *u16) bool {
+    fn fetchAlignedText4(
+        self: Display,
+        bg: Background,
+        pixels: *[video.width]u8,
+        latch: *u16,
+        cache: *TextRowCache,
+    ) ?*const [video.width]u8 {
         const y = bg.sample_y & bg.yMask();
         const map = bg.screen_base + (y >> 8) * 0x800 + ((y >> 3) & 31) * 64;
-        if (map >= background_vram_size) return false;
+        if (map >= background_vram_size) return null;
         const start = map + ((bg.scroll_x & 255) >> 3) * 2;
+        const tile_y: u3 = @truncate(y);
+        if (cache.previous) |previous| {
+            if (previous.revision == cache.revision and previous.start == start and
+                previous.character_base == bg.character_base and previous.tile_y == tile_y)
+            {
+                // A fully backed row drives the same final word regardless of the incoming latch.
+                latch.* = previous.latch;
+                cache.next = previous;
+                return cache.pixels;
+            }
+        }
         for (0..video.width / 8) |column| {
             const entry = readHalf(self.vram, start + column * 2);
-            const bytes = self.textRowBytes(4, bg.character_base, y, entry) orelse return false;
+            const bytes = self.textRowBytes(4, bg.character_base, y, entry) orelse return null;
             pixels[column * 8 ..][0..8].* = decodeTextRow(4, bytes, entry);
         }
         // The last bus drive comes from the tile fetched beyond the visible row.
         const last = readHalf(self.vram, start + (video.width / 8) * 2);
-        const bytes = self.textRowBytes(4, bg.character_base, y, last) orelse return false;
+        const bytes = self.textRowBytes(4, bg.character_base, y, last) orelse return null;
         latch.* = readHalf(bytes, if (last & 0x400 == 0) 2 else 0);
-        return true;
+        cache.next = .{
+            .revision = cache.revision,
+            .start = @intCast(start),
+            .character_base = @intCast(bg.character_base),
+            .tile_y = tile_y,
+            .latch = latch.*,
+        };
+        return pixels;
     }
 
     pub fn renderPlainRow(self: Display, row: *[video.width]video.Rgb, source: RowSource) void {

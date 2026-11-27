@@ -199,3 +199,30 @@ composition, including an offscreen tile that becomes unbacked.
 The final headless comparison measured `memory` at 51,865 FPS in Zaza
 and 75,292 FPS in mGBA (0.69×), and `panic` at 74,833 FPS and 81,300 FPS
 respectively (0.92×).
+
+### Reusing backed text rows across frames
+
+At `934e921`, a write census for `memory` found map changes in screen block
+31 at startup and tile changes in 2 KiB blocks 0–8 over frames 4–13.
+Background VRAM received zero writes from frames 14 through 12,300.
+
+Fully backed, aligned 4bpp rows can now reuse their palette indices and
+final VRAM latch when the map start, character base, tile row, and
+background VRAM revision match. CPU and DMA writes advance the revision
+before the next affected scanline. The existing live palette comparison
+still governs RGB reuse.
+
+| Workload | Baseline CPU ms | With text reuse CPU ms | Median paired change |
+| --- | ---: | ---: | ---: |
+| `memory` | 212.0 | 151.2 | −28.2% |
+| `swiVsync` | 528.3 | 494.8 | −7.1% |
+
+Six alternating pairs of 12,000 frames per row. Seven controls, including
+scrolling `tileDemo`, rotating `bgAffine`, Zeleste, and Bad Apple, stayed
+within 1.0% of baseline. All 601 captures matched across the nine routes.
+
+Over frames 301–12,300, Zaza took 147.3 CPU ms versus mGBA's 125.7 ms.
+The 13-pixel timing-column difference was unchanged. The standard
+3,000-frame benchmark measured 68,556 FPS for Zaza and 71,886 FPS for
+mGBA (0.95×).
+[Local write census and benchmark data](../.zig-cache/bench/memory-static/)

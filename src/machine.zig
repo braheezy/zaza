@@ -27,13 +27,14 @@ scanline_cache: ScanlineCache = .{},
 
 const vblank_start = timing.vblank_start;
 
-// A valid row's RGB data is already in rendered_frame. Compare live inputs
-// so DMA and direct VRAM writes cannot leave a stale row behind.
+// A valid row's RGB data is already in rendered_frame. Reuse it when the live
+// inputs match or the aligned text row's background VRAM revision still matches.
 const ScanlineCache = struct {
     valid: ScanlineValidRows = .initEmpty(),
     format: @import("std").meta.Tag(Display.RowSource) = .indexed,
     source_bytes: [video.bitmap_size_bytes]u8 = undefined,
     palette: [512]u8 = @splat(0),
+    aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
 
     fn reuse(
         self: *ScanlineCache,
@@ -61,8 +62,9 @@ const ScanlineCache = struct {
 
                 const row_bytes = bytes.len;
                 const cached = self.source_bytes[line * row_bytes ..][0..row_bytes];
-                if (self.valid.isSet(line) and mem.eql(u8, cached, bytes)) return true;
-                cached.* = bytes.*;
+                if (self.valid.isSet(line) and (cached == bytes or mem.eql(u8, cached, bytes)))
+                    return true;
+                if (cached != bytes) cached.* = bytes.*;
                 self.valid.set(line);
                 return false;
             },
@@ -420,7 +422,14 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
     var text_pixels: [4][video.width]u8 = undefined;
-    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch);
+    var text_cache: Display.TextRowCache = .{
+        .revision = self.bus.bg_vram_revision,
+        .previous = if (self.scanline_cache.format == .indexed and
+            self.scanline_cache.valid.isSet(line)) self.scanline_cache.aligned_text[line] else null,
+        .pixels = self.scanline_cache.source_bytes[line * video.width ..][0..video.width],
+    };
+    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
+    self.scanline_cache.aligned_text[line] = text_cache.next;
     if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
         const row = &self.rendered_frame[line];
         if (source) |plain| {
@@ -1971,6 +1980,34 @@ test "Mode 0 replay samples visible lines before HBlank DMA updates the backdrop
     try std.testing.expectEqual(video.decodeColor(0), frame[0][0]);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[1][0]);
     try std.testing.expectEqual(video.decodeColor(0x03E0), frame[2][0]);
+}
+
+test "HBlank VRAM DMA invalidates a cached text row before the next line" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA }); // B to self.
+    const bus = &machine.bus;
+    bus.writeData(u16, Bus.dispcnt_address, 0x0100);
+    bus.writeData(u16, 0x0400_0008, 31 << 8);
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03E0);
+    bus.writeData(u32, Bus.vram_base, 0x1111_1111);
+    bus.writeData(u32, Bus.vram_base + 4, 0x1111_1111);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    try machine.runFrame(0); // Allow the BG enable to latch.
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[1][0]);
+    try std.testing.expect(machine.scanline_cache.aligned_text[1] != null);
+
+    // DMA3 replaces the second tile row at HBlank 0.
+    bus.writeData(u32, Bus.iwram_base, 0x2222_2222);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.vram_base + 4);
+    bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(green, machine.rendered_frame[1][0]);
 }
 
 test "machine clock routes timer overflow IRQs while delivery is masked" {

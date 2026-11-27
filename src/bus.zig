@@ -72,6 +72,7 @@ ewram: [ewram_size_bytes]u8 = @splat(0),
 iwram: [iwram_size_bytes]u8 = @splat(0),
 palette: [palette_size_bytes]u8 = @splat(0),
 vram: [vram_size_bytes]u8 = @splat(0),
+bg_vram_revision: u64 = 0,
 oam: [oam_size_bytes]u8 = @splat(0),
 // Display control storage; rendering currently uses only the mode bits.
 dispcnt: u16 = 0,
@@ -995,6 +996,16 @@ inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
         self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
     } else {
         std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
+    }
+    self.noteVramWrite(address, 1, @sizeOf(T));
+}
+
+pub inline fn noteVramWrite(self: *Bus, address: u32, count: u32, comptime bytes_per_write: u32) void {
+    const offset = address & 0x1FFFF;
+    // Mirrors only reach OBJ VRAM. Count each backed BG write, including
+    // each word of a block transfer, so batched and individual writes agree.
+    if (offset < 0x10000) {
+        self.bg_vram_revision +%= @min(count, (0x10000 - offset) / bytes_per_write);
     }
 }
 

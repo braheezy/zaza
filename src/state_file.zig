@@ -104,6 +104,8 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
                 // Recalculate this deadline when an ARM batch starts.
                 if (reading) value.irq_access_deadline = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "bg_vram_revision")) {
+                if (reading) value.bg_vram_revision = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
                     std.mem.eql(u8, f.name, "matrix"))) and
@@ -154,6 +156,7 @@ test "desktop state data excludes transient rendering and IRQ batching state" {
     try transfer(&original.writer, &emulator.machine);
 
     emulator.machine.scanline_cache.valid.set(0);
+    emulator.machine.bus.bg_vram_revision = 42;
     emulator.machine.bus.irq_access_deadline = 100;
     var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer cached.deinit();
@@ -164,6 +167,7 @@ test "desktop state data excludes transient rendering and IRQ batching state" {
     try transfer(&reader, &emulator.machine);
     try std.testing.expectEqual(original.written().len, reader.seek);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
 }
 
