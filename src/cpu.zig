@@ -721,22 +721,35 @@ fn runArmRamTransfer(
     comptime extra: bool,
     budget: u64,
 ) ?u8 {
-    // LDR Rd, [Rn, #imm] needs only a base and a positive byte offset.
-    if (!extra and word & 0x03F0_0000 == 0x0190_0000) {
-        const destination: u4 = @truncate(word >> 12);
-        if (destination == program_counter) return null;
-        const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
-        return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
-    }
-    // LDRB/STRB Rd, [Rn, Rm] use a plain register offset and no writeback.
-    if (!extra and word & 0x03E0_0FF0 == 0x03C0_0000) {
-        const destination: u4 = @truncate(word >> 12);
-        if (destination == program_counter) return null;
-        const base = self.readRegister(@truncate(word >> 16));
-        const address = base +% self.readRegister(@truncate(word));
-        const load = word & (1 << 20) != 0;
-        return self.accessRam(bus, .work, .byte, address, destination, load, budget);
-    }
+    if (!extra) switch (@as(u6, @truncate(word >> 20))) {
+        // Pre-indexed word load with a positive immediate and no writeback.
+        0x19 => {
+            const destination: u4 = @truncate(word >> 12);
+            if (destination == program_counter) return null;
+            const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
+            return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
+        },
+        // Byte transfers with an unshifted register offset and no writeback.
+        0x3C, 0x3D => if (word & 0xFF0 == 0) {
+            const destination: u4 = @truncate(word >> 12);
+            if (destination == program_counter) return null;
+            const base = self.readRegister(@truncate(word >> 16));
+            const address = base +% self.readRegister(@truncate(word));
+            const load = word & (1 << 20) != 0;
+            return self.accessRam(bus, .work, .byte, address, destination, load, budget);
+        },
+        // Post-indexed byte load with a positive immediate.
+        0x0D => {
+            const base: u4 = @truncate(word >> 16);
+            const destination: u4 = @truncate(word >> 12);
+            if (base == program_counter or destination == program_counter) return null;
+            const address = self.readRegister(base);
+            const cycles = self.accessRam(bus, .work, .byte, address, destination, true, budget) orelse return null;
+            if (base != destination) self.writeGeneralRegister(base, address +% (word & 0xFFF));
+            return cycles;
+        },
+        else => {},
+    };
     // Leave indexed loads into PC to the redirect handler before evaluating the shifter.
     if (!extra and word & 0x0210_F000 == 0x0210_F000) return null;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, extra }) catch return null;

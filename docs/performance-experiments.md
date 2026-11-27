@@ -937,3 +937,179 @@ crossing the device deadline, and neighboring shift and writeback
 encodings. All 165 unit tests passed. Framebuffers and serialized states
 matched stock at 12 Donkey Kong checkpoints and three each on SM64 and
 `interrupts`. [Replay checks](../.zig-cache/bench/iwram-byte-offset/states.log)
+
+### Donkey Kong profile after the indexed byte-transfer change
+
+On the same 3,000-frame attract sequence, `7df6993` ran at 1,435 FPS,
+`1906434` at 1,489 FPS and mGBA `feeea8f5c` at 1,785 FPS. Median host
+CPU times were 2.087, 2.009 and 1.677 seconds. The newer Zaza build saved
+78 ms and finished ahead of its parent in all six timing rounds. The
+remaining difference against mGBA was 332 ms. Each round used a different
+ordering of the three builds. [Uninstrumented timings](../.zig-cache/bench/dk-post-byte/times.json)
+
+Eighteen additional replays per build sampled the host stack and guest PC
+at matched, varied intervals. Each replay's sample shares were scaled to
+its build's median uninstrumented CPU time and then averaged. There were
+10,989 samples for the parent, 10,632 for the current build and 8,826 for
+mGBA. The table shows selected instruction families across the whole replay.
+
+| Guest ARM instructions in IWRAM | Parent CPU ms | Current CPU ms | mGBA CPU ms | Current gap |
+| --- | ---: | ---: | ---: | ---: |
+| Arithmetic and logic | 738 | 736 | 562 | +174 ms |
+| Byte loads with post-increment by one | 269 | 278 | 234 | +44 ms |
+| Register-indexed word loads into PC | 199 | 185 | 143 | +42 ms |
+| Positive, unshifted indexed byte loads and stores handled by the change | 212 | 107 | 114 | −6 ms |
+
+Arithmetic had the largest remaining gap in both interleaved halves
+(175 and 174 ms). Samples at the indexed byte instructions decreased by
+104 ms overall, with reductions of 113 and 96 ms in the two halves.
+The sampled change for one instruction family can exceed the net saving
+across the process. [Host and guest profile](../.zig-cache/bench/dk-post-byte/profile.log)
+
+Within the ten instructions at `0x03004A1C–0x03004A40`, current Zaza used
+an estimated 363 ms versus 277 ms in mGBA. The 86 ms gap comprised 29 ms
+across five arithmetic instructions, 26 ms at the indirect jump, 23 ms at
+the two post-increment byte loads and 7 ms at the indexed byte load/store
+pair. The jump at `0x03004A40` had the largest difference at a single PC.
+Instruction-boundary attribution is approximate. For example, about 21 ms
+sampled at unconditional post-increment byte-load PCs across the ROM fell
+inside Zaza's jump helper, which had already written the target PC.
+
+This profile suggested deferring the sequential PC store across consecutive
+IWRAM arithmetic instructions that cannot observe R15. At arithmetic guest
+PCs, 35 ms of Zaza samples landed on the host instruction that adds four
+to the PC and 30 ms on the following store to `instruction_address`.
+The hot loop contains four consecutive arithmetic instructions at
+`0x03004A24–0x03004A30`. A trial should still publish the exact PC at
+every handoff and device deadline. The 65 ms includes work to advance
+the PC that the runner still needs, so savings require a paired replay.
+
+### Deferring the guest PC across IWRAM arithmetic and logic
+
+On `1906434`, the 3,000-frame Donkey Kong attract replay executed 143.02
+million IWRAM ARM data-processing instructions with an ordinary destination.
+Only 537,885 (0.38%) read R15 as an operand. Four ReleaseFast runs per build
+compared ways to keep the sequential PC in a local variable. Guarding PC
+reads in the runner cost 4.44% CPU. Moving that check into the opcode handlers
+cost 2.25%. Passing the local PC directly to the operand reader cost 0.38%.
+Executing one extra arithmetic instruction cost 0.85% with the intermediate
+PC store deferred and 0.60% with the store retained.
+[Donkey Kong screening runs](../.zig-cache/bench/iwram-alu-pc/screen.log)
+
+Sharing one step and cycle budget across a run of one-cycle ALU instructions
+saved 1.48% CPU on Donkey Kong in the first screen. In a second four-round
+comparison, the same loop saved 1.07% with the intermediate stores deferred
+and cost 0.46% with every PC stored. Allowing PC sources by passing the current
+address to the operand reader saved 1.93% on Donkey Kong, but cost 2.92% on
+SM64, 1.65% on `interrupts`, 4.42% on `audio` and 4.50% on `soundDemo`.
+[Batch and PC-store controls](../.zig-cache/bench/iwram-alu-pc/spans.log)
+
+A separate instrumented replay counted how often enough arithmetic followed
+to justify entering the batch. Of 40.28 million entries on Donkey Kong,
+42.6% consumed at most one additional instruction. On SM64 the corresponding
+figures were 26.59 million and 51.3%. Requiring both upcoming words to have
+the shape of one-cycle ALU instructions would retain 82.6% of the additional
+instructions on Donkey Kong and 83.5% on SM64. The interrupt demo never
+entered the batch. Any timing change there came from outside the batch body.
+[Entry and length counts](../.zig-cache/bench/iwram-alu-pc/census.log)
+
+With the two-word lookahead, passing the PC to the operand reader saved
+2.21% on Donkey Kong but cost 3.28% on SM64. Excluding PC sources instead
+saved 0.69% on Donkey Kong and cost 5.02% on SM64. Moving that loop into
+a separate non-inlined function cost both games over 5%.
+[Lookahead and function placement](../.zig-cache/bench/iwram-alu-pc/gates.log)
+
+Six fresh boots per build confirmed the two-word lookahead with PC operands.
+All builds used the same BIOS and 3,000 frames without input. Run order
+rotated and reversed. FPS uses median wall time. The last column is the median
+of the trial's CPU time change within each pair.
+
+| ROM | Stock FPS | Trial FPS | Paired CPU change |
+| --- | ---: | ---: | ---: |
+| Classic NES Donkey Kong | 1,490 | 1,549 | −3.04% |
+| SM64 tour | 2,045 | 1,971 | +3.62% |
+| `interrupts` | 3,507 | 3,522 | −0.13% |
+| `audio` | 5,360 | 5,393 | −0.67% |
+| `soundDemo` | 6,760 | 6,528 | +2.04% |
+
+mGBA reached 1,804 FPS on Donkey Kong in the same runs. The trial used less
+CPU on Donkey Kong and more on both SM64 and `soundDemo` in all six pairs.
+Those repeatable regressions ruled out adopting the new loop. The trial
+passed 166 tests, including a scalar comparison across display boundaries and
+PC operands. Serialized state and framebuffer hashes matched stock at 12
+Donkey Kong checkpoints and three each on SM64 and `interrupts`.
+[Confirmation runs](../.zig-cache/bench/iwram-alu-pc/confirm.log) and
+[checkpoint comparisons](../.zig-cache/bench/iwram-alu-pc/states.log).
+
+### Post-increment byte loads in Donkey Kong
+
+Reclassifying the 18 sampled replays per emulator from the
+`1906434` profile separated time in the preceding jump from time in the
+byte transfer. At unconditional `LDRB Rd, [Rn], #1` addresses, Zaza
+spent an estimated 157 ms and mGBA 105 ms per 3,000 frames. The full
+Zaza stacks put 24 ms inside `tryIwramLoadPc`, including its inlined
+callees. At conditional forms, the totals were 121 and 129 ms, with
+less than 1 ms inside the jump helper. Across both conditions, Zaza
+spent 52 ms decoding the transfer. Each estimate uses the sample share
+of each replay scaled to uninstrumented CPU time.
+[Zaza call stacks](../.zig-cache/bench/iwram-post-byte/zaza-profile.log)
+and [mGBA call stacks](../.zig-cache/bench/iwram-post-byte/mgba-profile.log).
+
+The Zaza IWRAM runner attempted 44.16 million of these loads. Of those,
+44.01 million targeted EWRAM, and the base and destination were both in
+R0–R7 for 99.8% of attempts. The SM64 tour never attempted this encoding
+in the runner. These counters include attempts handed off at a device
+deadline or outside work RAM. [Address and register counts](../.zig-cache/bench/iwram-post-byte/count.log)
+
+Four fresh boots compared ways to bypass the generic transfer decoder.
+Specializing just the +1 encoding saved 2.49% CPU on Donkey Kong.
+Handling every positive immediate inline saved 1.86%, moving that case to
+a non-inlined helper saved 2.61%, and specializing R0–R7 saved 3.03%.
+All used the same work-RAM access and deadline checks.
+[Screening runs](../.zig-cache/bench/iwram-post-byte/screen.log)
+
+The next trial used bits 25–20 of the instruction to select among the
+existing word load, the unshifted indexed byte transfer and the new
+post-indexed byte load. It used the active register bank and wrote back
+the incremented base only after a successful read into a different
+register. Six fresh boots per build used the same BIOS and 3,000 frames
+without input, rotating and reversing the execution order.
+
+| Workload | Stock FPS | Opcode switch FPS | Median paired CPU change |
+| --- | ---: | ---: | ---: |
+| Classic NES Donkey Kong | 1,532 | 1,584 | −3.24% |
+| SM64 tour | 2,059 | 2,059 | +0.01% |
+| `interrupts` | 3,546 | 3,575 | −0.65% |
+| `audio` | 5,603 | 5,594 | +0.13% |
+| `soundDemo` | 7,010 | 7,019 | −0.26% |
+
+mGBA reached 1,823 FPS on Donkey Kong in the same runs. The opcode
+switch saved CPU time on DK in all six pairs. The low-register trial
+saved 2.81% on DK but cost 4.37% on `audio` and 3.55% on `soundDemo`.
+[Confirmation timings](../.zig-cache/bench/iwram-post-byte/confirm.log)
+
+Across all 32 ziggba ROMs, three alternating pairs per ROM gave a median
+CPU change of −0.04%. The sum of per-ROM median CPU times fell 0.05%.
+The two largest apparent slowdowns, `mode4flip` and `screenBlock`, measured
++0.43% and +0.49% over eight more pairs. The opcode switch was retained.
+[Corpus results](../.zig-cache/bench/iwram-post-byte/corpus-summary.log) and
+[repeat timings](../.zig-cache/bench/iwram-post-byte/repeat.log).
+
+All 166 tests passed. A scalar comparison covers a deadline too short
+for the EWRAM read, a failed condition, a larger immediate offset,
+overlapping registers and banked SP writeback. Framebuffer and serialized
+state hashes matched stock at 12 Donkey Kong checkpoints and three each
+on SM64 and `interrupts`. [Replay checkpoints](../.zig-cache/bench/iwram-post-byte/states-dispatch.log)
+
+Twelve further profiles per Zaza build used matching sampling intervals and
+the same guest-PC capture point in the runner. Across the post-increment
+byte-load addresses, estimated time in the generic transfer decoder fell
+from 48 ms to 2 ms. Total time attributed to those addresses fell from
+288 ms to 234 ms, including neighboring jump work. At the indirect jump
+itself (`0x03004A40`), the updated build still sampled at 53 ms against
+23 ms for mGBA. Measuring the cost of leaving and re-entering the runner
+at that jump separately from its table read and pipeline refill is the
+next experiment. [Stock profile](../.zig-cache/bench/iwram-post-byte/fresh-stock.log),
+[updated profile](../.zig-cache/bench/iwram-post-byte/matched-trial.log),
+[Zaza instruction costs](../.zig-cache/bench/iwram-post-byte/next-trial.log)
+and [mGBA instruction costs](../.zig-cache/bench/iwram-post-byte/next-mgba.log).

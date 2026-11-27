@@ -1206,6 +1206,43 @@ test "IWRAM arithmetic run preserves prefetched words, PC operands and bus timin
     }
 }
 
+test "IWRAM post-indexed byte loads respect deadlines, register aliases and conditions" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const code = Bus.iwram_base;
+    const data = Bus.ewram_base;
+    const words = [_]u32{
+        0xE4D0_1001, // LDRB r1, [r0], #1
+        0x04D0_2001, // LDRBEQ r2, [r0], #1 (skipped)
+        0xE4D0_2123, // LDRB r2, [r0], #0x123
+        0xE4D0_0001, // LDRB r0, [r0], #1 (loaded value wins)
+        0xE4DD_3001, // LDRB r3, [sp], #1 (banked SP)
+    };
+    for (words, 0..) |word, i| machine.bus.writeData(u32, code + @as(u32, @intCast(i * 4)), word);
+    machine.bus.writeData(u8, data, 0x96);
+    machine.bus.writeData(u8, data + 1, 0x42);
+    machine.bus.writeData(u8, data + 0x124, 0xA5);
+    machine.cpu.cpsr = 0x12;
+    machine.cpu.banked.irq[0] = data;
+    machine.cpu.registers[0] = data;
+    machine.cpu.instruction_address = code;
+    machine.cpu.refillArmPipeline(&machine.bus);
+    var reference = machine;
+
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
+    for (words) |_| try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    try std.testing.expectEqual(@as(u32, 0xA5), machine.cpu.readRegister(0));
+    try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(2));
+    try std.testing.expectEqual(data + 1, machine.cpu.readRegister(13));
+}
+
 test "mixed ARM work RAM runs preserve stores to code, load timing and branch refills" {
     const std = @import("std");
     var batched: Machine = undefined;
