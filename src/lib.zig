@@ -1,5 +1,6 @@
 //! Caller-owned GBA emulation. All mutable state belongs to one Emulator.
 const Machine = @import("machine.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 const std = @import("std");
 pub const video = @import("video.zig");
 pub const input = @import("input.zig");
@@ -8,7 +9,14 @@ pub const sample_rate = @import("audio.zig").sample_rate;
 pub const SaveMemory = @import("save_memory.zig");
 pub const frame_period_ns = @import("timing.zig").cycles_per_frame * std.time.ns_per_s / (1 << 24);
 pub const Bios = [@import("bus.zig").bios_size_bytes]u8;
-pub const max_rom_size = 32 * 1024 * 1024;
+const linear_rom_size = 32 * 1024 * 1024;
+pub const max_rom_size = MatrixMemory.rom_size;
+
+pub fn validateRom(rom: []const u8) !void {
+    if (rom.len < 8) return error.RomTooShort;
+    if (rom.len > linear_rom_size and MatrixMemory.detect(rom) == null)
+        return error.RomTooLarge;
+}
 
 pub const Options = struct {
     bios: *const Bios = bundled_bios,
@@ -20,8 +28,7 @@ pub const Emulator = struct {
 
     /// Borrows both images for the lifetime of this emulator and its checkpoints.
     pub fn init(self: *Emulator, rom: []const u8, options: Options) !void {
-        if (rom.len < 8) return error.RomTooShort;
-        if (rom.len > max_rom_size) return error.RomTooLarge;
+        try validateRom(rom);
         switch (options.boot) {
             .cartridge => self.machine.initCartridgeWithBios(rom, options.bios),
             .bios => self.machine.initBios(rom, options.bios),

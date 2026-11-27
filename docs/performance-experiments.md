@@ -1,0 +1,228 @@
+# Performance experiments
+
+Use this log when choosing a hotspot to revisit. Record the workload, what changed, and what evidence would justify another pass. A faster instruction probe alone tells us little about a whole replay.
+
+| Experiment | Workload and outcome | Reason to revisit |
+| --- | --- | --- |
+| Specialize the Thumb to ARM switch at `BX PC` | On the parent of `9071671`, a four-million-transition probe saved about 4.8 ns per transition. The shortcut gave no whole-game improvement. | A replay spends a substantial share of host CPU time switching instruction sets. |
+| Fuse the two instructions in an ARM linker veneer | The isolated probe ran 17% faster. SM64 was flat and Zeleste room (1, 4) ran about 3% slower. We dropped the fusion. | A profile shows substantial time in these exact veneers across more than one workload. |
+| Extend paired ARM refill reads to IWRAM | The cartridge-only version reduced SM64 host CPU time by 2.4% over 3,000 frames. Including IWRAM gave no clear additional benefit. The cartridge version shipped in `9071671`. | An IWRAM branch-heavy workload shows refill cost separately from instruction execution. |
+| Cache decoded Thumb blocks or fuse common instruction pairs | An 11 KiB block cache, two-ALU pairs, and ROM-specific fused blocks failed to earn their cost in the Thumb runner experiments. | Measure the fraction of execution each proposal covers and the time available to save before building another cache. |
+| Fast path for ordinary sequential ARM ROM fetches | On `9071671`, tried letting a continuing cartridge prefetch supply the word and its wait cost directly, as the Thumb fetcher does. Across six paired 3,000-frame ReleaseFast replays, median paired host CPU time increased 1.77% on SM64 and 0.50% on Zeleste (1, 4). All ten sampled frames per ROM matched. Dropped the change. | Count eligible fetches outside the existing ROM batch runner on a different workload before adding another branch to the shared fetch path. |
+| Skip hidden layers and ineffective brightness in scanline composition | Harvest Moon farmhouse, starting at frame 12,628 after new-game setup. Across six alternating pairs of 3,000-frame replays, ReleaseFast host CPU fell from 2.24 s to 1.92 s. Seven sampled frames matched the baseline. mGBA took 0.75 s on the same input route and showed the same room with some pixel differences. | Profile the remaining text background open-bus fetch cost separately from composition. |
+| Resolve open-bus tile graphics from the last driven VRAM slot | In the Harvest Moon farmhouse, 406,920 of 479,840 measured scanlines took the ordered fallback. One in six fallback reads hit open bus, all from tile graphics. Recording the driven slots only on mixed lines reduced median ReleaseFast CPU time from 1.93 s to 1.11 s across six paired 3,000-frame replays against `22be9a0`. Seven sampled frames matched. | Profile the remaining farmhouse cost before extending the optimization to unmapped tile maps, which this replay never exercised. |
+| Mark VRAM drive cycles once per tile | Against `6a36bea`, Harvest Moon farmhouse host CPU fell from 1.114 s to 1.046 s over 3,000 frames (6.1% median paired reduction, six alternating pairs). Seven sampled frames matched. | Measure how often a mixed line decodes the same tile twice before trying to skip the initial mapped-only pass. |
+| Count repeated tile-row decodes on scanline restart | On the 3,000-frame Harvest Moon farmhouse route at `dd9afc4`, 407,056 of 480,000 text scanlines restarted. Every restart occurred on BG0 before its first tile row decoded. Across both passes, 59,510,080 tile rows decoded and zero decoded twice due to restart. | Reconsider prefix reuse if another workload first hits open bus later in the scanline. For this scene, investigate the cost of the mixed pass itself. |
+| Measure BG0 window visibility on mixed scanlines | On the same 3,000-frame farmhouse route at `8798c65`, all 407,056 mixed scanlines had BG0 masked across the full width. All 12,618,736 open-bus tile rows belonged to BG0 on those lines. The existing uniform front-layer mask identified every one. | Try omitting hidden BG0 pixel decoding while preserving its mapped bus drives and the final scanline latch. |
+| Skip decoding fully masked text backgrounds | Against `25c0195`, median Harvest Moon farmhouse CPU time fell from 1.050 s to 0.939 s for 3,000 frames (10.4% median paired reduction across six alternating pairs). Seven sampled frames matched. | Reprofile before expanding this path to partial windows. |
+| Locate hot cartridge Thumb code in the farmhouse | At `84ab43e`, the ROM Thumb runner completed 41.17 M instructions in 3,000 frames. Two pointer-scanning loops at `0x080197FC` and `0x0801801E` accounted for 27.9% of those instructions and 178 of 767 host samples attributed to the Thumb runner and its handlers. The most frequent single PC was a shared `BX r2` stub (0.88%). | Across 757 sites, 5.09 M completed compares had a conditional branch next in ROM. Measure how often both instructions execute in the same batch before testing shared dispatch for this pair. |
+| Share Thumb compare-and-branch dispatch | Against `4cab55d`, 5,075,226 of 5,093,755 adjacent candidates completed together in the farmhouse ROM runner. Tagging the compare result and directly executing the branch increased paired median CPU cost by 2.2%. Looking ahead and directly executing both was flat (+0.1%). Six alternating 3,000-frame pairs per variant, seven matching screen captures each. Both variants were dropped. | Revisit if an existing decoded representation can identify pairs without adding a check to every ordinary dispatch. |
+| Locate hot IWRAM ARM code in the farmhouse | At `ae113c7`, the loop at `0x030002F4–0x0300035C` accounted for 34.82 M of 39.26 M instructions completed by the runner. Across 12 sampled replays it accounted for 327 of 359 host samples associated with ARM execution at IWRAM addresses. Two signed-byte loads at `0x0300033C` and `0x03000340` accounted for 1,909,840 of 2,244,789 unsuccessful instruction attempts. Every executed load at those sites addressed cartridge region `0x08`. | Benchmark a general backed-ROM signed-byte load path for ARM code executing in IWRAM, with differential checks on wait states, bus state, register writeback and device deadlines. |
+| Specialize the Thumb runner by cartridge prefetch setting | Against `2973a40`, median paired host CPU time on the 3,000-frame `interrupts` replay rose 1.0%. The keypad route fell 0.4%. Six alternating pairs per route and 48 matching captures. Dropped the trial. | Look for instruction handler or memory access costs within the Thumb runner before specializing its loop again. |
+| Bypass generic ARM fetch routing for BIOS words and check the CPU IRQ mask first | On the same `interrupts` routes, median paired CPU time fell 0.6% without input and 0.4% with keypad input. Six alternating pairs per route and 48 matching captures. Dropped the trial. | Revisit if a BIOS-heavy replay spends more time routing fetches. |
+| Reuse the contiguous RAM block-transfer path in ordinary ARM execution | Tried this for IRQ stack traffic when no immediate DMA was scheduled. On the same `interrupts` routes, median paired CPU time rose 0.2% and 0.4%. Six alternating pairs per route and 48 matching captures. Dropped the trial. | Profile an ARM workload with a larger share of block transfers before expanding the fast path. |
+| Resume ARM batches after synchronizing each IRQ register access | Against `2973a40`, finishing each access on the device clock and then resuming the batch increased paired CPU time 1.2% on `interrupts`, 2.4% with keypad input, and 0.7% with redraws disabled. Six alternating 3,000-frame pairs per route and 70 matching captures. Dropped the trial. | Measure whether synchronization itself can be deferred within a known event window. |
+| Defer IRQ register synchronization before the next event | The broad ARM trial reduced paired CPU time 6.3% on `interrupts` and 9.3% with redraws disabled. It increased `gbadapp` CPU time 4.7%. Limiting eligibility to cartridge ARM or just IRQ mode and reusing the existing bus field still cost `gbadapp` 4.6–5.6%. Captures matched, and the last trial passed timer, HBlank, and IRQ entry differential checks. Dropped all variants. | Isolate the host cost in the shared bus path before retrying. Use `gbadapp` as a timing control. |
+| Route VRAM stores before generic bus writes | An early path for CPU and DMA stores saved 14.8% in `gbadapp` but increased `interrupts` CPU time 2.2%. Restricting the path to DMA kept the 14.8% gain with `interrupts` within 0.2% of baseline. Retained the DMA path. | Count stores taking the ordinary CPU path before moving its VRAM check. |
+| Defer ARM IRQ register synchronization after the DMA VRAM change | Against `63fe196`, median paired CPU time fell 7.4% on `interrupts`, 7.0% with keypad input, and 8.6% with redraws disabled. `gbadapp` was within 0.2%. Six alternating 3,000-frame pairs per route and 92 matching frames. Retained the change. | Reprofile IRQ service with redraws disabled to find the new bottleneck. |
+
+The retained IRQ deferral compares the register bus beat with the next device
+event and ends the batch when a store exposes an IRQ. The differential test
+checks timer overflow and HBlank in both orders, including a pending request
+exposed by writing IME. The derived deadline is omitted from the version 1
+desktop save-state format. The current and previous builds both resumed the
+other build's frame-300 state for `interrupts` and `gbadapp` and wrote identical
+state files at frame 600. [Local timing data](../.zig-cache/bench/irq-integration/compare.log)
+
+### IRQ service after batching
+
+With recurring redraws disabled, `e795bd2` took 0.810 CPU seconds versus
+0.332 for phase-aligned mGBA over frames 301–3,300, a 2.44× CPU time ratio.
+These are medians of six alternating pairs. Frame captures at 300 and
+3,300 matched both mGBA and the preceding Zaza build, `63fe196`.
+
+In separate samples, device timing and service fell from 142 of 1,460
+Zaza samples (9.7%) before IRQ batching to 29 of 1,023 (2.8%) after it.
+CPU and bus work accounted for 931 of 1,023 after the change. The largest
+individual counts were `Bus.fetch` (78), `Machine.runBatch` (72), and
+`Cpu.runRomThumb` (60).
+
+An instrumented replay counted 7.59 million IRQ register accesses. Only
+36 ended a batch for synchronization and another 6,194 ended a batch
+with an asserted IRQ line. All 684,014 other I/O-induced batch exits were
+writes to `HALTCNT`. In a separate 30-frame guest trace, the ARM cartridge
+IRQ wrapper accounted for 39% of executed instructions, its Thumb handler
+for 41%, and BIOS code for 20%. HALT intervals and IRQ entry are excluded
+from those instruction shares.
+
+Measure runner handoffs between the BIOS, ARM wrapper, and Thumb handler
+next. Use the redraw-disabled replay to isolate fetch and dispatch work
+around those transitions. [Local profile and counters](../.zig-cache/bench/irq-reprofile/)
+
+### IRQ runner handoffs
+
+Across frames 301–3,300, Zaza reached 2.76 million runner handoffs before
+the next device event with redraws disabled and 3.98 million with redraws
+enabled. The redraw-disabled run had 687,182 ARM-to-Thumb and 690,181
+Thumb-to-ARM cartridge handoffs. The ARM-to-Thumb handoff often followed
+just one ARM instruction in its batch and left 982 emulated cycles on
+average before the deadline.
+
+Keeping the current batch across cartridge ARM/Thumb exchanges raised
+paired CPU time 4.4% on `interrupts`, 2.0% with redraws disabled, and 2.1%
+on `gbadapp`. Skipping the Thumb polling snapshot when the first opcode
+is a stack instruction raised CPU time 3.1%, 0.4%, and 1.3% on those
+routes. Both trials used six alternating 3,000-frame pairs per route
+and matched all 92 sampled frames, including the keypad replay. Both
+were dropped. [Handoff counts and trials](../.zig-cache/bench/irq-handoffs/)
+
+Inlining the mapped ROM read and moving unbacked ROM handling out of line
+saved 1.8% with redraws disabled (0.822 to 0.808 CPU seconds) and 1.5%
+with keypad input. The full no-input replay and `gbadapp` were within
+0.7% of baseline. Zeleste and SM64 were within 0.4%. All 136 frame captures
+matched across the six routes. Retained the ROM read change.
+
+The next experiment should measure BIOS wait, wake, and IRQ entry costs
+separately. The redraw-disabled replay executes BIOS code for 20% of
+its guest instructions and writes `HALTCNT` about 684,000 times.
+
+### BIOS wait, wake, and IRQ entry
+
+On `d931ed6`, a single-step trace covered frames 301–3,300 of the
+redraw-disabled IRQ replay. At frame 3,300, the frame image, machine clock,
+program counter, and EWRAM matched the ordinary batched replay.
+
+| Operation | Guest steps | Guest cycles | Tagged host samples |
+| --- | ---: | ---: | ---: |
+| BIOS `IntrWait` instructions | 7,584,154 | 15,141,308 | 263 / 2,604 (10.10%) |
+| HALT idle advancement | 684,124 | 456,606,024 | 121 / 2,604 (4.65%) |
+| HALT wake and synchronization | 684,124 | 684,124 | 7 / 2,604 (0.27%) |
+| CPU IRQ entry | 690,192 | 2,070,576 | 15 / 2,604 (0.58%) |
+| BIOS IRQ vector, trampoline, and return | 4,831,344 | 27,607,680 | 240 / 2,604 (9.22%) |
+
+There were 684,014 one-cycle wakeups plus 110 one-cycle synchronization
+steps. Every CPU IRQ entry took three guest cycles. The BIOS trampoline
+used another 40 cycles per IRQ, including its return. HALT idle accounted
+for 54.2% of the emulated window.
+
+Host shares come from twelve sampled replays with separate stack markers
+around each operation. The markers added 3.1% median paired CPU time in
+six calibration pairs. The table counts samples within the marked work.
+Shared dispatch and clock handling outside those scopes are included in
+the remaining samples. The measurement build matched the unmodified
+build at both frame checkpoints.
+
+The BIOS wait loop and IRQ trampoline together accounted for 19.3% of
+host samples. Measure their interpreter dispatch and memory access costs
+before changing wake or exception-entry scheduling.
+[Local trace and samples](../.zig-cache/bench/irq-bios/)
+
+### BIOS ARM dispatch and refill
+
+Against `d931ed6`, direct ARM dispatch for BIOS batches with no asserted
+IRQ saved 1.4% with redraws disabled. The full `interrupts` replay was
+within 0.2% of baseline. All 92 captures matched. Dropped the dispatcher
+trial. [Direct dispatch timings](../.zig-cache/bench/bios-arm-dispatch/compare.log)
+
+A paired BIOS refill reads two consecutive ARM words together when no
+immediate DMA is pending, charges two BIOS bus cycles, and latches the second word.
+Pending immediate DMA uses separate fetches so it can take the bus
+between beats. A differential test compares the complete bus state after
+both paths, including DMA becoming ready during the refill.
+
+| Workload | Before CPU s | After CPU s | Median paired change |
+| --- | ---: | ---: | ---: |
+| `interrupts` | 1.049 | 1.025 | −2.4% |
+| `interrupts` with keypad | 1.030 | 1.029 | <0.1% |
+| `interrupts` without recurring redraw | 0.797 | 0.787 | −1.2% |
+| `gbadapp` | 0.674 | 0.673 | −0.4% |
+
+Six alternating 3,000-frame pairs per route. Zeleste and SM64 stayed
+within 0.6% of baseline. All 136 captures across the six replays matched.
+Retained the paired BIOS refill.
+[BIOS refill timings](../.zig-cache/bench/bios-arm-refill/compare.log)
+
+### `swiVsync` and sprite-free scanlines
+
+On `ad79a2e`, `swiVsync` took 0.716 CPU seconds in Zaza versus 0.530 in
+phase-aligned mGBA over frames 301–12,300. Rendering accounted for 1,129
+of 1,348 Zaza samples. CPU and bus work accounted for 46. A diagnostic
+ROM with OBJ disabled kept the BIOS wait and matrix updates and took
+0.218 seconds on Zaza versus 0.283 on mGBA. `objAffine` spent a larger
+share in CPU work due to its VCOUNT polling loop.
+
+The plain-row cache now accepts a line with OBJ enabled when the
+compositor's conservative candidate filter finds zero sprites in the
+latched OAM for that line. It still fetches live text data for the VRAM
+latch. A row test checks that a wrapped affine sprite can
+invalidate a cached line only once its attributes have latched.
+
+| Workload | Baseline CPU s | With row reuse CPU s | Median paired change |
+| --- | ---: | ---: | ---: |
+| `swiVsync` | 0.739 | 0.539 | −26.4% |
+| `objAffine` | 1.385 | 1.202 | −13.0% |
+| `swiVsync` with BG0 disabled | 0.628 | 0.451 | −28.4% |
+| `swiVsync` with OBJ disabled | 0.223 | 0.224 | +0.8% |
+
+Six alternating pairs per route, 12,000 frames each. Zeleste and SM64
+controls ran for 3,000 frames and stayed within 0.7% of baseline. All 140
+sampled frames matched across the six routes.
+In the stock 3,000-frame sweep procedure, `swiVsync` reached 21,719 FPS
+in Zaza versus 21,205 in mGBA.
+[Local profiles and benchmark data](../.zig-cache/bench/swi-vsync/)
+
+### `memory` results-screen follow-up
+
+At `33f0e3a`, the first 300 frames took 11.3 ms of Zaza CPU time versus
+5.7 ms in mGBA. Over the next 12,000 frames, Zaza took 221.2 ms and mGBA
+took 123.2 ms. The earlier 13-pixel difference in the timing column was
+still present. Text fetching led the Zaza profile. `fetchTileRows`
+accounted for 59 of 253 samples, while CPU and bus work accounted for 26.
+
+An experiment compared packed 4bpp texels and attributes before decoding
+the row. It cut `memory` CPU time by 5.0%, while `panic` and `mode3draw`
+rose by 4.3% and 3.9%. All sampled frames matched. The packed source was
+dropped. [Local profiles and trials](../.zig-cache/bench/memory-followup/)
+
+The retained path decodes tile-aligned 4bpp rows whose map entries and
+offscreen fetch fit in one screen block. It writes indices into the
+existing row cache format and samples the final VRAM word, including
+horizontal flip. Unbacked tiles use the ordered text fetcher.
+
+In six alternating 12,000-frame pairs, `memory` fell from 226.5 ms to
+208.8 ms (7.9% median paired CPU reduction). `swiVsync` improved 2.2%.
+`panic`, `mode3draw`, scrolling `tileDemo`, and `gbadapp` stayed within
+0.9% of baseline. All 399 sampled frames matched across the six routes.
+The row test compares the optimized output and latch against full
+composition, including an offscreen tile that becomes unbacked.
+
+The final headless comparison measured `memory` at 51,865 FPS in Zaza
+and 75,292 FPS in mGBA (0.69×), and `panic` at 74,833 FPS and 81,300 FPS
+respectively (0.92×).
+
+### Reusing backed text rows across frames
+
+At `934e921`, a write census for `memory` found map changes in screen block
+31 at startup and tile changes in 2 KiB blocks 0–8 over frames 4–13.
+Background VRAM received zero writes from frames 14 through 12,300.
+
+Fully backed, aligned 4bpp rows can now reuse their palette indices and
+final VRAM latch when the map start, character base, tile row, and
+background VRAM revision match. CPU and DMA writes advance the revision
+before the next affected scanline. The existing live palette comparison
+still governs RGB reuse.
+
+| Workload | Baseline CPU ms | With text reuse CPU ms | Median paired change |
+| --- | ---: | ---: | ---: |
+| `memory` | 212.0 | 151.2 | −28.2% |
+| `swiVsync` | 528.3 | 494.8 | −7.1% |
+
+Six alternating pairs of 12,000 frames per row. Seven controls, including
+scrolling `tileDemo`, rotating `bgAffine`, Zeleste, and Bad Apple, stayed
+within 1.0% of baseline. All 601 captures matched across the nine routes.
+
+Over frames 301–12,300, Zaza took 147.3 CPU ms versus mGBA's 125.7 ms.
+The 13-pixel timing-column difference was unchanged. The standard
+3,000-frame benchmark measured 68,556 FPS for Zaza and 71,886 FPS for
+mGBA (0.95×).
+[Local write census and benchmark data](../.zig-cache/bench/memory-static/)

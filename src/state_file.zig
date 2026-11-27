@@ -1,7 +1,8 @@
 //! Desktop save states. See docs/input.md for the version 1 format.
 const std = @import("std");
 const Emulator = @import("libzaza").Emulator;
-const Bus = @TypeOf(@as(Emulator, undefined).machine.bus);
+const Machine = @TypeOf(@as(Emulator, undefined).machine);
+const Bus = @TypeOf(@as(Machine, undefined).bus);
 const Audio = @TypeOf(@as(Bus, undefined).audio);
 const Store = @This();
 const Hash = std.crypto.hash.Blake3;
@@ -36,7 +37,7 @@ pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Em
 pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
     var data: std.Io.Writer.Allocating = .init(gpa);
     defer data.deinit();
-    try transfer(&data.writer, &machine.machine);
+    try transferMachine(&data.writer, &machine.machine);
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
     const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
@@ -66,7 +67,7 @@ pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
     const next = try gpa.create(Emulator);
     defer gpa.destroy(next);
     next.* = machine.*; // Preserve this process's ROM, BIOS and audio sink.
-    try transfer(&reader, &next.machine);
+    try transferMachine(&reader, &next.machine);
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
     const restored = next.saveMemory();
@@ -81,6 +82,15 @@ pub fn remove(self: *Store, io: std.Io, slot: usize) !void {
     self.occupied[slot] = false;
 }
 
+fn transferMachine(stream: anytype, machine: *Machine) !void {
+    try transfer(stream, machine);
+    // Only Matrix cartridges have an extension, so existing states keep their layout.
+    if (machine.bus.matrix) |*matrix| {
+        try transfer(stream, matrix);
+        if (@TypeOf(stream) == *std.Io.Reader and !matrix.validMappings()) return error.InvalidState;
+    }
+}
+
 // Encode fields in declaration order without native padding or host pointers.
 // Instantiating this with a Reader or Writer keeps the two layouts identical.
 fn transfer(stream: anytype, value: anytype) !void {
@@ -88,9 +98,21 @@ fn transfer(stream: anytype, value: anytype) !void {
     const reading = @TypeOf(stream) == *std.Io.Reader;
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
-            if (comptime !(T == Bus and (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios"))) and
+            if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
+                // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
+                if (reading) value.scanline_cache = .{};
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
+                // Recalculate this deadline when an ARM batch starts.
+                if (reading) value.irq_access_deadline = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "bg_vram_revision")) {
+                if (reading) value.bg_vram_revision = 0;
+            } else if (comptime !(T == Bus and
+                (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
+                    std.mem.eql(u8, f.name, "matrix"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
+            {
                 try transfer(stream, &@field(value.*, f.name));
+            }
         },
         .array => |a| if (a.child == u8) {
             if (reading) try stream.readSliceAll(value) else try stream.writeAll(value);
@@ -124,4 +146,72 @@ fn transfer(stream: anytype, value: anytype) !void {
         },
         else => @compileError("Missing state encoding for " ++ @typeName(T)),
     }
+}
+
+test "desktop state data excludes transient rendering and IRQ batching state" {
+    var emulator: Emulator = undefined;
+    try emulator.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    var original: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer original.deinit();
+    try transfer(&original.writer, &emulator.machine);
+
+    emulator.machine.scanline_cache.valid.set(0);
+    emulator.machine.bus.bg_vram_revision = 42;
+    emulator.machine.bus.irq_access_deadline = 100;
+    var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer cached.deinit();
+    try transfer(&cached.writer, &emulator.machine);
+    try std.testing.expectEqualSlices(u8, original.written(), cached.written());
+
+    var reader = std.Io.Reader.fixed(original.written());
+    try transfer(&reader, &emulator.machine);
+    try std.testing.expectEqual(original.written().len, reader.seek);
+    try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
+}
+
+test "Matrix states restore ROM mappings and pending register writes" {
+    const allocator = std.testing.allocator;
+    const rom = try allocator.alloc(u8, @import("libzaza").max_rom_size);
+    defer allocator.free(rom);
+    @memset(rom, 0);
+    const emulator = try allocator.create(Emulator);
+    defer allocator.destroy(emulator);
+    try std.testing.expectError(error.RomTooLarge, emulator.init(rom, .{}));
+
+    const high_sector = 0x0200_0000;
+    rom[0xAC..][0..4].* = "MSKE".*;
+    rom[0x200..][0..4].* = .{ 0x11, 0x22, 0x33, 0x44 };
+    rom[high_sector..][0..4].* = .{ 0x55, 0x66, 0x77, 0x88 };
+    try emulator.init(rom, .{});
+    const bus = &emulator.machine.bus;
+    const mapped_address = Bus.rom_base + 0x1000;
+    const registers = 0x0880_0180;
+    try std.testing.expectEqual(@as(u32, 0x4433_2211), bus.readData(u32, mapped_address));
+    bus.writeData(u32, registers + 4, high_sector);
+    bus.writeData(u32, registers + 8, mapped_address);
+    bus.writeData(u16, registers + 12, 1);
+    bus.writeData(u16, registers, 0x11);
+    try std.testing.expectEqual(@as(u32, 0x8877_6655), bus.readData(u32, mapped_address));
+    try std.testing.expectEqual(
+        [2]u32{ 0x6655, 0x8877 },
+        bus.fetchThumbPair(mapped_address),
+    );
+
+    // A save can occur after a register write and before the next mapping command.
+    bus.writeData(u32, registers + 4, 0x200);
+    var data: std.Io.Writer.Allocating = .init(allocator);
+    defer data.deinit();
+    try transferMachine(&data.writer, &emulator.machine);
+
+    bus.writeData(u32, registers, 1);
+    try std.testing.expectEqual(@as(u32, 0x4433_2211), bus.readData(u32, mapped_address));
+    bus.writeData(u32, registers + 4, 0);
+    var reader = std.Io.Reader.fixed(data.written());
+    try transferMachine(&reader, &emulator.machine);
+    try std.testing.expectEqual(data.written().len, reader.seek);
+    try std.testing.expectEqual(@as(u32, 0x8877_6655), bus.readData(u32, mapped_address));
+    bus.writeData(u32, registers, 1);
+    try std.testing.expectEqual(@as(u32, 0x4433_2211), bus.readData(u32, mapped_address));
 }

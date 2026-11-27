@@ -118,6 +118,11 @@ fn period(self: *const Psg, ch: usize) u32 {
 }
 
 pub fn advance(self: *Psg, cycles: u64) void {
+    // Inactive channels have no waveform work between sequencer clocks.
+    if (self.active == 0 and cycles < frame_period - self.sequencer_cycles) {
+        self.sequencer_cycles += @intCast(cycles);
+        return;
+    }
     var left = cycles;
     while (left != 0) {
         const batch: u32 = @intCast(@min(left, frame_period - self.sequencer_cycles));

@@ -56,9 +56,11 @@ pub const Display = struct {
                 background.* = self.backgroundForLine(index, y, mosaic);
             }
         }
+        const effect = Effects.init(self.registers);
+        const front_mask = self.frontLayerMask(effect);
         var text_pixels: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
-            self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch);
+            self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
         }
         var affine: [2]?AffineLine = @splat(null);
         for (&affine, 0..) |*layer, i| {
@@ -68,10 +70,16 @@ pub const Display = struct {
             }
         }
 
-        const effect = Effects.init(self.registers);
-        // A semitransparent OBJ can still blend if BLDCNT enables a second target.
-        const front_only = self.control & 0xE000 == 0 and self.bg_pixel_mask == null and
-            effect.control & 0x3FC0 == 0;
+        const front_only = front_mask != null;
+        if (front_mask) |mask| {
+            // Windows affect composition after the text fetches update the bus latch.
+            for (&backgrounds, 0..) |*bg, i| {
+                if (mask & (@as(u8, 1) << @intCast(i)) == 0) bg.* = null;
+            }
+            for (&affine, 0..) |*bg, i| {
+                if (mask & (@as(u8, 4) << @intCast(i)) == 0) bg.* = null;
+            }
+        }
         var pixels: [video.width]PalettePixel = undefined;
         const bitmap_row = mode == 4 and front_only and self.fetchMode4Row(affine[0], &pixels);
         if (!bitmap_row) {
@@ -82,10 +90,18 @@ pub const Display = struct {
                 }
             }
         }
-        if (self.control & (1 << 12) != 0) self.drawObjects(y, mosaic, &pixels);
+        if (self.control & (1 << 12) != 0 and (front_mask orelse 0x1F) & 0x10 != 0) self.drawObjects(y, mosaic, &pixels);
 
         if (front_only) {
-            if (bitmap_row or (affine[0] == null and affine[1] == null)) {
+            const tiled_affine_row = (mode == 1 or mode == 2) and
+                (affine[0] == null or affine[0].?.mosaic_width == 1) and
+                (affine[1] == null or affine[1].?.mosaic_width == 1);
+            if (tiled_affine_row) {
+                for (affine) |layer| {
+                    if (layer) |bg| bg.composeTiles(self.vram, &pixels);
+                }
+            }
+            if (tiled_affine_row or bitmap_row or (affine[0] == null and affine[1] == null)) {
                 for (row, pixels) |*output, pixel| {
                     output.* = video.decodeColor(pixel.color(self.palette));
                 }
@@ -157,6 +173,139 @@ pub const Display = struct {
         }
     }
 
+    pub const RowSource = union(enum) {
+        direct: *const [video.width * @sizeOf(u16)]u8,
+        indexed: *const [video.width]u8,
+    };
+
+    pub const AlignedTextRow = struct {
+        revision: u64,
+        start: u16,
+        character_base: u16,
+        tile_y: u3,
+        latch: u16,
+    };
+
+    pub const TextRowCache = struct {
+        revision: u64,
+        previous: ?AlignedTextRow,
+        pixels: *const [video.width]u8,
+        next: ?AlignedTextRow = null,
+    };
+
+    const backdrop_indices: [video.width]u8 = @splat(0);
+
+    /// Return the source when at most one layer supplies the row without effects.
+    pub fn plainRowSource(
+        self: Display,
+        y: usize,
+        text_pixels: *[4][video.width]u8,
+        latch: *u16,
+        cache: *TextRowCache,
+    ) ?RowSource {
+        const mode = self.control & 7;
+        const enabled: u4 = @truncate(self.control >> 8);
+        if (mode == 0) {
+            if (@popCount(enabled) > 1) return null;
+        } else {
+            if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
+        }
+        if (self.control & 0xE080 != 0 or self.green_swap) return null;
+        if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        if (self.control & 0x1000 != 0) {
+            // OAM is already latched for this line. The same conservative Y filter
+            // used by the compositor can rule out every sprite before cache lookup.
+            for (0..16) |group| {
+                if (objectCandidates(self.oam, group * 8, @intCast(y)) != 0) return null;
+            }
+        }
+        if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
+        const mosaic = self.registers.stored(0x0400_004C);
+        if (mode == 0) {
+            const layer = @ctz(enabled);
+            const bg = self.backgroundForLine(layer, y, mosaic);
+            if (bg.mosaic_width != 1) return null;
+            // The visible tiles and final bus fetch must fit in one screen block.
+            if (!bg.eight_bit and !bg.wide and bg.scroll_x & 255 <= 8 and bg.scroll_x & 7 == 0) {
+                if (self.fetchAlignedText4(bg, &text_pixels[layer], latch, cache)) |pixels| {
+                    return .{ .indexed = pixels };
+                }
+            }
+            var backgrounds: [4]?Background = @splat(null);
+            backgrounds[layer] = bg;
+            // Even a reused RGB row must drive the text VRAM bus in fetch order.
+            self.fetchTextLine(&backgrounds, text_pixels, latch, enabled);
+            return .{ .indexed = &text_pixels[layer] };
+        }
+        const bg = AffineLine.init(self, 0, y, mosaic);
+        if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
+        const source_y = bg.start_y >> 8;
+        if (bg.start_x >> 8 != 0 or source_y < 0 or source_y >= video.height) return null;
+        const row: usize = @intCast(source_y);
+        if (mode == 3) {
+            const row_bytes = video.width * @sizeOf(u16);
+            return .{ .direct = self.vram[row * row_bytes ..][0..row_bytes] };
+        }
+        return .{ .indexed = self.mode4SourceRow(row) };
+    }
+
+    fn fetchAlignedText4(
+        self: Display,
+        bg: Background,
+        pixels: *[video.width]u8,
+        latch: *u16,
+        cache: *TextRowCache,
+    ) ?*const [video.width]u8 {
+        const y = bg.sample_y & bg.yMask();
+        const map = bg.screen_base + (y >> 8) * 0x800 + ((y >> 3) & 31) * 64;
+        if (map >= background_vram_size) return null;
+        const start = map + ((bg.scroll_x & 255) >> 3) * 2;
+        const tile_y: u3 = @truncate(y);
+        if (cache.previous) |previous| {
+            if (previous.revision == cache.revision and previous.start == start and
+                previous.character_base == bg.character_base and previous.tile_y == tile_y)
+            {
+                // A fully backed row drives the same final word regardless of the incoming latch.
+                latch.* = previous.latch;
+                cache.next = previous;
+                return cache.pixels;
+            }
+        }
+        for (0..video.width / 8) |column| {
+            const entry = readHalf(self.vram, start + column * 2);
+            const bytes = self.textRowBytes(4, bg.character_base, y, entry) orelse return null;
+            pixels[column * 8 ..][0..8].* = decodeTextRow(4, bytes, entry);
+        }
+        // The last bus drive comes from the tile fetched beyond the visible row.
+        const last = readHalf(self.vram, start + (video.width / 8) * 2);
+        const bytes = self.textRowBytes(4, bg.character_base, y, last) orelse return null;
+        latch.* = readHalf(bytes, if (last & 0x400 == 0) 2 else 0);
+        cache.next = .{
+            .revision = cache.revision,
+            .start = @intCast(start),
+            .character_base = @intCast(bg.character_base),
+            .tile_y = tile_y,
+            .latch = latch.*,
+        };
+        return pixels;
+    }
+
+    pub fn renderPlainRow(self: Display, row: *[video.width]video.Rgb, source: RowSource) void {
+        switch (source) {
+            .direct => |bytes| for (row, 0..) |*pixel, x| {
+                pixel.* = video.decodeColor(readHalf(bytes, x * 2));
+            },
+            .indexed => |indices| for (row, indices) |*pixel, index| {
+                pixel.* = video.decodeColor(readHalf(self.palette, @as(usize, index) * 2));
+            },
+        }
+    }
+
+    fn mode4SourceRow(self: Display, y: usize) *const [video.width]u8 {
+        const page: usize = if (self.control & (1 << 4) != 0) 0xA000 else 0;
+        return self.vram[page + y * video.width ..][0..video.width];
+    }
+
     // A horizontal affine span samples a single palette-indexed row. Check both
     // ends once so negative steps and fractional scaling use the same inner loop.
     fn fetchMode4Row(self: Display, background: ?AffineLine, pixels: *[video.width]PalettePixel) bool {
@@ -170,9 +319,7 @@ pub const Display = struct {
         if (sy < 0 or sy >= video.height or @min(bg.start_x, last_x) < 0 or
             @max(bg.start_x, last_x) >= video.width << 8) return false;
 
-        const page: usize = if (self.control & (1 << 4) != 0) 0xA000 else 0;
-        const offset = page + @as(usize, @intCast(sy)) * video.width;
-        const source = self.vram[offset..][0..video.width];
+        const source = self.mode4SourceRow(@intCast(sy));
         var sx = bg.start_x;
         for (pixels) |*pixel| {
             const index = source[@intCast(sx >> 8)];
@@ -312,22 +459,91 @@ pub const Display = struct {
         return latch.*;
     }
 
-    fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
+    fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8) void {
         // Mapped fetches are independent. An unmapped read needs the bus value
         // from the immediately preceding slot, which may belong to another BG.
+        if (self.fetchMappedMaps(backgrounds, pixels, latch, visible_layers, null)) return;
+        var only_layer: ?usize = null;
+        for (backgrounds, 0..) |background, layer| {
+            if (background == null) continue;
+            if (only_layer != null) {
+                self.fetchMixedTextLine(backgrounds, pixels, latch);
+                return;
+            }
+            only_layer = layer;
+        }
+        const layer = only_layer.?;
+        const bg = backgrounds[layer].?;
+        if (bg.eight_bit) {
+            self.fetchSingleTextLine(8, bg, layer, &pixels[layer], latch);
+        } else {
+            self.fetchSingleTextLine(4, bg, layer, &pixels[layer], latch);
+        }
+    }
+
+    fn fetchSingleTextLine(
+        self: Display,
+        comptime bits: usize,
+        bg: Background,
+        layer: usize,
+        pixels: *[video.width]u8,
+        latch: *u16,
+    ) void {
+        // With one layer, each map read is followed by its tile row's data beats.
+        const fine = bg.scroll_x & 7;
+        const y = bg.sample_y & bg.yMask();
+        const block_row = (y >> 8) * @as(usize, if (bg.wide) 2 else 1);
+        const map_row = bg.screen_base + block_row * 0x800 + ((y >> 3) & 31) * 64;
+        const first_cycle = (8 - fine) * 4 + layer;
+        var decoded: [32][8]u8 = undefined;
+        const entry_count = (text_entry_cutoff - 1 - first_cycle) / 32 + 1;
+        for (0..entry_count) |tile| {
+            const tile_x = (bg.scroll_x >> 3) + tile;
+            const block = if (bg.wide) (tile_x >> 5) & 1 else 0;
+            const entry = self.fetchBackgroundHalf(map_row + block * 0x800 + (tile_x & 31) * 2, latch);
+            if (first_cycle + tile * 32 >= text_data_cutoff) break;
+            if (self.textRowBytes(bits, bg.character_base, y, entry)) |bytes| {
+                decoded[tile] = decodeTextRow(bits, bytes, entry);
+                latch.* = readHalf(bytes, if (entry & 0x400 != 0) 0 else bits - 2);
+            } else {
+                // No other layer can drive the bus between these unmapped beats.
+                const words: [bits / 2]u16 = @splat(std.mem.nativeToLittle(u16, latch.*));
+                decoded[tile] = decodeTextRow(bits, std.mem.asBytes(&words), entry);
+            }
+        }
+        pixels.* = std.mem.asBytes(&decoded)[fine..][0..video.width].*;
+    }
+
+    fn fetchMappedMaps(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8, slots: anytype) bool {
         var last: LastFetch = .{ .cycle = 0, .word = latch.* };
         for (backgrounds, 0..) |maybe_bg, layer| {
             const bg = maybe_bg orelse continue;
+            const visible = visible_layers & (@as(u8, 1) << @intCast(layer)) != 0;
             const mapped = if (bg.eight_bit)
-                self.fetchTileRows(8, bg, layer, &pixels[layer], &last)
+                self.fetchTileRows(8, bg, layer, &pixels[layer], &last, visible, slots)
             else
-                self.fetchTileRows(4, bg, layer, &pixels[layer], &last);
-            if (!mapped) break;
-        } else {
-            latch.* = last.word;
+                self.fetchTileRows(4, bg, layer, &pixels[layer], &last, visible, slots);
+            if (!mapped) return false;
+        }
+        latch.* = last.word;
+        return true;
+    }
+
+    fn fetchMixedTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16) void {
+        var slots: TextBusDrives = .{};
+        if (self.fetchMappedMaps(backgrounds, pixels, latch, 0x0F, &slots)) {
+            for (slots.missing[0..slots.count]) |tile| {
+                const bg = backgrounds[tile.layer].?;
+                const fine = bg.scroll_x & 7;
+                if (bg.eight_bit) {
+                    slots.resolve(8, tile, fine, &pixels[tile.layer]);
+                } else {
+                    slots.resolve(4, tile, fine, &pixels[tile.layer]);
+                }
+            }
             return;
         }
-
+        // An open-bus map entry determines which tile will be fetched next.
         self.fetchTextBusSlots(backgrounds, pixels, latch);
     }
 
@@ -379,48 +595,175 @@ pub const Display = struct {
         word: u16,
     };
 
-    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch) bool {
+    // With backed map entries, every tile address is known before resolving open bus.
+    // Mark the cycles that drove VRAM data so an unmapped read can find its predecessor.
+    const TextBusDrives = struct {
+        const Tile = struct { cycle: u16, entry: u16, layer: u8, index: u8 };
+        const cycle_count = 260 * 4;
+        words: [cycle_count]u16 = undefined,
+        driven: [(cycle_count + 31) / 32 + 1]u32 = @splat(0),
+        missing: [4 * 32]Tile = undefined,
+        count: usize = 0,
+
+        // Each tile starts 32 cycles after its predecessor, so both halves of
+        // its drive mask can be prepared once for the entire background row.
+        fn mark(self: *TextBusDrives, cycle: usize, mask: u64) void {
+            self.driven[cycle / 32] |= @truncate(mask);
+            self.driven[cycle / 32 + 1] |= @truncate(mask >> 32);
+        }
+
+        fn previous(self: *const TextBusDrives, cycle: usize) u16 {
+            var block = cycle / 32;
+            var bits = self.driven[block] & (@as(u32, std.math.maxInt(u32)) >> @as(u5, @intCast(31 - cycle % 32)));
+            if (bits == 0) {
+                // The tile's own map entry drove the bus within the preceding eight dots.
+                block -= 1;
+                bits = self.driven[block];
+            }
+            std.debug.assert(bits != 0);
+            return self.words[block * 32 + 31 - @clz(bits)];
+        }
+
+        fn resolve(self: *const TextBusDrives, comptime bits: usize, tile: Tile, fine: usize, pixels: *[video.width]u8) void {
+            var bytes: [bits]u8 = undefined;
+            for (0..bits / 2) |beat| {
+                const offset = if (tile.entry & 0x400 == 0) beat * 2 else bits - 2 - beat * 2;
+                const cycle = tile.cycle + 4 + beat * (16 / bits) * 4;
+                std.mem.writeInt(u16, bytes[offset..][0..2], self.previous(cycle), .little);
+            }
+            const decoded = decodeTextRow(bits, &bytes, tile.entry);
+            const start = @as(usize, tile.index) * 8;
+            const lo = @max(start, fine);
+            const hi = @min(start + 8, fine + video.width);
+            if (lo < hi) @memcpy(pixels[lo - fine .. hi - fine], decoded[lo - start .. hi - start]);
+        }
+    };
+
+    fn fetchTileRows(self: Display, comptime bits: usize, bg: Background, layer: usize, pixels: *[video.width]u8, last: *LastFetch, visible: bool, slots: anytype) bool {
+        const record_drives = @TypeOf(slots) != @TypeOf(null);
         const fine = bg.scroll_x & 7;
         const y = bg.sample_y & bg.yMask();
         const block_row = (y >> 8) * @as(usize, if (bg.wide) 2 else 1);
         const map_row = bg.screen_base + block_row * 0x800 + ((y >> 3) & 31) * 64;
-        var dot: usize = 8 - fine;
-        while (dot * 4 + layer < text_entry_cutoff) : (dot += 8) {
-            const tile_x = (bg.scroll_x + dot - 8) >> 3;
+        const first_cycle = (8 - fine) * 4 + layer;
+        const tile_cycles = 8 * 4;
+        const entry_mask = @as(u64, 1) << @intCast(first_cycle % tile_cycles);
+        const tile_mask = comptime blk: {
+            var mask: u64 = 1;
+            for (0..bits / 2) |beat| mask |= @as(u64, 1) << (4 + beat * (16 / bits) * 4);
+            break :blk mask;
+        };
+        const entry_count = (text_entry_cutoff - 1 - first_cycle) / tile_cycles + 1;
+        const data_count = (text_data_cutoff - 1 - first_cycle) / tile_cycles + 1;
+        var decoded: [32][8]u8 = undefined;
+        // When visible tiles are backed, only the last drive from a hidden BG
+        // can affect the latch. A visible open-bus read retries with every layer.
+        var tile: usize = if (visible) 0 else entry_count - 1;
+        while (tile < entry_count) {
+            // Map entries are contiguous up to the next 32-tile screen block.
+            const tile_x = (bg.scroll_x >> 3) + tile;
             const block = if (bg.wide) (tile_x >> 5) & 1 else 0;
-            const map = map_row + block * 0x800 + (tile_x & 31) * 2;
+            const column = tile_x & 31;
+            const map = map_row + block * 0x800 + column * 2;
             if (map >= background_vram_size) return false;
-            const entry = readHalf(self.vram, map);
-            const cycle = dot * 4 + layer;
-            if (cycle >= text_data_cutoff) {
-                if (cycle > last.cycle) last.* = .{ .cycle = cycle, .word = entry };
-                break;
+            const end = @min(tile + 32 - column, entry_count);
+            const data_end = if (visible) @min(end, data_count) else tile;
+            for (tile..data_end, 0..) |i, j| {
+                const entry = readHalf(self.vram, map + j * 2);
+                const cycle = first_cycle + i * tile_cycles;
+                if (record_drives) slots.words[cycle] = entry;
+                const bytes = self.textRowBytes(bits, bg.character_base, y, entry) orelse {
+                    if (!record_drives) return false;
+                    slots.mark(cycle, entry_mask);
+                    slots.missing[slots.count] = .{ .cycle = @intCast(cycle), .entry = entry, .index = @intCast(i), .layer = @intCast(layer) };
+                    slots.count += 1;
+                    decoded[i] = @splat(0);
+                    continue;
+                };
+                if (record_drives) {
+                    slots.mark(cycle, tile_mask * entry_mask);
+                    for (0..bits / 2) |beat| {
+                        const offset = if (entry & 0x400 == 0) beat * 2 else bits - 2 - beat * 2;
+                        slots.words[cycle + 4 + beat * (16 / bits) * 4] = readHalf(bytes, offset);
+                    }
+                }
+                decoded[i] = decodeTextRow(bits, bytes, entry);
             }
-            const ty = (y & 7) ^ @as(usize, if (entry & 0x800 != 0) 7 else 0);
-            const offset = bg.character_base + (@as(usize, entry & 1023) * 8 + ty) * bits;
-            if (offset >= background_vram_size) return false;
-            const flip = entry & 0x400 != 0;
-            const bytes = self.vram[offset..][0..bits];
-            // The last halfword on the bus can come from beyond the visible area.
-            const end_cycle = cycle + (1 + 8 - 16 / bits) * 4;
-            if (end_cycle > last.cycle) last.* = .{
-                .cycle = end_cycle,
-                .word = readHalf(bytes, if (flip) 0 else bits - 2),
-            };
-            // This tile starts at dot + 1. Visible pixels start at dot 9.
-            const first = 8 -| dot;
-            const dest = dot -| 8;
-            if (dest >= pixels.len) continue;
-            var indices: [8]u8 = undefined;
-            inline for (0..8) |x| {
-                const raw = if (bits == 8) bytes[x] else (bytes[x / 2] >> (x % 2 * 4)) & 15;
-                const bank: u8 = if (bits == 4 and raw != 0) @truncate(entry >> 8 & 0xF0) else 0;
-                indices[if (flip) 7 - x else x] = raw | bank;
+            if (end == entry_count) {
+                // Only the final fetch on this layer can survive in the bus latch.
+                const entry = readHalf(self.vram, map + (end - tile - 1) * 2);
+                var cycle = first_cycle + (end - 1) * tile_cycles;
+                var word = entry;
+                if (record_drives and entry_count > data_count) {
+                    slots.words[cycle] = entry;
+                    slots.mark(cycle, entry_mask);
+                }
+                if (entry_count == data_count) {
+                    if (self.textRowBytes(bits, bg.character_base, y, entry)) |bytes| {
+                        cycle += (1 + 8 - 16 / bits) * 4;
+                        word = readHalf(bytes, if (entry & 0x400 != 0) 0 else bits - 2);
+                    }
+                }
+                if (cycle > last.cycle) last.* = .{ .cycle = cycle, .word = word };
             }
-            const count = @min(8 - first, pixels.len - dest);
-            @memcpy(pixels[dest..][0..count], indices[first..][0..count]);
+            tile = end;
         }
+        if (visible) pixels.* = std.mem.asBytes(&decoded)[fine..][0..video.width].*;
         return true;
+    }
+
+    inline fn textRowBytes(self: Display, comptime bits: usize, base: usize, y: usize, entry: u16) ?*const [bits]u8 {
+        const ty = (y & 7) ^ @as(usize, if (entry & 0x800 != 0) 7 else 0);
+        const offset = base + (@as(usize, entry & 1023) * 8 + ty) * bits;
+        if (offset >= background_vram_size) return null;
+        return self.vram[offset..][0..bits];
+    }
+
+    inline fn decodeTextRow(comptime bits: usize, bytes: *const [bits]u8, entry: u16) [8]u8 {
+        var indices: @Vector(8, u8) = undefined;
+        if (bits == 8) {
+            indices = bytes.*;
+        } else {
+            const packed_bytes: @Vector(4, u8) = bytes.*;
+            const repeated = @shuffle(u8, packed_bytes, undefined, [8]i32{ 0, 0, 1, 1, 2, 2, 3, 3 });
+            const raw = (repeated >> @as(@Vector(8, u3), .{ 0, 4, 0, 4, 0, 4, 0, 4 })) & @as(@Vector(8, u8), @splat(15));
+            const bank: @Vector(8, u8) = @splat(@truncate(entry >> 8 & 0xF0));
+            indices = @select(u8, raw == @as(@Vector(8, u8), @splat(0)), raw, raw | bank);
+        }
+        if (entry & 0x400 != 0) indices = @shuffle(u8, indices, undefined, [8]i32{ 7, 6, 5, 4, 3, 2, 1, 0 });
+        return indices;
+    }
+
+    fn frontLayerMask(self: Display, effect: Effects) ?u8 {
+        if (self.bg_pixel_mask != null) return null;
+        const mask = self.uniformWindowMask() orelse return null;
+        if (mask & 0x20 == 0) return mask;
+        // A semitransparent OBJ can use a second target in any effect mode.
+        if (effect.control & 0x3F00 != 0) return null;
+        const mode: u2 = @truncate(effect.control >> 6);
+        if (mode >= 2 and effect.brightness != 0 and effect.control & 0x3F != 0) return null;
+        return mask;
+    }
+
+    // The first covering window decides visibility for the entire row.
+    // A partial window needs per-pixel priority resolution.
+    fn uniformWindowMask(self: Display) ?u8 {
+        if (self.control & 0xE000 == 0) return 0x3F;
+        for (0..2) |i| {
+            if (!self.vertical_windows.active[i]) continue;
+            if (self.control & (@as(u16, 0x2000) << @intCast(i)) == 0) continue;
+            const limits = self.registers.stored(0x0400_0040 + @as(u32, @intCast(i * 2)));
+            const start = @min(limits >> 8, video.width);
+            const end = @min(limits & 255, video.width);
+            // Clip both limits, preserving whether the original interval wraps.
+            const wraps = (limits >> 8) > (limits & 255);
+            const inside = if (wraps) video.width - start + end else end - start;
+            if (inside == 0) continue;
+            if (inside < video.width) return null;
+            return @truncate(self.registers.stored(0x0400_0048) >> @intCast(i * 8));
+        }
+        if (self.control & 0x8000 != 0) return null;
+        return @truncate(self.registers.stored(0x0400_004A));
     }
 
     fn windowMask(self: Display, x: usize, object_window: bool) u8 {
@@ -464,7 +807,7 @@ pub const Display = struct {
         const mosaic_width = if (use_mosaic) mosaicSize(mosaic, 8) else 1;
         if (mosaic_width == 1) {
             // A sprite is at most 128 pixels wide, so only one visible span can wrap in.
-            var span: ObjectSpan = if (attributes.x < video.width)
+            var span: ScanlineSpan = if (attributes.x < video.width)
                 .{ .first = 0, .end = @min(pixels, video.width - attributes.x) }
             else
                 .{ .first = 512 - attributes.x, .end = pixels };
@@ -550,20 +893,44 @@ const AffineLine = struct {
         };
     }
 
+    fn composeTiles(
+        self: AffineLine,
+        vram: *const [background_vram_size + object_vram_size]u8,
+        pixels: *[video.width]PalettePixel,
+    ) void {
+        std.debug.assert(self.mosaic_width == 1);
+        const tiles = AffineTiles.init(self.control);
+        var span: ScanlineSpan = .{ .first = 0, .end = video.width };
+        if (self.control & (1 << 13) == 0) {
+            if (!span.clipAxis(self.start_x, self.dx, tiles.size)) return;
+            if (!span.clipAxis(self.start_y, self.dy, tiles.size)) return;
+        }
+
+        // Advance in source space and keep the palette index until final composition.
+        const first: i32 = @intCast(span.first);
+        var source_x = self.start_x + self.dx * first;
+        var source_y = self.start_y + self.dy * first;
+        for (pixels[span.first..span.end]) |*pixel_out| {
+            if (self.rank < pixel_out.rank) {
+                const index = tiles.index(vram, source_x >> 8, source_y >> 8);
+                if (index != 0) pixel_out.* = .{ .index = index, .rank = self.rank };
+            }
+            source_x += self.dx;
+            source_y += self.dy;
+        }
+    }
+
     fn pixel(self: AffineLine, display: Display, x: usize) ?u16 {
         const screen_x: i32 = @intCast(x - x % self.mosaic_width);
         const sx = (self.start_x + self.dx * screen_x) >> 8;
         const sy = (self.start_y + self.dy * screen_x) >> 8;
         const mode = display.control & 7;
         if (mode <= 2) {
-            const size: usize = @as(usize, 128) << @intCast(self.control >> 14);
-            if (self.control & (1 << 13) == 0 and (sx < 0 or sy < 0 or sx >= size or sy >= size)) return null;
-            const tx = @as(u32, @bitCast(sx)) & (size - 1);
-            const ty = @as(u32, @bitCast(sy)) & (size - 1);
-            const screen_base = @as(usize, (self.control >> 8) & 31) * 0x800;
-            const tile = display.vram[(screen_base + (ty / 8) * (size / 8) + tx / 8) % background_vram_size];
-            const char_base = @as(usize, (self.control >> 2) & 3) * 0x4000;
-            const index = display.vram[char_base + @as(usize, tile) * 64 + (ty % 8) * 8 + tx % 8];
+            const tiles = AffineTiles.init(self.control);
+            if (self.control & (1 << 13) == 0) {
+                if (sx < 0 or sy < 0 or sx >= tiles.size or sy >= tiles.size) return null;
+            }
+            const index = tiles.index(display.vram, sx, sy);
             return if (index == 0) null else readHalf(display.palette, @as(usize, index) * 2);
         }
         const width: usize = if (mode == 5) 160 else video.width;
@@ -576,6 +943,33 @@ const AffineLine = struct {
             return if (index == 0) null else readHalf(display.palette, @as(usize, index) * 2);
         }
         return readHalf(display.vram, page + offset * 2);
+    }
+};
+
+const AffineTiles = struct {
+    size: usize,
+    screen_base: usize,
+    character_base: usize,
+
+    fn init(control: u16) AffineTiles {
+        return .{
+            .size = @as(usize, 128) << @intCast(control >> 14),
+            .screen_base = @as(usize, (control >> 8) & 31) * 0x800,
+            .character_base = @as(usize, (control >> 2) & 3) * 0x4000,
+        };
+    }
+
+    inline fn index(
+        self: AffineTiles,
+        vram: *const [background_vram_size + object_vram_size]u8,
+        source_x: i32,
+        source_y: i32,
+    ) u8 {
+        const x = @as(u32, @bitCast(source_x)) & (self.size - 1);
+        const y = @as(u32, @bitCast(source_y)) & (self.size - 1);
+        const entry = self.screen_base + (y / 8) * (self.size / 8) + x / 8;
+        const tile = vram[entry % background_vram_size];
+        return vram[self.character_base + @as(usize, tile) * 64 + (y % 8) * 8 + x % 8];
     }
 };
 
@@ -670,12 +1064,12 @@ const Object = struct {
     }
 };
 
-const ObjectSpan = struct {
+const ScanlineSpan = struct {
     first: usize,
     end: usize,
 
     // Intersect the half-open column span with 0 <= origin + step * column < size * 256.
-    fn clipAxis(span: *ObjectSpan, origin: i32, step: i32, size: usize) bool {
+    fn clipAxis(span: *ScanlineSpan, origin: i32, step: i32, size: usize) bool {
         const limit = @as(i32, @intCast(size)) << 8;
         // Reflect negative steps so both endpoints can use the same inequalities.
         const start = if (step < 0) limit - 1 - origin else origin;
@@ -792,19 +1186,20 @@ const Effects = struct {
         const alpha = top.rank != below.rank and second_target and
             (top.semitransparent or (mode == 1 and first_target));
         if (!alpha and (!first_target or mode < 2)) return top.color;
-        var result: u16 = 0;
-        for ([_]u4{ 0, 5, 10 }) |shift| {
-            const channel = (top.color >> shift) & 31;
-            const value = if (alpha) blk: {
-                const other = (below.color >> shift) & 31;
-                break :blk @min(31, (channel * self.first + other * self.second) >> 4);
-            } else if (mode == 2)
-                channel + (((31 - channel) * self.brightness) >> 4)
-            else
-                channel - ((channel * self.brightness) >> 4);
-            result |= value << shift;
-        }
-        return result;
+        const Channels = @Vector(4, u16);
+        const shifts: @Vector(4, u4) = .{ 0, 5, 10, 0 };
+        const channels = (@as(Channels, @splat(top.color)) >> shifts) & @as(Channels, @splat(31));
+        const maximum: Channels = @splat(31);
+        const fraction_shift: @Vector(4, u4) = @splat(4);
+        const brightness: Channels = @splat(self.brightness);
+        const values = if (alpha) blk: {
+            const other = (@as(Channels, @splat(below.color)) >> shifts) & @as(Channels, @splat(31));
+            break :blk @min(maximum, (channels * @as(Channels, @splat(self.first)) + other * @as(Channels, @splat(self.second))) >> fraction_shift);
+        } else if (mode == 2)
+            channels + (((maximum - channels) * brightness) >> fraction_shift)
+        else
+            channels - ((channels * brightness) >> fraction_shift);
+        return values[0] | (values[1] << 5) | (values[2] << 10);
     }
 };
 
@@ -834,7 +1229,7 @@ test "affine sprite clipping keeps exactly the columns inside the source axis" {
     const steps = [_]i32{ -32768, -257, -256, -1, 0, 1, 255, 256, 32767 };
     for (origins) |origin| {
         for (steps) |step| {
-            var span: ObjectSpan = .{ .first = 3, .end = 67 };
+            var span: ScanlineSpan = .{ .first = 3, .end = 67 };
             const visible = span.clipAxis(origin, step, 8);
             for (3..67) |x| {
                 const source = origin + step * @as(i32, @intCast(x));
@@ -857,29 +1252,93 @@ test "tile row fetches match ordered bus slots through the end of the scanline" 
         .palette = undefined,
         .oam = undefined,
     };
-    for (0..16) |variant| {
-        var layers: [4]?Background = undefined;
-        for (&layers, 0..) |*layer, i| {
-            layer.* = .{
-                .character_base = if (variant >= 8 and i == 3) 0xC000 else 0,
-                .screen_base = i * 0x1000,
-                .wide = i & 1 == 0,
-                .tall = true,
-                .eight_bit = i >= 2,
-                .scroll_x = 248 + ((variant + i) & 7),
-                .sample_y = 259 + i,
-                .mosaic_width = 1,
-                .rank = 0,
-            };
+    // Four individual layers, all mapped layers, an unmapped screen block, and unmapped tile data.
+    for (0..8) |scene| {
+        const unmapped_map = scene == 5;
+        const start_x: usize = if (scene % 2 == 0 and scene != 4) 504 else 248;
+        for (0..8) |fine| {
+            var layers: [4]?Background = undefined;
+            for (&layers, 0..) |*layer, i| {
+                layer.* = .{
+                    .character_base = if ((scene == 6 and i == 3) or scene == 7) 0xC000 else 0,
+                    .screen_base = if (unmapped_map and i == 0) 0xF800 else i * 0x1000,
+                    .wide = i & 1 == 0,
+                    .tall = true,
+                    .eight_bit = i >= 2,
+                    .scroll_x = start_x + ((fine + i) & 7),
+                    .sample_y = if (unmapped_map) 3 + i else 259 + i,
+                    .mosaic_width = 1,
+                    .rank = 0,
+                };
+            }
+            // Isolate each layer so its last map or character fetch decides the latch.
+            for (&layers, 0..) |*layer, i| {
+                if (scene < layers.len and i != scene) layer.* = null;
+            }
+            var expected: [4][video.width]u8 = undefined;
+            var actual: [4][video.width]u8 = undefined;
+            var expected_latch: u16 = 0xABCD;
+            display.fetchTextBusSlots(&layers, &expected, &expected_latch);
+            for (0..16) |mask| {
+                var actual_latch: u16 = 0xABCD;
+                display.fetchTextLine(&layers, &actual, &actual_latch, @intCast(mask));
+                try std.testing.expectEqual(expected_latch, actual_latch);
+                for (layers, 0..) |layer, i| {
+                    if (layer != null and mask & (@as(usize, 1) << @intCast(i)) != 0) {
+                        try std.testing.expectEqualSlices(u8, &expected[i], &actual[i]);
+                    }
+                }
+            }
         }
-        var expected: [4][video.width]u8 = undefined;
-        var actual: [4][video.width]u8 = undefined;
-        var expected_latch: u16 = 0xABCD;
-        var actual_latch = expected_latch;
-        display.fetchTextBusSlots(&layers, &expected, &expected_latch);
-        display.fetchTextLine(&layers, &actual, &actual_latch);
-        try std.testing.expectEqual(expected_latch, actual_latch);
-        for (expected, actual) |a, b| try std.testing.expectEqualSlices(u8, &a, &b);
+    }
+}
+
+test "single text layer preserves open-bus fetch order through the scanline" {
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(39);
+    random.random().bytes(&vram);
+    const display: Display = .{
+        .control = 0,
+        .green_swap = false,
+        .vertical_windows = .{},
+        .registers = &.{},
+        .vram = &vram,
+        .palette = undefined,
+        .oam = undefined,
+    };
+    const cases = [_]struct { screen: usize, characters: usize, x: usize, y: usize }{
+        .{ .screen = 0xF800, .characters = 0x4000, .x = 192, .y = 7 },
+        .{ .screen = 0xF800, .characters = 0x4000, .x = 488, .y = 7 },
+        .{ .screen = 0xF800, .characters = 0xC000, .x = 0, .y = 263 },
+        .{ .screen = 0x1000, .characters = 0xC000, .x = 248, .y = 263 },
+    };
+    for (cases) |scene| {
+        for ([_]bool{ false, true }) |eight_bit| {
+            for (0..4) |layer| {
+                for (0..8) |fine| {
+                    var layers: [4]?Background = @splat(null);
+                    layers[layer] = .{
+                        .screen_base = scene.screen,
+                        .character_base = scene.characters,
+                        .wide = true,
+                        .tall = true,
+                        .eight_bit = eight_bit,
+                        .scroll_x = scene.x + fine,
+                        .sample_y = scene.y,
+                        .mosaic_width = 1,
+                        .rank = 0,
+                    };
+                    var expected: [4][video.width]u8 = undefined;
+                    var actual: [4][video.width]u8 = undefined;
+                    var expected_latch: u16 = 0xABCD;
+                    var actual_latch: u16 = expected_latch;
+                    display.fetchTextBusSlots(&layers, &expected, &expected_latch);
+                    display.fetchTextLine(&layers, &actual, &actual_latch, 0x0F);
+                    try std.testing.expectEqualSlices(u8, &expected[layer], &actual[layer]);
+                    try std.testing.expectEqual(expected_latch, actual_latch);
+                }
+            }
+        }
     }
 }
 
@@ -929,6 +1388,54 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 // An all-visible mask selects the general compositor with the same layers.
                 display.bg_pixel_mask = &mask;
                 display.renderLine(7, &expected, &latch);
+                try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                try std.testing.expectEqual(@as(u16, 0xABCD), latch);
+            }
+        }
+    }
+}
+
+test "tiled affine scanlines match per-pixel composition across clipping and wrapping" {
+    var random = std.Random.DefaultPrng.init(112);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    for (vram[0..0x4000], 0..) |*index, i| {
+        if (i % 3 == 0) index.* = 0;
+    }
+
+    var regs: DisplayRegisters = .{};
+    var display: Display = .{
+        .control = 0x0C02,
+        .green_swap = false,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = undefined,
+    };
+    // BG2 starts left of its map. BG3 crosses it along a different source axis.
+    regs.write(0x0400_0028, 0xE000);
+    regs.write(0x0400_002A, 0x0FFF);
+    regs.write(0x0400_0034, @bitCast(@as(i16, -128)));
+    regs.write(0x0400_003C, 96 << 8);
+    const mask: [video.width]u8 = @splat(0x0F);
+    for ([_]u16{ 0, 0x2000 }) |wrap| {
+        for ([_]i16{ -192, 0, 192, 256, 512 }) |step| {
+            for ([_]u16{ 0, 2 }) |priority| {
+                regs.write(0x0400_000C, 0x5F00 | wrap | priority);
+                regs.write(0x0400_000E, 0x1C01);
+                regs.write(0x0400_0020, @bitCast(step));
+                regs.write(0x0400_0024, 133);
+                var actual: [video.width]video.Rgb = undefined;
+                var expected: @TypeOf(actual) = undefined;
+                var latch: u16 = 0xABCD;
+                display.bg_pixel_mask = null;
+                display.renderLine(65, &actual, &latch);
+                // An all-visible mask keeps the same layers in the per-pixel compositor.
+                display.bg_pixel_mask = &mask;
+                display.renderLine(65, &expected, &latch);
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
             }

@@ -1,5 +1,7 @@
+const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 const Audio = @import("audio.zig");
 const Machine = @This();
 const video = @import("video.zig");
@@ -8,6 +10,7 @@ const VerticalWindows = @import("display.zig").VerticalWindows;
 const timing = @import("timing.zig");
 const input = @import("input.zig");
 const SaveMemory = @import("save_memory.zig");
+const Serial = @import("serial.zig");
 
 cpu: Cpu,
 bus: Bus,
@@ -20,8 +23,54 @@ text_bg_latch: u16 = 0,
 line_oam: [1024]u8 = @splat(0),
 rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
+scanline_cache: ScanlineCache = .{},
 
 const vblank_start = timing.vblank_start;
+
+// A valid row's RGB data is already in rendered_frame. Reuse it when the live
+// inputs match or the aligned text row's background VRAM revision still matches.
+const ScanlineCache = struct {
+    valid: ScanlineValidRows = .initEmpty(),
+    format: @import("std").meta.Tag(Display.RowSource) = .indexed,
+    source_bytes: [video.bitmap_size_bytes]u8 = undefined,
+    palette: [512]u8 = @splat(0),
+    aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
+
+    fn reuse(
+        self: *ScanlineCache,
+        line: usize,
+        source: ?Display.RowSource,
+        palette: *const [512]u8,
+    ) bool {
+        const row = source orelse {
+            if (self.valid.isSet(line)) self.valid.unset(line);
+            return false;
+        };
+        const mem = @import("std").mem;
+        switch (row) {
+            inline else => |bytes, format| {
+                if (self.format != format) {
+                    self.valid = .initEmpty();
+                    self.format = format;
+                }
+                if (comptime format == .indexed) {
+                    if (!mem.eql(u8, &self.palette, palette)) {
+                        self.valid = .initEmpty();
+                        self.palette = palette.*;
+                    }
+                }
+
+                const row_bytes = bytes.len;
+                const cached = self.source_bytes[line * row_bytes ..][0..row_bytes];
+                if (self.valid.isSet(line) and (cached == bytes or mem.eql(u8, cached, bytes)))
+                    return true;
+                if (cached != bytes) cached.* = bytes.*;
+                self.valid.set(line);
+                return false;
+            },
+        }
+    }
+};
 
 /// In-process checkpoint taken between machine steps. All mutable state is
 /// copied. The caller must keep the immutable ROM and BIOS images alive.
@@ -43,7 +92,11 @@ pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
 pub fn initCartridge(self: *Machine, rom: []const u8) void {
     self.* = .{
         .cpu = .{ .instruction_address = Bus.rom_base },
-        .bus = .{ .rom = rom, .save = .{ .kind = SaveMemory.Kind.detect(rom) } },
+        .bus = .{
+            .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
+            .save = .{ .kind = SaveMemory.Kind.detect(rom) },
+        },
     };
     self.cpu.refillArmPipeline(&self.bus);
 }
@@ -55,11 +108,12 @@ pub fn initCartridgeWithBios(
 ) void {
     self.initCartridge(rom);
     self.bus.bios = bios;
-    // Fast boot skips the BIOS routine that initializes the banked stacks.
+    // Reproduce the BIOS setup for the banked stacks and serial port.
     self.cpu.cpsr = 0x1F; // System mode, ARM state.
     self.cpu.registers[13] = 0x0300_7F00;
     self.cpu.banked.irq[0] = 0x0300_7FA0;
     self.cpu.banked.supervisor[0] = 0x0300_7FE0;
+    self.bus.serial.write(u16, Serial.rcnt_address, 0x8000);
     self.bus.post_boot = true;
 }
 
@@ -68,6 +122,7 @@ pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_byt
         .cpu = .{},
         .bus = .{
             .rom = rom,
+            .matrix = MatrixMemory.detect(rom),
             .save = .{ .kind = SaveMemory.Kind.detect(rom) },
             .bios = bios,
             .dispcnt = 0x0080,
@@ -182,9 +237,10 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
         timing.vblank_start,
         timing.cycles_per_frame,
     );
+    var cache: Cpu.PollCache = .{};
     var remaining = instruction_budget;
     while (remaining != 0) {
-        remaining -= try self.stepBatch(remaining);
+        remaining -= try self.stepBatchCached(remaining, &cache);
         if (self.elapsed_cycles >= target) return;
     }
     return error.InstructionBudgetExceeded;
@@ -192,6 +248,11 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
 
 // Defer device updates only while every elapsed cycle precedes the first event.
 fn stepBatch(self: *Machine, limit: usize) !usize {
+    var cache: Cpu.PollCache = .{};
+    return self.stepBatchCached(limit, &cache);
+}
+
+fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
     const bus = &self.bus;
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.halted or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
@@ -208,18 +269,21 @@ fn stepBatch(self: *Machine, limit: usize) !usize {
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
     const region = self.cpu.instruction_address >> 24;
+    // The cartridge runners assume immutable data at every CPU ROM address.
+    if (bus.matrix != null and region >= 0x08 and region <= 0x0D)
+        return self.runBatch(limit, .generic);
     if ((region == 0x03 or (region >= 0x08 and region <= 0x0D)) and self.cpu.inArmState() and !bus.irqLine())
         return if (region == 3) self.runBatch(limit, .iwram) else self.runBatch(limit, .rom);
     if (!self.cpu.inArmState() and region >= 0x08 and region <= 0x0D and !bus.irqLine())
-        return self.runThumbBatch(limit, interval);
+        return self.runThumbBatch(limit, interval, cache);
     return self.runBatch(limit, .generic);
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.
 // The ordinary handler executes any instruction that needs the full bus.
-fn runThumbBatch(self: *Machine, limit: usize, interval: u64) !usize {
+fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCache) !usize {
     const bus = &self.bus;
-    const prefix = self.cpu.runReadOnlyThumbUntil(bus, limit, interval);
+    const prefix = self.cpu.runReadOnlyThumbUntil(bus, limit, interval, cache);
     var count = prefix.instructions;
     var edge_cycles = prefix.edge_cycles;
     var elapsed = prefix.cycles - edge_cycles;
@@ -268,6 +332,15 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64) !usize {
 fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, iwram, rom }) !usize {
     const bus = &self.bus;
     const region = self.cpu.instruction_address >> 24;
+    const arm_state = mode != .generic or self.cpu.inArmState();
+    const defer_irq_access = mode == .arm_dispatch or mode == .generic;
+    if (defer_irq_access and arm_state) {
+        bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
+            (bus.batch_deadline - self.elapsed_cycles);
+    }
+    defer if (defer_irq_access) {
+        bus.irq_access_deadline = 0;
+    };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
         if (mode == .iwram or mode == .rom) {
@@ -293,7 +366,9 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
         }
         self.elapsed_cycles += cycles;
         bus.deferred_cycles += cycles;
-        if (mode != .generic and (self.cpu.instruction_address >> 24 != region or !self.cpu.inArmState())) return index + 1;
+        // An IRQ or a return from BIOS can change which runner handles the next instruction.
+        if (self.cpu.instruction_address >> 24 != region or self.cpu.inArmState() != arm_state)
+            return index + 1;
     }
     return limit;
 }
@@ -346,7 +421,23 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
-    display.renderLine(@intCast(line), &self.rendered_frame[line], &self.text_bg_latch);
+    var text_pixels: [4][video.width]u8 = undefined;
+    var text_cache: Display.TextRowCache = .{
+        .revision = self.bus.bg_vram_revision,
+        .previous = if (self.scanline_cache.format == .indexed and
+            self.scanline_cache.valid.isSet(line)) self.scanline_cache.aligned_text[line] else null,
+        .pixels = self.scanline_cache.source_bytes[line * video.width ..][0..video.width],
+    };
+    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
+    self.scanline_cache.aligned_text[line] = text_cache.next;
+    if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
+        const row = &self.rendered_frame[line];
+        if (source) |plain| {
+            display.renderPlainRow(row, plain);
+        } else {
+            display.renderLine(line, row, &self.text_bg_latch);
+        }
+    }
     self.rendered_lines += 1;
     if (self.rendered_lines == video.height) {
         self.rendered_frame_number = edge / timing.cycles_per_frame;
@@ -477,6 +568,28 @@ test "an uninterrupted CPU batch stops at the first display edge" {
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
 }
 
+test "BIOS batch hands off to the Thumb cartridge runner" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    bios[0..4].* = .{ 0x10, 0xFF, 0x2F, 0xE1 }; // BX r0.
+    const rom = [_]u8{ 0x2A, 0x21, 0xFE, 0xE7, 0, 0, 0, 0 }; // MOV r1, #42; B to self.
+    var batched: Machine = undefined;
+    batched.initBios(&rom, &bios);
+    batched.cpu.registers[0] = Bus.rom_base | 1;
+    var reference = batched;
+
+    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(32));
+    try reference.stepTimed();
+    try std.testing.expectEqual(Bus.rom_base, batched.cpu.instruction_address);
+    try std.testing.expect(!batched.cpu.inArmState());
+    const count = try batched.stepBatch(32);
+    for (0..count) |_| try reference.stepTimed();
+    try std.testing.expectEqual(@as(u32, 42), batched.cpu.registers[1]);
+    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+}
+
 test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     const std = @import("std");
     const bios: [Bus.bios_size_bytes]u8 = @splat(0);
@@ -516,39 +629,148 @@ test "IWRAM ARM batch stops after switching to Thumb" {
 
 test "Thumb polling observes HBlank DMA at the same instruction as single stepping" {
     const std = @import("std");
-    const rom = [_]u8{
-        0x08, 0x68, // LDR r0, [r1]
-        0x00, 0x28, // CMP r0, #0
-        0xFC, 0xD0, // BEQ to LDR
-        0x2A, 0x24, // MOV r4, #42
-        0xFE, 0xE7, // B to self
+    const roms = [_][]const u8{
+        &.{
+            0x08, 0x68, // LDR r0, [r1]
+            0x00, 0x28, // CMP r0, #0
+            0xFC, 0xD0, // BEQ to LDR
+            0x2A, 0x24, // MOV r4, #42
+            0xFE, 0xE7, // B to self
+        },
+        &.{
+            0x91, 0x8B, // LDRH r1, [r2, #28]
+            0x18, 0x1C, // ADD r0, r3, #0
+            0x08, 0x40, // AND r0, r1
+            0x00, 0x28, // CMP r0, #0
+            0xFA, 0xD0, // BEQ to LDRH
+            0x2A, 0x24, // MOV r4, #42
+            0xFE, 0xE7, // B to self
+        },
     };
+    for (roms, [_]u32{ Bus.ewram_base, Bus.iwram_base + 0x100 }) |rom, flag_address| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(rom);
+            const bus = &batched.bus;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.writeData(u32, Bus.iwram_base, 1);
+            bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+            bus.writeData(u32, 0x0400_00D8, flag_address);
+            bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+            batched.cpu.registers[1] = flag_address;
+            batched.cpu.registers[2] = flag_address - 28;
+            batched.cpu.registers[3] = 1;
+            const pc = Bus.rom_base + 0x0200_0000;
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.instruction_address = pc;
+            batched.cpu.pipeline = .{ bus.fetch16(pc, .nonsequential), bus.fetch16(pc + 2, .sequential) };
+            var cache: Cpu.PollCache = .{};
+            var reference = batched;
+            for (0..64) |i| {
+                const limit = [_]usize{ 1, 4, 17, 200 };
+                const count = try batched.stepBatchCached(limit[i % limit.len], &cache);
+                try std.testing.expect(count > 0 and count <= limit[i % limit.len]);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                if (batched.cpu.registers[4] == 42) break;
+            } else return error.DmaNotObserved;
+            if (flag_address >> 24 == 3) {
+                for (cache.entries) |entry| {
+                    if (entry.pc != 0 and entry.address == flag_address) break;
+                } else return error.PollLoopNotCached;
+            }
+        }
+    }
+}
+
+test "cached Thumb self-branches match single stepping through HBlank DMA and IRQ" {
+    const std = @import("std");
+    const rom = [_]u8{ 0xFE, 0xE7, 0, 0, 0, 0, 0, 0 }; // B to self.
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
     for ([_]u16{ 0, 0x4317 }) |waitcnt| {
         var batched: Machine = undefined;
-        batched.initCartridge(&rom);
+        batched.initCartridgeWithBios(&rom, &bios);
         const bus = &batched.bus;
         bus.writeData(u16, Bus.waitcnt_address, waitcnt);
-        bus.writeData(u32, Bus.iwram_base, 1);
+        bus.writeData(u16, Bus.dispstat_address, 1 << 4); // HBlank IRQ.
+        bus.writeData(u16, Bus.ie_address, 1 << 1);
+        bus.writeData(u16, Bus.ime_address, 1);
+        bus.writeData(u32, Bus.iwram_base, 0x1234_5678);
         bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
         bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
-        bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
-        batched.cpu.registers[1] = Bus.ewram_base;
-        const pc = Bus.rom_base + 0x0200_0000;
+        bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // One word on HBlank.
+
         batched.cpu.cpsr |= 1 << 5;
-        batched.cpu.instruction_address = pc;
-        batched.cpu.pipeline = .{ bus.fetch16(pc, .nonsequential), bus.fetch16(pc + 2, .sequential) };
+        batched.cpu.pipeline = .{
+            bus.fetch16(Bus.rom_base, .nonsequential),
+            bus.fetch16(Bus.rom_base + 2, .sequential),
+        };
         var reference = batched;
-        for (0..64) |i| {
-            const limit = [_]usize{ 1, 4, 17, 200 };
-            const count = try batched.stepBatch(limit[i % limit.len]);
-            try std.testing.expect(count > 0 and count <= limit[i % limit.len]);
+        var cache: Cpu.PollCache = .{};
+        const limits = [_]usize{ 32, 1, 17, 256 };
+        for (0..16) |i| {
+            const limit = limits[i % limits.len];
+            const count = try batched.stepBatchCached(limit, &cache);
+            try std.testing.expect(count > 0 and count <= limit);
             for (0..count) |_| try reference.stepTimed();
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
             try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
-            try std.testing.expectEqualDeep(reference.bus, batched.bus);
-            if (batched.cpu.registers[4] == 42) break;
-        } else return error.DmaNotObserved;
+            if (batched.cpu.instruction_address == 0x18) break;
+        } else return error.HBlankIrqNotObserved;
+        try std.testing.expectEqual(Bus.rom_base, cache.entries[0].pc);
+        try std.testing.expectEqual(@as(u32, 0), cache.entries[0].address);
+        try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
+    }
+}
+
+test "cartridge Thumb VRAM batches match single stepping through HBlank" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x88, // LDRH r0, [r1]
+        0x01, 0x30, // ADDS r0, #1
+        0x08, 0x80, // STRH r0, [r1]
+        0x0A, 0x68, // LDR r2, [r1]
+        0x0A, 0x60, // STR r2, [r1]
+        0x0B, 0x78, // LDRB r3, [r1]
+        0xFE, 0xE7, // B to self
+    };
+    // Cover unaligned mapped accesses, a bitmap mirror hole, and an OBJ mirror.
+    for ([_]u32{ 0x0001, 0x18000, 0x1C002 }) |offset| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.bus.writeData(u16, Bus.dispcnt_address, 0x0403);
+            batched.bus.writeData(u32, Bus.vram_base + offset, 0x1234_5678);
+            batched.cpu.registers[1] = Bus.vram_base + offset;
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.pipeline = .{
+                batched.bus.fetch16(Bus.rom_base, .nonsequential),
+                batched.bus.fetch16(Bus.rom_base + 2, .sequential),
+            };
+            batched.elapsed_cycles = timing.hblank_start - 13;
+            batched.bus.display_phase = batched.elapsed_cycles;
+            var reference = batched;
+            var remaining: usize = 7;
+            while (remaining != 0) {
+                const count = try batched.stepBatch(remaining);
+                for (0..count) |_| try reference.stepTimed();
+                remaining -= count;
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqualSlices(
+                    video.Rgb,
+                    &reference.rendered_frame[0],
+                    &batched.rendered_frame[0],
+                );
+            }
+        }
     }
 }
 
@@ -652,7 +874,8 @@ test "streamed Thumb execution matches single steps across Game Pak pages and de
         data[start + 36] = 3;
         break :blk data;
     };
-    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+    // Exercise disabled, five-cycle, and two-cycle prefetch in cartridge window 1.
+    for ([_]u16{ 0, 0x4317, 0x4397 }) |waitcnt| {
         var batched: Machine = undefined;
         batched.initCartridge(&rom);
         batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
@@ -672,6 +895,46 @@ test "streamed Thumb execution matches single steps across Game Pak pages and de
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         }
         try std.testing.expect(batched.bus.ime_enabled);
+    }
+}
+
+test "streamed Thumb calls and stack returns match timed execution" {
+    const std = @import("std");
+    const rom = comptime blk: {
+        var data = [_]u8{0} ** 0x1010;
+        std.mem.writeInt(u16, data[0xFFE..0x1000], 0x46B6, .little); // MOV LR, r6
+        for ([_]u16{ 0xB510, 0xF7FF, 0xF805, 0xBC10, 0xBC01, 0x4700 }, 0..) |op, i| {
+            // Save r4 and LR, call backwards to 0x10, restore, then BX r0.
+            std.mem.writeInt(u16, data[0x1000 + 2 * i ..][0..2], op, .little);
+        }
+        for ([_]u16{ 0xB5FF, 0x242A, 0xBCFF, 0xBC08, 0x4718 }, 0..) |op, i| {
+            // Save all low registers and LR, change r4, then return through r3.
+            std.mem.writeInt(u16, data[0x10 + 2 * i ..][0..2], op, .little);
+        }
+        break :blk data;
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        // Include a misaligned SP and a stack frame that wraps through an IWRAM mirror.
+        for ([_]u32{ Bus.ewram_base + 0x82, Bus.iwram_base + 0x80, Bus.iwram_base + 0x8010 }) |sp| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr = 0xF2; // Thumb IRQ mode exercises banked SP and LR.
+            batched.cpu.banked.irq[0] = sp;
+            batched.cpu.registers[6] = Bus.rom_base + 0xFFF;
+            batched.cpu.registers[4] = 0x12345678;
+            batched.cpu.instruction_address = Bus.rom_base + 0xFFE;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(batched.cpu.instruction_address);
+            var reference = batched;
+            // Compare at each instruction first, then let calls span device deadlines.
+            for (0..48) |i| {
+                const count = try batched.stepBatch(if (i < 12) 1 else 17);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
+        }
     }
 }
 
@@ -707,6 +970,42 @@ test "Thumb literal loads preserve Game Pak data timing at the end of a cartridg
             }
             try std.testing.expectEqual(@as(u32, 0x7856_3412), batched.cpu.registers[1]);
             try std.testing.expectEqual(@as(u32, 0x0009_CDAB), batched.cpu.registers[2]);
+        }
+    }
+}
+
+test "streamed Thumb ROM data loads match timed reads at each alignment and width" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x01, 0x68, // LDR r1, [r0]
+        0x02, 0x88, // LDRH r2, [r0]
+        0x03, 0x78, // LDRB r3, [r0]
+        0xC4, 0x57, // LDRSB r4, [r0, r7]
+        0xC5, 0x5F, // LDRSH r5, [r0, r7]
+        0,    0,
+        0,    0,
+        0,    0,
+        0x80, 0x91,
+        0xA2, 0xB3,
+        0xC4,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for ([_]u32{ 0x0800_0010, 0x0800_0011, 0x0800_0012, 0x0800_0013, 0x0800_0014, 0x0A00_0011 }) |address| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.registers[0] = address;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+            var reference = batched;
+            // Observe the prefetch FIFO and next Game Pak data address after every width.
+            for (0..5) |_| {
+                try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+                try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
         }
     }
 }
@@ -1258,6 +1557,16 @@ test "a BIOS SWI can read its literal and leaves a protected fetch word after re
     try std.testing.expectEqual(@as(u32, 0xE1A0_0000), machine.cpu.readRegister(3));
 }
 
+test "fast boot starts with RCNT in the BIOS serial mode" {
+    var machine: Machine = undefined;
+    const bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    machine.initCartridgeWithBios(&.{}, &bios);
+    try @import("std").testing.expectEqual(
+        @as(u16, 0x8000),
+        machine.bus.readData(u16, Serial.rcnt_address),
+    );
+}
+
 test "cold boot executes BIOS reset code before the cartridge reads POSTFLG and the latch" {
     const std = @import("std");
     const rom = [_]u8{
@@ -1340,6 +1649,59 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
+}
+
+test "batched ARM IRQ register accesses match timed steps at timer and HBlank edges" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xE591_2000, // LDR r2, [r1] reads IE and IF.
+        0xE1C1_00B2, // STRH r0, [r1, #2] acknowledges Timer 0.
+        0xE581_3008, // STR r3, [r1, #8] enables IME.
+        0xE284_4001, // ADD r4, r4, #1.
+        0xE1A0_0000, // NOP and lookahead.
+        0xE1A0_0000,
+        0xE1A0_0000,
+        0xE1A0_0000,
+    };
+    const rom = comptime blk: {
+        var bytes: [words.len * 4]u8 = undefined;
+        for (words, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+        break :blk bytes;
+    };
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    const offsets_per_order = 29;
+    for (0..2 * offsets_per_order) |index| {
+        const offset = index % offsets_per_order + 1;
+        const timer_first = index >= offsets_per_order;
+        const hblank_offset = offset + @as(usize, if (timer_first) 7 else 0);
+        const timer_offset = offset + @as(usize, if (timer_first) 0 else 7);
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        batched.cpu.registers[0] = 8;
+        batched.cpu.registers[1] = Bus.ie_address;
+        batched.cpu.registers[3] = 1;
+        batched.bus.writeData(u16, Bus.ie_address, 10);
+        batched.bus.writeData(u16, Bus.dispstat_address, 1 << 4);
+        batched.advanceClock(timing.hblank_start - hblank_offset);
+        const reload = 0x10000 - @as(u32, @intCast(timer_offset));
+        batched.bus.writeData(u32, 0x0400_0100, 0x00C0_0000 | reload);
+        // IME exposes the latched HBlank request before either device deadline.
+        const pending_hblank = index == offsets_per_order - 1;
+        if (pending_hblank) batched.bus.requestInterrupt(2);
+        var reference = batched;
+        var remaining: usize = 6;
+        while (remaining != 0) {
+            const count = try batched.stepBatch(remaining);
+            if (pending_hblank and remaining == 6) {
+                try std.testing.expectEqual(@as(usize, 3), count);
+            }
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= count;
+        }
+    }
 }
 
 test "Machine takes a pending IRQ at a Thumb instruction boundary" {
@@ -1483,6 +1845,17 @@ test "Mode 0 composites sprites through window masks, alpha and affine sampling"
     try std.testing.expectEqual(video.decodeColor(0), frame[0][8]);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[0][16]);
 
+    // A wrapped WIN0 can include all, none, or only part of the visible scanline.
+    for ([_]u16{ 0xFFF0, 0xFF00, 0x0402 }) |limits| {
+        bus.writeData(u16, 0x0400_0040, limits);
+        try machine.snapshotBitmap(&frame);
+        const blue = video.decodeColor(0x7C00);
+        const blended = video.decodeColor(0x3C0F);
+        try std.testing.expectEqual(if (limits == 0xFF00) blended else blue, frame[0][0]);
+        try std.testing.expectEqual(if (limits == 0xFFF0) blue else blended, frame[0][2]);
+        try std.testing.expectEqual(if (limits == 0xFF00) blended else blue, frame[0][4]);
+    }
+
     bus.writeData(u16, Bus.dispcnt_address, 0x1100);
     // A semitransparent OBJ still blends with BG0 when all windows are disabled.
     var row: [video.width]video.Rgb = undefined;
@@ -1514,7 +1887,7 @@ test "offscreen sprite columns spend the scanline budget before a sprite wraps i
     for (row[1..]) |pixel| try @import("std").testing.expectEqual(video.decodeColor(0), pixel);
 }
 
-test "frontmost pixel composition matches a fully visible window in every mode" {
+test "full-width windows match per-pixel composition in every mode" {
     const std = @import("std");
     var machine: Machine = undefined;
     machine.initCartridge(&.{});
@@ -1522,9 +1895,10 @@ test "frontmost pixel composition matches a fully visible window in every mode" 
     var random = std.Random.DefaultPrng.init(73);
     random.random().bytes(&bus.vram);
     random.random().bytes(&bus.palette);
-    // Select every layer and effects outside WIN0. Its vertical range stays inactive.
-    bus.writeData(u16, 0x0400_004A, 0x003F);
-    bus.writeData(u16, 0x0400_0050, 0x003F);
+    // WIN0 covers the screen. Vary its visible layers and fade below.
+    bus.writeData(u16, 0x0400_0040, 0x00FF);
+    bus.writeData(u16, 0x0400_0050, 0x00BF);
+    const all_backgrounds: [video.width]u8 = @splat(0x0F);
     // Overlap sprites with all four BG priorities, including across an eight-pixel boundary.
     for (0..4) |i| {
         const oam = Bus.oam_base + @as(u32, @intCast(i * 8));
@@ -1532,11 +1906,13 @@ test "frontmost pixel composition matches a fully visible window in every mode" 
         bus.writeData(u16, oam + 4, @intCast(i * 1024 + i));
     }
     for (0..6) |mode| {
-        bus.writeData(u16, Bus.dispcnt_address, @intCast(0x1F00 | mode));
+        bus.writeData(u16, Bus.dispcnt_address, @intCast(0x3F00 | mode));
         var plain = machine.currentDisplay();
         plain.green_swap = true;
+        plain.vertical_windows.active[0] = true;
         var windowed = plain;
-        windowed.control |= 1 << 13;
+        // Supplying the per-dot BG mask forces the general compositor.
+        windowed.bg_pixel_mask = &all_backgrounds;
         var plain_latch: u16 = 0;
         var windowed_latch: u16 = 0;
         for ([_]u16{ 1, 4, 7 }) |mosaic_width| {
@@ -1546,7 +1922,9 @@ test "frontmost pixel composition matches a fully visible window in every mode" 
                 const priority = if (mosaic_width == 7) 0 else 3 - bg;
                 bus.writeData(u16, address, @intCast(0xC0 | priority | (bg << 8)));
             }
-            for ([_]usize{ 0, 5, 47, 159 }) |y| {
+            for ([_]usize{ 0, 5, 47, 159 }, [_]u16{ 0x1F, 0x3E, 0x20, 0x33 }) |y, mask| {
+                bus.writeData(u16, 0x0400_0048, mask);
+                bus.writeData(u16, 0x0400_0054, if (y == 0 or y == 159) 8 else 0);
                 var actual: [video.width]video.Rgb = undefined;
                 var expected: [video.width]video.Rgb = undefined;
                 plain.renderLine(y, &actual, &plain_latch);
@@ -1602,6 +1980,34 @@ test "Mode 0 replay samples visible lines before HBlank DMA updates the backdrop
     try std.testing.expectEqual(video.decodeColor(0), frame[0][0]);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[1][0]);
     try std.testing.expectEqual(video.decodeColor(0x03E0), frame[2][0]);
+}
+
+test "HBlank VRAM DMA invalidates a cached text row before the next line" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA }); // B to self.
+    const bus = &machine.bus;
+    bus.writeData(u16, Bus.dispcnt_address, 0x0100);
+    bus.writeData(u16, 0x0400_0008, 31 << 8);
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03E0);
+    bus.writeData(u32, Bus.vram_base, 0x1111_1111);
+    bus.writeData(u32, Bus.vram_base + 4, 0x1111_1111);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    try machine.runFrame(0); // Allow the BG enable to latch.
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[1][0]);
+    try std.testing.expect(machine.scanline_cache.aligned_text[1] != null);
+
+    // DMA3 replaces the second tile row at HBlank 0.
+    bus.writeData(u32, Bus.iwram_base, 0x2222_2222);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.vram_base + 4);
+    bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(green, machine.rendered_frame[1][0]);
 }
 
 test "machine clock routes timer overflow IRQs while delivery is masked" {
@@ -1791,4 +2197,201 @@ test "Mode 0 shares open bus between text layers and across invalid map reads" {
     machine.text_bg_latch = 1;
     machine.currentDisplay().renderLine(0, &row, &machine.text_bg_latch);
     try std.testing.expectEqual(video.decodeColor(0x001F), row[0]);
+}
+
+test "Thumb OAM stores across HBlank match timed execution" {
+    const std = @import("std");
+    const rom = [_]u8{ 0x08, 0x80, 0x88, 0x52, 0x00, 0x20, 0x00, 0x20, 0, 0, 0, 0 };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for (1..12) |before_edge| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr |= 1 << 5;
+            batched.cpu.registers[0] = 0x1234;
+            batched.cpu.registers[1] = Bus.oam_base + 0x7ff;
+            batched.cpu.registers[2] = 2;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+            batched.advanceClock(timing.hblank_start - before_edge);
+            var reference = batched;
+            var remaining: usize = 3;
+            while (remaining != 0) {
+                const n = try batched.stepBatch(remaining);
+                for (0..n) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                remaining -= n;
+            }
+            try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12 }, batched.bus.oam[0..2]);
+        }
+    }
+}
+
+test "reused text rows still fetch VRAM and respect palette and backdrop effects" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0100;
+    bus.bg_enable_ready = 1;
+    bus.bg_enable_previous = 1;
+    bus.display_registers.write(0x0400_0008, 31 << 8);
+    @memset(bus.vram[32..36], 0x11); // First row of 4bpp tile 1.
+    for (0..32) |column| {
+        bus.writeData(u16, Bus.vram_base + 0xF800 + @as(u32, @intCast(column * 2)), 1);
+    }
+    bus.writeData(u16, Bus.palette_base, 0x7C00);
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    const blue = video.decodeColor(0x7C00);
+    const white = video.decodeColor(0x7FFF);
+
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+    const expected_latch = machine.text_bg_latch;
+    try std.testing.expectEqual(@as(u16, 0x1111), expected_latch);
+    machine.text_bg_latch = 0xABCD;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(expected_latch, machine.text_bg_latch);
+
+    bus.writeData(u16, Bus.palette_base + 2, 0x03E0);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    bus.dispcnt = 0;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(expected_latch, machine.text_bg_latch);
+
+    bus.display_registers.write(0x0400_0050, 0x00A0); // Brighten the backdrop.
+    bus.display_registers.write(0x0400_0054, 16);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(white, machine.rendered_frame[0][0]);
+}
+
+test "aligned text rows match the compositor when the last tile changes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0100;
+    bus.bg_enable_ready = 1;
+    bus.bg_enable_previous = 1;
+    bus.display_registers.write(0x0400_0008, (31 << 8) | (3 << 2));
+    bus.display_registers.write(0x0400_0010, 8);
+    bus.writeData(u16, Bus.vram_base + 0xF802, 0x2C01); // Both flips, bank 2.
+    const offscreen_entry = Bus.vram_base + 0xF800 + 31 * 2;
+    bus.writeData(u16, offscreen_entry, 0x0402); // Flip the offscreen fetch.
+    bus.writeData(u32, Bus.vram_base + 0xC000 + 32 + 7 * 4, 0x8765_4321);
+    bus.writeData(u16, Bus.palette_base + (32 + 8) * 2, 0x001F);
+
+    for ([_]u16{ 0xABCD, 0x0123, 0xFFFF }, 0..) |word, frame| {
+        bus.writeData(u16, Bus.vram_base + 0xC000 + 64, word);
+        // An unbacked final tile uses the ordered open-bus fetch path.
+        if (frame == 2) bus.writeData(u16, offscreen_entry, 0x03FF);
+        var expected: [video.width]video.Rgb = undefined;
+        var latch = machine.text_bg_latch;
+        machine.currentDisplay().renderLine(0, &expected, &latch);
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[0]);
+        try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+        try std.testing.expectEqual(latch, machine.text_bg_latch);
+        if (frame < 2) try std.testing.expectEqual(word, machine.text_bg_latch);
+    }
+}
+
+test "plain row reuse checks latched OAM for vertically wrapped sprites" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x1040; // OBJ enabled with 1D mapping.
+    bus.writeData(u16, Bus.palette_base, 0x7C00);
+    bus.writeData(u16, Bus.palette_base + 514, 0x001F);
+    @memset(bus.vram[0x10000..][0..128], 0x11);
+    for (0..128) |index| {
+        bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(index * 8)), 0x0200);
+    }
+    machine.line_oam = bus.oam;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+
+    // A 16x16 affine sprite at Y=250 wraps into line zero once OAM is latched.
+    bus.writeData(u16, Bus.oam_base, 0x0100 | 250);
+    bus.writeData(u16, Bus.oam_base + 2, 1 << 14);
+    bus.writeData(u16, Bus.oam_base + 6, 0x0100);
+    bus.writeData(u16, Bus.oam_base + 30, 0x0100);
+    machine.renderAtHBlank(timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+
+    machine.renderAtHBlank(2 * timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+}
+
+test "timed bitmap rows use live data across page flips and format changes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0404;
+    bus.bg_enable_ready = 4;
+    bus.bg_enable_previous = 4;
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03E0);
+    bus.writeData(u16, Bus.vram_base, 0x0101);
+    bus.writeData(u16, Bus.vram_base + video.width, 0x0101);
+    bus.writeData(u16, Bus.vram_base + 0xA000, 0x0202);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    const blue = video.decodeColor(0x7C00);
+
+    machine.renderAtHBlank(timing.hblank_start);
+    machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expect(machine.scanline_cache.valid.isSet(1));
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+
+    bus.writeData(u16, Bus.palette_base + 2, 0x7C00);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(1));
+    machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
+    try std.testing.expectEqual(blue, machine.rendered_frame[1][0]);
+
+    bus.writeData(u8, Bus.dispcnt_address, 0x14);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    // Simulate a direct VRAM mutation without passing through the regular bus write handler.
+    bus.vram[0xA000] = 1;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+
+    bus.writeData(u8, Bus.dispcnt_address, 0x94);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x7FFF), machine.rendered_frame[0][0]);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
+    bus.writeData(u8, Bus.dispcnt_address, 0x14);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+
+    // The same raw bytes have different meanings in direct and indexed color.
+    bus.writeData(u16, Bus.vram_base, 0x0201);
+    bus.writeData(u8, Bus.dispcnt_address, 0x04);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    bus.writeData(u8, Bus.dispcnt_address, 0x03);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x0201), machine.rendered_frame[0][0]);
+    bus.writeData(u16, Bus.vram_base, 0x03E0);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    bus.writeData(u8, Bus.dispcnt_address, 0x04);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[0][0]);
 }

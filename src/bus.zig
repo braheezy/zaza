@@ -9,6 +9,7 @@ const DMA = @import("dma.zig");
 const Serial = @import("serial.zig");
 const SaveMemory = @import("save_memory.zig");
 const DebugPort = @import("debug_port.zig");
+const MatrixMemory = @import("matrix_memory.zig");
 
 pub const rom_base: u32 = 0x0800_0000;
 pub const ewram_base: u32 = 0x0200_0000;
@@ -46,9 +47,11 @@ const iwram_size_bytes = 32 * 1024;
 const vram_size_bytes = 96 * 1024;
 pub const oam_base: u32 = 0x0700_0000;
 const oam_size_bytes = 1024;
+const unused_high_base: u32 = 0x1000_0000;
 
 // The caller owns both images and keeps them alive while the bus uses them.
 rom: []const u8,
+matrix: ?MatrixMemory = null,
 debug_port: DebugPort = .{},
 save: SaveMemory = .{},
 serial: Serial = .{},
@@ -69,6 +72,7 @@ ewram: [ewram_size_bytes]u8 = @splat(0),
 iwram: [iwram_size_bytes]u8 = @splat(0),
 palette: [palette_size_bytes]u8 = @splat(0),
 vram: [vram_size_bytes]u8 = @splat(0),
+bg_vram_revision: u64 = 0,
 oam: [oam_size_bytes]u8 = @splat(0),
 // Display control storage; rendering currently uses only the mode bits.
 dispcnt: u16 = 0,
@@ -84,6 +88,8 @@ vblank_irq_delay: u8 = 0,
 deferred_cycles: u64 = 0,
 // Absolute machine cycle. Zero ends a batch at the current instruction.
 batch_deadline: u64 = 0,
+// The same event deadline expressed in bus and CPU internal cycles.
+irq_access_deadline: u64 = 0,
 
 dispstat: u16 = vcount_match_status,
 vcount: u8 = 0,
@@ -180,6 +186,14 @@ fn syncPeripheralAccess(self: *Bus, address: u32) void {
     // I/O and cartridge save accesses can observe time or change a deadline.
     const region = address >> 24;
     if (region == 0x04 or region >= 0x0D) {
+        if (self.irq_access_deadline != 0 and self.batch_deadline != 0) {
+            if (address >= ie_address and address < waitcnt_address or
+                address >= ime_address and address < ime_address + 4)
+            {
+                // No device event can change IRQ state before this bus beat.
+                if (self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
+            }
+        }
         self.flushDeferred();
         self.batch_deadline = 0;
     }
@@ -443,6 +457,11 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel)
         if (eeprom_input) {
             self.chargeDataAccess(T, destination);
             self.save.shiftEepromCommand(value);
+        } else if (destination >> 24 == vram_base >> 24) {
+            // The active DMA already owns the bus. VRAM has no MMIO side effects.
+            self.next_fetch_nonsequential = true;
+            self.chargeInternalAccess(T, vram_base >> 24);
+            self.writeVram(T, destination, value);
         } else {
             self.writeData(T, destination, value);
         }
@@ -466,6 +485,7 @@ const FetchSpan = struct { bytes: []const u8 = &.{}, cycles_per_fetch: u8 = 1 };
 /// A span of sequential instruction fetches with a constant cycle cost. A change
 /// of Game Pak wait state, a FIFO transition or unbacked ROM ends the span.
 pub fn romFetchSpan(self: *const Bus, comptime T: type, first: u32) FetchSpan {
+    if (self.matrix != null) return .{};
     const window = romWindow(first) orelse return .{};
     const offset = first & 0x01FF_FFFF;
     const within_page = first & 0x1_FFFF;
@@ -508,12 +528,41 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
     return self.fetch(u32, address, access);
 }
 
+/// Refill two consecutive ARM words. A cartridge refill starts a new sequence.
+pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
+    if (romWindow(address)) |window| {
+        const offset = address & 0x01FF_FFFF;
+        if (self.matrix == null and self.immediate_dma_at == null and
+            address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len)
+        {
+            const words = std.mem.readInt(u64, self.rom[offset..][0..8], .little);
+            const first = self.romFetchCycles(u32, address, .nonsequential, window);
+            const second = timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
+            if (self.prefetchEnabled()) self.cartridge_prefetch.next_address = address + 8;
+            const next = self.finishRomFetch(u32, @truncate(words >> 32), first + second);
+            return .{ @truncate(words), next };
+        }
+    } else if (address <= bios_size_bytes - 8 and address & 3 == 0 and self.immediate_dma_at == null) {
+        const bios = self.bios orelse @panic("BIOS access without a BIOS image");
+        const words = std.mem.readInt(u64, bios[address..][0..8], .little);
+        self.next_rom_data_address = null;
+        self.cartridge_prefetch = .{};
+        self.next_fetch_nonsequential = false;
+        self.bus_cycles += 2;
+        self.bios_fetch_word = @truncate(words >> 32);
+        self.prefetch_word = self.bios_fetch_word;
+        return .{ @truncate(words), self.bios_fetch_word };
+    }
+    return .{ self.fetch32(address, .nonsequential), self.fetch32(address +% 4, .sequential) };
+}
+
 /// A Thumb branch refills two consecutive halfwords. Both bus beats are charged,
 /// but only the second value remains on the open bus once the refill completes.
 pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
-        if (self.immediate_dma_at == null and address & 0x1_FFFF != 0x1_FFFE and
+        if (self.matrix == null and self.immediate_dma_at == null and
+            address & 0x1_FFFF != 0x1_FFFE and
             offset + 4 <= self.rom.len)
         {
             const word = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
@@ -528,7 +577,9 @@ pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
 
 pub inline fn fetch16(self: *Bus, address: u32, access: timing.Access) u16 {
     // A continuing prefetch identifies the ROM window and already has its wait state.
-    if (self.immediate_dma_at == null and self.cartridge_prefetch.continues(address, access)) {
+    if (self.matrix == null and self.immediate_dma_at == null and
+        self.cartridge_prefetch.continues(address, access))
+    {
         const offset = address & 0x01FF_FFFF;
         if (offset + 2 <= self.rom.len) {
             const value = std.mem.readInt(u16, self.rom[offset..][0..2], .little);
@@ -551,11 +602,12 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
     self.cartridge_prefetch = .{};
     if (iwramOffset(address)) |offset| return self.fetchIwram(T, offset);
     if (ewramOffset(address)) |offset| {
-        self.next_fetch_nonsequential = true;
-        self.bus_cycles += timing.ramAccessCycles(T, 0x02);
         const value = std.mem.readInt(T, self.ewram[offset..][0..@sizeOf(T)], .little);
-        self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
-        return value;
+        return self.finishHalfwordBusFetch(T, ewram_base >> 24, value);
+    }
+    if (address >> 24 == vram_base >> 24) {
+        const value = self.readVram(T, address);
+        return self.finishHalfwordBusFetch(T, vram_base >> 24, value);
     }
     if (address < bios_size_bytes) {
         self.next_fetch_nonsequential = false;
@@ -565,6 +617,13 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
         return wordLane(T, self.bios_fetch_word, address);
     }
     std.debug.panic("unmapped {d}-bit fetch at 0x{x:0>8}", .{ @bitSizeOf(T), address });
+}
+
+inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value: T) T {
+    self.next_fetch_nonsequential = true;
+    self.bus_cycles += timing.ramAccessCycles(T, region);
+    self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
+    return value;
 }
 
 pub inline fn iwramWord(self: *const Bus, address: u32) u32 {
@@ -629,6 +688,11 @@ pub inline fn videoRamBytes(self: *Bus, comptime T: type, aligned: u32) ?*[@size
     return self.vram[offset..][0..@sizeOf(T)];
 }
 
+inline fn readVram(self: *Bus, comptime T: type, address: u32) T {
+    const bytes = self.videoRamBytes(T, address) orelse return 0;
+    return std.mem.readInt(T, bytes, .little);
+}
+
 /// Contiguous aligned words for a CPU block transfer within a single mapped RAM bank.
 pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
     const aligned = address & ~@as(u32, 3);
@@ -664,7 +728,7 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         if (self.executing_bios) return self.readBios(T, aligned_address);
         return wordLane(T, self.bios_fetch_word, aligned_address);
     }
-    if (aligned_address < ewram_base or aligned_address >= 0x1000_0000) {
+    if (aligned_address < ewram_base or aligned_address >= unused_high_base) {
         return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
     }
     if (aligned_address == postflg_address) return @intFromBool(self.post_boot);
@@ -707,10 +771,7 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     if (paletteOffset(aligned_address)) |offset| {
         return std.mem.readInt(T, self.palette[offset..][0..@sizeOf(T)], .little);
     }
-    if (aligned_address >> 24 == vram_base >> 24) {
-        const bytes = self.videoRamBytes(T, aligned_address) orelse return 0;
-        return std.mem.readInt(T, bytes, .little);
-    }
+    if (aligned_address >> 24 == vram_base >> 24) return self.readVram(T, aligned_address);
     if (oamOffset(aligned_address)) |offset| {
         return std.mem.readInt(T, self.oam[offset..][0..@sizeOf(T)], .little);
     }
@@ -734,6 +795,9 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
             @as(u32, low orelse 0) | (@as(u32, high orelse 0) << 16);
         return wordLane(T, word, aligned_address);
     }
+    if (romWindow(aligned_address) == null) {
+        std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
+    }
     return self.readRom(T, aligned_address);
 }
 
@@ -750,8 +814,11 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
-    // BIOS, the unbacked area below EWRAM, and Game Pak ROM accept no stores.
-    if (aligned_address < ewram_base or romWindow(aligned_address) != null) return;
+    if (romWindow(aligned_address) != null) {
+        if (self.matrix) |*matrix| matrix.write(T, aligned_address & 0x01FF_FFFF, value);
+        return;
+    }
+    if (aligned_address < ewram_base or aligned_address >= unused_high_base) return;
     self.writeAligned(T, aligned_address, value);
 }
 
@@ -792,6 +859,10 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
                 },
                 else => {}, // Unused halfwords at 0x206 and 0x20A.
             }
+        }
+        if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
+            // Sample the newly visible IRQ before dispatching another instruction.
+            self.batch_deadline = 0;
         }
         return;
     }
@@ -899,22 +970,10 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         }
     }
     if (aligned_address >> 24 == vram_base >> 24) {
-        const offset = self.vramOffset(aligned_address) orelse return;
-        if (T == u8) {
-            // Byte writes duplicate in background VRAM and are ignored in sprite VRAM.
-            const sprite_start: u32 = if (self.bitmapMode()) 0x14000 else 0x10000;
-            if (offset >= sprite_start) return;
-            self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
-        } else {
-            std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
-        }
+        self.writeVram(T, aligned_address, value);
         return;
     }
-    if (oamOffset(aligned_address)) |offset| {
-        // The OAM bus ignores byte stores, including stores through mirrored addresses.
-        if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
-        return;
-    }
+    if (self.tryWriteOam(T, aligned_address, value)) return;
     // The gap between DMA and timers is unused.
     if (aligned_address >= DMA.end and
         aligned_address + @sizeOf(T) <= 0x0400_0100) return;
@@ -926,6 +985,28 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     if (aligned_address >= 0x0400_0110 and
         aligned_address + @sizeOf(T) <= 0x0400_0120) return;
     std.debug.panic("unmapped {d}-bit data write at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
+}
+
+inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
+    const offset = self.vramOffset(address) orelse return;
+    if (T == u8) {
+        // Byte writes duplicate in background VRAM and are ignored in sprite VRAM.
+        const sprite_start: u32 = if (self.bitmapMode()) 0x14000 else 0x10000;
+        if (offset >= sprite_start) return;
+        self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
+    } else {
+        std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
+    }
+    self.noteVramWrite(address, 1, @sizeOf(T));
+}
+
+pub inline fn noteVramWrite(self: *Bus, address: u32, count: u32, comptime bytes_per_write: u32) void {
+    const offset = address & 0x1FFFF;
+    // Mirrors only reach OBJ VRAM. Count each backed BG write, including
+    // each word of a block transfer, so batched and individual writes agree.
+    if (offset < 0x10000) {
+        self.bg_vram_revision +%= @min(count, (0x10000 - offset) / bytes_per_write);
+    }
 }
 
 fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
@@ -975,6 +1056,13 @@ fn paletteOffset(address: u32) ?u32 {
     return address % palette_size_bytes;
 }
 
+pub inline fn tryWriteOam(self: *Bus, comptime T: type, address: u32, value: T) bool {
+    const offset = oamOffset(alignDataAddress(T, address)) orelse return false;
+    // Byte stores are ignored throughout the OAM mirrors.
+    if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+    return true;
+}
+
 fn oamOffset(address: u32) ?u32 {
     if (address >> 24 != oam_base >> 24) return null;
     return address % oam_size_bytes;
@@ -1004,22 +1092,34 @@ fn wordLane(comptime T: type, word: u32, address: u32) T {
     return @truncate(word >> shift);
 }
 
-fn readRom(self: *const Bus, comptime T: type, address: u32) T {
-    if (romWindow(address) == null) {
-        std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), address });
-    }
+inline fn readRom(self: *const Bus, comptime T: type, address: u32) T {
+    std.debug.assert(romWindow(address) != null);
     const offset = address & 0x01FF_FFFF;
+    if (self.matrix) |*matrix| {
+        if (offset < MatrixMemory.visible_size) return matrix.read(T, self.rom, offset);
+        return readUnbackedRom(T, &.{}, offset);
+    }
     if (offset + @sizeOf(T) <= self.rom.len) {
         return std.mem.readInt(T, self.rom[offset..][0..@sizeOf(T)], .little);
     }
 
-    // Unbacked Game Pak ROM returns the low 16 bits of the halfword address.
-    // Preserve file bytes in a transfer that straddles the end of the image.
+    return readUnbackedRom(T, self.rom, offset);
+}
+
+noinline fn readUnbackedRom(comptime T: type, rom: []const u8, offset: u32) T {
+    // 1 MiB Game Paks expose four copies inside each wait-state window.
+    const mirror_size = 0x10_0000;
+    const mirrored = rom.len == mirror_size;
+    // Past the backed region, each byte comes from the halfword address.
     var result: T = 0;
     for (0..@sizeOf(T)) |index| {
         const byte_offset = offset + @as(u32, @intCast(index));
-        const byte = if (byte_offset < self.rom.len)
-            self.rom[byte_offset]
+        const source_offset = if (mirrored and byte_offset < 4 * mirror_size)
+            byte_offset & (mirror_size - 1)
+        else
+            byte_offset;
+        const byte = if (source_offset < rom.len)
+            rom[source_offset]
         else
             unbackedRomByte(rom_base + byte_offset);
         result |= @as(T, byte) << @intCast(index * 8);
@@ -1066,6 +1166,27 @@ test "unbacked Game Pak data follows the halfword address on each byte lane" {
     try std.testing.expectEqual(@as(u16, 0x0283), bus.fetch16(rom_base + 0x506, .sequential));
 }
 
+test "1 MiB Game Pak mirrors stop after four copies in each wait-state window" {
+    const image_size = 0x10_0000;
+    const rom = try std.testing.allocator.alloc(u8, image_size);
+    defer std.testing.allocator.free(rom);
+    rom[0x200..][0..4].* = .{ 0x12, 0x34, 0x56, 0x78 };
+
+    var bus: Bus = .{ .rom = rom };
+    for ([_]u32{ 0x0800_0000, 0x0A00_0000, 0x0C00_0000 }) |window| {
+        for (0..4) |copy| {
+            const address = window + @as(u32, @intCast(copy)) * image_size + 0x200;
+            try std.testing.expectEqual(@as(u8, 0x34), bus.readData(u8, address + 1));
+            try std.testing.expectEqual(@as(u16, 0x7856), bus.readData(u16, address + 2));
+            try std.testing.expectEqual(@as(u32, 0x7856_3412), bus.readData(u32, address));
+            try std.testing.expectEqual(@as(u32, 0x7856_3412), bus.fetch32(address, .nonsequential));
+        }
+        const unbacked = window + 4 * image_size + 0x200;
+        try std.testing.expectEqual(@as(u32, 0x0101_0100), bus.readData(u32, unbacked));
+        try std.testing.expectEqual(@as(u16, 0x0101), bus.fetch16(unbacked + 2, .sequential));
+    }
+}
+
 test "plain ROM stores consume bus cycles and preserve the image" {
     var bus: Bus = .{ .rom = &.{ 0x11, 0x22, 0x33, 0x44 } };
     bus.writeData(u16, rom_base, 0xABCD);
@@ -1073,6 +1194,16 @@ test "plain ROM stores consume bus cycles and preserve the image" {
     try std.testing.expectEqual(@as(u16, 0x2211), bus.readData(u16, rom_base));
     bus.writeData(u16, 0, 0xABCD);
     try std.testing.expectEqual(@as(u32, 0), bus.readData(u32, 0));
+}
+
+test "stores above the memory map consume bus cycles and leave open bus unchanged" {
+    var bus: Bus = .{ .rom = &.{}, .prefetch_word = 0xAABB_CCDD };
+    bus.writeData(u8, unused_high_base, 0x12);
+    bus.writeData(u16, 0xFC0A_EE18, 0x3456);
+    bus.writeData(u32, 0xFFFF_FFFF, 0x789A_BCDE);
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
+    try std.testing.expect(bus.next_fetch_nonsequential);
+    try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, 0xFC0A_EE18));
 }
 
 test "WAITCNT masks reserved bits and exposes the prefetch enable bit" {
@@ -1295,6 +1426,30 @@ test "HBlank DMA repeats with a running source and a reloaded destination" {
     try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
 }
 
+test "DMA3 beats into a bitmap VRAM hole still consume cycles and update the latch" {
+    inline for (.{ u16, u32 }) |T| {
+        var bus: Bus = .{ .rom = &.{} };
+        const channel = DMA.end - 12;
+        const destination = vram_base + 0x18000 - @sizeOf(T);
+        bus.writeData(u16, dispcnt_address, 3);
+        bus.writeData(u16, vram_base + 0x10000, 0xABCD);
+        bus.writeData(T, iwram_base, 0x1234);
+        bus.writeData(T, iwram_base + @sizeOf(T), 0x5678);
+        bus.writeData(u32, channel, iwram_base);
+        bus.writeData(u32, channel + 4, destination);
+        bus.writeData(u32, channel + 8, if (T == u16) 0x8000_0002 else 0x8400_0002);
+        _ = bus.readData(u16, ewram_base); // Let the startup delay expire.
+
+        const before = bus.bus_cycles;
+        bus.arbitrateDma();
+        try std.testing.expectEqual(@as(u64, if (T == u16) 6 else 8), bus.bus_cycles - before);
+        try std.testing.expectEqual(@as(?u32, if (T == u16) 0x5678_5678 else 0x5678), bus.dma_bus_word);
+        try std.testing.expectEqual(@as(T, 0x1234), bus.readData(T, destination));
+        try std.testing.expectEqual(@as(T, 0), bus.readData(T, vram_base + 0x18000));
+        try std.testing.expectEqual(@as(T, 0xABCD), bus.readData(T, vram_base + 0x10000));
+    }
+}
+
 test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
     const TestDma = struct {
         fn transfer(bus: *Bus, source: u32, destination: u32, count: u32) void {
@@ -1328,15 +1483,18 @@ test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
         try std.testing.expectEqual(if (address_bits == 6) @as(usize, 512) else 8192, bus.save.bytes().len);
 
         const read_count = 3 + address_bits;
-        TestDma.encode(&bus, ((@as(u128, 3) << @intCast(address_bits)) | block) << 1, read_count);
-        TestDma.transfer(&bus, ewram_base, port, read_count);
-        TestDma.transfer(&bus, port, iwram_base, 68);
-        var received: u64 = 0;
-        for (4..68) |index| {
-            const bit = bus.readData(u16, iwram_base + 2 * @as(u32, @intCast(index)));
-            received = (received << 1) | bit;
+        for ([_]u128{ 0, 1 }) |trailing_bit| {
+            const read_command = (@as(u128, 3) << @intCast(address_bits)) | block;
+            TestDma.encode(&bus, (read_command << 1) | trailing_bit, read_count);
+            TestDma.transfer(&bus, ewram_base, port, read_count);
+            TestDma.transfer(&bus, port, iwram_base, 68);
+            var received: u64 = 0;
+            for (4..68) |index| {
+                const bit = bus.readData(u16, iwram_base + 2 * @as(u32, @intCast(index)));
+                received = (received << 1) | bit;
+            }
+            try std.testing.expectEqual(payload, received);
         }
-        try std.testing.expectEqual(payload, received);
     }
 }
 
@@ -1434,6 +1592,22 @@ test "EWRAM data and instruction accesses share mirrored storage" {
     bus.writeData(u16, 0x02FF_FFFE, 0xCDEF);
     try std.testing.expectEqual(@as(u16, 0xCDEF), bus.readData(u16, ewram_base + 0x3FFFE));
     try std.testing.expectEqual(@as(u32, 0), bus.readData(u32, iwram_base));
+}
+
+test "ARM and Thumb fetch through VRAM mirrors using the halfword bus" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u32, vram_base + 0x10000, 0x4433_2211);
+    const before = bus.bus_cycles;
+
+    const mirror = vram_base + 0x18000;
+    try std.testing.expectEqual(@as(u32, 0x4433_2211), bus.fetch32(mirror, .nonsequential));
+    try std.testing.expectEqual(@as(u16, 0x4433), bus.fetch16(mirror + 2, .sequential));
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles - before);
+    try std.testing.expectEqual(@as(u32, 0x4433_4433), bus.prefetch_word);
+    try std.testing.expect(bus.next_fetch_nonsequential);
+
+    bus.writeData(u16, dispcnt_address, 3);
+    try std.testing.expectEqual(@as(u32, 0), bus.fetch32(mirror, .nonsequential));
 }
 
 test "the mirrored IRQ handler address shares the top word of IWRAM" {
@@ -1562,4 +1736,53 @@ test "timer IRQ propagates through IF to the CPU while repeated overflows keep t
     try std.testing.expect(!bus.irqLine());
     bus.advanceDevices(13, 3);
     try std.testing.expect(bus.irqLine());
+}
+
+test "ARM BIOS refills match two individual fetches" {
+    const bios = [_]u8{ 0x79, 0x41, 0x36, 0x18, 0x54, 0x32, 0x10, 0x81 } ** (bios_size_bytes / 8);
+    for ([_]u32{ 0x18, 0x17AC, bios_size_bytes - 8 }) |address| {
+        for ([_]bool{ false, true }) |dma_pending| {
+            var bus: Bus = .{
+                .bios = &bios,
+                .rom = &.{},
+                .next_fetch_nonsequential = true,
+                .next_rom_data_address = rom_base,
+                .cartridge_prefetch = .{ .next_address = rom_base + 4, .halfword_cycles = 3 },
+            };
+            if (dma_pending) {
+                bus.writeData(u16, iwram_base, 0xBEEF);
+                bus.writeData(u32, DMA.base, iwram_base);
+                bus.writeData(u32, DMA.base + 4, ewram_base);
+                bus.writeData(u32, DMA.base + 8, 0x8000_0001);
+                // The second refill beat should encounter the ready DMA.
+                _ = bus.fetch32(address - 4, .nonsequential);
+            }
+            var reference = bus;
+            const expected = [2]u32{
+                reference.fetch32(address, .nonsequential),
+                reference.fetch32(address + 4, .sequential),
+            };
+            const expected_latch: ?u32 = if (dma_pending) 0xBEEF_BEEF else null;
+            try std.testing.expectEqual(expected, bus.fetchArmPair(address));
+            try std.testing.expectEqual(expected_latch, bus.dma_bus_word);
+            try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
+}
+
+test "ARM pipeline refill matches individual fetches in all cartridge windows" {
+    const rom = [_]u8{ 0x79, 0x41, 0x36, 0x18, 0x54, 0x32, 0x10, 0x81 } ** 0x4002;
+    for ([_]u16{ 0, 0x4317, 0x0397, 0x4397 }) |wait| {
+        for ([_]u32{ 0x0800_0004, 0x0A01_FFF8, 0x0A01_FFFC, 0x0C02_0000, 0x0802_000C }) |pc| {
+            var bus: Bus = .{ .rom = &rom, .waitcnt = wait };
+            _ = bus.fetch16(pc - 2, .sequential);
+            bus.cartridge_prefetch.advance(3);
+            bus.next_fetch_nonsequential = true;
+            var reference = bus;
+
+            const expected = [2]u32{ reference.fetch32(pc, .nonsequential), reference.fetch32(pc + 4, .sequential) };
+            try std.testing.expectEqual(expected, bus.fetchArmPair(pc));
+            try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
 }

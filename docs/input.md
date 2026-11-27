@@ -68,8 +68,10 @@ The payload follows the Zig machine fields in declaration order, including the
 framebuffer. It omits the borrowed ROM, BIOS, and audio-capture pointers.
 Arrays use element order. Integers and enum tags use little endian, rounded up
 to whole bytes, and signed values use two’s complement. Booleans use one byte
-(0 or 1). Optionals use a boolean followed by the value when present. A change
-to field order, width, or meaning requires a format revision.
+(0 or 1). Optionals use a boolean followed by the value when present. Matrix
+Memory cartridges append their mapper registers and sector offsets after the
+common machine state. A change to field order, width, or meaning requires a
+format revision.
 
 ## FPS and emulator hotkeys
 
