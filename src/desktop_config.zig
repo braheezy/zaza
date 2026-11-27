@@ -268,18 +268,32 @@ test "recording shortcut defaults, remapping, unbinding and conflicts" {
     try std.testing.expectError(error.DuplicateShortcut, parse(std.testing.allocator, &reader));
 }
 
-pub fn framesPerTick(toggled: bool, held: bool, paused: bool) usize {
-    return if (!paused and (held or toggled)) 4 else 1;
-}
+pub const Speed = enum {
+    normal,
+    half,
+    fast,
 
-test "fast forward hold and toggle compose and frame advance stays single" {
+    pub fn effective(selected: Speed, fast_held: bool, paused: bool) Speed {
+        if (paused) return .normal;
+        return if (fast_held) .fast else selected;
+    }
+
+    pub fn toggled(selected: Speed, choice: Speed) Speed {
+        return if (selected == choice) .normal else choice;
+    }
+};
+
+test "desktop speed selection, hold override and paused stepping" {
     const config: Config = .{};
     try std.testing.expectEqual(Action.fastForward, config.action(.tab, .{}).?);
-    for ([_]bool{ false, true }) |paused| {
-        try std.testing.expectEqual(@as(usize, 1), framesPerTick(false, false, paused));
-        const active: usize = if (paused) 1 else 4;
-        try std.testing.expectEqual(active, framesPerTick(false, true, paused));
-        try std.testing.expectEqual(active, framesPerTick(true, true, paused));
-        try std.testing.expectEqual(active, framesPerTick(true, false, paused));
+    for (std.enums.values(Speed)) |selected| {
+        try std.testing.expectEqual(selected, selected.effective(false, false));
+        try std.testing.expectEqual(.fast, selected.effective(true, false));
+        try std.testing.expectEqual(.normal, selected.effective(true, true));
+        try std.testing.expectEqual(.normal, selected.effective(false, true));
     }
+    try std.testing.expectEqual(.normal, Speed.half.toggled(.half));
+    try std.testing.expectEqual(.half, Speed.fast.toggled(.half));
+    try std.testing.expectEqual(.fast, Speed.half.toggled(.fast));
+    try std.testing.expectEqual(.normal, Speed.fast.toggled(.fast));
 }

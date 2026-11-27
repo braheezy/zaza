@@ -18,6 +18,7 @@ published: Cursor = Cursor.init(0),
 consumed: Cursor = Cursor.init(0),
 // Only the audio callback advances consumed. It applies this cutoff after a restore.
 discard_before: std.atomic.Value(u64) = .init(no_cutoff),
+source_rate: std.atomic.Value(u32) = .init(zaza.sample_rate),
 fraction: u32 = 0,
 primed: bool = false,
 rate: u32,
@@ -73,6 +74,13 @@ pub fn publish(self: *Playback) void {
     self.capture.bytes = 0;
 }
 
+pub fn setHalfSpeed(self: *Playback, half: bool) void {
+    const rate: u32 = if (half) zaza.sample_rate / 2 else zaza.sample_rate;
+    if (self.source_rate.load(.monotonic) == rate) return;
+    self.discardQueued();
+    self.source_rate.store(rate, .release);
+}
+
 pub fn discardQueued(self: *Playback) void {
     self.discard_before.store(self.published.load(.acquire), .release);
 }
@@ -97,9 +105,10 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
     self.primed = true;
     // Consume muted audio on schedule so unmuting picks up at the current frame.
     const volume = if (self.muted.load(.monotonic)) 0 else self.volume;
+    const source_rate = self.source_rate.load(.acquire);
     const frame_size = self.channels * 2;
     for (0..output.len / frame_size) |i| {
-        const advance = (self.fraction + zaza.sample_rate) / self.rate;
+        const advance = (self.fraction + source_rate) / self.rate;
         if (head -% tail < @max(2, advance)) {
             self.primed = false;
             break;
@@ -121,7 +130,7 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
             std.mem.writeInt(i16, output[offset + 2 ..][0..2], pair[1], .little);
         }
         tail +%= advance;
-        self.fraction = (self.fraction + zaza.sample_rate) % self.rate;
+        self.fraction = (self.fraction + source_rate) % self.rate;
     }
     self.consumed.store(tail, .release);
 }

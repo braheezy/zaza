@@ -263,11 +263,11 @@ Save states shall use a documented, versioned format with compatibility validati
 
 The emulator shall support configurable real-time rewind with a navigable history of recent gameplay.
 
-- [ ] **REQ-057 — Fast-forward and slowdown**
+- [x] **REQ-057 — Fast-forward and slowdown**
 
 Users shall be able to adjust emulation speed independently of the host display refresh rate.
 
-The desktop player supports 4× fast-forward by hold or toggle. Slowdown remains open.
+The desktop player supports ½× playback and 4× fast-forward by hold or toggle.
 
 - [x] **REQ-058 — Frame advance**
 

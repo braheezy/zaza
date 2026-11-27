@@ -67,7 +67,7 @@ const Game = struct {
     save: ?SaveSession,
     title: [:0]const u8,
     paused: bool = false,
-    fast_forward: bool = false,
+    speed: Config.Speed = .normal,
     frames_to_advance: u32 = 0,
     states: Store,
     refresh_frame: bool = false,
@@ -213,7 +213,7 @@ const App = struct {
         app.menu = try Menu.install(app, performCommand);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
-        app.menu.updateGameControls(app.game != null, false, false);
+        app.menu.updateGameControls(app.game != null, false, .normal);
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
     }
 
@@ -233,7 +233,7 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
-            .toggle_pause, .toggle_fast_forward => {
+            .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
@@ -241,9 +241,9 @@ const App = struct {
                     game.paused = !game.paused;
                     if (!game.paused) game.frames_to_advance = 0;
                 } else {
-                    game.fast_forward = !game.fast_forward;
+                    game.speed = game.speed.toggled(if (action == .toggle_fast_forward) .fast else .half);
                 }
-                app.menu.updateGameControls(true, game.paused, game.fast_forward);
+                app.menu.updateGameControls(true, game.paused, game.speed);
             },
             .advance_frame => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -348,7 +348,7 @@ const App = struct {
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
         app.menu.updateStates(next.states.occupied);
-        app.menu.updateGameControls(true, false, false);
+        app.menu.updateGameControls(true, false, .normal);
         // Explicit save options belong to the first successfully opened cartridge.
         app.options.save = .{};
     }
@@ -422,6 +422,8 @@ const App = struct {
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return;
+        const speed = game.speed.effective(app.fast_forward_key != null, game.paused);
+        if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
         if (game.refresh_frame) {
             game.refresh_frame = false;
             app.keys.pressed_since_sample = 0;
@@ -441,7 +443,8 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.machine;
-        const frames = Config.framesPerTick(game.fast_forward, app.fast_forward_key != null, game.paused);
+        const frames: usize = if (speed == .fast) 4 else 1;
+        if (app.audio) |audio| audio.setHalfSpeed(speed == .half);
         if (frames > 1) {
             if (app.audio) |audio| audio.discardQueued();
             machine.setAudioCapture(null);

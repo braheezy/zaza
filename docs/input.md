@@ -21,6 +21,10 @@ Hold **Tab** for 4× fast-forward, or toggle **Emulation → Fast Forward** with
 toggled speed. Fast-forward silences playback and records input for every
 emulated frame. Remap the hold key with `fastForward` in `[shortcutKey]`.
 
+Toggle **Emulation → Half Speed** with **⌘J** to run at ½× with lower-pitched
+audio. Press ⌘J again for normal speed. Holding Tab temporarily overrides half
+speed. Releasing Tab restores it. Selecting Fast Forward replaces Half Speed.
+
 While paused, choose **Emulation → Advance One Frame** or press **⌘]**.
 Each command advances one frame, samples the game controls, and leaves the
 game paused on the resulting frame.
