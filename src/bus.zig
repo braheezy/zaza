@@ -1077,13 +1077,19 @@ inline fn readRom(self: *const Bus, comptime T: type, address: u32) T {
 }
 
 noinline fn readUnbackedRom(comptime T: type, rom: []const u8, offset: u32) T {
-    // Unbacked Game Pak ROM returns the low 16 bits of the halfword address.
-    // Preserve file bytes in a transfer that straddles the end of the image.
+    // 1 MiB Game Paks expose four copies inside each wait-state window.
+    const mirror_size = 0x10_0000;
+    const mirrored = rom.len == mirror_size;
+    // Past the backed region, each byte comes from the halfword address.
     var result: T = 0;
     for (0..@sizeOf(T)) |index| {
         const byte_offset = offset + @as(u32, @intCast(index));
-        const byte = if (byte_offset < rom.len)
-            rom[byte_offset]
+        const source_offset = if (mirrored and byte_offset < 4 * mirror_size)
+            byte_offset & (mirror_size - 1)
+        else
+            byte_offset;
+        const byte = if (source_offset < rom.len)
+            rom[source_offset]
         else
             unbackedRomByte(rom_base + byte_offset);
         result |= @as(T, byte) << @intCast(index * 8);
@@ -1128,6 +1134,27 @@ test "unbacked Game Pak data follows the halfword address on each byte lane" {
     try std.testing.expectEqual(@as(u8, 0x82), bus.readData(u8, rom_base + 0x504));
     try std.testing.expectEqual(@as(u8, 0x02), bus.readData(u8, rom_base + 0x505));
     try std.testing.expectEqual(@as(u16, 0x0283), bus.fetch16(rom_base + 0x506, .sequential));
+}
+
+test "1 MiB Game Pak mirrors stop after four copies in each wait-state window" {
+    const image_size = 0x10_0000;
+    const rom = try std.testing.allocator.alloc(u8, image_size);
+    defer std.testing.allocator.free(rom);
+    rom[0x200..][0..4].* = .{ 0x12, 0x34, 0x56, 0x78 };
+
+    var bus: Bus = .{ .rom = rom };
+    for ([_]u32{ 0x0800_0000, 0x0A00_0000, 0x0C00_0000 }) |window| {
+        for (0..4) |copy| {
+            const address = window + @as(u32, @intCast(copy)) * image_size + 0x200;
+            try std.testing.expectEqual(@as(u8, 0x34), bus.readData(u8, address + 1));
+            try std.testing.expectEqual(@as(u16, 0x7856), bus.readData(u16, address + 2));
+            try std.testing.expectEqual(@as(u32, 0x7856_3412), bus.readData(u32, address));
+            try std.testing.expectEqual(@as(u32, 0x7856_3412), bus.fetch32(address, .nonsequential));
+        }
+        const unbacked = window + 4 * image_size + 0x200;
+        try std.testing.expectEqual(@as(u32, 0x0101_0100), bus.readData(u32, unbacked));
+        try std.testing.expectEqual(@as(u16, 0x0101), bus.fetch16(unbacked + 2, .sequential));
+    }
 }
 
 test "plain ROM stores consume bus cycles and preserve the image" {

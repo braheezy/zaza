@@ -5,6 +5,7 @@ const MatrixMemory = @This();
 // The backing image stays immutable so checkpoints only copy sector offsets.
 
 pub const rom_size = 64 * 1024 * 1024;
+const trimmed_rom_size = rom_size / 2;
 const sector_size = 512;
 const sector_count = 16;
 const mapped_size = sector_count * sector_size;
@@ -17,8 +18,11 @@ command: u32 = 0,
 sectors: [sector_count]u32 = initialSectors(),
 
 pub fn detect(rom: []const u8) ?MatrixMemory {
-    if (rom.len != rom_size) return null;
+    if (rom.len != rom_size and rom.len != trimmed_rom_size) return null;
     const game_code = std.mem.readInt(u32, rom[0xAC..][0..4], .big);
+    // Disney Channel Collection Volume 2 also circulates without its erased upper half.
+    if (game_code == code("MDSE")) return .{};
+    if (rom.len != rom_size) return null;
     return switch (game_code) {
         // Shrek, Shrek 2, Shark Tale, and Shrek + Shark Tale.
         code("MSKE"), code("M2SE"), code("MSAE"), code("MSTE") => .{},
@@ -39,11 +43,12 @@ fn initialSectors() [sector_count]u32 {
 }
 
 pub fn read(self: *const MatrixMemory, comptime T: type, rom: []const u8, offset: u32) T {
-    std.debug.assert(rom.len == rom_size);
+    std.debug.assert(rom.len == rom_size or rom.len == trimmed_rom_size);
     std.debug.assert(offset % @sizeOf(T) == 0);
     // The compatibility aperture beyond the remappable sectors reads as zero.
     if (offset >= mapped_size) return 0;
     const physical_offset = self.sectors[offset / sector_size] + offset % sector_size;
+    if (physical_offset >= rom.len) return std.math.maxInt(T);
     return std.mem.readInt(T, rom[physical_offset..][0..@sizeOf(T)], .little);
 }
 
@@ -98,4 +103,21 @@ pub fn validMappings(self: *const MatrixMemory) bool {
         if (sector >= rom_size or sector % sector_size != 0) return false;
     }
     return true;
+}
+
+test "trimmed Disney ROM keeps Matrix mappings and reads erased padding" {
+    const allocator = std.testing.allocator;
+    const rom = try allocator.alloc(u8, trimmed_rom_size);
+    defer allocator.free(rom);
+    rom[0xAC..][0..4].* = "MSKE".*;
+    try std.testing.expect(detect(rom) == null);
+    rom[0xAC..][0..4].* = "MDSE".*;
+    var matrix = detect(rom).?;
+    rom[trimmed_rom_size - 4 ..][0..4].* = .{ 0x12, 0x34, 0x56, 0x78 };
+    matrix.write(u32, 0x0080_0184, trimmed_rom_size - sector_size);
+    matrix.write(u32, 0x0080_0188, 0x1000);
+    matrix.write(u32, 0x0080_018C, 2);
+    matrix.write(u32, 0x0080_0180, 0x11);
+    try std.testing.expectEqual(@as(u32, 0x7856_3412), matrix.read(u32, rom, 0x11FC));
+    try std.testing.expectEqual(@as(u32, 0xFFFF_FFFF), matrix.read(u32, rom, 0x1200));
 }
