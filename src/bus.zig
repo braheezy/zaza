@@ -46,6 +46,7 @@ const iwram_size_bytes = 32 * 1024;
 const vram_size_bytes = 96 * 1024;
 pub const oam_base: u32 = 0x0700_0000;
 const oam_size_bytes = 1024;
+const unused_high_base: u32 = 0x1000_0000;
 
 // The caller owns both images and keeps them alive while the bus uses them.
 rom: []const u8,
@@ -681,7 +682,7 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         if (self.executing_bios) return self.readBios(T, aligned_address);
         return wordLane(T, self.bios_fetch_word, aligned_address);
     }
-    if (aligned_address < ewram_base or aligned_address >= 0x1000_0000) {
+    if (aligned_address < ewram_base or aligned_address >= unused_high_base) {
         return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
     }
     if (aligned_address == postflg_address) return @intFromBool(self.post_boot);
@@ -767,8 +768,8 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
-    // BIOS, the unbacked area below EWRAM, and Game Pak ROM accept no stores.
-    if (aligned_address < ewram_base or romWindow(aligned_address) != null) return;
+    // BIOS, unused memory, and Game Pak ROM accept no stores.
+    if (aligned_address < ewram_base or aligned_address >= unused_high_base or romWindow(aligned_address) != null) return;
     self.writeAligned(T, aligned_address, value);
 }
 
@@ -1093,6 +1094,16 @@ test "plain ROM stores consume bus cycles and preserve the image" {
     try std.testing.expectEqual(@as(u16, 0x2211), bus.readData(u16, rom_base));
     bus.writeData(u16, 0, 0xABCD);
     try std.testing.expectEqual(@as(u32, 0), bus.readData(u32, 0));
+}
+
+test "stores above the memory map consume bus cycles and leave open bus unchanged" {
+    var bus: Bus = .{ .rom = &.{}, .prefetch_word = 0xAABB_CCDD };
+    bus.writeData(u8, unused_high_base, 0x12);
+    bus.writeData(u16, 0xFC0A_EE18, 0x3456);
+    bus.writeData(u32, 0xFFFF_FFFF, 0x789A_BCDE);
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
+    try std.testing.expect(bus.next_fetch_nonsequential);
+    try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, 0xFC0A_EE18));
 }
 
 test "WAITCNT masks reserved bits and exposes the prefetch enable bit" {
