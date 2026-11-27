@@ -23,7 +23,7 @@ open box can mean partial support or an unverified acceptance criterion.
 
 ## 1. Project Objectives
 
-Alongside hardware fidelity, Zaza has four product priorities. Agents should be able to operate the shipped emulator directly. Developers using ziggba should get a shorter path from a Zig source change to a verified result. Web applications should be able to embed the same emulation core efficiently. Native hosts should be able to embed the core and own their event loop. Section 15 defines the outcomes for each.
+Alongside hardware fidelity, Zaza has three product priorities. Agents should be able to operate the shipped emulator directly. Web applications should be able to embed the same emulation core efficiently. Native hosts should be able to embed the core and own their event loop. Section 15 defines the outcomes for each.
 
 - [ ] **REQ-001 — Competitive emulator**
 
@@ -266,6 +266,8 @@ The emulator shall support configurable real-time rewind with a navigable histor
 - [ ] **REQ-057 — Fast-forward and slowdown**
 
 Users shall be able to adjust emulation speed independently of the host display refresh rate.
+
+The desktop player supports 4× fast-forward by hold or toggle. Slowdown remains open.
 
 - [x] **REQ-058 — Frame advance**
 
@@ -585,15 +587,11 @@ Official builds shall identify their source revision, Zig toolchain version, dep
 
 The completed product shall offer a competitive superset of the most useful established GBA emulator capabilities, combining hardware fidelity, gameplay enhancements, peripheral compatibility, developer tooling, and modern desktop usability in a single application.
 
-## 15. Agent, ziggba, and web integration
+## 15. Agent operation and web and native embedding
 
 - [x] **REQ-134 — First-class agent operation**
 
 The released application shall expose a documented, stable interface for an agent to start a ROM, observe the screen, apply GBA buttons for an exact number of frames, and inspect the result in the same session. Emulated time shall wait while the agent decides. An evaluation harness shall be able to record the inputs and starting configuration so another user can reproduce the attempt. Use `zaza-cli session <rom> --record <transcript>` to record an attempt and `zaza-cli replay-session` to verify it.
-
-- [ ] **REQ-135 — First-class ziggba development workflow**
-
-Zaza shall integrate with ziggba so a developer can build a ROM, launch that build, and verify a gameplay change from the project's normal Zig workflow. The goal is a demonstrably better edit–run–debug cycle than opening the same ROM in a general-purpose emulator. Evaluate the integration on a representative ziggba project by comparing the steps to reproduce a bug and identify the responsible Zig code. Build-step integration and use of compiler debug information are candidate designs. SDK conveniences shall preserve the hardware behavior seen by the ROM.
 
 - [ ] **REQ-136 — Efficient web embedding**
 

@@ -16,6 +16,11 @@ Choose **Emulation → Pause** or press **⌘P** to freeze the game. Choose
 **Resume** or press **⌘P** again to continue from the same frame. Opening a
 new cartridge starts it running.
 
+Hold **Tab** for 4× fast-forward, or toggle **Emulation → Fast Forward** with
+**⌘F**. The menu checkmark shows the toggle. Releasing Tab returns to the
+toggled speed. Fast-forward silences playback and records input for every
+emulated frame. Remap the hold key with `fastForward` in `[shortcutKey]`.
+
 While paused, choose **Emulation → Advance One Frame** or press **⌘]**.
 Each command advances one frame, samples the game controls, and leaves the
 game paused on the resulting frame.

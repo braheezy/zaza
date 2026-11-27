@@ -2,7 +2,7 @@ const std = @import("std");
 const ini = @import("ini");
 const Config = @This();
 
-pub const Action = enum { showFps, quit, recordSession };
+pub const Action = enum { showFps, quit, recordSession, fastForward };
 const Section = enum { other, settings, shortcuts };
 /// Physical key names accepted in zaza.ini.
 pub const Key = enum {
@@ -181,6 +181,7 @@ const Shortcut = struct {
 
 show_fps: bool = false,
 shortcuts: std.EnumArray(Action, ?Shortcut) = .init(.{
+    .fastForward = .{ .key = .tab },
     .showFps = .{ .key = .f3 },
     .recordSession = .{ .key = .grave },
     .quit = .{ .key = .escape },
@@ -265,4 +266,20 @@ test "recording shortcut defaults, remapping, unbinding and conflicts" {
     try std.testing.expectEqual(null, disabled.action(.grave, .{}));
     reader = .fixed("[shortcutKey]\nrecordSession=F3\n");
     try std.testing.expectError(error.DuplicateShortcut, parse(std.testing.allocator, &reader));
+}
+
+pub fn framesPerTick(toggled: bool, held: bool, paused: bool) usize {
+    return if (!paused and (held or toggled)) 4 else 1;
+}
+
+test "fast forward hold and toggle compose and frame advance stays single" {
+    const config: Config = .{};
+    try std.testing.expectEqual(Action.fastForward, config.action(.tab, .{}).?);
+    for ([_]bool{ false, true }) |paused| {
+        try std.testing.expectEqual(@as(usize, 1), framesPerTick(false, false, paused));
+        const active: usize = if (paused) 1 else 4;
+        try std.testing.expectEqual(active, framesPerTick(false, true, paused));
+        try std.testing.expectEqual(active, framesPerTick(true, true, paused));
+        try std.testing.expectEqual(active, framesPerTick(true, false, paused));
+    }
 }

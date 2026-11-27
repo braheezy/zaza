@@ -67,6 +67,7 @@ const Game = struct {
     save: ?SaveSession,
     title: [:0]const u8,
     paused: bool = false,
+    fast_forward: bool = false,
     frames_to_advance: u32 = 0,
     states: Store,
     refresh_frame: bool = false,
@@ -178,6 +179,7 @@ const App = struct {
     app_thread: mach.Thread = undefined,
     renderer: ?Renderer = null,
     keys: input.LiveKeys = .{},
+    fast_forward_key: ?mach.Core.KeyButtonID = null,
     next_frame_ns: ?i96 = null,
     pending: ?video.Frame = null,
     frame_revision: u64 = 0,
@@ -211,7 +213,7 @@ const App = struct {
         app.menu = try Menu.install(app, performCommand);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
-        app.menu.updateGameControls(app.game != null, false);
+        app.menu.updateGameControls(app.game != null, false, false);
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
     }
 
@@ -231,13 +233,17 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
-            .toggle_pause => {
+            .toggle_pause, .toggle_fast_forward => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
-                game.paused = !game.paused;
-                if (!game.paused) game.frames_to_advance = 0;
-                app.menu.updateGameControls(true, game.paused);
+                if (action == .toggle_pause) {
+                    game.paused = !game.paused;
+                    if (!game.paused) game.frames_to_advance = 0;
+                } else {
+                    game.fast_forward = !game.fast_forward;
+                }
+                app.menu.updateGameControls(true, game.paused, game.fast_forward);
             },
             .advance_frame => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -342,7 +348,7 @@ const App = struct {
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
         app.menu.updateStates(next.states.occupied);
-        app.menu.updateGameControls(true, false);
+        app.menu.updateGameControls(true, false, false);
         // Explicit save options belong to the first successfully opened cartridge.
         app.options.save = .{};
     }
@@ -374,7 +380,10 @@ const App = struct {
         while (events.next()) |event| {
             switch (event) {
                 .close => core.exit(),
-                .focus_lost => app.keys = .{},
+                .focus_lost => {
+                    app.keys = .{};
+                    app.fast_forward_key = null;
+                },
                 .key_press => |key| if (shortcutAction(&app.config, key.key, key.mods)) |action| {
                     switch (action) {
                         .recordSession => app.toggleRecording() catch |err| {
@@ -383,17 +392,24 @@ const App = struct {
                             defer core.windows.unlock();
                             core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
                         },
+                        .fastForward => app.fast_forward_key = key.key,
                         .quit => core.exit(),
                         .showFps => app.config.show_fps = !app.config.show_fps,
                     }
                 } else if (mappedButton(key.key)) |button| {
                     app.keys.press(button);
                 },
-                .key_release => |key| if (mappedButton(key.key)) |button| app.keys.release(button),
+                .key_release => |key| {
+                    if (app.fast_forward_key == key.key) app.fast_forward_key = null;
+                    if (mappedButton(key.key)) |button| app.keys.release(button);
+                },
                 else => {},
             }
         }
-        if (core.outOfMemory()) app.keys = .{};
+        if (core.outOfMemory()) {
+            app.keys = .{};
+            app.fast_forward_key = null;
+        }
     }
 
     pub fn emulate(app: *App, core: *mach.Core, io: std.Io) void {
@@ -425,22 +441,30 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.machine;
-        const buttons = app.keys.sample();
-        machine.runFrame(buttons) catch |err| {
-            std.log.err("live emulation stopped at 0x{x:0>8}", .{machine.instructionAddress()});
-            app.failure = err;
-            core.exit();
-            return;
-        };
-        if (game.recording) |*recording| {
-            recording.frame(io, buttons) catch |err| {
-                std.log.err("recording input failed: {s}", .{@errorName(err)});
-                recording.close(io);
-                game.recording = null;
-                core.windows.lock();
-                defer core.windows.unlock();
-                core.fmtTitle(app.window_id, "{s} · Recording failed", .{game.title}) catch {};
+        const frames = Config.framesPerTick(game.fast_forward, app.fast_forward_key != null, game.paused);
+        if (frames > 1) {
+            if (app.audio) |audio| audio.discardQueued();
+            machine.setAudioCapture(null);
+        }
+        defer if (app.audio) |audio| machine.setAudioCapture(&audio.capture);
+        for (0..frames) |_| {
+            const buttons = app.keys.sample();
+            machine.runFrame(buttons) catch |err| {
+                std.log.err("live emulation stopped at 0x{x:0>8}", .{machine.instructionAddress()});
+                app.failure = err;
+                core.exit();
+                return;
             };
+            if (game.recording) |*recording| {
+                recording.frame(io, buttons) catch |err| {
+                    std.log.err("recording input failed: {s}", .{@errorName(err)});
+                    recording.close(io);
+                    game.recording = null;
+                    core.windows.lock();
+                    defer core.windows.unlock();
+                    core.fmtTitle(app.window_id, "{s} · Recording failed", .{game.title}) catch {};
+                };
+            }
         }
         if (app.audio) |audio| {
             if (audio.capture.failure) |err| {
