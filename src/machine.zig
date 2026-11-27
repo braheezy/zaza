@@ -1,4 +1,4 @@
-const BitmapValidRows = @import("std").StaticBitSet(video.height);
+const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const Audio = @import("audio.zig");
@@ -21,22 +21,22 @@ text_bg_latch: u16 = 0,
 line_oam: [1024]u8 = @splat(0),
 rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
-bitmap_cache: BitmapCache = .{},
+scanline_cache: ScanlineCache = .{},
 
 const vblank_start = timing.vblank_start;
 
 // A valid row's RGB data is already in rendered_frame. Compare live inputs
 // so DMA and direct VRAM writes cannot leave a stale row behind.
-const BitmapCache = struct {
-    valid: BitmapValidRows = .initEmpty(),
-    format: @import("std").meta.Tag(Display.BitmapRow) = .indexed,
+const ScanlineCache = struct {
+    valid: ScanlineValidRows = .initEmpty(),
+    format: @import("std").meta.Tag(Display.RowSource) = .indexed,
     source_bytes: [video.bitmap_size_bytes]u8 = undefined,
     palette: [512]u8 = @splat(0),
 
     fn reuse(
-        self: *BitmapCache,
+        self: *ScanlineCache,
         line: usize,
-        source: ?Display.BitmapRow,
+        source: ?Display.RowSource,
         palette: *const [512]u8,
     ) bool {
         const row = source orelse {
@@ -400,8 +400,15 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
-    if (!self.bitmap_cache.reuse(line, display.plainBitmapRow(line), self.bus.palette[0..512])) {
-        display.renderLine(line, &self.rendered_frame[line], &self.text_bg_latch);
+    var text_pixels: [4][video.width]u8 = undefined;
+    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch);
+    if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
+        const row = &self.rendered_frame[line];
+        if (source) |plain| {
+            display.renderPlainRow(row, plain);
+        } else {
+            display.renderLine(line, row, &self.text_bg_latch);
+        }
     }
     self.rendered_lines += 1;
     if (self.rendered_lines == video.height) {
@@ -2102,6 +2109,50 @@ test "Thumb OAM stores across HBlank match timed execution" {
     }
 }
 
+test "reused text rows still fetch VRAM and respect palette and backdrop effects" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0, 0, 0, 0, 0, 0, 0, 0 });
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0100;
+    bus.bg_enable_ready = 1;
+    bus.bg_enable_previous = 1;
+    bus.display_registers.write(0x0400_0008, 31 << 8);
+    @memset(bus.vram[32..36], 0x11); // First row of 4bpp tile 1.
+    for (0..32) |column| {
+        bus.writeData(u16, Bus.vram_base + 0xF800 + @as(u32, @intCast(column * 2)), 1);
+    }
+    bus.writeData(u16, Bus.palette_base, 0x7C00);
+    bus.writeData(u16, Bus.palette_base + 2, 0x001F);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    const blue = video.decodeColor(0x7C00);
+    const white = video.decodeColor(0x7FFF);
+
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+    const expected_latch = machine.text_bg_latch;
+    try std.testing.expectEqual(@as(u16, 0x1111), expected_latch);
+    machine.text_bg_latch = 0xABCD;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(expected_latch, machine.text_bg_latch);
+
+    bus.writeData(u16, Bus.palette_base + 2, 0x03E0);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(green, machine.rendered_frame[0][0]);
+    bus.dispcnt = 0;
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(expected_latch, machine.text_bg_latch);
+
+    bus.display_registers.write(0x0400_0050, 0x00A0); // Brighten the backdrop.
+    bus.display_registers.write(0x0400_0054, 16);
+    machine.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(white, machine.rendered_frame[0][0]);
+}
+
 test "timed bitmap rows use live data across page flips and format changes" {
     const std = @import("std");
     var machine: Machine = undefined;
@@ -2121,14 +2172,14 @@ test "timed bitmap rows use live data across page flips and format changes" {
 
     machine.renderAtHBlank(timing.hblank_start);
     machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
-    try std.testing.expect(machine.bitmap_cache.valid.isSet(0));
-    try std.testing.expect(machine.bitmap_cache.valid.isSet(1));
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expect(machine.scanline_cache.valid.isSet(1));
     try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
 
     bus.writeData(u16, Bus.palette_base + 2, 0x7C00);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);
-    try std.testing.expect(!machine.bitmap_cache.valid.isSet(1));
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(1));
     machine.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
     try std.testing.expectEqual(blue, machine.rendered_frame[1][0]);
 
@@ -2143,7 +2194,7 @@ test "timed bitmap rows use live data across page flips and format changes" {
     bus.writeData(u8, Bus.dispcnt_address, 0x94);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(video.decodeColor(0x7FFF), machine.rendered_frame[0][0]);
-    try std.testing.expect(!machine.bitmap_cache.valid.isSet(0));
+    try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
     bus.writeData(u8, Bus.dispcnt_address, 0x14);
     machine.renderAtHBlank(timing.hblank_start);
     try std.testing.expectEqual(blue, machine.rendered_frame[0][0]);

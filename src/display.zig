@@ -173,19 +173,42 @@ pub const Display = struct {
         }
     }
 
-    pub const BitmapRow = union(enum) {
+    pub const RowSource = union(enum) {
         direct: *const [video.width * @sizeOf(u16)]u8,
         indexed: *const [video.width]u8,
     };
 
-    /// Return the complete source row when no other layer contributes to the output.
-    pub fn plainBitmapRow(self: Display, y: usize) ?BitmapRow {
+    const backdrop_indices: [video.width]u8 = @splat(0);
+
+    /// Return the source when at most one layer supplies the row without effects.
+    pub fn plainRowSource(
+        self: Display,
+        y: usize,
+        text_pixels: *[4][video.width]u8,
+        latch: *u16,
+    ) ?RowSource {
         const mode = self.control & 7;
-        if (mode != 3 and mode != 4) return null;
-        // Exclude forced blank, sprites, and windows. BG2 must be active.
-        if (self.control & 0xF480 != 0x0400 or self.green_swap) return null;
+        const enabled: u4 = @truncate(self.control >> 8);
+        if (mode == 0) {
+            if (@popCount(enabled) > 1) return null;
+        } else {
+            if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
+        }
+        // Forced blank, sprites, and windows require the general compositor.
+        if (self.control & 0xF080 != 0 or self.green_swap) return null;
         if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
         const mosaic = self.registers.stored(0x0400_004C);
+        if (mode == 0) {
+            const layer = @ctz(enabled);
+            const bg = self.backgroundForLine(layer, y, mosaic);
+            if (bg.mosaic_width != 1) return null;
+            var backgrounds: [4]?Background = @splat(null);
+            backgrounds[layer] = bg;
+            // Even a reused RGB row must drive the text VRAM bus in fetch order.
+            self.fetchTextLine(&backgrounds, text_pixels, latch, enabled);
+            return .{ .indexed = &text_pixels[layer] };
+        }
         const bg = AffineLine.init(self, 0, y, mosaic);
         if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
         const source_y = bg.start_y >> 8;
@@ -196,6 +219,17 @@ pub const Display = struct {
             return .{ .direct = self.vram[row * row_bytes ..][0..row_bytes] };
         }
         return .{ .indexed = self.mode4SourceRow(row) };
+    }
+
+    pub fn renderPlainRow(self: Display, row: *[video.width]video.Rgb, source: RowSource) void {
+        switch (source) {
+            .direct => |bytes| for (row, 0..) |*pixel, x| {
+                pixel.* = video.decodeColor(readHalf(bytes, x * 2));
+            },
+            .indexed => |indices| for (row, indices) |*pixel, index| {
+                pixel.* = video.decodeColor(readHalf(self.palette, @as(usize, index) * 2));
+            },
+        }
     }
 
     fn mode4SourceRow(self: Display, y: usize) *const [video.width]u8 {
