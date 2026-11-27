@@ -359,9 +359,56 @@ pub const Display = struct {
     fn fetchTextLine(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8) void {
         // Mapped fetches are independent. An unmapped read needs the bus value
         // from the immediately preceding slot, which may belong to another BG.
-        if (!self.fetchMappedMaps(backgrounds, pixels, latch, visible_layers, null)) {
-            self.fetchMixedTextLine(backgrounds, pixels, latch);
+        if (self.fetchMappedMaps(backgrounds, pixels, latch, visible_layers, null)) return;
+        var only_layer: ?usize = null;
+        for (backgrounds, 0..) |background, layer| {
+            if (background == null) continue;
+            if (only_layer != null) {
+                self.fetchMixedTextLine(backgrounds, pixels, latch);
+                return;
+            }
+            only_layer = layer;
         }
+        const layer = only_layer.?;
+        const bg = backgrounds[layer].?;
+        if (bg.eight_bit) {
+            self.fetchSingleTextLine(8, bg, layer, &pixels[layer], latch);
+        } else {
+            self.fetchSingleTextLine(4, bg, layer, &pixels[layer], latch);
+        }
+    }
+
+    fn fetchSingleTextLine(
+        self: Display,
+        comptime bits: usize,
+        bg: Background,
+        layer: usize,
+        pixels: *[video.width]u8,
+        latch: *u16,
+    ) void {
+        // With one layer, each map read is followed by its tile row's data beats.
+        const fine = bg.scroll_x & 7;
+        const y = bg.sample_y & bg.yMask();
+        const block_row = (y >> 8) * @as(usize, if (bg.wide) 2 else 1);
+        const map_row = bg.screen_base + block_row * 0x800 + ((y >> 3) & 31) * 64;
+        const first_cycle = (8 - fine) * 4 + layer;
+        var decoded: [32][8]u8 = undefined;
+        const entry_count = (text_entry_cutoff - 1 - first_cycle) / 32 + 1;
+        for (0..entry_count) |tile| {
+            const tile_x = (bg.scroll_x >> 3) + tile;
+            const block = if (bg.wide) (tile_x >> 5) & 1 else 0;
+            const entry = self.fetchBackgroundHalf(map_row + block * 0x800 + (tile_x & 31) * 2, latch);
+            if (first_cycle + tile * 32 >= text_data_cutoff) break;
+            if (self.textRowBytes(bits, bg.character_base, y, entry)) |bytes| {
+                decoded[tile] = decodeTextRow(bits, bytes, entry);
+                latch.* = readHalf(bytes, if (entry & 0x400 != 0) 0 else bits - 2);
+            } else {
+                // No other layer can drive the bus between these unmapped beats.
+                const words: [bits / 2]u16 = @splat(std.mem.nativeToLittle(u16, latch.*));
+                decoded[tile] = decodeTextRow(bits, std.mem.asBytes(&words), entry);
+            }
+        }
+        pixels.* = std.mem.asBytes(&decoded)[fine..][0..video.width].*;
     }
 
     fn fetchMappedMaps(self: Display, backgrounds: []const ?Background, pixels: *[4][video.width]u8, latch: *u16, visible_layers: u8, slots: anytype) bool {
@@ -1137,6 +1184,55 @@ test "tile row fetches match ordered bus slots through the end of the scanline" 
                     if (layer != null and mask & (@as(usize, 1) << @intCast(i)) != 0) {
                         try std.testing.expectEqualSlices(u8, &expected[i], &actual[i]);
                     }
+                }
+            }
+        }
+    }
+}
+
+test "single text layer preserves open-bus fetch order through the scanline" {
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(39);
+    random.random().bytes(&vram);
+    const display: Display = .{
+        .control = 0,
+        .green_swap = false,
+        .vertical_windows = .{},
+        .registers = &.{},
+        .vram = &vram,
+        .palette = undefined,
+        .oam = undefined,
+    };
+    const cases = [_]struct { screen: usize, characters: usize, x: usize, y: usize }{
+        .{ .screen = 0xF800, .characters = 0x4000, .x = 192, .y = 7 },
+        .{ .screen = 0xF800, .characters = 0x4000, .x = 488, .y = 7 },
+        .{ .screen = 0xF800, .characters = 0xC000, .x = 0, .y = 263 },
+        .{ .screen = 0x1000, .characters = 0xC000, .x = 248, .y = 263 },
+    };
+    for (cases) |scene| {
+        for ([_]bool{ false, true }) |eight_bit| {
+            for (0..4) |layer| {
+                for (0..8) |fine| {
+                    var layers: [4]?Background = @splat(null);
+                    layers[layer] = .{
+                        .screen_base = scene.screen,
+                        .character_base = scene.characters,
+                        .wide = true,
+                        .tall = true,
+                        .eight_bit = eight_bit,
+                        .scroll_x = scene.x + fine,
+                        .sample_y = scene.y,
+                        .mosaic_width = 1,
+                        .rank = 0,
+                    };
+                    var expected: [4][video.width]u8 = undefined;
+                    var actual: [4][video.width]u8 = undefined;
+                    var expected_latch: u16 = 0xABCD;
+                    var actual_latch: u16 = expected_latch;
+                    display.fetchTextBusSlots(&layers, &expected, &expected_latch);
+                    display.fetchTextLine(&layers, &actual, &actual_latch, 0x0F);
+                    try std.testing.expectEqualSlices(u8, &expected[layer], &actual[layer]);
+                    try std.testing.expectEqual(expected_latch, actual_latch);
                 }
             }
         }
