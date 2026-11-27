@@ -271,6 +271,7 @@ test "recording shortcut defaults, remapping, unbinding and conflicts" {
 pub const Speed = enum {
     normal,
     half,
+    double,
     fast,
 
     pub fn effective(selected: Speed, fast_held: bool, paused: bool) Speed {
@@ -278,8 +279,39 @@ pub const Speed = enum {
         return if (fast_held) .fast else selected;
     }
 
-    pub fn toggled(selected: Speed, choice: Speed) Speed {
-        return if (selected == choice) .normal else choice;
+    pub fn cycleFastForward(selected: Speed) Speed {
+        return switch (selected) {
+            .normal, .half => .double,
+            .double => .fast,
+            .fast => .normal,
+        };
+    }
+
+    pub fn label(speed: Speed) []const u8 {
+        return switch (speed) {
+            .normal => "1x",
+            .half => "0.5x",
+            .double => "2x",
+            .fast => "4x",
+        };
+    }
+
+    pub fn framesPerTick(speed: Speed) usize {
+        return switch (speed) {
+            .normal, .half => 1,
+            .double => 2,
+            .fast => 4,
+        };
+    }
+
+    pub fn audioRate(speed: Speed) u32 {
+        const rate = @import("libzaza").sample_rate;
+        return switch (speed) {
+            .normal => rate,
+            .half => rate / 2,
+            .double => rate * 2,
+            .fast => 0,
+        };
     }
 };
 
@@ -292,8 +324,12 @@ test "desktop speed selection, hold override and paused stepping" {
         try std.testing.expectEqual(.normal, selected.effective(true, true));
         try std.testing.expectEqual(.normal, selected.effective(false, true));
     }
-    try std.testing.expectEqual(.normal, Speed.half.toggled(.half));
-    try std.testing.expectEqual(.half, Speed.fast.toggled(.half));
-    try std.testing.expectEqual(.fast, Speed.half.toggled(.fast));
-    try std.testing.expectEqual(.normal, Speed.fast.toggled(.fast));
+    var selected: Speed = .normal;
+    for ([_]Speed{ .double, .fast, .normal }, [_]usize{ 2, 4, 1 }, [_]u32{ 65536, 0, 32768 }) |next, frames, rate| {
+        selected = selected.cycleFastForward();
+        try std.testing.expectEqual(next, selected);
+        try std.testing.expectEqual(frames, selected.framesPerTick());
+        try std.testing.expectEqual(rate, selected.audioRate());
+    }
+    try std.testing.expectEqual(.double, Speed.half.cycleFastForward());
 }

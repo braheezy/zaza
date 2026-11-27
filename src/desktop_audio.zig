@@ -74,8 +74,7 @@ pub fn publish(self: *Playback) void {
     self.capture.bytes = 0;
 }
 
-pub fn setHalfSpeed(self: *Playback, half: bool) void {
-    const rate: u32 = if (half) zaza.sample_rate / 2 else zaza.sample_rate;
+pub fn setSourceRate(self: *Playback, rate: u32) void {
     if (self.source_rate.load(.monotonic) == rate) return;
     self.discardQueued();
     self.source_rate.store(rate, .release);
@@ -99,13 +98,14 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
         self.primed = false;
         self.fraction = 0;
     }
+    const source_rate = self.source_rate.load(.acquire);
+    if (source_rate == 0) return;
     const head = self.published.load(.acquire);
     // Accumulate two video frames of source audio after startup or an underrun.
-    if (!self.primed and head -% tail < 1100) return;
+    if (!self.primed and head -% tail < (if (source_rate > zaza.sample_rate) @as(u32, 2200) else 1100)) return;
     self.primed = true;
     // Consume muted audio on schedule so unmuting picks up at the current frame.
     const volume = if (self.muted.load(.monotonic)) 0 else self.volume;
-    const source_rate = self.source_rate.load(.acquire);
     const frame_size = self.channels * 2;
     for (0..output.len / frame_size) |i| {
         const advance = (self.fraction + source_rate) / self.rate;

@@ -267,7 +267,7 @@ The emulator shall support configurable real-time rewind with a navigable histor
 
 Users shall be able to adjust emulation speed independently of the host display refresh rate.
 
-The desktop player supports ½× playback and 4× fast-forward by hold or toggle.
+The desktop player supports ½× playback, a 2×/4×/1× fast-forward cycle, and temporary 4× fast-forward while held.
 
 - [x] **REQ-058 — Frame advance**
 

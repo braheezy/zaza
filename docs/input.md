@@ -16,10 +16,12 @@ Choose **Emulation → Pause** or press **⌘P** to freeze the game. Choose
 **Resume** or press **⌘P** again to continue from the same frame. Opening a
 new cartridge starts it running.
 
-Hold **Tab** for 4× fast-forward, or toggle **Emulation → Fast Forward** with
-**⌘F**. The menu checkmark shows the toggle. Releasing Tab returns to the
-toggled speed. Fast-forward silences playback and records input for every
-emulated frame. Remap the hold key with `fastForward` in `[shortcutKey]`.
+Press **⌘F** or choose **Emulation → Cycle Fast Forward** to cycle through
+**2× → 4× → 1×**. The selected speed appears briefly in the upper-left corner.
+At 2×, audio plays at double speed and pitch. At 4×, playback is silent.
+Hold **Tab** for temporary 4× speed and release it to resume the selected
+speed. Recordings keep every emulated frame. Remap the hold key with
+`fastForward` in `[shortcutKey]`.
 
 Toggle **Emulation → Half Speed** with **⌘J** to run at ½× with lower-pitched
 audio. Press ⌘J again for normal speed. Holding Tab temporarily overrides half

@@ -68,6 +68,7 @@ const Game = struct {
     title: [:0]const u8,
     paused: bool = false,
     speed: Config.Speed = .normal,
+    speed_notice_until_ns: i96 = 0,
     frames_to_advance: u32 = 0,
     states: Store,
     refresh_frame: bool = false,
@@ -173,6 +174,8 @@ const App = struct {
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
     display_fps: bool = false,
+    pending_speed_notice: ?Config.Speed = null,
+    display_speed_notice: ?Config.Speed = null,
     audio: ?*Playback,
     failure: ?anyerror = null,
     frame: video.Frame = @splat(@splat(black)),
@@ -241,7 +244,10 @@ const App = struct {
                     game.paused = !game.paused;
                     if (!game.paused) game.frames_to_advance = 0;
                 } else {
-                    game.speed = game.speed.toggled(if (action == .toggle_fast_forward) .fast else .half);
+                    game.speed = if (action == .toggle_fast_forward)
+                        game.speed.cycleFastForward()
+                    else if (game.speed == .half) .normal else .half;
+                    game.speed_notice_until_ns = std.Io.Clock.awake.now(app.core.io).nanoseconds + std.time.ns_per_s;
                 }
                 app.menu.updateGameControls(true, game.paused, game.speed);
             },
@@ -422,6 +428,7 @@ const App = struct {
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return;
+        app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
         const speed = game.speed.effective(app.fast_forward_key != null, game.paused);
         if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
         if (game.refresh_frame) {
@@ -443,12 +450,9 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.machine;
-        const frames: usize = if (speed == .fast) 4 else 1;
-        if (app.audio) |audio| audio.setHalfSpeed(speed == .half);
-        if (frames > 1) {
-            if (app.audio) |audio| audio.discardQueued();
-            machine.setAudioCapture(null);
-        }
+        const frames = speed.framesPerTick();
+        if (app.audio) |audio| audio.setSourceRate(speed.audioRate());
+        if (speed == .fast) machine.setAudioCapture(null);
         defer if (app.audio) |audio| machine.setAudioCapture(&audio.capture);
         for (0..frames) |_| {
             const buttons = app.keys.sample();
@@ -487,6 +491,7 @@ const App = struct {
 
     pub fn publish(app: *App) void {
         app.display_fps = app.config.show_fps;
+        app.display_speed_notice = app.pending_speed_notice;
         if (app.pending) |next_frame| {
             app.frame = next_frame;
             app.pending = null;
@@ -504,10 +509,11 @@ const App = struct {
         defer target.release();
         const new_frame = renderer.uploaded_revision != app.frame_revision;
         renderer.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, new_frame and app.frame_revision != 0);
-        if (new_frame or renderer.overlay_enabled != app.display_fps or
+        if (new_frame or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
             (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
-            renderer.upload(window.queue, &app.frame, app.display_fps);
+            renderer.upload(window.queue, &app.frame, app.display_fps, app.display_speed_notice);
+            renderer.uploaded_speed = app.display_speed_notice;
             renderer.uploaded_revision = app.frame_revision;
             renderer.overlay_enabled = app.display_fps;
             renderer.uploaded_fps = renderer.fps.tenths;
@@ -609,6 +615,7 @@ const Renderer = struct {
     overlay_enabled: bool = false,
     uploaded_fps: ?u16 = null,
     uploaded_revision: ?u64 = null,
+    uploaded_speed: ?Config.Speed = null,
 
     const size = gpu.Extent3D{ .width = video.width, .height = video.height };
 
@@ -653,7 +660,7 @@ const Renderer = struct {
         return .{ .pipeline = pipeline, .bind_group = bind_group, .texture = texture };
     }
 
-    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool) void {
+    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool, speed: ?Config.Speed) void {
         var pixels: [video.height][video.width][4]u8 = undefined;
         for (&pixels, pixels_rgb) |*target_row, *source_row| {
             for (target_row, source_row) |*target, source| {
@@ -661,6 +668,7 @@ const Renderer = struct {
             }
         }
         if (show_fps) self.fps.draw(&pixels);
+        if (speed) |value| Fps.drawLabel(&pixels, value.label(), 3);
         queue.writeTexture(&.{ .texture = self.texture }, &.{
             .bytes_per_row = video.width * 4,
             .rows_per_image = video.height,

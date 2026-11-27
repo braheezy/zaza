@@ -24,8 +24,11 @@ pub fn tick(self: *Counter, now_ns: i96, new_frame: bool) void {
 pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
     var buf: [16]u8 = undefined;
     const label = if (self.tenths) |n| std.fmt.bufPrint(&buf, "{d}.{d} FPS", .{ n / 10, n % 10 }) catch unreachable else "--.- FPS";
-    const left = video.width - 3 - label.len * 4;
-    for (pixels[2..9]) |*row| @memset(row[left - 1 .. video.width - 3], .{ 0, 0, 0, 255 });
+    drawLabel(pixels, label, video.width - 3 - label.len * 4);
+}
+
+pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, left: usize) void {
+    for (pixels[2..9]) |*row| @memset(row[left - 1 .. left + label.len * 4], .{ 0, 0, 0, 255 });
     for (label, 0..) |c, i| {
         const glyph: u15 = switch (c) {
             '0' => 0b111_101_101_101_111,
@@ -38,6 +41,7 @@ pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
             '7' => 0b111_001_010_010_010,
             '8' => 0b111_101_111_101_111,
             '9' => 0b111_101_111_001_111,
+            'x' => 0b000_000_101_010_101,
             'F' => 0b111_100_110_100_100,
             'P' => 0b110_101_110_100_100,
             '.' => 0b000_000_000_000_010,
@@ -69,4 +73,17 @@ test "overlay draws the label in the top right of the presentation buffer" {
     try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, pixels[3][left]);
     try std.testing.expectEqual(color, pixels[9][left]);
     try std.testing.expectEqual(color, pixels[2][0]);
+}
+
+test "speed overlay draws each cycle label independently of FPS" {
+    const Speed = @import("desktop_config.zig").Speed;
+    const background = [4]u8{ 10, 20, 30, 255 };
+    const white = [4]u8{ 255, 255, 255, 255 };
+    for ([_]Speed{ .double, .fast, .normal }, [_][]const u8{ "2x", "4x", "1x" }) |speed, expected| {
+        var pixels: [video.height][video.width][4]u8 = @splat(@splat(background));
+        try std.testing.expectEqualStrings(expected, speed.label());
+        drawLabel(&pixels, speed.label(), 3);
+        try std.testing.expectEqual(white, pixels[5][7]); // Left stroke of the x.
+        try std.testing.expectEqual(background, pixels[5][11]);
+    }
 }

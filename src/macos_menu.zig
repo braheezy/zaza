@@ -78,7 +78,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
-    const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Fast Forward", "f");
+    const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
     const half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
     const advance_frame_item = addCommand(
         emulation,
@@ -157,7 +157,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.half_speed_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
     send(menu.fast_forward_item, "setEnabled:", void, .{loaded});
-    send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .fast))});
+    send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .double or speed == .fast))});
     send(menu.pause_item, "setEnabled:", void, .{loaded});
     send(menu.pause_item, "setTitle:", void, .{string(if (paused) "Resume" else "Pause")});
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
