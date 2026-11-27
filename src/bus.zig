@@ -182,21 +182,24 @@ pub fn flushDeferred(self: *Bus) void {
     self.advanceWithinDisplayInterval(cycles);
 }
 
+inline fn isIrqOrWaitcnt(address: u32) bool {
+    return address >= ie_address and address < ime_address + 4;
+}
+
+inline fn chargeControlAccess(self: *Bus, comptime T: type, address: u32) void {
+    self.next_fetch_nonsequential = true;
+    self.chargeInternalAccess(T, 0x04);
+    // IRQ register accesses before the next device event can use the live flags.
+    if (address & ~@as(u32, 3) != waitcnt_address and self.batch_deadline != 0 and
+        self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
+    self.syncPeripheralAccess(address);
+}
+
 fn syncPeripheralAccess(self: *Bus, address: u32) void {
-    // I/O and cartridge save accesses can observe time or change a deadline.
     const region = address >> 24;
-    if (region == 0x04 or region >= 0x0D) {
-        if (self.irq_access_deadline != 0 and self.batch_deadline != 0) {
-            if (address >= ie_address and address < waitcnt_address or
-                address >= ime_address and address < ime_address + 4)
-            {
-                // No device event can change IRQ state before this bus beat.
-                if (self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
-            }
-        }
-        self.flushDeferred();
-        self.batch_deadline = 0;
-    }
+    if (region != 0x04 and region < 0x0D) return;
+    self.flushDeferred();
+    self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
     if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and (address < ie_address or address > ime_address + 3)) return;
     const elapsed = self.bus_cycles - origin;
@@ -728,6 +731,16 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
     if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.readInt(T, bytes, .little);
+    if (isIrqOrWaitcnt(aligned_address)) {
+        self.chargeControlAccess(T, aligned_address);
+        const word: u32 = switch (aligned_address & ~@as(u32, 3)) {
+            ie_address => @as(u32, self.irq_flags) << 16 | self.irq_enable,
+            waitcnt_address => self.waitcnt,
+            ime_address => @intFromBool(self.ime_enabled),
+            else => unreachable,
+        };
+        return wordLane(T, word, aligned_address);
+    }
     self.chargeDataAccess(T, aligned_address);
     self.syncPeripheralAccess(aligned_address);
     if (self.debug_port.read(T, aligned_address)) |value| return value;
@@ -748,22 +761,6 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
     }
     if (aligned_address == postflg_address) return @intFromBool(self.post_boot);
-    if (aligned_address >= ie_address and aligned_address + @sizeOf(T) <= 0x0400_020C) {
-        var result: T = 0;
-        for (0..@sizeOf(T)) |index| {
-            const byte_address = aligned_address + @as(u32, @intCast(index));
-            const halfword: u16 = switch (byte_address & ~@as(u32, 1)) {
-                ie_address => self.irq_enable,
-                if_address => self.irq_flags,
-                waitcnt_address => self.waitcnt,
-                ime_address => @intFromBool(self.ime_enabled),
-                else => 0,
-            };
-            const byte: u8 = @truncate(halfword >> @intCast((byte_address & 1) * 8));
-            result |= @as(T, byte) << @intCast(index * 8);
-        }
-        return result;
-    }
     switch (aligned_address) {
         0x0400_0058...0x0400_005F, 0x0400_008C...0x0400_008F, 0x0400_00A0...0x0400_00AF, DMA.end...0x0400_00FF, 0x0400_1000...0x0400_1FFF => return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address),
         0x0400_0302...0x0400_0303 => return 0,
@@ -821,6 +818,11 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
     if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.writeInt(T, bytes, value, .little);
+    if (isIrqOrWaitcnt(aligned_address)) {
+        self.chargeControlAccess(T, aligned_address);
+        self.writeControlRegister(T, aligned_address, value);
+        return;
+    }
     self.chargeDataAccess(T, aligned_address);
     self.syncPeripheralAccess(aligned_address);
     if (self.debug_port.write(T, aligned_address, value)) return;
@@ -842,6 +844,34 @@ fn hasEepromAt(self: *const Bus, address: u32) bool {
     return self.save.containsEeprom(self.rom.len, address);
 }
 
+fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
+    const shift: u5 = @intCast((aligned_address & 3) * 8);
+    const bits = @as(u32, value) << shift;
+    const mask = @as(u32, std.math.maxInt(T)) << shift;
+    switch (aligned_address & ~@as(u32, 3)) {
+        ie_address => {
+            if (aligned_address < if_address) {
+                self.irq_enable = @truncate((self.irq_enable & ~mask | bits) & irq_source_mask);
+            }
+            // IF acknowledges only the set bits in the written lanes.
+            self.irq_flags &= ~@as(u16, @truncate(bits >> 16));
+        },
+        waitcnt_address => if (aligned_address < waitcnt_address + 2) {
+            self.waitcnt = @truncate((self.waitcnt & ~mask | bits) & waitcnt_write_mask);
+            self.cartridge_prefetch = .{};
+            self.next_fetch_nonsequential = true;
+        },
+        ime_address => if (aligned_address == ime_address) {
+            self.ime_enabled = bits & 1 != 0;
+        },
+        else => unreachable,
+    }
+    if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
+        // Sample the newly visible IRQ before dispatching another instruction.
+        self.batch_deadline = 0;
+    }
+}
+
 fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
     if (aligned_address >= 0x0400_1000 and aligned_address < 0x0400_2000 or aligned_address >= 0x0400_0302 and aligned_address < 0x0400_0304) return;
     if (T == u8 and aligned_address == postflg_address) {
@@ -852,34 +882,6 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         if (!self.executing_bios) return;
         if (value & haltcnt_stop != 0) @panic("GBA STOP mode is unsupported");
         self.halted = true;
-        return;
-    }
-    if (aligned_address >= ie_address and aligned_address + @sizeOf(T) <= 0x0400_020C) {
-        for (0..@sizeOf(T)) |index| {
-            const byte_address = aligned_address + @as(u32, @intCast(index));
-            const shift: u4 = @intCast((byte_address & 1) * 8);
-            const byte: u8 = @truncate(value >> @intCast(index * 8));
-            const bits = @as(u16, byte) << shift;
-            const preserve = ~(@as(u16, 0xFF) << shift);
-            switch (byte_address & ~@as(u32, 1)) {
-                ie_address => self.irq_enable = ((self.irq_enable & preserve) | bits) & irq_source_mask,
-                // IF acknowledges only the written byte, without a read-modify-write.
-                if_address => self.irq_flags &= ~bits,
-                waitcnt_address => {
-                    self.cartridge_prefetch = .{};
-                    self.waitcnt = ((self.waitcnt & preserve) | bits) & waitcnt_write_mask;
-                    self.next_fetch_nonsequential = true;
-                },
-                ime_address => if (shift == 0) {
-                    self.ime_enabled = byte & 1 != 0;
-                },
-                else => {}, // Unused halfwords at 0x206 and 0x20A.
-            }
-        }
-        if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
-            // Sample the newly visible IRQ before dispatching another instruction.
-            self.batch_deadline = 0;
-        }
         return;
     }
     if (T == u8 and aligned_address >= dispcnt_address and
@@ -1246,6 +1248,28 @@ test "IRQ requests latch while masked and IF acknowledges only written ones" {
     bus.writeData(u32, ie_address, 0x0001_C001);
     try std.testing.expectEqual(@as(u32, 0x0002_0001), bus.readData(u32, ie_address));
     try std.testing.expect(!bus.irqLine());
+}
+
+test "IRQ control byte lanes preserve adjacent state and charge the data beat" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u32, waitcnt_address, waitcnt_prefetch_enable);
+    bus.writeData(u16, ie_address, 0x0123);
+    bus.requestInterrupt(0x3456);
+    bus.cartridge_prefetch = .{ .halfword_cycles = 3, .next_address = rom_base + 8 };
+    bus.next_rom_data_address = rom_base + 4;
+    bus.next_fetch_nonsequential = false;
+    const before = bus.bus_cycles;
+    bus.writeData(u8, ie_address + 1, 0xFF);
+    bus.writeData(u8, if_address + 1, 0x14);
+    try std.testing.expectEqual(@as(u32, 0x2056_3F23), bus.readData(u32, ie_address + 2));
+    try std.testing.expectEqual(before + 3, bus.bus_cycles);
+    try std.testing.expectEqual(@as(u8, 3), bus.cartridge_prefetch.progress);
+    try std.testing.expect(bus.next_fetch_nonsequential);
+    try std.testing.expectEqual(null, bus.next_rom_data_address);
+    // A write to the unused high halfword beside WAITCNT leaves the FIFO running.
+    bus.writeData(u16, waitcnt_address + 2, 0xFFFF);
+    try std.testing.expectEqual(@as(u8, 4), bus.cartridge_prefetch.progress);
+    try std.testing.expectEqual(waitcnt_prefetch_enable, bus.waitcnt);
 }
 
 test "IME shares bit zero across access widths and ignores other bits" {

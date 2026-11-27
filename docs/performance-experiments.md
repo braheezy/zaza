@@ -534,3 +534,51 @@ each IRQ register access.
 [Guest-PC profile](../.zig-cache/bench/arm-queue-e0f09d8/summary.log),
 [interval estimates](../.zig-cache/bench/arm-queue-e0f09d8/intervals.log)
 and [batch runner samples](../.zig-cache/bench/arm-queue-e0f09d8/batch-sites.log).
+
+### IRQ batch clocks and control-register access
+
+Against `97cc7ce`, keeping the masked ARM runner's elapsed-cycle count
+local changed stock CPU time by +0.4%. Carrying the bus and internal-cycle
+counters across instructions in both direct ARM runners changed it by
+−0.1%. Both used six alternating 3,000-frame pairs on stock and with
+redraws disabled. [Masked clock trial](../.zig-cache/bench/irq-clock-97cc7ce/masked.log)
+and [carried counter trial](../.zig-cache/bench/irq-clock-97cc7ce/carried.log).
+
+| Bus trial | Stock CPU time | Redraw disabled |
+| --- | ---: | ---: |
+| [Inline the IRQ synchronization check alone](../.zig-cache/bench/irq-clock-97cc7ce/sync.log) | +1.2% | −1.9% |
+| [Route control accesses directly, with byte-wise writes](../.zig-cache/bench/irq-clock-97cc7ce/routed.log) | −5.4% | −9.0% |
+| [Direct route with word masks for writes](../.zig-cache/bench/irq-clock-97cc7ce/word.log) | −6.5% | −8.0% |
+
+The direct route recognizes IE, IF, WAITCNT and IME after DMA arbitration
+and charges the I/O bus beat once. IRQ register reads and writes before
+the device deadline use the live flags. WAITCNT accesses still synchronize
+the devices, and a write that exposes an IRQ still ends the batch.
+
+On the retained build, 11 of 12 stock pairs were faster. Median CPU
+time fell from 0.901 s to 0.862 s, a 4.6% median paired reduction.
+[Stock confirmation](../.zig-cache/bench/irq-clock-97cc7ce/confirm.log)
+
+Six paired replays measured 5.0% less CPU time
+with keypad input and 8.7% less with redraws disabled. Zeleste used 0.9%
+more, SM64 used 0.7% more, and Bad Apple used 0.5% less. All 136
+framebuffer checkpoints matched the baseline. The 163 passing tests
+include IRQ acknowledgement at HBlank and timer edges, high-byte writes
+to IE and IF, and the prefetch FIFO's progress on each control-register
+access. The standard fresh-boot replay measured 3,496 FPS for Zaza and
+4,560 FPS for mGBA (0.77×). [Paired controls](../.zig-cache/bench/irq-clock-97cc7ce/final.log)
+and [whole-process timings](../.zig-cache/bench/irq-clock-97cc7ce/standard.log).
+
+Across frames 301–3,300, the 31-interval guest-PC profile estimated the
+acknowledgement and masking block at 105 ms before and 80 ms after the
+change, versus 55 ms in mGBA. The estimated reduction was 25 ms, with a
+95% interval of 17–34 ms when resampling the profiling intervals. Zaza
+and mGBA produced identical 5-bit RGB captures at frames 300 and 3,300.
+[Guest-PC breakdown](../.zig-cache/bench/irq-clock-97cc7ce/summary.log)
+and [interval estimates](../.zig-cache/bench/irq-clock-97cc7ce/intervals.log).
+
+The wrapper's ARM block-transfer handlers accounted for about 51 ms in
+Zaza and 19 ms in mGBA. The two stack restores alone accounted for
+27 ms versus 9 ms. Profile the two- and four-register `LDMIA sp!`
+instructions separately to distinguish IWRAM read costs from banked
+register writes before revisiting the earlier contiguous-RAM trial.
