@@ -205,11 +205,11 @@ inline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{Unsuppor
 
 inline fn stepArmDataProcessing(self: *Cpu, bus: anytype, decoded: ArmDataProcessing) void {
     if (decoded.condition != 0xE and !conditionPassed(decoded.condition, self.readFlags())) {
-        _ = @call(.never_inline, advanceArmPipeline, .{ self, bus });
+        _ = self.advanceArmPipeline(bus);
         return;
     }
     const redirect = self.executeArmDataProcessing(decoded);
-    _ = @call(.never_inline, advanceArmPipeline, .{ self, bus });
+    _ = self.advanceArmPipeline(bus);
     if (decoded.destination == program_counter) self.finishArmAluPc(bus, decoded.set_flags, redirect);
 }
 
@@ -2105,12 +2105,13 @@ inline fn shiftByEncodedAmount(self: *const Cpu, value: u32, kind: u2, amount: u
     return .{ .value = result, .carry = (value >> carry_bit) & 1 != 0 };
 }
 
-fn advanceArmPipeline(self: *Cpu, bus: anytype) u32 {
+inline fn advanceArmPipeline(self: *Cpu, bus: anytype) u32 {
     std.debug.assert(self.cpsr & thumb_bit == 0);
+    const address = self.instruction_address;
     const queued = self.pipeline.?;
-    const fetched = bus.fetch32(self.instruction_address +% 8, .sequential);
-    self.pipeline = .{ queued[1], fetched };
-    self.instruction_address +%= 4;
+    const fetched = bus.fetch32(address +% 8, .sequential);
+    self.pipeline.? = .{ queued[1], fetched };
+    self.instruction_address = address +% 4;
     return queued[0];
 }
 

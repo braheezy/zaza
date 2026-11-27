@@ -483,3 +483,54 @@ across straight-line cartridge instructions and measure the effect on
 that block. Pipeline refills and device deadlines provide comparison
 points against single stepping. [Guest-PC breakdown](../.zig-cache/bench/irq-fetch-1d0a520/summary.log)
 and [inline attribution](../.zig-cache/bench/irq-fetch-1d0a520/ack-hosts.log).
+
+### ARM pipeline advance on the stock interrupt demo
+
+On `e0f09d8`, a trial carried both queued ARM words across straight-line
+arithmetic and memory transfers in cartridge code. It restored the pair
+before handing an instruction back to the regular dispatcher. Across six
+alternating 3,000-frame pairs, stock CPU time rose 4.5% and the
+redraw-disabled replay rose 6.2%. All 44 framebuffer checkpoints matched.
+[Queue trial](../.zig-cache/bench/arm-queue-e0f09d8/queue.log)
+
+In the baseline acknowledgement profile, 145 of the 320 samples in
+`advanceArmPipeline` landed on its two host register-restore instructions.
+That concentration motivated a separate trial inlining the advance inside
+the opcode handlers. Updating only the live pipeline payload and reusing
+the fetch address, with the existing call boundaries, saved 0.4% on stock.
+[Host instruction samples](../.zig-cache/bench/arm-queue-e0f09d8/locations.log)
+and [scalar trial](../.zig-cache/bench/arm-queue-e0f09d8/scalar.log).
+
+| Inlining trial | Stock CPU time | Redraw disabled |
+| --- | ---: | ---: |
+| [Inline the advance in every ARM handler](../.zig-cache/bench/arm-queue-e0f09d8/inline.log) | −2.5% | −3.7% |
+| [Let the compiler share the word fetch](../.zig-cache/bench/arm-queue-e0f09d8/shared.log) | +1.6% | −0.5% |
+| [Force inlining only in single and block transfers](../.zig-cache/bench/arm-queue-e0f09d8/transfers.log) | +0.4% | −2.7% |
+| [Share only the non-default fetch path](../.zig-cache/bench/arm-queue-e0f09d8/cold.log) | −1.8% | −4.3% |
+
+The first version was retained. Across both sets of six stock pairs,
+median CPU time fell from 0.890 s to 0.867 s. The median paired reduction
+was 2.7%, with 11 of 12 pairs faster. Six pairs each measured reductions
+of 2.6% with keypad input, 0.1% on Zeleste, 1.1% on SM64, and 0.2% on
+Bad Apple. All 136 distinct framebuffer checkpoints matched. Inlining
+added 49,248 bytes to the macOS arm64 ReleaseFast CLI.
+[Confirmation and control replays](../.zig-cache/bench/arm-queue-e0f09d8/inline-controls.log)
+
+The standard fresh-boot comparison measured 3,468 FPS for Zaza and
+4,741 FPS for mGBA (0.73×). All 162 unit tests and 50,000 ARM
+immediate data-processing vectors passed.
+[Whole-process timings](../.zig-cache/bench/arm-queue-e0f09d8/standard.log)
+
+Over frames 301–3,300, the 31-interval guest-PC profile estimated
+acknowledgement and masking at 102 ms before and 90 ms after, versus
+54 ms in mGBA. Sampling uncertainty spans zero for the before/after
+difference, so the profile cannot establish how much of the whole-ROM
+gain came from this block. Zaza and mGBA matched at both capture frames.
+The masked ARM batch runner accounted for 105 of the 479 samples in the
+updated block, including opcode dispatch and cycle accounting. A next
+trial can keep the runner's elapsed-cycle count local until it reaches a
+device deadline or returns, while preserving the bus time observed by
+each IRQ register access.
+[Guest-PC profile](../.zig-cache/bench/arm-queue-e0f09d8/summary.log),
+[interval estimates](../.zig-cache/bench/arm-queue-e0f09d8/intervals.log)
+and [batch runner samples](../.zig-cache/bench/arm-queue-e0f09d8/batch-sites.log).
