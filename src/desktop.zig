@@ -54,6 +54,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, initial, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
+        app.initial_rom = initial;
         app.options.save = .{};
     }
     defer if (app.game) |*game| game.deinit(init.io);
@@ -171,6 +172,7 @@ const App = struct {
     });
 
     menu: Menu = undefined,
+    initial_rom: ?[]const u8 = null,
     config: Config,
     storage: Storage,
     options: cartridge.Options,
@@ -221,6 +223,7 @@ const App = struct {
         app.window_id = window_id;
         lockWindowSize(window);
         app.menu = try Menu.install(app, performCommand);
+        if (app.initial_rom) |path| app.menu.rememberRom(io, path);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
@@ -264,8 +267,8 @@ const App = struct {
                 const game = if (app.game) |*current| current else return;
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
-            .open_rom => {
-                const path = Menu.chooseRom() orelse return;
+            .open_rom, .open_recent => {
+                const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseRom() orelse return;
                 app.openRom(path) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
             },
             .save_screenshot => {
@@ -364,6 +367,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        app.menu.rememberRom(core.io, path);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);
         // Explicit save options belong to the first successfully opened cartridge.

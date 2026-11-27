@@ -11,6 +11,7 @@ const string = ns.String.stringWithUTF8String;
 pub const Action = enum(isize) {
     toggle_mute,
     open_rom,
+    open_recent,
     save_screenshot,
     toggle_pause,
     toggle_fast_forward,
@@ -42,6 +43,8 @@ advance_frame_item: *Id,
 screenshot_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
+recent_items: [10]*Id,
+recent_menu_item: *Id,
 
 pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void) !@This() {
     // Register one target for the application's lifetime. Each item's tag selects its action.
@@ -67,6 +70,15 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const file_menu = addSubmenu(bar, "File");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
     send(file_menu, "setAutoenablesItems:", void, .{false});
+    const recent = addSubmenu(file_menu, "Open Recent");
+    const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
+    send(recent, "setAutoenablesItems:", void, .{false});
+    var recent_items: [10]*Id = undefined;
+    for (&recent_items, 0..) |*item, i| {
+        item.* = addCommand(recent, target, action, .open_recent, "", "");
+        const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
+        send(item.*, "setRepresentedObject:", void, .{index});
+    }
     const screenshot_item = addCommand(
         file_menu,
         target,
@@ -111,7 +123,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
             send(item, "setRepresentedObject:", void, .{number});
     }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
-    return .{
+    const menu: @This() = .{
+        .recent_items = recent_items,
+        .recent_menu_item = recent_menu_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
         .half_speed_item = half_speed_item,
@@ -120,6 +134,49 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .state_items = items,
         .mute_item = mute_item,
     };
+    menu.refreshRecent();
+    return menu;
+}
+
+fn recentDefaults() *Id {
+    return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
+}
+
+fn refreshRecent(menu: @This()) void {
+    const paths = send(recentDefaults(), "stringArrayForKey:", ?*Id, .{string("ZazaRecentROMPaths")});
+    const count = if (paths) |array| send(array, "count", usize, .{}) else 0;
+    send(menu.recent_menu_item, "setEnabled:", void, .{count > 0});
+    for (menu.recent_items, 0..) |item, i| {
+        send(item, "setHidden:", void, .{i >= count});
+        if (i >= count) continue;
+        const path = send(paths.?, "objectAtIndex:", *Id, .{i});
+        send(item, "setTitle:", void, .{send(path, "stringByAbbreviatingWithTildeInPath", *Id, .{})});
+        send(item, "setIdentifier:", void, .{path});
+    }
+}
+
+pub fn recentPath(menu: @This(), index: usize) []const u8 {
+    const path = send(menu.recent_items[index], "identifier", *Id, .{});
+    return std.mem.span(send(path, "fileSystemRepresentation", [*:0]const u8, .{}));
+}
+
+pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
+    var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const len = std.Io.Dir.cwd().realPathFile(io, path, buf[0 .. buf.len - 1]) catch return;
+    buf[len] = 0;
+    const file_manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
+    const absolute = send(file_manager, "stringWithFileSystemRepresentation:length:", ?*Id, .{ buf[0..len :0].ptr, len }) orelse return;
+    const defaults = recentDefaults();
+    const key = string("ZazaRecentROMPaths");
+    const paths = send(class("NSMutableArray"), "array", *Id, .{});
+    if (send(defaults, "stringArrayForKey:", ?*Id, .{key})) |saved|
+        send(paths, "addObjectsFromArray:", void, .{saved});
+    send(paths, "removeObject:", void, .{absolute});
+    send(paths, "insertObject:atIndex:", void, .{ absolute, @as(usize, 0) });
+    while (send(paths, "count", usize, .{}) > menu.recent_items.len)
+        send(paths, "removeLastObject", void, .{});
+    send(defaults, "setObject:forKey:", void, .{ paths, key });
+    menu.refreshRecent();
 }
 
 pub fn updateMute(menu: @This(), muted: ?bool) void {
