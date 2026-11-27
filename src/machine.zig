@@ -269,12 +269,17 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
     const region = self.cpu.instruction_address >> 24;
+    const cartridge = region >= 0x08 and region <= 0x0D;
     // The cartridge runners assume immutable data at every CPU ROM address.
-    if (bus.matrix != null and region >= 0x08 and region <= 0x0D)
+    if (bus.matrix != null and cartridge)
         return self.runBatch(limit, .generic);
-    if ((region == 0x03 or (region >= 0x08 and region <= 0x0D)) and self.cpu.inArmState() and !bus.irqLine())
-        return if (region == 3) self.runBatch(limit, .iwram) else self.runBatch(limit, .rom);
-    if (!self.cpu.inArmState() and region >= 0x08 and region <= 0x0D and !bus.irqLine())
+    if ((region == 0x03 or cartridge) and self.cpu.inArmState()) {
+        if (!bus.irqLine()) {
+            return if (cartridge) self.runBatch(limit, .rom) else self.runBatch(limit, .iwram);
+        }
+        if (cartridge and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
+    }
+    if (!self.cpu.inArmState() and cartridge and !bus.irqLine())
         return self.runThumbBatch(limit, interval, cache);
     return self.runBatch(limit, .generic);
 }
@@ -329,11 +334,11 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, iwram, rom }) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, rom }) !usize {
     const bus = &self.bus;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = mode != .generic or self.cpu.inArmState();
-    const defer_irq_access = mode == .arm_dispatch or mode == .generic;
+    const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic;
     if (defer_irq_access and arm_state) {
         bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
             (bus.batch_deadline - self.elapsed_cycles);
@@ -366,6 +371,8 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
         }
         self.elapsed_cycles += cycles;
         bus.deferred_cycles += cycles;
+        // Resample the IRQ line before the next instruction can take an exception.
+        if (mode == .arm_masked and !self.cpu.irqMasked()) return index + 1;
         // An IRQ or a return from BIOS can change which runner handles the next instruction.
         if (self.cpu.instruction_address >> 24 != region or self.cpu.inArmState() != arm_state)
             return index + 1;
@@ -1676,6 +1683,44 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
+}
+
+test "masked ARM cartridge batch samples a pending IRQ when MSR unmasks it" {
+    const std = @import("std");
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    for ([_]bool{ false, true }) |acknowledge| {
+        // Acknowledge IF or leave it asserted, unmask IRQs, then increment r4.
+        const words = [_]u32{
+            if (acknowledge) 0xE1C0_10B2 else 0xE1A0_0000, // STRH r1, [r0, #2] or NOP
+            0xE121_F003, // MSR CPSR_c, r3
+            0xE284_4001, // ADD r4, r4, #1
+            0xE1A0_0000,
+            0xE1A0_0000,
+        };
+        var rom: [words.len * 4]u8 = undefined;
+        for (words, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        batched.cpu.cpsr = 0x92; // IRQ mode, IRQs masked.
+        batched.cpu.registers[0] = Bus.ie_address;
+        batched.cpu.registers[1] = 2;
+        batched.cpu.registers[3] = 0x1F; // System mode, IRQs enabled.
+        batched.bus.writeData(u16, Bus.ie_address, 2);
+        batched.bus.writeData(u16, Bus.ime_address, 1);
+        batched.bus.requestInterrupt(2);
+
+        var reference = batched;
+        try std.testing.expectEqual(@as(usize, 2), try batched.stepBatch(5));
+        try reference.stepTimed();
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        try reference.stepTimed();
+        try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge)), batched.cpu.registers[4]);
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
 }
 
 test "batched ARM IRQ register accesses match timed steps at timer and HBlank edges" {

@@ -433,3 +433,53 @@ banked SP, aligned and misaligned stack slots, IWRAM mirrors and EWRAM.
 
 The standard fresh-boot comparison measured 3,012 FPS for Zaza and 4,671
 FPS for mGBA (0.64×). [Whole-process timings](../.zig-cache/bench/draw-stack-bbd0a67/standard.log)
+
+### ARM fetch and dispatch during IRQ acknowledgement
+
+A temporary counter on `1d0a520` traced the twelve ARM instructions at
+`0x08000100–0x0800012C` in stock `interrupts.gba`. Each executed 689,695
+times in 3,000 frames. All 8,276,340 sequential lookahead fetches came
+from the first Game Pak window with prefetch disabled and no immediate DMA
+pending. Eight of the twelve fetches per visit paid the nonsequential
+cost. The IRQ line was asserted at each of the first five instructions, through
+the IF acknowledgement. The generic runner continued after IF cleared.
+Only 45 instructions in the entire block used direct ARM dispatch.
+[Per-instruction counters](../.zig-cache/bench/irq-fetch-1d0a520/trace.log)
+
+Two changes address those costs. Backed ARM lookahead reads in the first
+window use the fixed word timings when WAITCNT selects the default waits
+and disables prefetch. A preceding data access or a 128 KiB boundary
+still selects the first-access timing. Cartridge ARM code can also stay
+in direct dispatch while the CPU masks an asserted IRQ. A write that
+unmasks IRQs ends the batch before the next queued instruction.
+
+In six alternating stock pairs per trial, the fetch change alone saved
+4.3% CPU time and masked ARM dispatch alone saved 4.8%. Looking up
+non-default wait settings on every prefetch-disabled fetch saved 3.5%
+on stock. [Fetch trial](../.zig-cache/bench/irq-fetch-1d0a520/default.log),
+[dispatch trial](../.zig-cache/bench/irq-fetch-1d0a520/masked.log) and
+[variable wait-state trial](../.zig-cache/bench/irq-fetch-1d0a520/wait.log).
+
+With both changes, the median paired CPU time fell 9.0% on stock, 5.8%
+with keypad input, and 8.6% with redraws disabled. Each route ran six
+alternating 3,000-frame pairs against `1d0a520`. Zeleste used 0.9% less
+CPU time, SM64 used 1.7% more, and Bad Apple used 0.4% more. All 136
+framebuffer checkpoints matched. The standard fresh-boot comparison
+measured 3,289 FPS for Zaza and 4,555 FPS for mGBA (0.72×).
+[Paired controls](../.zig-cache/bench/irq-fetch-1d0a520/final.log) and
+[whole-process timings](../.zig-cache/bench/irq-fetch-1d0a520/standard.log).
+
+A guest-PC profile over frames 301–3,300 estimated the CPU and bus cost
+of the ARM wrapper at 383 ms before the change, 316 ms after, and 137 ms
+in mGBA. Acknowledgement and masking accounted for 142, 115, and 57 ms
+respectively. These estimates use 31 sampling intervals per build and
+six uninstrumented timings. Zaza and mGBA produced identical 5-bit RGB
+pixels at frames 300 and 3,300.
+
+Within the updated acknowledgement block, 320 of 1,469 samples landed
+in the host function for `advanceArmPipeline`, including its inlined bus
+work. The next experiment is to keep the two queued ARM words local
+across straight-line cartridge instructions and measure the effect on
+that block. Pipeline refills and device deadlines provide comparison
+points against single stepping. [Guest-PC breakdown](../.zig-cache/bench/irq-fetch-1d0a520/summary.log)
+and [inline attribution](../.zig-cache/bench/irq-fetch-1d0a520/ack-hosts.log).

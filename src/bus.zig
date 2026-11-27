@@ -518,6 +518,22 @@ pub fn finishIwramRun(self: *Bus, cycles: u64, internal: u64, word: u32) void {
 }
 
 pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
+    // WAITCNT bits 2–4 select the first cartridge window's wait states.
+    const wait_mask = waitcnt_prefetch_enable | (0b111 << 2);
+    if (access == .sequential and address >> 25 == rom_base >> 25 and
+        self.waitcnt & wait_mask == 0 and self.immediate_dma_at == null and self.matrix == null)
+    {
+        const offset = address - rom_base;
+        if (offset + 4 <= self.rom.len) {
+            const nonsequential = self.next_fetch_nonsequential or address & 0x1_FFFF == 0;
+            const cycles = if (nonsequential)
+                timing.gamePakAccessCycles(u32, .nonsequential, 0, 0)
+            else
+                timing.gamePakAccessCycles(u32, .sequential, 0, 0);
+            const value = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
+            return self.finishRomFetch(u32, value, cycles);
+        }
+    }
     if (iwramOffset(address)) |offset| {
         if (self.immediate_dma_at == null) {
             self.next_rom_data_address = null;
@@ -1766,6 +1782,26 @@ test "ARM BIOS refills match two individual fetches" {
             try std.testing.expectEqual(expected, bus.fetchArmPair(address));
             try std.testing.expectEqual(expected_latch, bus.dma_bus_word);
             try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
+}
+
+test "sequential ARM cartridge fetch preserves wait states and bus latches" {
+    const rom = [_]u8{ 1, 2, 3, 4 } ** 0x8001;
+    for ([_]u16{ 0, 0x0303, 0x001C, 0x4000 }) |waitcnt| {
+        for ([_]bool{ false, true }) |after_data| {
+            var bus: Bus = .{ .rom = &rom, .waitcnt = waitcnt };
+            var reference = bus;
+            for ([_]u32{ 4, 0x1FFFC, 0x20000, 0x20004 }) |offset| {
+                if (after_data) {
+                    _ = bus.readData(u32, iwram_base);
+                    _ = reference.readData(u32, iwram_base);
+                }
+                const address = rom_base + offset;
+                const expected = reference.fetch(u32, address, .sequential);
+                try std.testing.expectEqual(expected, bus.fetch32(address, .sequential));
+                try std.testing.expectEqualDeep(reference, bus);
+            }
         }
     }
 }
