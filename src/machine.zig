@@ -319,6 +319,7 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
 fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, iwram, rom }) !usize {
     const bus = &self.bus;
     const region = self.cpu.instruction_address >> 24;
+    const arm_state = mode != .generic or self.cpu.inArmState();
     var index: usize = 0;
     while (index < limit) : (index += 1) {
         if (mode == .iwram or mode == .rom) {
@@ -344,7 +345,9 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
         }
         self.elapsed_cycles += cycles;
         bus.deferred_cycles += cycles;
-        if (mode != .generic and (self.cpu.instruction_address >> 24 != region or !self.cpu.inArmState())) return index + 1;
+        // An IRQ or a return from BIOS can change which runner handles the next instruction.
+        if (self.cpu.instruction_address >> 24 != region or self.cpu.inArmState() != arm_state)
+            return index + 1;
     }
     return limit;
 }
@@ -528,6 +531,28 @@ test "an uninterrupted CPU batch stops at the first display edge" {
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
     try std.testing.expectEqual(reference.bus.display_phase, batched.bus.display_phase);
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+}
+
+test "BIOS batch hands off to the Thumb cartridge runner" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    bios[0..4].* = .{ 0x10, 0xFF, 0x2F, 0xE1 }; // BX r0.
+    const rom = [_]u8{ 0x2A, 0x21, 0xFE, 0xE7, 0, 0, 0, 0 }; // MOV r1, #42; B to self.
+    var batched: Machine = undefined;
+    batched.initBios(&rom, &bios);
+    batched.cpu.registers[0] = Bus.rom_base | 1;
+    var reference = batched;
+
+    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(32));
+    try reference.stepTimed();
+    try std.testing.expectEqual(Bus.rom_base, batched.cpu.instruction_address);
+    try std.testing.expect(!batched.cpu.inArmState());
+    const count = try batched.stepBatch(32);
+    for (0..count) |_| try reference.stepTimed();
+    try std.testing.expectEqual(@as(u32, 42), batched.cpu.registers[1]);
+    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
 }
 
 test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
