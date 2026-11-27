@@ -767,6 +767,9 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
             @as(u32, low orelse 0) | (@as(u32, high orelse 0) << 16);
         return wordLane(T, word, aligned_address);
     }
+    if (romWindow(aligned_address) == null) {
+        std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
+    }
     return self.readRom(T, aligned_address);
 }
 
@@ -1048,15 +1051,17 @@ fn wordLane(comptime T: type, word: u32, address: u32) T {
     return @truncate(word >> shift);
 }
 
-fn readRom(self: *const Bus, comptime T: type, address: u32) T {
-    if (romWindow(address) == null) {
-        std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), address });
-    }
+inline fn readRom(self: *const Bus, comptime T: type, address: u32) T {
+    std.debug.assert(romWindow(address) != null);
     const offset = address & 0x01FF_FFFF;
     if (offset + @sizeOf(T) <= self.rom.len) {
         return std.mem.readInt(T, self.rom[offset..][0..@sizeOf(T)], .little);
     }
 
+    return self.readUnbackedRom(T, offset);
+}
+
+noinline fn readUnbackedRom(self: *const Bus, comptime T: type, offset: u32) T {
     // Unbacked Game Pak ROM returns the low 16 bits of the halfword address.
     // Preserve file bytes in a transfer that straddles the end of the image.
     var result: T = 0;

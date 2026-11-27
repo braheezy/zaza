@@ -33,3 +33,55 @@ exposed by writing IME. The derived deadline is omitted from the version 1
 desktop save-state format. The current and previous builds both resumed the
 other build's frame-300 state for `interrupts` and `gbadapp` and wrote identical
 state files at frame 600. [Local timing data](../.zig-cache/bench/irq-integration/compare.log)
+
+### IRQ service after batching
+
+With recurring redraws disabled, `e795bd2` took 0.810 CPU seconds versus
+0.332 for phase-aligned mGBA over frames 301–3,300, a 2.44× CPU time ratio.
+These are medians of six alternating pairs. Frame captures at 300 and
+3,300 matched both mGBA and the preceding Zaza build, `63fe196`.
+
+In separate samples, device timing and service fell from 142 of 1,460
+Zaza samples (9.7%) before IRQ batching to 29 of 1,023 (2.8%) after it.
+CPU and bus work accounted for 931 of 1,023 after the change. The largest
+individual counts were `Bus.fetch` (78), `Machine.runBatch` (72), and
+`Cpu.runRomThumb` (60).
+
+An instrumented replay counted 7.59 million IRQ register accesses. Only
+36 ended a batch for synchronization and another 6,194 ended a batch
+with an asserted IRQ line. All 684,014 other I/O-induced batch exits were
+writes to `HALTCNT`. In a separate 30-frame guest trace, the ARM cartridge
+IRQ wrapper accounted for 39% of executed instructions, its Thumb handler
+for 41%, and BIOS code for 20%. HALT intervals and IRQ entry are excluded
+from those instruction shares.
+
+Measure runner handoffs between the BIOS, ARM wrapper, and Thumb handler
+next. Use the redraw-disabled replay to isolate fetch and dispatch work
+around those transitions. [Local profile and counters](../.zig-cache/bench/irq-reprofile/)
+
+### IRQ runner handoffs
+
+Across frames 301–3,300, Zaza reached 2.76 million runner handoffs before
+the next device event with redraws disabled and 3.98 million with redraws
+enabled. The redraw-disabled run had 687,182 ARM-to-Thumb and 690,181
+Thumb-to-ARM cartridge handoffs. The ARM-to-Thumb handoff often followed
+just one ARM instruction in its batch and left 982 emulated cycles on
+average before the deadline.
+
+Keeping the current batch across cartridge ARM/Thumb exchanges raised
+paired CPU time 4.4% on `interrupts`, 2.0% with redraws disabled, and 2.1%
+on `gbadapp`. Skipping the Thumb polling snapshot when the first opcode
+is a stack instruction raised CPU time 3.1%, 0.4%, and 1.3% on those
+routes. Both trials used six alternating 3,000-frame pairs per route
+and matched all 92 sampled frames, including the keypad replay. Both
+were dropped. [Handoff counts and trials](../.zig-cache/bench/irq-handoffs/)
+
+Inlining the mapped ROM read and moving unbacked ROM handling out of line
+saved 1.8% with redraws disabled (0.822 to 0.808 CPU seconds) and 1.5%
+with keypad input. The full no-input replay and `gbadapp` were within
+0.7% of baseline. Zeleste and SM64 were within 0.4%. All 136 frame captures
+matched across the six routes. Retained the ROM read change.
+
+The next experiment should measure BIOS wait, wake, and IRQ entry costs
+separately. The redraw-disabled replay executes BIOS code for 20% of
+its guest instructions and writes `HALTCNT` about 684,000 times.
