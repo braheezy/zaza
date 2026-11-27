@@ -626,6 +626,48 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
     }
 }
 
+test "cached Thumb self-branches match single stepping through HBlank DMA and IRQ" {
+    const std = @import("std");
+    const rom = [_]u8{ 0xFE, 0xE7, 0, 0, 0, 0, 0, 0 }; // B to self.
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        const bus = &batched.bus;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        bus.writeData(u16, Bus.dispstat_address, 1 << 4); // HBlank IRQ.
+        bus.writeData(u16, Bus.ie_address, 1 << 1);
+        bus.writeData(u16, Bus.ime_address, 1);
+        bus.writeData(u32, Bus.iwram_base, 0x1234_5678);
+        bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+        bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+        bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // One word on HBlank.
+
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.pipeline = .{
+            bus.fetch16(Bus.rom_base, .nonsequential),
+            bus.fetch16(Bus.rom_base + 2, .sequential),
+        };
+        var reference = batched;
+        var cache: Cpu.PollCache = .{};
+        const limits = [_]usize{ 32, 1, 17, 256 };
+        for (0..16) |i| {
+            const limit = limits[i % limits.len];
+            const count = try batched.stepBatchCached(limit, &cache);
+            try std.testing.expect(count > 0 and count <= limit);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (batched.cpu.instruction_address == 0x18) break;
+        } else return error.HBlankIrqNotObserved;
+        try std.testing.expectEqual(Bus.rom_base, cache.entries[0].pc);
+        try std.testing.expectEqual(@as(u32, 0), cache.entries[0].address);
+        try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
+    }
+}
+
 test "cartridge Thumb VRAM batches match single stepping through HBlank" {
     const std = @import("std");
     const rom = [_]u8{

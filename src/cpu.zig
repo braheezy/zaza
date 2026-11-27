@@ -1037,7 +1037,7 @@ pub const PollCache = struct {
         latch: u32 = undefined,
         nonsequential: bool = undefined,
         waitcnt: u16 = undefined,
-        address: u32 = undefined,
+        address: u32 = undefined, // Zero for a loop that does not read data.
         value: u32 = undefined,
         steps: usize = undefined,
         cycles: u64 = undefined,
@@ -1060,7 +1060,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u
         bus.next_fetch_nonsequential == entry.nonsequential and bus.prefetch_word == entry.latch and
         std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
         std.mem.eql(u32, self.registers[0..8], &entry.registers) and
-        bus.iwramWord(entry.address) == entry.value)
+        (entry.address == 0 or bus.iwramWord(entry.address) == entry.value))
     {
         const n = @min(limit / entry.steps, (deadline - 1) / entry.cycles);
         if (n != 0) {
@@ -1075,7 +1075,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u
             return .{ .instructions = entry.steps * n, .cycles = entry.cycles * n, .edge_cycles = 0 };
         }
     }
-    // Reuse only loops whose data reads all come from one aligned IWRAM word.
+    // Track one aligned IWRAM word, or leave the watch empty for a self-branch.
     var watched: ?u32 = null;
     var registers = self.registers[0..8].*;
     var flags = self.cpsr;
@@ -1134,7 +1134,8 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u
             const iteration_cycles = cycles - loop_cycles;
             const iteration_steps = count - loop_steps;
             const repeats = @min((deadline - 1 - cycles) / iteration_cycles, (limit - count) / iteration_steps);
-            if (repeats != 0 and (watched orelse 0) != 0) {
+            const self_branch = watched == null and iteration_steps == 1 and op == 0xE7FE;
+            if (repeats != 0 and ((watched orelse 0) != 0 or self_branch)) {
                 entry.* = .{
                     .pc = start_pc,
                     .registers = registers,
@@ -1144,8 +1145,8 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u
                     .latch = latch,
                     .nonsequential = nonsequential,
                     .waitcnt = bus.waitcnt,
-                    .address = watched.?,
-                    .value = bus.iwramWord(watched.?),
+                    .address = watched orelse 0,
+                    .value = if (watched) |address| bus.iwramWord(address) else 0,
                     .steps = iteration_steps,
                     .cycles = iteration_cycles,
                     .internal = self.internal_cycles - loop_internal,
