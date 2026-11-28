@@ -63,6 +63,12 @@ to compare against an earlier Zaza build.
 
 Pass `--zaza /path/to/zaza-cli` to benchmark an existing candidate executable against mGBA or the selected baseline.
 
+## Instruction fetch and device deadlines
+
+At batch entry the machine checks pending interrupts and DMA, computes the next device deadline, and asks the bus which memory backs the guest PC. ARM and Thumb each have a dispatch loop shared by EWRAM, IWRAM and VRAM. The selected mapping supplies the live bytes, address mirroring and fetch cost. The CPU fetches the lookahead before performing a store, so a write can change future instructions while the two prefetched opcodes keep their original values. The machine selects a new runner when execution changes memory region or instruction set. [Batch scheduler](../src/machine.zig) · [Instruction mappings](../src/bus.zig) · [CPU dispatch](../src/cpu.zig)
+
+BIOS and cartridge code use the same mapping interface with fetch logic for BIOS protection and Game Pak wait states and prefetch. Device register accesses and switchable cartridge mappings use the timed bus. At a deadline the scheduler services the device before dispatching the next instruction. A guest-PC hotspot in a new region is a reason to check its mapping, fetch timing and handoffs before introducing another dispatch loop.
+
 ## Cartridge execution profiles
 
 The shared core identifies the cartridge at initialization and dispatches to its runner once per frame. Each entry identifies a measured ROM revision by size, header code and full SHA-256. Unrecognized images use the standard runners. A save state uses the profile selected for its loaded cartridge.

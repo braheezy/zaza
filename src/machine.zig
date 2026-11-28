@@ -304,41 +304,38 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         bus.batch_deadline = 0;
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
-    const region = self.cpu.instruction_address >> 24;
-    const cartridge = region >= 0x08 and region <= 0x0D;
-    // The cartridge runners assume immutable data at every CPU ROM address.
-    if (bus.matrix != null and cartridge)
+    const region = bus.codeRegion(self.cpu.instruction_address) orelse return self.runBatch(limit, .generic);
+    const arm = self.cpu.inArmState();
+    if (bus.irqLine()) {
+        if (region == .rom and arm and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
         return self.runBatch(limit, .generic);
-    if ((region == 0x03 or cartridge) and self.cpu.inArmState()) {
-        if (!bus.irqLine()) {
-            return if (cartridge) self.runBatch(limit, .rom) else self.runBatch(limit, .iwram);
-        }
-        if (cartridge and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
     }
-    if (!self.cpu.inArmState() and cartridge and !bus.irqLine()) {
-        if (profile != .standard) {
-            if (try trace.run(self, next, limit, interval)) |run| {
-                if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
-                if (run.edge_cycles != 0) self.advanceClock(run.edge_cycles);
-                return run.instructions;
+    return switch (region) {
+        inline .ewram, .iwram, .vram => |ram| if (arm)
+            self.runBatch(limit, .{ .ram_arm = ram })
+        else
+            self.runBatch(limit, .{ .ram_thumb = ram }),
+        .bios => if (arm) self.runBatch(limit, .bios) else self.runBatch(limit, .generic),
+        .rom => blk: {
+            if (arm) break :blk self.runBatch(limit, .rom);
+            if (profile != .standard) {
+                if (try trace.run(self, next, limit, interval)) |run| {
+                    if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
+                    if (run.edge_cycles != 0) self.advanceClock(run.edge_cycles);
+                    break :blk run.instructions;
+                }
             }
-        }
-        return self.runThumbBatch(limit, interval, &cache.thumb);
-    }
-    if (self.cpu.instruction_address < Bus.bios_size_bytes and self.cpu.inArmState() and !bus.irqLine()) {
-        return self.runBatch(limit, .bios);
-    }
-    if (region == 0x03 and !self.cpu.inArmState() and !bus.irqLine()) {
-        return @call(.never_inline, runBatch, .{ self, limit, .iwram_thumb });
-    }
-    return self.runBatch(limit, .generic);
+            break :blk self.runThumbBatch(limit, interval, &cache.thumb);
+        },
+    };
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.
 // The ordinary handler executes any instruction that needs the full bus.
 fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCache) !usize {
     const bus = &self.bus;
-    const prefix = self.cpu.runReadOnlyThumbUntil(bus, limit, interval, cache);
+    const code = bus.codeMapping(.rom);
+    const prefix = self.cpu.runReadOnlyThumbUntil(bus, code, limit, interval, cache);
     var count = prefix.instructions;
     var edge_cycles = prefix.edge_cycles;
     var elapsed = prefix.cycles - edge_cycles;
@@ -356,7 +353,7 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     }
     if (edge_cycles != 0) return count;
     while (count < limit) {
-        const run = self.cpu.runRomThumb(bus, limit - count, interval - elapsed);
+        const run = self.cpu.runRomThumb(bus, code, limit - count, interval - elapsed);
         count += run.steps;
         elapsed += run.cycles - run.edge_cycles;
         edge_cycles = run.edge_cycles;
@@ -384,11 +381,33 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, arm_dispatch, arm_masked, iwram, iwram_jumps, iwram_thumb, rom }) !usize {
+const BatchMode = union(enum) {
+    generic,
+    bios,
+    arm_dispatch,
+    arm_masked,
+    rom,
+    ram_arm: Bus.CodeRegion,
+    ram_thumb: Bus.CodeRegion,
+    iwram_jumps,
+};
+
+fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
     const bus = &self.bus;
-    const iwram = mode == .iwram or mode == .iwram_jumps;
+    const ram: ?Bus.CodeRegion = switch (mode) {
+        .ram_arm, .ram_thumb => |region| region,
+        .iwram_jumps => .iwram,
+        else => null,
+    };
+    const code = if (ram) |region| bus.codeMapping(region) else switch (mode) {
+        .bios => bus.codeMapping(.bios),
+        .rom => bus.codeMapping(.rom),
+        else => {},
+    };
+    const iwram = mode == .iwram_jumps or (mode == .ram_arm and ram == .iwram);
+    const thumb = mode == .ram_thumb;
     const region = self.cpu.instruction_address >> 24;
-    const arm_state = if (mode == .generic) self.cpu.inArmState() else mode != .iwram_thumb;
+    const arm_state = if (mode == .generic) self.cpu.inArmState() else !thumb;
     const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic or mode == .bios;
     if (defer_irq_access and arm_state) {
         bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
@@ -399,17 +418,17 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, a
     };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
-        if (iwram or mode == .rom or mode == .bios or mode == .iwram_thumb) {
+        if (ram != null or mode == .rom or mode == .bios) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const budget = before_edge -| 1;
             const run = if (mode == .bios)
-                self.cpu.runBiosArm(bus, limit - index, budget)
-            else if (mode == .iwram_thumb)
-                self.cpu.runIwramThumb(bus, limit - index, budget)
-            else if (iwram)
-                self.cpu.runArmIwramSpan(bus, limit - index, budget, mode == .iwram_jumps)
+                self.cpu.runBiosArm(bus, code, limit - index, budget)
+            else if (thumb)
+                self.cpu.runMappedThumb(bus, code, limit - index, budget)
+            else if (ram != null)
+                self.cpu.runMappedArm(bus, code, limit - index, budget, mode == .iwram_jumps)
             else
-                self.cpu.runRomAluSpan(bus, u32, limit - index, budget);
+                self.cpu.runRomAluSpan(bus, code, u32, limit - index, budget);
             // For mixed ROM code, amortize the next span probe across a device interval.
             if (mode == .rom and run.steps == 0) {
                 return index + try self.runBatch(limit - index, .arm_dispatch);
@@ -422,7 +441,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, a
                 self.elapsed_cycles += Cpu.iwram_load_pc_cycles;
                 bus.deferred_cycles += Cpu.iwram_load_pc_cycles;
                 // Specialize the rest of this batch after the guest takes an IWRAM jump.
-                if (mode == .iwram) {
+                if (mode == .ram_arm) {
                     const done = index + 1;
                     if (done == limit) return done;
                     return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
@@ -430,7 +449,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, a
                 continue;
             }
         }
-        const cycles = try self.stepInstruction(mode != .generic and mode != .bios and mode != .iwram_thumb);
+        const cycles = try self.stepInstruction(mode != .generic and mode != .bios and !thumb);
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
             self.advanceClock(cycles);
@@ -729,13 +748,13 @@ test "BIOS span leaves a store queued at a device edge and hands MMIO to the tim
     machine.cpu.registers[3] = Bus.vcount_address;
     machine.advanceClock(timing.hblank_start - 2);
     var reference = machine;
-    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 1).steps);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, machine.bus.codeMapping(.bios), 3, 1).steps);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
     try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(3));
     try reference.stepTimed();
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
-    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 100).steps);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, machine.bus.codeMapping(.bios), 3, 100).steps);
     try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(1));
     try reference.stepTimed();
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
@@ -764,6 +783,48 @@ test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
     try std.testing.expectEqual(reference.bus.bus_cycles, batched.bus.bus_cycles);
+}
+
+test "mapped RAM dispatch keeps prefetched ARM instructions across HBlank DMA and a switch to Thumb" {
+    const std = @import("std");
+    for ([_]u32{ Bus.ewram_base + 0x3fff8, Bus.iwram_base + 0x7ff8, Bus.vram_base + 0x17ff8 }) |start| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const words = [_]u32{
+            0xe283_3001, // ADD r3, r3, #1
+            0xe282_2001, // ADD r2, r2, #1 (DMA replaces this with MOV r2, #42)
+            0xe353_0002, // CMP r3, #2
+            0x1aff_fffb, // BNE back to ADD
+            0xe12f_ff15, // BX r5 into Thumb
+        };
+        for (words, 0..) |word, i| machine.bus.writeData(u32, start + @as(u32, @intCast(4 * i)), word);
+        const thumb = (start & 0xff00_0000) + 0x1000;
+        machine.bus.writeData(u16, thumb, 0x2601); // MOV r6, #1
+        machine.bus.writeData(u16, thumb + 2, 0x3601); // ADD r6, #1
+        machine.bus.writeData(u16, thumb + 4, 0xE7FD); // B to ADD
+        machine.cpu.registers[5] = thumb + 1;
+        machine.cpu.instruction_address = start;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        const source = Bus.ewram_base + 0x8000;
+        machine.bus.writeData(u32, source, 0xe3a0_202a);
+        machine.bus.writeData(u32, 0x0400_00d4, source);
+        machine.bus.writeData(u32, 0x0400_00d8, start + 4);
+        machine.bus.writeData(u32, 0x0400_00dc, 0xa400_0001);
+        machine.advanceClock(timing.hblank_start - 1);
+        var reference = machine;
+        var saw_old_opcode = false;
+        for ([_]usize{ 1, 1, 1, 2, 3, 6, 8, 27 }) |limit| {
+            const count = try machine.stepBatch(limit);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            saw_old_opcode = saw_old_opcode or machine.cpu.registers[2] == 1;
+        }
+        try std.testing.expect(saw_old_opcode);
+        try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
+        try std.testing.expect(machine.cpu.registers[6] > 1);
+    }
 }
 
 test "IWRAM ARM batch stops after switching to Thumb" {
@@ -1545,7 +1606,7 @@ test "IWRAM post-indexed byte loads respect deadlines, register aliases and cond
     machine.cpu.refillArmPipeline(&machine.bus);
     var reference = machine;
 
-    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, 4, false).steps);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
     try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
@@ -1615,7 +1676,7 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         var reference = batched;
 
         // One cycle is enough to fetch, but the store must wait for its data access.
-        const short = batched.cpu.runArmIwram(&batched.bus, words.len, 1);
+        const short = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), words.len, 1, false);
         try std.testing.expectEqual(@as(usize, 0), short.steps);
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
@@ -1623,7 +1684,7 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         // Finish exactly on the cycle budget with all six instructions in the runner.
         const data_cycles = timing.ramAccessCycles(u16, @truncate(region >> 24));
         const budget = words.len * (1 + @as(u64, data_cycles)) + 5;
-        const run = batched.cpu.runArmIwram(&batched.bus, words.len, budget);
+        const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), words.len, budget, false);
         try std.testing.expectEqual(words.len, run.steps);
         try std.testing.expectEqual(budget, run.cycles);
         batched = reference;
@@ -1656,7 +1717,7 @@ test "IWRAM positive-offset word loads preserve PC reads, rotation and the devic
     var reference = machine;
     try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(1));
     try reference.stepTimed();
-    const deadline = machine.cpu.runArmIwram(&machine.bus, 1, 7);
+    const deadline = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, 7, false);
     try std.testing.expectEqual(@as(usize, 0), deadline.steps);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(1));
@@ -1694,7 +1755,7 @@ test "IWRAM indexed byte transfers use the active registers and respect the RAM 
     var reference = machine;
 
     // Fetch, EWRAM byte read and load completion need five cycles.
-    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, 4, false).steps);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
     try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
@@ -1728,14 +1789,14 @@ test "IWRAM signed Game Pak reads preserve writeback, timing and the last data a
         machine.cpu.refillArmPipeline(&machine.bus);
         const cost = 2 + timing.gamePakAccessCycles(u8, .nonsequential, waitcnt, 0);
         var reference = machine;
-        const short = machine.cpu.runArmIwram(&machine.bus, 1, cost - 1);
+        const short = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, cost - 1, false);
         try std.testing.expectEqual(@as(usize, 0), short.steps);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, machine.bus);
         for (1..words.len + 1) |count| {
             try reference.stepTimed();
             var batched = machine;
-            const run = batched.cpu.runArmIwram(&batched.bus, count, reference.elapsed_cycles);
+            const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), count, reference.elapsed_cycles, false);
             try std.testing.expectEqual(count, run.steps);
             try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
             batched = machine;
@@ -1781,7 +1842,7 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
         batched.cpu.instruction_address = Bus.iwram_base;
         batched.cpu.refillArmPipeline(&batched.bus);
         var reference = batched;
-        const run = batched.cpu.runArmIwram(&batched.bus, words.len, 40);
+        const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), words.len, 40, false);
         try std.testing.expectEqual(words.len, run.steps);
         for (words) |_| try reference.stepTimed();
         try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
@@ -1823,7 +1884,7 @@ test "IWRAM multiply and arithmetic retire the live queue within each budget" {
         for (1..words.len + 1) |limit| {
             var batched = initial;
             var reference = initial;
-            const run = batched.cpu.runArmIwram(&batched.bus, limit, budget);
+            const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), limit, budget, false);
             try std.testing.expect(run.steps <= limit and run.cycles <= budget);
             if (budget == 23) try std.testing.expectEqual(limit, run.steps);
             for (0..run.steps) |_| try reference.stepTimed();
@@ -1853,7 +1914,7 @@ test "IWRAM signed work RAM loads commit writeback only when the read fits" {
         try std.testing.expectEqual(base + 1, reference.cpu.registers[3]);
         for (0..2) |short| {
             var batched = initial;
-            const run = batched.cpu.runArmIwram(&batched.bus, 1, reference.elapsed_cycles - short);
+            const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), 1, reference.elapsed_cycles - short, false);
             const expected = if (short == 0) &reference else &initial;
             try std.testing.expectEqual(@as(usize, 1) - short, run.steps);
             try std.testing.expectEqualDeep(expected.cpu, batched.cpu);
@@ -1929,11 +1990,11 @@ test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries 
         batched.cpu.refillArmPipeline(&batched.bus);
         var reference = batched;
         const data_cycles = 3 * @as(u64, timing.ramAccessCycles(u32, @truncate(address >> 24)));
-        const short = batched.cpu.runArmIwram(&batched.bus, 1, data_cycles);
+        const short = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), 1, data_cycles, false);
         try std.testing.expectEqual(@as(usize, 0), short.steps);
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
-        const complete = batched.cpu.runArmIwram(&batched.bus, 1, data_cycles + 1);
+        const complete = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), 1, data_cycles + 1, false);
         try std.testing.expectEqual(@as(usize, @intFromBool(case.contiguous)), complete.steps);
         batched = reference;
         try std.testing.expectEqual(words.len, try batched.stepBatch(words.len));
@@ -2020,7 +2081,7 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
     initial.cpu.refillArmPipeline(&initial.bus);
 
     var uninterrupted = initial;
-    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true);
+    const run = uninterrupted.cpu.runMappedArm(&uninterrupted.bus, uninterrupted.bus.codeMapping(.iwram), 5, 14, true);
     try std.testing.expectEqual(@as(usize, 5), run.steps);
     try std.testing.expectEqual(@as(u64, 14), run.cycles);
     try std.testing.expectEqual(second + 4, uninterrupted.cpu.instruction_address);
@@ -2056,9 +2117,9 @@ test "IWRAM BX refills an ARM target and hands a Thumb target to timed stepping"
     machine.cpu.registers[0] = code + 10;
     machine.cpu.registers[1] = code + 17;
     var reference = machine;
-    const short = machine.cpu.runArmIwram(&machine.bus, 1, 2);
+    const short = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, 2, false);
     try std.testing.expectEqual(@as(usize, 0), short.steps);
-    const branch = machine.cpu.runArmIwram(&machine.bus, 2, 12);
+    const branch = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 2, 12, false);
     try std.testing.expectEqual(@as(usize, 1), branch.steps);
     try std.testing.expectEqual(@as(u64, 3), branch.cycles);
     try reference.stepTimed();

@@ -1746,3 +1746,75 @@ All eight audio tests passed. The 9,088-frame AW2 replay and 3,000 frames apiece
 Six rotating fresh-process runs of the full 3,000-frame intro measured **3,800 → 4,039 FPS** for Zaza and **4,719 FPS** for mGBA, including process startup and shutdown. Median paired process CPU time fell 6.04%. In six pairs per control, CPU time changed by +0.48% on soundDemo, −0.33% on audio, −1.47% on Donkey Kong and −0.62% on interrupts. [Full intro and control timings](../.zig-cache/bench/aw2-middle/controls.log)
 
 The next target in this window is the guest ARM mixer at `0x03001180–0x0300132F`. In the baseline samples it accounted for 65.9 ms on Zaza and 55.3 ms on mGBA. Split the conditional branches, sample loads and arithmetic around `0x030012C0–0x030012FF` before extending the existing multiply optimization. [Guest-PC breakdown](../.zig-cache/bench/aw2-middle/profile.log)
+
+### IWRAM mixer branches and signed sample loads
+
+At `7746465`, an instruction counter recorded 642,424 visits to the interpolation loop at `0x030012AC` during AW2 frames 1,001–2,000. On 42,856 visits the input sample index stayed put. The two signed loads at `0x030012EC` and `0x030012F0` executed 307,288 and 599,565 times respectively. Grouping the preceding drawing-disabled guest-PC samples by instruction range showed where Zaza spent extra time. The values are estimates of host CPU and bus work attributed to a guest PC. [Instruction counts](../.zig-cache/bench/middle-mix/count.log) · [Sample breakdown](../.zig-cache/bench/middle-mix/sites.log)
+
+| Interpolation loop instructions | Zaza | mGBA |
+| --- | ---: | ---: |
+| Multiply and pack, `0x030012AC–0x030012CC` | 14.4 ms | 18.0 ms |
+| Advance the sample index and branch, `0x030012D0–0x030012E8` | 17.9 ms | 11.3 ms |
+| Two signed sample loads, `0x030012EC–0x030012F0` | 10.8 ms | 5.5 ms |
+| Update output and loop, `0x030012F4–0x0300130C` | 10.8 ms | 7.8 ms |
+
+The most promising shared trial advanced the fetch queue immediately when an ARM condition failed, avoiding instruction decoding. It saved 6.6% CPU on the existing isolated mixer. That cartridge uses a fixed pitch below one input sample per output, so it never takes the multiple-sample path. A second probe alternated phase increments of `0x6F0000` and `0xFA0000` every 256 outputs to approximate the game's proportions of zero, one and multiple sample advances. In six fresh-process rotations the trial saved 4.7% CPU on this probe. Specializing signed loads, combining flag updates with the following branch and extending the arithmetic runner through conditional branches each changed the AW2 window by less than 1% in their initial trials. [Instruction trials](../.zig-cache/bench/middle-mix/first.log) · [Arithmetic runner trials](../.zig-cache/bench/middle-mix/tail.log) · [Fixed-pitch comparisons](../.zig-cache/bench/middle-mix/gate.log) · [Alternating-pitch comparison](../.zig-cache/bench/middle-mix/pitch.log)
+
+The early condition check saved 1.1% in ten checkpoint pairs for the actual 1,000-frame window. In six fresh-save rotations of the same window it used 1.9% more CPU. Full-intro throughput went from 3,860 to 3,919 FPS, with mGBA at 4,539 FPS. In the same fresh-process comparison `interrupts` used 3.1% more CPU and `soundDemo` used 5.7% more. Ten checkpoint pairs confirmed the interrupts regression at 3.7%. The trial stayed in the scratch build. [Checkpoint repeat](../.zig-cache/bench/middle-mix/recheck.log) · [Fresh-save window](../.zig-cache/bench/middle-mix/result.log) · [Full intro and controls](../.zig-cache/bench/middle-mix/compare.log)
+
+The next candidate in the same window is the cartridge ARM routine at `0x08000234–0x08000300`. It updates three channel bytes, clamps the output values to five bits each and packs them into a color. It accounted for an estimated 13.2 ms on Zaza and 4.3 ms on mGBA. Compare guest instruction counts and scalar bus accesses there before changing the cartridge interpreter. [Guest disassembly](../.zig-cache/bench/middle-mix/color.asm) · [Guest-PC samples](../.zig-cache/bench/middle-mix/color.log)
+
+### AW2 color channel updates in cartridge ARM code
+
+At `7746465`, both emulators called the routine 66 times during frames 1,001–2,000 of a fresh-save boot. Counts matched at all 52 instruction addresses, totaling 1,077,966 guest instructions. For each of the 33,792 colors, the game read and wrote three EWRAM channel bytes, clamped the results and wrote one packed halfword to IWRAM. Zaza executed 1,075,863 instructions through scalar dispatch. The cartridge arithmetic runner stopped at the intervening transfers and branches. [Zaza counts](../.zig-cache/bench/rom-color/zaza.log) · [mGBA counts](../.zig-cache/bench/rom-color/mgba.log)
+
+A shared interpreter trial handled RAM transfers, ROM literal loads, arithmetic and short branches in the same cartridge runner. It handled 1,030,970 instructions in this routine. Six rotating fresh-save comparisons timed entry through return with drawing enabled, including device work that fell inside each call. Figures are medians summed over the 66 calls per run. [Entry-to-return timings](../.zig-cache/bench/rom-color/times.log)
+
+| Time for all color updates | Zaza baseline | Shared runner trial | mGBA |
+| --- | ---: | ---: | ---: |
+| Elapsed time | 13.36 ms | 8.61 ms | 6.62 ms |
+
+The trial saved 4.75 ms inside the routine. Across the whole 1,000-frame window, paired CPU time fell only 0.49% in six fresh-save rotations and 0.66% in nine checkpoint rotations. Full-intro throughput was 3,821 FPS on stock Zaza, 3,829 on the trial and 4,474 on mGBA. The same trial raised CPU time by 4.14% on `soundDemo` and 5.13% on `audio`. The broader runner stayed in the scratch build. [Window comparison](../.zig-cache/bench/rom-color/result.log) · [Checkpoint trials](../.zig-cache/bench/rom-color/first.log) · [Full intro and controls](../.zig-cache/bench/rom-color/controls.log)
+
+A smaller trial let scalar ARM fetches consume a continuing cartridge prefetch directly. In ten checkpoint pairs it reduced CPU time by 1.60% in the target window and 0.21% in the full intro. In six fresh-process pairs the full intro used 0.84% more CPU. The fresh-process control changes were +0.07% on SM64 and −0.32% on Zeleste. Neither trial justified a production change. [Scalar checkpoint results](../.zig-cache/bench/rom-color/scalar.log) · [Scalar fresh-process results](../.zig-cache/bench/rom-color/scalar-controls.log)
+
+The existing samples point to the BIOS LZ77 copy loop as a separate target. Addresses `0x6C0–0x73F` accounted for an estimated 12.1 ms of CPU and bus work on Zaza and 7.5 ms on mGBA in the same window with drawing disabled. The existing BIOS runner already covers 99.6% of the broader decompression routine in the full intro. Measure its byte-load, register-shift and halfword-store costs on the existing LZ77 test cartridge before changing dispatch again. [BIOS sample breakdown](../.zig-cache/bench/rom-color/bios.log) · [Loop disassembly](../.zig-cache/bench/rom-color/bios-sites.asm)
+
+### Shrek Play menu and ARM execution from EWRAM
+
+At `7746465`, GBA Video: Shrek (USA, Rev 6) waited on the Play menu in both emulators. Each run booted from a fresh cartridge copy with the same emibios and no input. CPU timing began after frame 1,000 and ended at frame 2,000. Framebuffers at 1,000, 1,500 and 2,000 matched across emulators at all 38,400 pixels at GBA color depth. The scene used Mode 3.
+
+| Settled menu, median process CPU over six runs | Zaza | mGBA |
+| --- | ---: | ---: |
+| Software drawing | 508.77 ms | 158.85 ms |
+| Drawing disabled | 456.66 ms | 157.45 ms |
+
+With drawing disabled, 299.21 ms of the 349.92 ms gap remained. Turning off mGBA idle detection with drawing enabled gave 157.19 ms. In detect mode mGBA still had no idle-loop address at frame 2,000. [Scene timings](../.zig-cache/bench/shrek-menu/timing.log) · [Effective idle setting](../.zig-cache/bench/shrek-menu/M-idle.log)
+
+The game polls KEYINPUT in a 20-instruction ARM loop at `0x020003C0–0x0200040C` in external work RAM. It reads the previous key state from the stack, computes the button changes, writes the state back and branches to the keypad read while the result is zero. Exact counters in the two interpreters found 2,049,446 keypad reads on Zaza and 2,049,489 on mGBA. That is about 41 million guest instructions on each. The conditional stack store also executed about 2.05 million times on each. A polling shortcut would have to account for that write, input changes, interrupts and writable code. [Guest disassembly](../.zig-cache/bench/shrek-menu/warm.asm) · [Zaza counts](../.zig-cache/bench/shrek-menu/zaza-count.log) · [mGBA counts](../.zig-cache/bench/shrek-menu/mgba-count.log)
+
+Eight bounded profiles per emulator put 83.1% of Zaza samples and 89.3% of mGBA samples in CPU and bus work on EWRAM ARM instructions. At the uninstrumented scene times, that represents roughly 423 ms versus 142 ms. Zaza samples frequently landed directly in the generic instruction step (23.5% of all samples) and bus fetch (15.4%). Zaza's existing ARM runners cover BIOS, IWRAM and cartridge ROM. EWRAM takes the generic path, which checks IRQ and instruction-set state per instruction and routes fetches through the bus. mGBA maps EWRAM as the active instruction region and dispatches ARM instructions until an event is due. The ROM's Matrix mapper is outside the hot loop. [Host and guest profiles](../.zig-cache/bench/shrek-menu/profile.log)
+
+| Shared EWRAM trial, drawing enabled | Median CPU for 1,000 frames | Median paired change |
+| --- | ---: | ---: |
+| Stock in the four-build comparison | 511.34 ms | — |
+| Route ARM EWRAM to existing ARM dispatch until the device deadline | 432.94 ms | −15.36% |
+| Shorten scalar EWRAM word fetches | 472.69 ms | −7.56% |
+| Combine the two | 395.56 ms | −22.61% |
+| Carry the two-word instruction queue through arithmetic, RAM transfers and branches | 334.20 ms | −34.60% |
+
+The first three trials ran in twelve checkpoint rotations. The instruction-queue trial ran in eight alternating pairs against a 510.91 ms stock median. It executes the loop instructions individually and leaves the keypad access to the timed interpreter. It applies to ARM code executing from EWRAM across cartridges. Seven framebuffer checkpoints matched stock from the settled menu through pressing A and 3,000 frames of movie playback. These are diagnostic builds. A production runner needs differential checks of writable lookahead, mirrored EWRAM, device deadlines and IRQ delivery. [Dispatch and fetch trials](../.zig-cache/bench/shrek-menu/comparison.log) · [Instruction-queue trial](../.zig-cache/bench/shrek-menu/span.log) · [Menu and playback hashes](../.zig-cache/bench/shrek-menu/verify.log)
+
+Six rotating fresh-process runs of the standard 3,000-frame boot measured 2,106 FPS on stock Zaza, 2,880 FPS with the EWRAM runner and 6,013 FPS on mGBA. The trial reduced paired Shrek CPU time by 26.67%. In six pairs per control it increased CPU time by 3.05% on ziggba `interrupts` and 0.47% on Donkey Kong. Isolate the EWRAM dispatch change and recheck `interrupts` alongside the writable-code and timing tests before promoting the runner. [Full boot and controls](../.zig-cache/bench/shrek-menu/controls.log)
+
+### Shared mapped instruction dispatch
+
+Starting from `7746465`, the scheduler resolves the active instruction mapping at batch entry. The ARM and Thumb RAM runners use it to fetch from EWRAM, IWRAM and VRAM. The mapping supplies the backing bytes, mirror mask and fetch cost. The same interface supplies bytes to the BIOS ARM and cartridge runners, which retain their BIOS fetch latch and Game Pak wait-state and FIFO handling. A checkpoint contains the guest pipeline and bus state. The next batch resolves its backing bytes again after a restore. [Instruction mappings](../src/bus.zig) · [RAM dispatch](../src/cpu.zig) · [Batch selection](../src/machine.zig)
+
+An initial implementation selected the memory behavior inside the scalar fetch path. It reduced paired CPU time on the settled Shrek menu by 15.5% and raised it on `interrupts` by 7.7%. Selecting the fetch and timing rules at batch entry let the RAM runners retire multiple instructions with the queue in hand. In six rotating checkpoint comparisons, stock used 505.78 ms for Shrek frames 1,001–2,000 and the shared runners used 320.01 ms, a 36.85% median paired reduction. The guest still executes the keypad loop. [Scalar trial](../.zig-cache/bench/mapped-dispatch/first.log) · [Batch comparisons](../.zig-cache/bench/mapped-dispatch/layout.log)
+
+The machine tests compare batched execution with individual timed steps, including a new case that uses HBlank DMA to overwrite a prefetched ARM instruction. It executes the old opcode once, sees the replacement after branching, and switches to Thumb. The test exercises both work RAM mirror boundaries and the VRAM alias, comparing the CPU, bus and elapsed cycles at each stop. [Differential test](../src/machine.zig) · [Test results](../.zig-cache/bench/mapped-dispatch/active-tests.log)
+
+Six fresh-process rotations of the 3,000-frame Shrek boot measured **2,117 → 2,940 FPS**, with mGBA at **6,004 FPS**. Paired CPU time fell 27.94%. Paired CPU changes on the controls were −0.41% on `interrupts`, −0.60% on Donkey Kong, −0.01% on `audio`, +1.27% on AW2 and +2.46% on SM64. The settled Shrek window exercises EWRAM for most instructions, while earlier SM64 samples predominantly showed ARM in IWRAM and Thumb in ROM. SM64 remains a regression to investigate. A variant with fixed-size backing pointers and a hoisted cycle-budget check still used 1.96% more CPU on SM64. [Boot and control timings](../.zig-cache/bench/mapped-dispatch/active-gates.log) · [SM64 follow-up](../.zig-cache/bench/mapped-dispatch/fixed.log)
+
+Across all 32 ziggba ROMs, three fresh 3,000-frame pairs per ROM gave a 0.74% median per-ROM CPU increase and a 0.38% increase in the sum of per-ROM median CPU times. Seven Shrek framebuffers matched stock across menu and playback. Final framebuffers and WAVs matched stock for the 9,088-frame AW2 replay and 3,000 frames each of SM64, Donkey Kong, interrupts and audio. [Corpus measurements](../.zig-cache/bench/mapped-dispatch/active-corpus.json) · [Shrek checks](../.zig-cache/bench/mapped-dispatch/active-verify.log) · [Audio and video comparisons](../.zig-cache/bench/mapped-dispatch/active-captures.log)

@@ -556,7 +556,7 @@ fn ThumbDispatch(comptime BusPtr: type) type {
 const InstructionRun = struct { steps: usize = 0, cycles: u64 = 0 };
 
 // Each opcode shares the scalar ALU rules with its operation and flag behavior fixed.
-const IwramAlu = struct {
+const ArmAlu = struct {
     const Handler = *const fn (*Cpu, u32) void;
     const table = blk: {
         var entries: [64]Handler = undefined;
@@ -577,12 +577,10 @@ const IwramAlu = struct {
     }
 };
 
-/// In IWRAM each instruction fetch costs one cycle, including both words of a branch refill.
-pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
-    return self.runArmIwramSpan(bus, limit, budget, false);
-}
-
-pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
+/// Stream ARM from a fixed-latency mapping until the instruction or event budget ends.
+pub fn runMappedArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
+    const region = @TypeOf(code).region;
+    const fetch_cycles = @TypeOf(code).fetchCycles(u32);
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
     // Only the last retired instruction can leave a Game Pak data sequence open.
@@ -591,16 +589,16 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
-    while (run.steps < limit and run.cycles < budget) {
+    while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         const pc = self.instruction_address;
         const fetch = pc +% 8;
-        if (fetch >> 24 != 3) break;
+        if (!code.contains(fetch)) break;
         const word = queue[0];
         const condition: u4 = @truncate(word >> 28);
         if (condition == 0xF) break;
         const execute = condition == 0xE or conditionPassed(condition, self.readFlags());
         // A store may replace the word being fetched. The pipeline sees its old contents.
-        const next = bus.iwramWord(fetch);
+        const next = code.read(u32, fetch);
         const immediate_branch = word & 0x0E00_0000 == 0x0A00_0000;
         if (immediate_branch or word & 0x0FFF_FFF0 == 0x012F_FF10) {
             if (execute) {
@@ -609,23 +607,23 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                     if (address & 1 != 0) break;
                     break :target address & ~@as(u32, 3);
                 };
-                if (target >> 24 != 3 or (target +% 4) >> 24 != 3 or budget - run.cycles < 3) break;
+                if (!code.contains(target) or !code.contains(target +% 4) or budget - run.cycles < 3 * fetch_cycles) break;
                 if (immediate_branch and word & (1 << 24) != 0) self.writeGeneralRegister(link_register, pc + 4);
-                queue = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+                queue = .{ code.read(u32, target), code.read(u32, target + 4) };
                 self.instruction_address = target;
-                run.cycles += 3;
+                run.cycles += 3 * fetch_cycles;
                 run.steps += 1;
                 continue;
             }
         } else if (word & 0x0C00_0000 == 0x0400_0000) {
             if (execute) {
                 // A word-indexed jump can refill the local queue and keep the current cycle budget.
-                if (indexed_jumps and word & 0x0FF0_FFF0 == 0x0790_F100) {
+                if (region == .iwram and indexed_jumps and word & 0x0FF0_FFF0 == 0x0790_F100) {
                     if (budget - run.cycles < iwram_load_pc_cycles) break;
                     const base = self.readRegister(@truncate(word >> 16));
                     const index = self.readRegister(@truncate(word));
                     const target = iwramJumpTarget(bus, base +% (index << 2)) orelse break;
-                    queue = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+                    queue = .{ code.read(u32, target), code.read(u32, target + 4) };
                     self.instruction_address = target;
                     self.internal_cycles += 1;
                     bus.iwram_data_cycles += 1;
@@ -633,7 +631,7 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                     run.steps += 1;
                     continue;
                 }
-                const data_budget = budget - run.cycles - 1;
+                const data_budget = budget - run.cycles - fetch_cycles;
                 const cycles = @call(.always_inline, runArmRamTransfer, .{
                     self, bus, word, false, data_budget,
                 });
@@ -643,20 +641,20 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
             if (execute) {
                 if (decoded.destination == program_counter) break;
                 const extra: u64 = @intFromBool(decoded.registerShift());
-                if (budget - run.cycles <= extra) break;
+                if (budget - run.cycles - fetch_cycles < extra) break;
                 if (unbanked) {
                     const key: u6 = @truncate(word >> 20);
-                    IwramAlu.table[key](self, word);
+                    ArmAlu.table[key](self, word);
                 } else _ = self.executeArmDataProcessing(decoded);
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
-            if (execute) run.cycles += self.runArmRamBlock(bus, word, budget - run.cycles - 1) orelse break;
+            if (execute) run.cycles += self.runArmRamBlock(bus, word, budget - run.cycles - fetch_cycles) orelse break;
         } else if (isArmMultiply(word)) {
             if (execute) {
                 // The multiplier samples PC after the fetch. Leave redirects and device
                 // boundaries to the timed step. Six internal cycles cover even UMLAL.
-                if (budget - run.cycles < 7 or (word >> 16) & 15 == program_counter or
+                if (budget - run.cycles - fetch_cycles < 6 or (word >> 16) & 15 == program_counter or
                     (word & (1 << 23) != 0 and (word >> 12) & 15 == program_counter)) break;
                 const left: u4 = @truncate(word);
                 const right: u4 = @truncate(word >> 8);
@@ -669,13 +667,13 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                     run.cycles += cycles;
                     // Probe a straight-line run after MUL when the next word is
                     // unconditional register arithmetic with the flag bit clear.
-                    if (queue[1] & 0xFE10_0000 == 0xE000_0000) {
+                    if (region == .iwram and queue[1] & 0xFE10_0000 == 0xE000_0000) {
                         const tail = self.runIwramProducts(
                             bus,
                             pc + 4,
                             .{ queue[1], next },
                             limit - run.steps - 1,
-                            budget - run.cycles - 1,
+                            budget - run.cycles - fetch_cycles,
                         );
                         if (tail.steps != 0) {
                             run.steps += tail.steps + 1;
@@ -693,9 +691,9 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
             }
         } else if (isArmExtraTransfer(word)) {
             if (execute) {
-                const data_budget = budget - run.cycles - 1;
+                const data_budget = budget - run.cycles - fetch_cycles;
                 if (word & 0x0010_0060 == 0x0010_0040) {
-                    const signed = self.iwramSignedByte(bus, word, data_budget) orelse break;
+                    const signed = self.loadMappedSignedByte(bus, word, data_budget) orelse break;
                     run.cycles += signed.cycles;
                     if (signed.next_address) |next_address| {
                         rom_step = run.steps + 1;
@@ -710,13 +708,13 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
         } else break;
         queue = .{ queue[1], next };
         self.instruction_address = pc + 4;
-        run.cycles += 1;
+        run.cycles += fetch_cycles;
         run.steps += 1;
     }
     if (run.steps != 0) {
         self.pipeline = queue;
         const internal = self.internal_cycles - internal_before;
-        bus.finishIwramRun(run.cycles - internal, internal, queue[1]);
+        bus.finishRamCodeRun(run.cycles - internal, internal, queue[1]);
         if (rom_step == run.steps) bus.next_rom_data_address = next_rom_address;
     }
     return run;
@@ -789,7 +787,7 @@ noinline fn runIwramProducts(
 
 // Decode LDRSB once for both sample ROM and work RAM. Only a ROM read
 // leaves a Game Pak data sequence open until the next IWRAM fetch.
-fn iwramSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
+fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
@@ -833,7 +831,7 @@ pub noinline fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
     self.instruction_address = target;
     self.internal_cycles += 1;
     bus.iwram_data_cycles += 1;
-    bus.finishIwramRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
+    bus.finishRamCodeRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
     return true;
 }
 
@@ -961,8 +959,7 @@ inline fn accessRam(
 
 /// Each BIOS fetch costs one cycle. Work from the live queue, publishing the
 /// final fetch latch and bus state when a budget or unsupported opcode ends the span.
-pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
-    const bios = bus.bios orelse return .{};
+pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
     const internal_before = self.internal_cycles;
@@ -970,7 +967,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instructi
     var next_rom_address: ?u32 = null;
     while (run.steps < limit and run.cycles < budget) {
         const pc = self.instruction_address;
-        if (pc > bios.len - 12) break;
+        if (!code.contains(pc +% 8) or !code.contains(pc)) break;
         const word = queue[0];
         const condition: u4 = @truncate(word >> 28);
         if (condition == 15) break;
@@ -980,9 +977,9 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instructi
         if (word & 0x0e00_0000 == 0x0a00_0000) {
             if (execute) {
                 const target = armBranchTarget(pc, word);
-                if (target > bios.len - 8 or budget - run.cycles < 3) break;
+                if (!code.contains(target) or !code.contains(target +% 4) or budget - run.cycles < 3) break;
                 if (word & (1 << 24) != 0) self.writeGeneralRegister(link_register, pc + 4);
-                const pair = std.mem.readInt(u64, bios[target..][0..8], .little);
+                const pair = code.read(u64, target);
                 queue = .{ @truncate(pair), @truncate(pair >> 32) };
                 self.instruction_address = target;
                 next_rom_address = null;
@@ -1004,7 +1001,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instructi
                 _ = self.executeArmDataProcessing(decoded);
             }
         }
-        queue = .{ queue[1], std.mem.readInt(u32, bios[pc + 8 ..][0..4], .little) };
+        queue = .{ queue[1], code.read(u32, pc + 8) };
         self.instruction_address = pc + 4;
         nonsequential = extra != 0;
         next_rom_address = rom_after;
@@ -1056,12 +1053,12 @@ fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u
 }
 
 /// Execute arithmetic from the live pipeline while sequential fetch timing is constant.
-pub fn runRomAluSpan(self: *Cpu, bus: anytype, comptime T: type, limit: usize, cycles_left: u64) InstructionRun {
+pub fn runRomAluSpan(self: *Cpu, bus: anytype, code: anytype, comptime T: type, limit: usize, cycles_left: u64) InstructionRun {
     var queue = self.pipeline orelse return .{ .steps = 0, .cycles = 0 };
     // In ROM, setting up a timed span only pays off across successive ALU operations.
     if (T == u32 and (queue[0] | queue[1]) & 0x0C00_0000 != 0) return .{ .steps = 0, .cycles = 0 };
     const width = @sizeOf(T);
-    const span = bus.romFetchSpan(T, self.instruction_address + 2 * width);
+    const span = bus.romFetchSpan(code, T, self.instruction_address + 2 * width);
     const count_limit = @min(limit, span.bytes.len / width, cycles_left / span.cycles_per_fetch);
     var count: usize = 0;
     while (count < count_limit) : (count += 1) {
@@ -1088,25 +1085,27 @@ pub fn runRomAluSpan(self: *Cpu, bus: anytype, comptime T: type, limit: usize, c
     return .{ .steps = count, .cycles = cycles };
 }
 
-// IWRAM is writable. Fetch before a data store, and keep both queued halfwords
+// RAM is writable. Fetch before a data store, and keep both queued halfwords
 // until they execute or a taken branch refills the pipeline.
-pub fn runIwramThumb(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
+    const region = @TypeOf(code).region;
+    const fetch_cycles = @TypeOf(code).fetchCycles(u16);
     var run: InstructionRun = .{};
     var pc = self.instruction_address;
     var queue = self.pipeline orelse return run;
     var latch = bus.prefetch_word;
     const internal_before = self.internal_cycles;
-    while (run.steps < limit and run.cycles < budget) {
+    while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         const fetch = pc +% 4;
-        if (fetch >> 24 != 3) break;
+        if (!code.contains(fetch)) break;
         const op: u16 = @truncate(queue[0]);
-        const next = bus.iwramHalfword(fetch);
+        const next = code.read(u16, fetch);
         var next_pc = pc + 2;
         var next_queue = [2]u32{ queue[1], next };
         const shift: u5 = @intCast((fetch & 2) * 8);
-        var next_latch = (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
+        var next_latch = if (region != .iwram) @as(u32, next) * 0x0001_0001 else (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
         var extra: u8 = 0;
-        const available = budget - run.cycles - 1;
+        const available = budget - run.cycles - fetch_cycles;
         if (op < 0x4000 or op & 0xFFC0 == 0x4280) {
             self.executeThumbLowAlu(op, op) catch unreachable;
         } else if (op >> 12 == 7) {
@@ -1124,24 +1123,24 @@ pub fn runIwramThumb(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instru
             const unconditional = op >> 11 == 0x1C;
             if (unconditional or evaluateCondition(@truncate(op >> 8), self.readFlags())) {
                 next_pc = thumbBranchTarget(fetch, op, unconditional);
-                if (available < 2 or next_pc >> 24 != 3 or (next_pc +% 2) >> 24 != 3) break;
-                next_queue = .{ bus.iwramHalfword(next_pc), bus.iwramHalfword(next_pc + 2) };
+                if (available < 2 * fetch_cycles or !code.contains(next_pc) or !code.contains(next_pc +% 2)) break;
+                next_queue = .{ code.read(u16, next_pc), code.read(u16, next_pc + 2) };
                 const pair = next_queue[0] | (next_queue[1] << 16);
-                next_latch = if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
-                extra = 2;
+                next_latch = if (region != .iwram) next_queue[1] * 0x0001_0001 else if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
+                extra = 2 * fetch_cycles;
             }
         } else break;
         latch = next_latch;
         queue = next_queue;
         pc = next_pc;
         run.steps += 1;
-        run.cycles += 1 + extra;
+        run.cycles += fetch_cycles + extra;
     }
     if (run.steps != 0) {
         self.instruction_address = pc;
         self.pipeline = queue;
         const internal = self.internal_cycles - internal_before;
-        bus.finishIwramRun(run.cycles - internal, internal, latch);
+        bus.finishRamCodeRun(run.cycles - internal, internal, latch);
     }
     return run;
 }
@@ -1351,13 +1350,13 @@ const ThumbRun = struct { steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 
 /// Stream immutable cartridge instructions while fetch timing is predictable.
 /// RAM operands can change on every visit. An access that can observe devices,
 /// a complex control transfer or an unsupported opcode stays queued for step.
-pub fn runRomThumb(self: *Cpu, bus: anytype, limit: usize, deadline: u64) ThumbRun {
+pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
     const pc = self.instruction_address;
-    const offset = pc & 0x01FF_FFFF;
-    const mapped = @min(bus.rom.len, 0x0200_0000);
+    const offset = @TypeOf(code).offset(pc);
+    const mapped = code.bytes.len;
     if (offset + 6 > mapped) return .{};
     const queued = self.pipeline orelse return .{};
-    const pair = std.mem.readInt(u32, bus.rom[offset..][0..4], .little);
+    const pair = std.mem.readInt(u32, code.bytes[offset..][0..4], .little);
     if (queued[0] != @as(u16, @truncate(pair)) or queued[1] != pair >> 16) return .{};
 
     const base = pc & 0xFE00_0000;
@@ -1376,7 +1375,7 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, limit: usize, deadline: u64) ThumbR
     var run: ThumbRun = .{};
     while (run.steps < limit and self.instruction_address <= last) {
         const address = self.instruction_address + 4;
-        const op = std.mem.readInt(u16, bus.rom[self.instruction_address - base ..][0..2], .little);
+        const op = std.mem.readInt(u16, code.bytes[self.instruction_address - base ..][0..2], .little);
         const executed = RomThumbDispatch(@TypeOf(bus)).table[op >> 6](self, bus, op);
         if (executed.flow == .handoff) break;
         const miss = if (nonsequential or address & 0x1_FFFF == 0) first else sequential;
@@ -1409,7 +1408,7 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, limit: usize, deadline: u64) ThumbR
     if (run.steps != 0) {
         // Only the last two fetched halfwords are visible to the next instruction.
         const next_offset = self.instruction_address - base;
-        const next_pair = std.mem.readInt(u32, bus.rom[next_offset..][0..4], .little);
+        const next_pair = std.mem.readInt(u32, code.bytes[next_offset..][0..4], .little);
         self.pipeline = .{ @as(u16, @truncate(next_pair)), next_pair >> 16 };
         bus.prefetch_word = (next_pair >> 16) * 0x0001_0001;
         // Only a final ROM data load leaves a cartridge data sequence open.
@@ -1450,7 +1449,7 @@ pub const PollCache = struct {
 
 /// Run Thumb arithmetic, stable reads and short branches up to a device event.
 /// The admitted instructions can change PC, the pipeline, flags and low registers.
-pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u64, cache: *PollCache) struct {
+pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, cache: *PollCache) struct {
     instructions: usize,
     cycles: u64,
     edge_cycles: u64,
@@ -1506,7 +1505,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, limit: usize, deadline: u
         if (pc < 0x0800_0800 and (op >> 12 == 0xD or op >> 11 == 28) and
             thumbBranchTarget(pc + 4, op, op >> 11 == 28) < 0x0800_0000) break;
         if ((queued[0] | queued[1]) < 0x4000) {
-            const span = self.runRomAluSpan(bus, u16, limit - count, deadline - cycles - 1);
+            const span = self.runRomAluSpan(bus, code, u16, limit - count, deadline - cycles - 1);
             if (span.steps != 0) {
                 count += span.steps;
                 cycles += span.cycles;

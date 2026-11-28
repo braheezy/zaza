@@ -487,21 +487,87 @@ pub fn prefetchEnabled(self: *const Bus) bool {
     return self.waitcnt & waitcnt_prefetch_enable != 0;
 }
 
+pub const CodeRegion = enum(u8) { bios = 0, ewram = 2, iwram = 3, vram = 6, rom = 8 };
+
+pub fn codeRegion(self: *const Bus, pc: u32) ?CodeRegion {
+    return switch (pc >> 24) {
+        0 => if (pc < bios_size_bytes) .bios else null,
+        2 => .ewram,
+        3 => .iwram,
+        6 => .vram,
+        8...13 => if (self.matrix == null) .rom else null,
+        else => null,
+    };
+}
+
+/// Backing bytes selected for a CPU batch. Instruction reads stay live across
+/// guest writes. The CPU owns its two prefetched opcodes and the event budget.
+pub fn CodeMapping(comptime memory: CodeRegion) type {
+    return struct {
+        pub const region = memory;
+        bytes: []const u8,
+
+        pub inline fn offset(address: u32) u32 {
+            return switch (region) {
+                .bios => address,
+                .ewram => address % ewram_size_bytes,
+                .iwram => address % iwram_size_bytes,
+                .vram => address & 0x1ffff,
+                .rom => address & 0x01ff_ffff,
+            };
+        }
+
+        pub inline fn contains(self: @This(), address: u32) bool {
+            return switch (region) {
+                .bios => address < self.bytes.len,
+                .rom => romWindow(address) != null and offset(address) < self.bytes.len,
+                .vram => address >> 24 == @intFromEnum(region) and offset(address) < vram_size_bytes,
+                .iwram, .ewram => address >> 24 == @intFromEnum(region),
+            };
+        }
+
+        pub inline fn read(self: @This(), comptime T: type, address: u32) T {
+            return std.mem.readInt(T, self.bytes[offset(address)..][0..@sizeOf(T)], .little);
+        }
+
+        pub fn fetchCycles(comptime T: type) u8 {
+            // Cartridge wait states and the prefetch FIFO are charged by the ROM runner.
+            return switch (region) {
+                .bios => 1,
+                .iwram, .ewram, .vram => timing.ramAccessCycles(T, @intFromEnum(region)),
+                .rom => @compileError("Game Pak fetch timing depends on the bus state"),
+            };
+        }
+    };
+}
+
+pub inline fn codeMapping(self: *const Bus, comptime region: CodeRegion) CodeMapping(region) {
+    return .{
+        .bytes = switch (region) {
+            .bios => self.bios orelse &.{},
+            .ewram => &self.ewram,
+            .iwram => &self.iwram,
+            // Let the timed bus resolve the mode-dependent alias above the physical VRAM.
+            .vram => &self.vram,
+            .rom => if (self.matrix == null) self.rom[0..@min(self.rom.len, 0x0200_0000)] else &.{},
+        },
+    };
+}
+
 const FetchSpan = struct { bytes: []const u8 = &.{}, cycles_per_fetch: u8 = 1 };
 
 /// A span of sequential instruction fetches with a constant cycle cost. A change
 /// of Game Pak wait state, a FIFO transition or unbacked ROM ends the span.
-pub fn romFetchSpan(self: *const Bus, comptime T: type, first: u32) FetchSpan {
-    if (self.matrix != null) return .{};
+pub fn romFetchSpan(self: *const Bus, code: CodeMapping(.rom), comptime T: type, first: u32) FetchSpan {
     const window = romWindow(first) orelse return .{};
-    const offset = first & 0x01FF_FFFF;
+    const offset = @TypeOf(code).offset(first);
     const within_page = first & 0x1_FFFF;
-    if (offset >= self.rom.len or within_page == 0) return .{};
+    if (offset >= code.bytes.len or within_page == 0) return .{};
     if (self.prefetchEnabled()) {
         if (!self.cartridge_prefetch.continues(first, .sequential) or self.cartridge_prefetch.progress != 0) return .{};
     } else if (self.next_fetch_nonsequential) return .{};
-    const size = @min(0x20000 - within_page, self.rom.len - offset);
-    return .{ .bytes = self.rom[offset..][0..size], .cycles_per_fetch = timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window) };
+    const size = @min(0x20000 - within_page, code.bytes.len - offset);
+    return .{ .bytes = code.bytes[offset..][0..size], .cycles_per_fetch = timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window) };
 }
 
 pub fn finishRomFetchSpan(self: *Bus, comptime T: type, cycles: u64, next: u32, word: u32) void {
@@ -514,7 +580,7 @@ pub fn finishRomFetchSpan(self: *Bus, comptime T: type, cycles: u64, next: u32, 
     if (self.prefetchEnabled()) self.cartridge_prefetch.next_address = next;
 }
 
-pub fn finishIwramRun(self: *Bus, cycles: u64, internal: u64, word: u32) void {
+pub fn finishRamCodeRun(self: *Bus, cycles: u64, internal: u64, word: u32) void {
     self.bus_cycles += cycles;
     self.cpu_internal_cycles += internal;
     self.prefetch_word = word;
@@ -647,10 +713,6 @@ inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value
     self.bus_cycles += timing.ramAccessCycles(T, region);
     self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
     return value;
-}
-
-pub inline fn iwramHalfword(self: *const Bus, address: u32) u16 {
-    return std.mem.readInt(u16, self.iwram[address % iwram_size_bytes ..][0..2], .little);
 }
 
 pub inline fn iwramWord(self: *const Bus, address: u32) u32 {
