@@ -193,7 +193,6 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         };
         if (row >= entries.?.len) continue;
         const selected = entries.?[row];
-        if (selected.format == .xdelta) continue;
         if (action == .choose_patch_base and selected.kind != .patch) continue;
         if (action == .select_base) {
             if (selected.kind != .rom) continue;

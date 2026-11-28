@@ -112,7 +112,7 @@ const Game = struct {
             };
             defer gpa.free(patch);
             if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("bps.zig").apply(allocator, base.rom, patch);
-            if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) return error.UnsupportedXdelta;
+            if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) break :patched try @import("xdelta.zig").apply(allocator, base.rom, patch);
             break :patched try @import("ips.zig").apply(allocator, base.rom, patch);
         } else try source.read(io, allocator, @import("libzaza").max_rom_size);
         const title = if (patch_base != null)

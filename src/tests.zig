@@ -18,6 +18,7 @@ test {
     _ = @import("state_file.zig");
     _ = @import("rewind.zig");
     _ = @import("ips.zig");
+    _ = @import("xdelta.zig");
     _ = @import("library.zig");
     _ = @import("library_page.zig");
     _ = @import("library_action.zig");

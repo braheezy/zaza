@@ -289,11 +289,11 @@ pub fn chooseFile(kind: FileKind) ?[]const u8 {
     send(panel, "setTitle:", void, .{string(if (kind == .rom) "Open ROM" else "Apply ROM Patch")});
     if (kind == .patch) {
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
-        send(panel, "setMessage:", void, .{string("Choose an IPS or BPS patch for the current game. Applying it restarts the game with the patch active.")});
+        send(panel, "setMessage:", void, .{string("Choose an IPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
     }
     const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .rom) "gba" else "ips")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
-    if (kind == .patch) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bps")})});
+    if (kind == .patch) for ([_][:0]const u8{ "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
@@ -324,7 +324,10 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
         switch (err) {
             error.DamagedBpsPatch => "The BPS checksum failed. Check the patch download.",
             error.WrongBaseRom => "This BPS patch requires a different base ROM or revision.",
-            error.UnsupportedXdelta => "This release uses xdelta. Zaza can currently apply IPS and BPS patches.",
+            error.XdeltaChecksumMismatch, error.InvalidXdeltaSource => "Check the base ROM revision and patch download. The xdelta window did not match.",
+            error.InvalidXdelta => "The xdelta patch is incomplete or malformed.",
+            error.UnsupportedXdeltaCompression => "This xdelta patch uses secondary compression.",
+            error.UnsupportedXdeltaCodeTable => "This xdelta patch uses a custom instruction table.",
             error.PatchTooLarge => "Choose a patch file of 64 MiB or smaller.",
             error.InvalidIpsHeader => "Choose a classic IPS file with a PATCH header.",
             error.IncompleteIpsPatch, error.InvalidIpsTrailer, error.EmptyIpsRun => "This IPS file is incomplete or damaged.",

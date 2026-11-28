@@ -29,7 +29,6 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
             i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
         });
-        if (entry.format == .xdelta) try w.writeAll(" data-unsupported=xdelta");
         if (entry.kind == .patch) {
             try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
         }

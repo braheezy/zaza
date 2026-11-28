@@ -194,10 +194,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#play').dataset.action = data.action;
             get('#play').dataset.row = data.row;
             get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';
-            get('#play').disabled = !!data.unsupported;
-            if (data.unsupported) get('#play').textContent = 'xdelta unsupported';
             const pair = get('.pair');
-            pair.hidden = data.patch !== 'yes' || !!data.unsupported;
+            pair.hidden = data.patch !== 'yes';
             pair.dataset.row = data.row;
             pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
             box.style.width = box.style.height = '100%';

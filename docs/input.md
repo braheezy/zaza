@@ -15,7 +15,7 @@ opened ROMs, newest first, across launches. Opening a ROM from the command
 line also adds it to the list.
 
 With a ROM running, choose **File → Apply ROM Patch…** and select a classic
-`.ips` or `.bps` file for that ROM revision. The game restarts and the window title shows
+`.ips`, `.bps`, or `.xdelta` file for that ROM revision. The game restarts and the window title shows
 the patch name. Zaza applies each patch to the current in-memory cartridge.
 Reopen the original ROM to play the unpatched game. Automatic battery saves and
 save states follow the resulting cartridge image.
@@ -100,7 +100,7 @@ Select a base game or a paired patch to see its related local releases. Select a
 
 For patch files named after a published hack, Zaza matches the filename against an offline GBA title index from the [August 2024 RHDN website backup](https://archive.org/details/romhackingbackup08102024). Matching ignores case, spaces and punctuation and accepts the archived version suffix. After you pause on a match, the library requests its first gameplay screenshot (or its title screen) from Romhacking.net. Unmatched names and unavailable images leave the preview hidden. The patch and its filename stay on your machine. For a patch with a generic filename, choose **Match RHDN entry…**, search the offline catalog by title, base game, or RHDN number, and choose **Use entry**. Zaza remembers the assignment by patch fingerprint across renames and moves. **Clear assignment** restores automatic filename matching.
 
-Leave ZIP and RAR releases in the library folder. Each supported ROM or patch inside an archive gets its own entry, including files in nested directories. Zaza reads the selected member into memory. Identical archived and loose patches share their saved base and RHDN assignments. The library identifies xdelta entries and labels them as unsupported.
+Leave ZIP and RAR releases in the library folder. Each supported ROM or patch inside an archive gets its own entry, including files in nested directories. Zaza reads the selected member into memory. Identical archived and loose patches share their saved base and RHDN assignments. For xdelta, choose the base revision specified by the hack author. Zaza supports standard VCDIFF instruction tables and uncompressed sections, and verifies window checksums when supplied.
 
 A BPS patch pairs with a base ROM by byte length and CRC32, including when the base is in another archive. Zaza checks the patch, base and final image checksums before starting the game. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
