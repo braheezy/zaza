@@ -287,13 +287,19 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache, comptime
         return self.runBatch(limit, .generic);
     if ((region == 0x03 or cartridge) and self.cpu.inArmState()) {
         if (!bus.irqLine()) {
-            if (cartridge) return self.runBatch(limit, .rom);
-            return self.runProfiledBatch(limit, .iwram, profile);
+            return if (cartridge) self.runBatch(limit, .rom) else self.runBatch(limit, .iwram);
         }
         if (cartridge and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
     }
-    if (!self.cpu.inArmState() and cartridge and !bus.irqLine())
+    if (!self.cpu.inArmState() and cartridge and !bus.irqLine()) {
+        if (profile != .standard) {
+            if (profile.repeatThumbPoll(&self.cpu, bus, limit, interval)) |run| {
+                self.advanceClock(run.cycles);
+                return run.instructions;
+            }
+        }
         return self.runThumbBatch(limit, interval, cache);
+    }
     return self.runBatch(limit, .generic);
 }
 
@@ -347,13 +353,7 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-const BatchMode = enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom };
-
-inline fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
-    return self.runProfiledBatch(limit, mode, .standard);
-}
-
-fn runProfiledBatch(self: *Machine, limit: usize, comptime mode: BatchMode, comptime profile: CartridgeProfile) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
     const bus = &self.bus;
     const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
@@ -371,7 +371,7 @@ fn runProfiledBatch(self: *Machine, limit: usize, comptime mode: BatchMode, comp
         if (iwram or mode == .rom) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const run = if (iwram)
-                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps, profile)
+                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps)
             else
                 self.cpu.runRomAluSpan(bus, u32, limit - index, before_edge -| 1);
             // For mixed ROM code, amortize the next span probe across a device interval.
@@ -389,7 +389,7 @@ fn runProfiledBatch(self: *Machine, limit: usize, comptime mode: BatchMode, comp
                 if (mode == .iwram) {
                     const done = index + 1;
                     if (done == limit) return done;
-                    return done + try @call(.never_inline, runProfiledBatch, .{ self, limit - done, .iwram_jumps, profile });
+                    return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
                 }
                 continue;
             }
@@ -1181,47 +1181,86 @@ test "Thumb arithmetic spans hand off to timed MMIO without losing the pipeline"
     }
 }
 
-test "cartridge mixer matches timed ARM steps across deadlines and rewritten code" {
+test "AW2 poll periods match timed Thumb steps up to an instruction or display boundary" {
     const std = @import("std");
-    const start = Bus.iwram_base + 0x12AC;
-    const words = [_]u32{
-        0xE009019E, 0xE0809BC9, 0xE00C099A, 0xE3CCC8FF,
-        0xE08C6466, 0xE00C099B, 0xE3CCC8FF, 0xE08C7467,
+    // Sparse Thumb fixture. Only the busy returns, their caller and the keypad
+    // routine are executable. Construct the state immediately after LDRH KEYINPUT.
+    const rom = try std.testing.allocator.alloc(u8, 0x91000);
+    defer std.testing.allocator.free(rom);
+    @memset(rom, 0);
+    const parts = [_]struct { offset: usize, words: []const u16 }{
+        .{ .offset = 0x368E8, .words = &.{ 0xB530, 0x4D14, 0x7828, 0x2800, 0xD121 } },
+        .{ .offset = 0x36936, .words = &.{ 0xBC30, 0xBC01, 0x4700, 0x4094, 0x0300 } },
+        .{ .offset = 0x369BC, .words = &.{ 0xB530, 0x481F, 0x6801, 0x7809, 0x1C05, 0x2900, 0xD135 } },
+        .{ .offset = 0x36A36, .words = &.{ 0xBC30, 0xBC01, 0x4700, 0x0EE8, 0x0809 } },
+        .{ .offset = 0x90EE8, .words = &.{ 0x4094, 0x0300 } },
+        .{ .offset = 0x36DFE, .words = &.{ 0x6820, 0x2800, 0xD001, 0xF054, 0xFEDA, 0xF000, 0xF806, 0xE7F7 } },
+        .{ .offset = 0x8BBBC, .words = &.{0x4700} },
+        .{ .offset = 0x36E18, .words = &.{ 0xB500, 0x480B, 0x8801, 0x4A0B, 0x1C10, 0x4388, 0x210F, 0x4008, 0x280F, 0xD10A } },
+        .{ .offset = 0x36E42, .words = &.{ 0xBC01, 0x4700 } },
+        .{ .offset = 0x36E48, .words = &.{ 0x0130, 0x0400, 0x03FF, 0x0000 } },
     };
-    var initial: Machine = undefined;
-    initial.initCartridge(&.{});
-    initial.cartridge_profile = .advance_wars_2_usa;
-    for (words, 0..) |word, index| {
-        initial.bus.writeData(u32, start + @as(u32, @intCast(index * 4)), word);
+    for (parts) |part| {
+        for (part.words, 0..) |word, i| std.mem.writeInt(u16, rom[part.offset + 2 * i ..][0..2], word, .little);
     }
-    for (&initial.cpu.registers, 0..) |*reg, i| reg.* = 0xA123_ABCD *% @as(u32, @intCast(i + 1));
-    initial.cpu.instruction_address = start;
-    initial.cpu.refillArmPipeline(&initial.bus);
 
-    for (0..27) |case| {
-        var batched = initial;
-        batched.cpu.cpsr = if (case == 0) 0xA000_0011 else 0xA000_001F;
-        batched.cpu.registers[1] = switch (case % 4) {
-            0 => 0x0000_0001,
-            1 => 0xFFFF_F100,
-            2 => 0x0012_3456,
-            else => 0x8234_5678,
-        };
-        // Mismatched prefetched words and a subsequent IWRAM write each force fallback.
-        if (case == 1 or case == 2) batched.cpu.pipeline.?[case - 1] = 0xE1A0_0000;
-        if (case == 3) batched.bus.writeData(u32, start + 20, 0xE1A0_0000);
-        const edge: u64 = if (case < 5) 100 else case - 4;
-        batched.advanceClock(batched.next_display_edge - edge);
-        var scalar = batched;
-        var remaining: usize = if (case == 4) 7 else words.len;
-        while (remaining > 0) {
-            const done = try batched.stepBatch(remaining);
+    var initial: Machine = undefined;
+    initial.initCartridge(rom);
+    initial.cartridge_profile = .advance_wars_2_usa;
+    initial.cpu.cpsr = 0x2000_003F;
+    initial.cpu.instruction_address = 0x0803_6E1E;
+    initial.cpu.pipeline = .{ 0x4A0B, 0x1C10 };
+    const r = &initial.cpu.registers;
+    r[0] = Bus.keyinput_address;
+    r[1] = 0x3FE;
+    r[2] = 0x3FF;
+    r[4] = 0x0300_40EC;
+    r[5] = 0x1234_5678;
+    r[13] = 0x0300_7DE8;
+    r[14] = 0x0803_6E0D;
+    initial.bus.writeData(u32, r[13], r[14]);
+    initial.bus.writeData(u32, r[13] - 4, r[5]);
+    initial.bus.writeData(u32, r[13] - 8, r[4]);
+    initial.bus.iwram[0x4094] = 1;
+    initial.bus.pressed_buttons = 1;
+    initial.bus.waitcnt = 0x45B7;
+    initial.bus.prefetch_word = 0x1C10_1C10;
+    initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2 };
+
+    for ([_]u32{ 0x0803_68E9, 0x0803_69BD }, [_]usize{ 29, 31 }, [_]u64{ 143, 156 }) |callback, steps, cycles| {
+        std.mem.writeInt(u32, initial.bus.iwram[0x40EC..][0..4], callback, .little);
+        for ([_]u64{ cycles - 1, cycles, cycles + 1, 3 * cycles + 1 }, [_]usize{ 3 * steps, 3 * steps, 3 * steps, 2 * steps + 1 }) |edge, limit| {
+            var batched = initial;
+            batched.advanceClock(batched.next_display_edge - edge);
+            var scalar = batched;
+            const done = try batched.stepBatch(limit);
+            if (edge > cycles) try std.testing.expectEqual(@min((edge - 1) / cycles, limit / steps) * steps, done);
             for (0..done) |_| try scalar.stepTimed();
             try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
             try std.testing.expectEqualDeep(scalar.bus, batched.bus);
             try std.testing.expectEqual(scalar.elapsed_cycles, batched.elapsed_cycles);
-            remaining -= done;
         }
+    }
+
+    // Both calls can take paths with side effects. An interrupt can also leave
+    // an unrestored scratch word which the ordinary stack stores must repair.
+    for (0..5) |case| {
+        var declined = initial;
+        switch (case) {
+            0 => declined.bus.iwram[0x4094] = 0,
+            1 => {
+                declined.bus.pressed_buttons = 0xF;
+                declined.cpu.registers[1] = 0x3F0;
+            },
+            2 => declined.bus.iwram[0x7DE0] ^= 1,
+            3 => declined.bus.iwram[0x40EC] ^= 4,
+            4 => declined.bus.cartridge_prefetch.progress += 1,
+            else => unreachable,
+        }
+        const expected = declined;
+        try std.testing.expect(CartridgeProfile.advance_wars_2_usa.repeatThumbPoll(&declined.cpu, &declined.bus, 100, 1000) == null);
+        try std.testing.expectEqualDeep(expected.cpu, declined.cpu);
+        try std.testing.expectEqualDeep(expected.bus, declined.bus);
     }
 }
 
@@ -1618,7 +1657,7 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
     initial.cpu.refillArmPipeline(&initial.bus);
 
     var uninterrupted = initial;
-    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true, .standard);
+    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true);
     try std.testing.expectEqual(@as(usize, 5), run.steps);
     try std.testing.expectEqual(@as(u64, 14), run.cycles);
     try std.testing.expectEqual(second + 4, uninterrupted.cpu.instruction_address);

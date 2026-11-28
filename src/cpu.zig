@@ -12,7 +12,6 @@ const Mode = enum(u5) {
 };
 
 const Cpu = @This();
-const CartridgeProfile = @import("cartridge_profile.zig").Profile;
 const timing = @import("timing.zig");
 pub const FetchAccess = timing.Access;
 
@@ -567,10 +566,10 @@ const IwramAlu = struct {
 
 /// In IWRAM each instruction fetch costs one cycle, including both words of a branch refill.
 pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
-    return self.runArmIwramSpan(bus, limit, budget, false, .standard);
+    return self.runArmIwramSpan(bus, limit, budget, false);
 }
 
-pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool, comptime profile: CartridgeProfile) InstructionRun {
+pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
     const internal_before = self.internal_cycles;
@@ -580,16 +579,6 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
         const pc = self.instruction_address;
         const fetch = pc +% 8;
         if (fetch >> 24 != 3) break;
-        if (profile != .standard and unbanked) {
-            if (profile.runIwramBlock(self, bus, queue, limit - run.steps, budget - run.cycles)) |block| {
-                self.internal_cycles += block.internal_cycles;
-                self.instruction_address = pc + 4 * @as(u32, block.instructions);
-                queue = .{ bus.iwramWord(self.instruction_address), bus.iwramWord(self.instruction_address + 4) };
-                run.cycles += @as(u64, block.instructions) + block.internal_cycles;
-                run.steps += block.instructions;
-                continue;
-            }
-        }
         const word = queue[0];
         const condition: u4 = @truncate(word >> 28);
         if (condition == 0xF) break;

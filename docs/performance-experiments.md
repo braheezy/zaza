@@ -1204,6 +1204,8 @@ At `ab72c8e`, Donkey Kong reached 0.90× mGBA throughput. Advance Wars 2 had the
 
 ### First cartridge execution profile
 
+This mixer experiment was removed after the polling experiment below. The current US Advance Wars 2 profile accelerates only the idle loop. In the benchmarked mGBA revision, the US and European entries each supply one idle-loop address along with the flash save type and cartridge hardware configuration. [mGBA cartridge table](https://github.com/mgba-emu/mgba/blob/feeea8f5c2f53f3fc10e534b54c1b4f7366a42f2/src/gba/overrides.c#L19-L21)
+
 On top of `ab72c8e`, Zaza groups eight register-only ARM instructions in the
 US Advance Wars 2 mixer at `0x030012AC`. The observed block occurs in both the
 intro and Mission 1. It includes three multiplies with operand-dependent timing.
@@ -1226,3 +1228,18 @@ trial. The timed-step differential also covers rewritten code, banked registers,
 instruction limits and a display deadline at each cycle of the block.
 The retained build produced byte-identical final frames and audio with capture enabled for
 all 9,088 frames of the mission replay. [State comparisons](../.zig-cache/bench/aw2-profile/verify.log) · [Audio and framebuffer comparison](../.zig-cache/bench/aw2-profile/frame-verify.log)
+
+### Advance Wars 2 polling callbacks
+
+Zaza's Thumb trace showed the US game repeatedly checking the keypad, calling a function through a pointer in IWRAM and returning to the keypad. While the byte at `0x03004094` was set, two callbacks returned early. Each loop arrived back at `0x08036E1E` with the same registers, stack contents and cartridge fetch state. The cartridge profile batches whole iterations in that state and resumes instruction execution before a device event can change the result. The first comparison below kept the mixer shortcut enabled in both builds. [Trace](../.zig-cache/bench/aw2-poll/trace.log) · [Profile implementation](../src/cartridge_profile.zig)
+
+| 3,000-frame replay window | Guest instructions per pass | Guest cycles per pass | Median CPU time at `c0c619d` | With batching | Median paired change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Intro | 29 | 143 | 2.047 s | 1.566 s | −23.4% |
+| Mission 1 map | 31 | 156 | 1.987 s | 1.593 s | −20.1% |
+
+Each window used five alternating pairs from the same starting checkpoint. In the separate 3,000-frame benchmark from boot, six runs per binary measured **1,450 FPS** at `c0c619d`, **1,887 FPS** with batching and **4,782 FPS** for mGBA with idle detection enabled. Zaza rose from 30.3% to 39.5% of mGBA throughput. Isolated control reruns measured +0.42% paired CPU time on `interrupts`, +0.45% on Donkey Kong and +0.55% on SM64. [Replay timings](../.zig-cache/bench/aw2-poll/timings.log) · [Boot timings](../.zig-cache/bench/aw2-poll/fps.json) · [Interrupt control](../.zig-cache/bench/aw2-poll/interrupts-repeat.log) · [Other controls](../.zig-cache/bench/aw2-poll/other-repeat.log)
+
+The differential test compares the batched paths against timed single instructions at display and instruction-budget boundaries. Framebuffers and serialized machine states matched stock at 17 checkpoints, including a reset-chord replay. The full 9,088-frame mission replay also produced byte-identical audio and final video output. [Replay verification](../.zig-cache/bench/aw2-poll/verify.log)
+
+After removing the mixer shortcut, six 3,000-frame boot runs per binary measured 1,420 FPS for Zaza before cartridge profiles (`ab72c8e`), **1,805 FPS with only idle-loop batching** and 4,789 FPS for mGBA. The idle loop alone improved Zaza throughput by 27.1%. The 9,088-frame replay again produced byte-identical final frames and WAVs between the two Zaza builds. [Idle-loop-only timings and replay hashes](../.zig-cache/bench/aw2-poll/idle-only.json)
