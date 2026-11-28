@@ -37,6 +37,74 @@ pub const Display = struct {
     palette: *const [1024]u8,
     oam: *const [1024]u8,
 
+    effects_row: ?*EffectsCache.Lookup = null,
+
+    // The RGB output remains in the framebuffer. Compare the resolved inputs so
+    // writes to unrelated tiles and offscreen sprites can still reuse the row.
+    pub const EffectsCache = struct {
+        const Entry = struct {
+            backgrounds: [4][video.width]u8,
+            ranks: [4]u8,
+            objects: [video.width]PalettePixel,
+            masks: [video.width]u8,
+            effect: Effects,
+        };
+
+        valid: std.StaticBitSet(video.height) = .initEmpty(),
+        entries: [video.height]Entry = undefined,
+        palette: [1024]u8 = @splat(0),
+
+        pub const Lookup = struct {
+            cache: *EffectsCache,
+            y: usize,
+            was_valid: bool,
+
+            fn reuse(
+                lookup: Lookup,
+                palette: *const [1024]u8,
+                backgrounds: []const ?Background,
+                indices: *const [4][video.width]u8,
+                objects: *const [video.width]PalettePixel,
+                masks: *const [video.width]u8,
+                effect: Effects,
+            ) bool {
+                const cache = lookup.cache;
+                const same_palette = std.mem.eql(u8, &cache.palette, palette);
+                if (!same_palette) {
+                    cache.palette = palette.*;
+                    cache.valid = .initEmpty();
+                }
+                const entry = &cache.entries[lookup.y];
+                var ranks: [4]u8 = undefined;
+                for (backgrounds, 0..) |layer, i| ranks[i] = if (layer) |bg| bg.rank else 255;
+                cache.valid.set(lookup.y);
+                if (lookup.was_valid and same_palette and std.meta.eql(entry.effect, effect) and
+                    std.mem.eql(u8, &entry.ranks, &ranks) and std.mem.eql(u8, &entry.masks, masks) and
+                    std.mem.eql(u8, std.mem.asBytes(&entry.objects), std.mem.asBytes(objects)))
+                {
+                    for (backgrounds, 0..) |layer, i| {
+                        if (layer != null and !std.mem.eql(u8, &entry.backgrounds[i], &indices[i])) break;
+                    } else return true;
+                }
+                entry.ranks = ranks;
+                entry.effect = effect;
+                entry.masks = masks.*;
+                entry.objects = objects.*;
+                for (backgrounds, 0..) |layer, i| {
+                    if (layer != null) entry.backgrounds[i] = indices[i];
+                }
+                return false;
+            }
+        };
+
+        pub fn begin(self: *EffectsCache, y: usize) Lookup {
+            const valid = self.valid.isSet(y);
+            // A different compositor can overwrite the RGB row on this draw.
+            self.valid.unset(y);
+            return .{ .cache = self, .y = y, .was_valid = valid };
+        }
+    };
+
     pub fn renderLine(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16) void {
         if (self.control & (1 << 7) != 0) {
             row.* = @splat(video.decodeColor(0x7FFF));
@@ -57,10 +125,17 @@ pub const Display = struct {
             }
         }
         const effect = Effects.init(self.registers);
-        const front_mask = self.frontLayerMask(effect);
+        const front = self.frontRow(effect, y);
+        const front_mask = if (front) |plan| plan.mask else null;
         var text_pixels: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
             self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
+        }
+        // Text fetches still drive the bus when a full fade makes every output identical.
+        const brightness = if (front) |plan| plan.brightness else false;
+        if (brightness and effect.brightness == 16) {
+            row.* = @splat(video.decodeColor(if (effect.control & 0x40 == 0) 0x7FFF else 0));
+            return;
         }
         var affine: [2]?AffineLine = @splat(null);
         for (&affine, 0..) |*layer, i| {
@@ -116,7 +191,20 @@ pub const Display = struct {
             };
             self.composeEffects(row, backgrounds[0..text_count], &text_pixels, affine, &pixels, backdrop, effect);
         }
+        if (brightness) adjustRowBrightness(row, effect);
         if (self.green_swap) video.swapGreen(row);
+    }
+
+    // RGB expansion preserves the original five bits in the high bits of each channel.
+    noinline fn adjustRowBrightness(row: *[video.width]video.Rgb, effect: Effects) void {
+        for (std.mem.asBytes(row)) |*component| {
+            const channel: u16 = component.* >> 3;
+            const adjusted = if (effect.control & 0x40 == 0)
+                channel + (((31 - channel) * effect.brightness) >> 4)
+            else
+                channel - ((channel * effect.brightness) >> 4);
+            component.* = video.expandChannel(@intCast(adjusted));
+        }
     }
 
     // Text backgrounds and sprites share a palette address space. Carry the winning
@@ -211,12 +299,13 @@ pub const Display = struct {
             if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
         }
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
-        if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        const front = self.frontRow(Effects.init(self.registers), y) orelse return null;
+        if (front.brightness) return null;
         if (self.control & 0x1000 != 0) {
             // OAM is already latched for this line. The same conservative Y filter
             // used by the compositor can rule out every sprite before cache lookup.
             for (0..16) |group| {
-                if (objectCandidates(self.oam, group * 8, @intCast(y)) != 0) return null;
+                if (objectCandidates(self.oam, group * 8, @intCast(y), false) != 0) return null;
             }
         }
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
@@ -345,7 +434,7 @@ pub const Display = struct {
                     if (bg.mosaic_width != 1) break;
                 }
             } else {
-                self.composeTextEffects(row, backgrounds, text_pixels, objects, backdrop, effect);
+                self.composeTextEffects(row, backgrounds, text_pixels, objects, effect);
                 return;
             }
         }
@@ -371,57 +460,127 @@ pub const Display = struct {
         }
     }
 
-    // Sort palette indices by BG rank eight pixels at a time. Only the two
-    // visible layers need palette reads when resolving OBJ and color effects.
-    fn composeTextEffects(
+    const TextEffectLayer = struct {
+        indices: *const [video.width]u8,
+        enabled: @Vector(8, u8),
+        priority: @Vector(8, u16),
+    };
+
+    noinline fn composeTextEffects(
         self: Display,
         row: *[video.width]video.Rgb,
         backgrounds: []const ?Background,
         text_pixels: *const [4][video.width]u8,
         objects: *const [video.width]PalettePixel,
-        backdrop: Pixel,
         effect: Effects,
     ) void {
-        const Bytes = @Vector(8, u8);
-        const Words = @Vector(8, u16);
         var masks: [video.width]u8 = undefined;
         for (&masks, objects, 0..) |*mask, obj, x| {
             mask.* = self.windowMask(x, obj.window);
             if (self.bg_pixel_mask) |pixels| mask.* &= 0xF0 | pixels[x];
         }
 
-        const empty = (@as(u16, backdrop_rank) << 11) | (backdrop_layer << 8);
-        var front: [video.width / 8]Words = @splat(@splat(empty));
-        var behind = front;
+        if (self.effects_row) |lookup| {
+            // Green swap runs after composition and must never be applied twice.
+            if (!self.green_swap and lookup.reuse(self.palette, backgrounds, text_pixels, objects, &masks, effect)) return;
+        }
+        var layers: [4]TextEffectLayer = undefined;
+        var count: usize = 0;
         for (backgrounds, 0..) |layer, i| {
             const bg = layer orelse continue;
-            const rank: Words = @splat((@as(u16, bg.rank) << 11) | (@as(u16, @intCast(i)) << 8));
-            const enable: Bytes = @splat(@as(u8, 1) << @intCast(i));
-            for (&front, &behind, 0..) |*top, *second, group| {
-                const x = group * 8;
-                const mask: Bytes = masks[x..][0..8].*;
-                const indices: Bytes = text_pixels[i][x..][0..8].*;
-                const visible = (mask & enable) != @as(Bytes, @splat(0));
-                const index = @select(u8, visible, indices, @as(Bytes, @splat(0)));
-                const candidate = @select(u16, index != @as(Bytes, @splat(0)), rank | @as(Words, index), @as(Words, @splat(empty)));
-                second.* = @min(second.*, @max(top.*, candidate));
-                top.* = @min(top.*, candidate);
-            }
+            layers[count] = .{
+                .indices = &text_pixels[i],
+                .enabled = @splat(@as(u8, 1) << @intCast(i)),
+                .priority = @splat(TextEffectGroup.entry(bg.rank, effect, @intCast(i))),
+            };
+            count += 1;
         }
-        for (row, objects, masks, 0..) |*output, obj, mask, x| {
-            var layers: Layers = .{ .front = backdrop, .behind = backdrop };
-            inline for (.{ &front, &behind }, .{ &layers.front, &layers.behind }) |packed_row, pixel| {
-                const entries: [8]u16 = packed_row[x / 8];
-                const entry = entries[x % 8];
-                pixel.* = .{
-                    .color = readHalf(self.palette, (entry & 255) * 2),
-                    .rank = @truncate(entry >> 11),
-                    .layer = @truncate(entry >> 8),
-                };
-            }
-            output.* = self.finishEffects(layers, obj, mask, effect);
+        for (0..video.width / 8) |group| {
+            const x = group * 8;
+            TextEffectGroup.draw(row[x..][0..8], self.palette, layers[0..count], x, objects[x..][0..8], masks[x..][0..8].*, effect);
         }
     }
+
+    const TextEffectGroup = struct {
+        const Bytes = @Vector(8, u8);
+        const Words = @Vector(8, u16);
+        const Flags = @Vector(8, bool);
+        const palette_mask: Words = @splat(0x1FF);
+        const obj_bank: Words = @splat(0x100);
+        const second_target: Words = @splat(0x200);
+        const first_target: Words = @splat(0x400);
+        const zero: Words = @splat(0);
+
+        // The high five bits sort by hardware priority. The two BLDCNT bits
+        // and the nine-bit palette index travel with the winning layer.
+        fn entry(rank: u5, effect: Effects, layer: u3) u16 {
+            const targets = effect.control >> layer;
+            return (@as(u16, rank) << 11) | ((targets & 1) << 10) | ((targets & 0x100) << 1);
+        }
+
+        inline fn draw(
+            row: *[8]video.Rgb,
+            palette: *const [1024]u8,
+            layers: []const TextEffectLayer,
+            x: usize,
+            objects: *const [8]PalettePixel,
+            mask: Bytes,
+            effect: Effects,
+        ) void {
+            const empty: Words = @splat(entry(backdrop_rank, effect, backdrop_layer));
+            const obj: Words = @bitCast(objects.*);
+            const index = obj & palette_mask;
+            const enabled = (mask & @as(Bytes, @splat(0x10))) != @as(Bytes, @splat(0));
+            // PalettePixel stores rank in bits 9–13, followed by semitransparency and OBJ window.
+            const rank = (obj & @as(Words, @splat(0x3E00))) << @splat(2);
+            const sprite_flags: Words = @splat(entry(0, effect, object_layer));
+            const sprite = @select(u16, enabled & (index != zero), rank | index | sprite_flags, empty);
+            var top = sprite;
+            var candidates: [4]Words = undefined;
+            for (layers, 0..) |bg, i| {
+                const indices: Bytes = bg.indices[x..][0..8].*;
+                const visible = (mask & bg.enabled) != @as(Bytes, @splat(0));
+                candidates[i] = @select(u16, visible & (indices != @as(Bytes, @splat(0))), bg.priority | @as(Words, indices), empty);
+                top = @min(top, candidates[i]);
+            }
+
+            const effects_enabled = (mask & @as(Bytes, @splat(0x20))) != @as(Bytes, @splat(0));
+            const first = (top & first_target) != zero;
+            const semi = ((top & obj_bank) != zero) & ((obj & @as(Words, @splat(0x4000))) != zero);
+            const mode: u2 = @truncate(effect.control >> 6);
+            const can_blend = effects_enabled & (semi | (first & @as(Flags, @splat(mode == 1))));
+            var below = empty;
+            var alpha: Flags = @splat(false);
+            if (@reduce(.Or, can_blend)) {
+                // BG and OBJ ranks are distinct. Excluding the winner leaves
+                // the nearest visible layer underneath, including the backdrop.
+                below = @select(u16, sprite != top, sprite, empty);
+                for (candidates[0..layers.len]) |candidate| {
+                    below = @min(below, @select(u16, candidate != top, candidate, empty));
+                }
+                alpha = can_blend & ((below & second_target) != zero) & (top != below);
+            }
+            const fade = effects_enabled & first & @as(Flags, @splat(mode >= 2));
+            var colors: Words = undefined;
+            inline for (0..8) |lane| colors[lane] = readHalf(palette, (top[lane] & 0x1FF) * 2);
+            if (@reduce(.Or, alpha | fade)) {
+                var others: Words = @splat(0);
+                inline for (0..8) |lane| {
+                    if (alpha[lane]) others[lane] = readHalf(palette, (below[lane] & 0x1FF) * 2);
+                }
+                var result: Words = @splat(0);
+                inline for (.{ 0, 5, 10 }) |shift| {
+                    const channel = (colors >> @splat(shift)) & @as(Words, @splat(31));
+                    const other = (others >> @splat(shift)) & @as(Words, @splat(31));
+                    const blend = effect.blendChannels(channel, other);
+                    const bright = effect.fadeChannels(channel);
+                    result |= @select(u16, alpha, blend, @select(u16, fade, bright, channel)) << @splat(shift);
+                }
+                colors = result;
+            }
+            inline for (0..8) |lane| row[lane] = video.decodeColor(colors[lane]);
+        }
+    };
 
     inline fn finishEffects(self: Display, backgrounds: Layers, object: PalettePixel, mask: u8, effect: Effects) video.Rgb {
         var layers = backgrounds;
@@ -734,15 +893,34 @@ pub const Display = struct {
         return indices;
     }
 
-    fn frontLayerMask(self: Display, effect: Effects) ?u8 {
+    const FrontRow = struct { mask: u8, brightness: bool = false };
+
+    fn frontRow(self: Display, effect: Effects, y: usize) ?FrontRow {
         if (self.bg_pixel_mask != null) return null;
         const mask = self.uniformWindowMask() orelse return null;
-        if (mask & 0x20 == 0) return mask;
-        // A semitransparent OBJ can use a second target in any effect mode.
-        if (effect.control & 0x3F00 != 0) return null;
+        if (mask & 0x20 == 0) return .{ .mask = mask };
+        const visible = ((self.control >> 8) & mask & 0x1F) | (1 << backdrop_layer);
+        const first = effect.control & visible;
         const mode: u2 = @truncate(effect.control >> 6);
-        if (mode >= 2 and effect.brightness != 0 and effect.control & 0x3F != 0) return null;
-        return mask;
+        const brightness = mode >= 2 and effect.brightness != 0 and first != 0;
+        // A uniform fade can follow front-layer composition when every possible
+        // winner, including the backdrop, is a brightness target.
+        if (brightness and (self.control & 7 != 1 or first != visible)) return null;
+        const front: FrontRow = .{ .mask = mask, .brightness = brightness };
+        const second = (effect.control >> 8) & visible;
+        // Even identity alpha takes precedence over brightness on a semitransparent OBJ.
+        if (second == 0 or (!brightness and effect.first == 16 and effect.second == 0)) return front;
+        if (mode == 1 and first != 0) return null;
+
+        // Only a semitransparent OBJ could still blend. Its second pixel must be
+        // a background or the backdrop because OBJ priority is resolved first.
+        const obj = 1 << object_layer;
+        if (visible & obj != 0 and second & ~@as(u16, obj) != 0) {
+            for (0..16) |group| {
+                if (objectCandidates(self.oam, group * 8, @intCast(y), true) != 0) return null;
+            }
+        }
+        return front;
     }
 
     // The first covering window decides visibility for the entire row.
@@ -780,10 +958,90 @@ pub const Display = struct {
         return @truncate(if (self.control & 0x8000 != 0 and object_window) outside >> 8 else outside);
     }
 
+    pub const RowDependencies = struct {
+        bg: u32 = 0,
+        palette: u16 = 1, // backdrop
+    };
+
+    // Screen entries themselves are dependencies, including the final bus
+    // fetch beyond pixel 239. Each aligned tile fits within a 2 KiB page.
+    pub fn rowDependencies(self: Display, y: usize) RowDependencies {
+        const mode = self.control & 7;
+        if ((mode == 1 and self.control & 0x0400 != 0) or (mode == 2 and self.control & 0x0c00 != 0))
+            return .{ .bg = 0xffffffff, .palette = 0xffff };
+        var deps: RowDependencies = .{};
+        const count: usize = if (mode == 0) 4 else if (mode == 1) 2 else 0;
+        const mosaic = self.registers.stored(0x0400_004c);
+        for (0..count) |layer| {
+            if (self.control & (@as(u16, 0x100) << @intCast(layer)) == 0) continue;
+            const bg = self.backgroundForLine(layer, y, mosaic);
+            const sy = bg.sample_y & bg.yMask();
+            const map = bg.screen_base + (sy >> 8) * @as(usize, if (bg.wide) 4096 else 2048) + ((sy >> 3) & 31) * 64;
+            for (0..32) |i| {
+                const tile_x = (bg.scroll_x >> 3) + i;
+                const addr = map + (if (bg.wide) ((tile_x >> 5) & 1) * 2048 else 0) + (tile_x & 31) * 2;
+                if (addr >= background_vram_size) return .{ .bg = 0xffffffff, .palette = 0xffff };
+                deps.bg |= @as(u32, 1) << @intCast(addr / 2048);
+                const entry = readHalf(self.vram, addr);
+                const tile = bg.character_base + @as(usize, entry & 1023) * @as(usize, if (bg.eight_bit) 64 else 32);
+                if (tile < background_vram_size) deps.bg |= @as(u32, 1) << @intCast(tile / 2048);
+                deps.palette |= if (bg.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(entry >> 12);
+            }
+        }
+        return deps;
+    }
+
+    pub fn objectPaletteBanks(oam: *const [1024]u8, banks: *[video.height]u16) void {
+        banks.* = @splat(0);
+        for (0..128) |i| {
+            const y: u8 = @truncate(readHalf(oam, i * 8));
+            const obj = Object.onLine(oam, i, y) orelse continue;
+            const mask = if (obj.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(obj.third >> 12);
+            for (0..obj.canvas_height) |dy| {
+                const line = (@as(usize, y) + dy) & 255;
+                if (line < video.height) banks[line] |= mask;
+            }
+        }
+    }
+
+    // Changing a descriptor can reveal sprites later in the same line's cycle
+    // budget. Invalidate every row covered by either its old or new canvas.
+    pub fn invalidateObjectRows(valid: *std.StaticBitSet(video.height), old: *const [1024]u8, new: *const [1024]u8, pages: u32) void {
+        var matrices: u32 = 0;
+        for (0..128) |i| {
+            if (readHalf(old, i * 8 + 6) != readHalf(new, i * 8 + 6)) matrices |= @as(u32, 1) << @intCast(i / 4);
+        }
+        for (0..128) |i| {
+            const changed = !std.mem.eql(u8, old[i * 8 ..][0..6], new[i * 8 ..][0..6]);
+            const y: u8 = @truncate(readHalf(old, i * 8));
+            if (Object.onLine(old, i, y)) |obj| {
+                const matrix = @as(u32, 1) << @intCast((obj.second >> 9) & 31);
+                // Cover both tile mappings with the larger 2D stride and 8bpp
+                // width. OBJ addresses wrap after the last 1 KiB page.
+                const tile: u32 = obj.third & 1023;
+                const start = (tile & ~@as(u32, 1)) / 32;
+                const last = (tile + @as(u32, @intCast(obj.height / 8 - 1)) * 32 + @as(u32, @intCast(obj.width / 8 * 2)) - 1) / 32;
+                const relevant = std.math.rotl(u32, (@as(u32, 1) << @intCast(last - start + 1)) - 1, start);
+                if (changed or (obj.matrix != null and matrix & matrices != 0) or pages & relevant != 0)
+                    invalidateCanvas(valid, y, obj.canvas_height);
+            }
+            if (changed) {
+                const next_y: u8 = @truncate(readHalf(new, i * 8));
+                if (Object.onLine(new, i, next_y)) |obj| invalidateCanvas(valid, next_y, obj.canvas_height);
+            }
+        }
+    }
+
+    fn invalidateCanvas(valid: *std.StaticBitSet(video.height), y: usize, height: usize) void {
+        const end = y + height;
+        if (y < video.height) valid.setRangeValue(.{ .start = y, .end = @min(end, video.height) }, false);
+        if (end > 256) valid.setRangeValue(.{ .start = 0, .end = end - 256 }, false);
+    }
+
     fn drawObjects(self: Display, y: usize, mosaic: u16, row: *[video.width]PalettePixel) void {
         var cycles: usize = if (self.control & (1 << 5) != 0) 954 else 1210;
         for (0..16) |group| {
-            var mask = objectCandidates(self.oam, group * 8, @intCast(y));
+            var mask = objectCandidates(self.oam, group * 8, @intCast(y), false);
             while (mask != 0) : (mask &= mask - 1) {
                 if (cycles == 0) return;
                 const oam_index = group * 8 + @as(usize, @ctz(mask));
@@ -995,7 +1253,7 @@ const Background = struct {
 
 // A regular sprite can cover at most 64 lines, a double-size affine sprite 128.
 // Test eight Y coordinates together. Bit zero is the earliest sprite in OAM.
-fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8) u8 {
+fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8, comptime semitransparent_only: bool) u8 {
     const Lanes = @Vector(8, u16);
     var attr: Lanes = undefined;
     inline for (0..8) |i| attr[i] = readHalf(oam, (first + i) * 8);
@@ -1004,7 +1262,11 @@ fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8) u8 {
     const bound = @select(u16, style == @as(Lanes, @splat(3)), @as(Lanes, @splat(128)), @as(Lanes, @splat(64)));
     const height = @select(u16, style == @as(Lanes, @splat(2)), @as(Lanes, @splat(0)), bound);
     const bits: Lanes = .{ 1, 2, 4, 8, 16, 32, 64, 128 };
-    return @intCast(@reduce(.Or, @select(u16, distance < height, bits, @as(Lanes, @splat(0)))));
+    const selected = if (semitransparent_only)
+        @select(u16, (attr & @as(Lanes, @splat(0xC00))) == @as(Lanes, @splat(0x400)), bits, @as(Lanes, @splat(0)))
+    else
+        bits;
+    return @intCast(@reduce(.Or, @select(u16, distance < height, selected, @as(Lanes, @splat(0)))));
 }
 
 const Object = struct {
@@ -1189,17 +1451,26 @@ const Effects = struct {
         const Channels = @Vector(4, u16);
         const shifts: @Vector(4, u4) = .{ 0, 5, 10, 0 };
         const channels = (@as(Channels, @splat(top.color)) >> shifts) & @as(Channels, @splat(31));
-        const maximum: Channels = @splat(31);
-        const fraction_shift: @Vector(4, u4) = @splat(4);
-        const brightness: Channels = @splat(self.brightness);
         const values = if (alpha) blk: {
             const other = (@as(Channels, @splat(below.color)) >> shifts) & @as(Channels, @splat(31));
-            break :blk @min(maximum, (channels * @as(Channels, @splat(self.first)) + other * @as(Channels, @splat(self.second))) >> fraction_shift);
-        } else if (mode == 2)
-            channels + (((maximum - channels) * brightness) >> fraction_shift)
-        else
-            channels - ((channels * brightness) >> fraction_shift);
+            break :blk self.blendChannels(channels, other);
+        } else self.fadeChannels(channels);
         return values[0] | (values[1] << 5) | (values[2] << 10);
+    }
+
+    inline fn blendChannels(self: Effects, front: anytype, behind: @TypeOf(front)) @TypeOf(front) {
+        const Channels = @TypeOf(front);
+        const sum = front * @as(Channels, @splat(self.first)) + behind * @as(Channels, @splat(self.second));
+        return @min(@as(Channels, @splat(31)), sum >> @splat(4));
+    }
+
+    inline fn fadeChannels(self: Effects, channels: anytype) @TypeOf(channels) {
+        const Channels = @TypeOf(channels);
+        const factor: Channels = @splat(self.brightness);
+        return if (self.control & 0x40 == 0)
+            channels + (((@as(Channels, @splat(31)) - channels) * factor) >> @splat(4))
+        else
+            channels - ((channels * factor) >> @splat(4));
     }
 };
 
@@ -1391,6 +1662,103 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
             }
+        }
+    }
+}
+
+test "Mode 0 ranks sprites and reads blend colors through windows" {
+    var random = std.Random.DefaultPrng.init(184);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    // BG3 is transparent. Enabling horizontal mosaic on it selects the
+    // per-pixel compositor without changing any pixel or text fetch.
+    @memset(vram[0xF800..0x10000], 0);
+    @memset(vram[0xC000..][0..64], 0);
+    var regs: DisplayRegisters = .{};
+    regs.write(0x0400_004C, 1);
+    regs.write(0x0400_0040, (65 << 8) | 183);
+    regs.write(0x0400_0048, 0x0037); // WIN0 hides BG3 and allows effects.
+    regs.write(0x0400_004A, 0x001F); // Outside WIN0, all layers draw without effects.
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2;
+    for (0..8) |i| {
+        const obj = oam[8 * i ..][0..8];
+        std.mem.writeInt(u16, obj[0..2], if (i % 2 == 0) 0x0400 else 0, .little);
+        std.mem.writeInt(u16, obj[2..4], @intCast(61 + 6 * i), .little);
+        std.mem.writeInt(u16, obj[4..6], @intCast(((i % 4) << 10) | i), .little);
+    }
+    const display: Display = .{
+        .control = 0x3F00,
+        .green_swap = true,
+        .vertical_windows = .{ .active = .{ true, false } },
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    for (0..4) |priority| {
+        for (0..3) |i| regs.write(0x0400_0008 + @as(u32, @intCast(i * 2)), @intCast(0x0080 | (i << 8) | ((i + priority) % 4)));
+        for ([_]u16{ 0x3F40, 0x3F41, 0x1043, 0x3F7F, 0x2240, 0x3FBF, 0x3FFF, 0 }) |targets| {
+            regs.write(0x0400_0050, targets);
+            regs.write(0x0400_0052, if (priority == 0) 16 else 0x0C0F);
+            regs.write(0x0400_0054, @intCast(priority * 5));
+            var actual: [video.width]video.Rgb = undefined;
+            var expected: @TypeOf(actual) = undefined;
+            var actual_latch: u16 = 0x5A59;
+            var expected_latch = actual_latch;
+            regs.write(0x0400_000E, 0x1F8C);
+            display.renderLine(3, &actual, &actual_latch);
+            regs.write(0x0400_000E, 0x1FCC);
+            display.renderLine(3, &expected, &expected_latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+            try std.testing.expectEqual(expected_latch, actual_latch);
+        }
+    }
+}
+
+test "Mode 1 brightness matches per-pixel composition across fade levels and OBJ blending" {
+    var random = std.Random.DefaultPrng.init(192);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    var regs: DisplayRegisters = .{};
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2; // Hide every regular OBJ.
+    oam[1] = 4; // One semitransparent OBJ at (0, 0), priority zero.
+    @memset(vram[background_vram_size..][0..32], 0x11);
+    std.mem.writeInt(u16, palette[0x202..0x204], 0x03E0, .little);
+    regs.write(0x0400_0008, 0x0381);
+    regs.write(0x0400_000C, 0x2580);
+    regs.write(0x0400_0052, 16); // Identity alpha must still suppress the fade on OBJ.
+
+    const display: Display = .{
+        .control = 0x1501,
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    const all_visible: [video.width]u8 = @splat(0x0F);
+    var reference = display;
+    reference.bg_pixel_mask = &all_visible; // Force the per-pixel compositor.
+    for ([_]u16{ 0x00BF, 0x00FF, 0x3FBF, 0x0095 }) |control| {
+        regs.write(0x0400_0050, control);
+        for (0..17) |factor| {
+            regs.write(0x0400_0054, @intCast(factor));
+            var actual: [video.width]video.Rgb = undefined;
+            var expected: @TypeOf(actual) = undefined;
+            var latch: u16 = 0x59C3;
+            var expected_latch = latch;
+            display.renderLine(0, &actual, &latch);
+            reference.renderLine(0, &expected, &expected_latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+            try std.testing.expectEqual(expected_latch, latch);
+            if (control == 0x3FBF) try std.testing.expectEqual(video.decodeColor(0x03E0), actual[0]);
         }
     }
 }

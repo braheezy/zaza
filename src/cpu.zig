@@ -95,7 +95,8 @@ fn ArmDispatch(comptime BusPtr: type) type {
             for (&handlers, 0..) |*entry, key| {
                 entry.* = switch (key) {
                     0x00...0x3f => dataHandler(@intCast(key)),
-                    0x40...0x7f => transfer,
+                    // Immediate pre-indexed LDR/STR without writeback.
+                    0x40...0x7f => if (key & 0x32 == 0x10) immediateTransfer(@intCast(key)) else transfer,
                     0x80...0x9f => blockTransfer,
                     0xa0...0xbf => branch,
                     0xc0...0xef => coprocessor,
@@ -122,13 +123,22 @@ fn ArmDispatch(comptime BusPtr: type) type {
                     const word = (instruction & 0xf00f_ffff) | (@as(u32, key) << 20);
                     if (try decodeArmDataProcessing(word)) |decoded| {
                         cpu.stepArmDataProcessing(bus, decoded);
-                    } else try cpu.stepArmMisc(bus, instruction);
+                    } else try cpu.stepArmMisc(bus, word);
+                }
+            }.run;
+        }
+
+        fn immediateTransfer(comptime key: u8) Handler {
+            return &struct {
+                fn run(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
+                    const word = (instruction & 0xf00f_ffff) | (@as(u32, key) << 20);
+                    return @call(.always_inline, executeArmTransfer, .{ cpu, bus, word, .immediate });
                 }
             }.run;
         }
 
         fn transfer(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
-            return cpu.executeArmTransfer(bus, instruction, false);
+            return cpu.executeArmTransfer(bus, instruction, .single);
         }
 
         fn blockTransfer(cpu: *Cpu, bus: BusPtr, instruction: u32) error{UnsupportedInstruction}!void {
@@ -158,7 +168,7 @@ fn ArmDispatch(comptime BusPtr: type) type {
 }
 
 // These encodings overlap data processing and require additional opcode bits.
-noinline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{UnsupportedInstruction}!void {
+inline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{UnsupportedInstruction}!void {
     if (instruction & 0x0FFF_FFF0 == 0x012F_FF10) {
         try self.executeArmBx(bus, instruction);
         return;
@@ -189,17 +199,17 @@ noinline fn stepArmMisc(self: *Cpu, bus: anytype, instruction: u32) error{Unsupp
         return;
     }
     if (isArmExtraTransfer(instruction))
-        return self.executeArmTransfer(bus, instruction, true);
+        return self.executeArmTransfer(bus, instruction, .extra);
     return error.UnsupportedInstruction;
 }
 
 inline fn stepArmDataProcessing(self: *Cpu, bus: anytype, decoded: ArmDataProcessing) void {
     if (decoded.condition != 0xE and !conditionPassed(decoded.condition, self.readFlags())) {
-        _ = @call(.never_inline, advanceArmPipeline, .{ self, bus });
+        _ = self.advanceArmPipeline(bus);
         return;
     }
     const redirect = self.executeArmDataProcessing(decoded);
-    _ = @call(.never_inline, advanceArmPipeline, .{ self, bus });
+    _ = self.advanceArmPipeline(bus);
     if (decoded.destination == program_counter) self.finishArmAluPc(bus, decoded.set_flags, redirect);
 }
 
@@ -298,6 +308,19 @@ fn executeArmBlockTransfer(
     const first_register: u4 = @intCast(@ctz(registers));
     _ = self.advanceArmPipeline(bus);
 
+    // A contiguous list of unbanked registers maps directly to a slice of words.
+    if (@hasDecl(@TypeOf(bus.*), "transferRegisterWords") and !special and
+        !base_in_list and base_register != program_counter and count >= 4 and registers & 0xE000 == 0 and self.mode() != .fiq and
+        (registers >> first_register) == (@as(u16, 1) << @intCast(count)) - 1)
+    {
+        const words = self.registers[first_register..][0..count];
+        if (bus.transferRegisterWords(range.address, words, load)) {
+            if (load) self.internal_cycles += 1;
+            if (writeback) self.writeGeneralRegister(base_register, updated_base);
+            return;
+        }
+    }
+
     var target: ?u32 = null;
     while (registers != 0) {
         const register: u4 = @intCast(@ctz(registers));
@@ -350,18 +373,19 @@ fn executeArmTransfer(
     self: *Cpu,
     bus: anytype,
     instruction: u32,
-    extra: bool,
+    comptime form: enum { single, extra, immediate },
 ) error{UnsupportedInstruction}!void {
     const condition: u4 = @truncate(instruction >> 28);
     if (condition == 0xF) return error.UnsupportedInstruction;
-    if (!conditionPassed(condition, self.readFlags())) {
+    if (condition != 0xE and !conditionPassed(condition, self.readFlags())) {
         _ = self.advanceArmPipeline(bus);
         return;
     }
 
-    const transfer = try self.decodeArmTransfer(instruction, extra);
+    const modifier = if (form == .immediate) .always_inline else .auto;
+    const transfer = try @call(modifier, decodeArmTransfer, .{ self, instruction, form == .extra });
     _ = self.advanceArmPipeline(bus);
-    self.finishArmTransfer(bus, transfer);
+    @call(modifier, finishArmTransfer, .{ self, bus, transfer });
 }
 
 fn isArmMultiply(word: u32) bool {
@@ -555,8 +579,15 @@ const IwramAlu = struct {
 
 /// In IWRAM each instruction fetch costs one cycle, including both words of a branch refill.
 pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    return self.runArmIwramSpan(bus, limit, budget, false);
+}
+
+pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
+    // Only the last retired instruction can leave a Game Pak data sequence open.
+    var rom_step: usize = 0;
+    var next_rom_address: u32 = undefined;
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
@@ -588,6 +619,20 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
             }
         } else if (word & 0x0C00_0000 == 0x0400_0000) {
             if (execute) {
+                // A word-indexed jump can refill the local queue and keep the current cycle budget.
+                if (indexed_jumps and word & 0x0FF0_FFF0 == 0x0790_F100) {
+                    if (budget - run.cycles < iwram_load_pc_cycles) break;
+                    const base = self.readRegister(@truncate(word >> 16));
+                    const index = self.readRegister(@truncate(word));
+                    const target = iwramJumpTarget(bus, base +% (index << 2)) orelse break;
+                    queue = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+                    self.instruction_address = target;
+                    self.internal_cycles += 1;
+                    bus.iwram_data_cycles += 1;
+                    run.cycles += iwram_load_pc_cycles;
+                    run.steps += 1;
+                    continue;
+                }
                 const data_budget = budget - run.cycles - 1;
                 const cycles = @call(.always_inline, runArmRamTransfer, .{
                     self, bus, word, false, data_budget,
@@ -613,19 +658,54 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
                 // boundaries to the timed step. Six internal cycles cover even UMLAL.
                 if (budget - run.cycles < 7 or (word >> 16) & 15 == program_counter or
                     (word & (1 << 23) != 0 and (word >> 12) & 15 == program_counter)) break;
-                self.instruction_address = pc + 4;
-                const before = self.internal_cycles;
-                _ = self.executeArmMultiply(word);
-                run.cycles += self.internal_cycles - before;
+                const left: u4 = @truncate(word);
+                const right: u4 = @truncate(word >> 8);
+                const plain_mul = word & 0x00B0_0000 == 0;
+                if (plain_mul and unbanked and left != program_counter and right != program_counter) {
+                    const operand = self.registers[right];
+                    const cycles = timing.multiplyCycles(operand, true);
+                    self.registers[@as(u4, @truncate(word >> 16))] = self.registers[left] *% operand;
+                    self.internal_cycles += cycles;
+                    run.cycles += cycles;
+                    // Probe a straight-line run after MUL when the next word is
+                    // unconditional register arithmetic with the flag bit clear.
+                    if (queue[1] & 0xFE10_0000 == 0xE000_0000) {
+                        const tail = self.runIwramProducts(
+                            bus,
+                            pc + 4,
+                            .{ queue[1], next },
+                            limit - run.steps - 1,
+                            budget - run.cycles - 1,
+                        );
+                        if (tail.steps != 0) {
+                            run.steps += tail.steps + 1;
+                            run.cycles += tail.cycles + 1;
+                            queue = self.pipeline.?;
+                            continue;
+                        }
+                    }
+                } else {
+                    self.instruction_address = pc + 4;
+                    const before = self.internal_cycles;
+                    _ = self.executeArmMultiply(word);
+                    run.cycles += self.internal_cycles - before;
+                }
             }
         } else if (isArmExtraTransfer(word)) {
             if (execute) {
                 const data_budget = budget - run.cycles - 1;
-                // Keep the less frequent halfword and signed handlers out of the hot loop.
-                const cycles = @call(.never_inline, runArmRamTransfer, .{
-                    self, bus, word, true, data_budget,
-                });
-                run.cycles += cycles orelse break;
+                if (word & 0x0010_0060 == 0x0010_0040) {
+                    const signed = self.iwramSignedByte(bus, word, data_budget) orelse break;
+                    run.cycles += signed.cycles;
+                    if (signed.next_address) |next_address| {
+                        rom_step = run.steps + 1;
+                        next_rom_address = next_address;
+                    }
+                } else {
+                    run.cycles += @call(.never_inline, runArmRamTransfer, .{
+                        self, bus, word, true, data_budget,
+                    }) orelse break;
+                }
             }
         } else break;
         queue = .{ queue[1], next };
@@ -637,8 +717,131 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
         self.pipeline = queue;
         const internal = self.internal_cycles - internal_before;
         bus.finishIwramRun(run.cycles - internal, internal, queue[1]);
+        if (rom_step == run.steps) bus.next_rom_data_address = next_rom_address;
     }
     return run;
+}
+
+// Continue straight-line integer arithmetic with the pipeline in registers.
+// These operations use ordinary registers and cannot observe or change memory.
+noinline fn runIwramProducts(
+    self: *Cpu,
+    bus: anytype,
+    start_pc: u32,
+    prefetched: [2]u32,
+    limit: usize,
+    budget: u64,
+) InstructionRun {
+    var pc = start_pc;
+    var current = prefetched;
+    var cycles: u64 = 0;
+    var steps: usize = 0;
+    var internal: u64 = 0;
+    while (steps < limit and cycles < budget and (pc +% 8) >> 24 == 3) {
+        const word = current[0];
+        if (word & 0xf000_0000 != 0xe000_0000) break;
+        if (word & 0x0ff0_00f0 == 0x0000_0090) {
+            const rm: u4 = @truncate(word);
+            const rs: u4 = @truncate(word >> 8);
+            const rd: u4 = @truncate(word >> 16);
+            if (rm == program_counter or rs == program_counter or rd == program_counter) break;
+            const multiplier = self.registers[rs];
+            const extra = timing.multiplyCycles(multiplier, true);
+            if (budget - cycles <= extra) break;
+            self.registers[rd] = self.registers[rm] *% multiplier;
+            cycles += extra;
+            internal += extra;
+        } else {
+            const rn: u4 = @truncate(word >> 16);
+            const rd: u4 = @truncate(word >> 12);
+            if (rn == program_counter or rd == program_counter) break;
+            switch (word & 0x0ff0_0000) {
+                // ADD with an immediate shift or plain register.
+                0x0080_0000 => {
+                    const rm: u4 = @truncate(word);
+                    if (rm == program_counter or word & 16 != 0) break;
+                    const right = self.shiftByEncodedAmount(
+                        self.registers[rm],
+                        @truncate(word >> 5),
+                        @truncate(word >> 7),
+                    );
+                    self.registers[rd] = self.registers[rn] +% right.value;
+                },
+                // Immediate masks and offsets.
+                0x03c0_0000 => self.registers[rd] = self.registers[rn] & ~armImmediateValue(@truncate(word)),
+                0x0280_0000 => self.registers[rd] = self.registers[rn] +% armImmediateValue(@truncate(word)),
+                0x0240_0000 => self.registers[rd] = self.registers[rn] -% armImmediateValue(@truncate(word)),
+                else => break,
+            }
+        }
+        current = .{ current[1], bus.iwramWord(pc + 8) };
+        pc += 4;
+        cycles += 1;
+        steps += 1;
+    }
+    if (steps != 0) {
+        self.pipeline = current;
+        self.instruction_address = pc;
+        self.internal_cycles += internal;
+    }
+    return .{ .steps = steps, .cycles = cycles };
+}
+
+// Decode LDRSB once for both sample ROM and work RAM. Only a ROM read
+// leaves a Game Pak data sequence open until the next IWRAM fetch.
+fn iwramSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
+    if (transfer.data_register == program_counter or
+        (transfer.writeback and transfer.base_register == program_counter)) return null;
+    const address = transfer.address;
+    const offset = address -% @TypeOf(bus.*).rom_base;
+    var next_address: ?u32 = null;
+    const cycles = if (offset < 0x0200_0000 and offset < bus.rom.len and bus.matrix == null) rom: {
+        const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
+        if (cost > budget) return null;
+        self.writeGeneralRegister(transfer.data_register, signExtendByte(bus.rom[offset]));
+        self.internal_cycles += 1;
+        next_address = (address & ~@as(u32, 1)) + 2;
+        break :rom cost;
+    } else self.accessRam(bus, .work, .signed_byte, address, transfer.data_register, true, budget) orelse return null;
+    if (transfer.writeback and transfer.base_register != transfer.data_register)
+        self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
+    return .{ .cycles = cycles, .next_address = next_address };
+}
+
+// One sequential fetch, one data read, one internal cycle and two ARM refill fetches.
+pub const iwram_load_pc_cycles = 5;
+
+// Check the deadline and both mappings before committing the redirect.
+pub noinline fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
+    if (budget < iwram_load_pc_cycles or (self.instruction_address +% 8) >> 24 != 3) return false;
+    const queue = self.pipeline orelse return false;
+    const word = queue[0];
+    // Pre-indexed word load into PC without base writeback.
+    if (word & 0x0D70_F000 != 0x0510_F000) return false;
+    const condition: u4 = @truncate(word >> 28);
+    if (!conditionPassed(condition, self.readFlags())) return false;
+    const base = self.readRegister(@truncate(word >> 16));
+    const offset = if (word & (1 << 25) == 0) word & 0xFFF else offset: {
+        // Jump tables commonly use a register offset scaled by an immediate LSL.
+        if (word & 0x70 != 0) return false;
+        break :offset self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7));
+    };
+    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
+    const target = iwramJumpTarget(bus, address) orelse return false;
+    self.pipeline = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+    self.instruction_address = target;
+    self.internal_cycles += 1;
+    bus.iwram_data_cycles += 1;
+    bus.finishIwramRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
+    return true;
+}
+
+inline fn iwramJumpTarget(bus: anytype, address: u32) ?u32 {
+    if (address >> 24 != 3 or address & 3 != 0) return null;
+    const target = bus.iwramWord(address) & ~@as(u32, 3);
+    if (target >> 24 != 3 or (target +% 4) >> 24 != 3) return null;
+    return target;
 }
 
 // All bus beats must fit within one mapped bank and before the next device event.
@@ -680,13 +883,37 @@ fn runArmRamTransfer(
     comptime extra: bool,
     budget: u64,
 ) ?u8 {
-    // LDR Rd, [Rn, #imm] needs only a base and a positive byte offset.
-    if (!extra and word & 0x03F0_0000 == 0x0190_0000) {
-        const destination: u4 = @truncate(word >> 12);
-        if (destination == program_counter) return null;
-        const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
-        return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
-    }
+    if (!extra) switch (@as(u6, @truncate(word >> 20))) {
+        // Pre-indexed word load with a positive immediate and no writeback.
+        0x19 => {
+            const destination: u4 = @truncate(word >> 12);
+            if (destination == program_counter) return null;
+            const address = self.readRegister(@truncate(word >> 16)) +% (word & 0xFFF);
+            return self.accessRam(bus, .work_and_video, .word, address, destination, true, budget);
+        },
+        // Byte transfers with an unshifted register offset and no writeback.
+        0x3C, 0x3D => if (word & 0xFF0 == 0) {
+            const destination: u4 = @truncate(word >> 12);
+            if (destination == program_counter) return null;
+            const base = self.readRegister(@truncate(word >> 16));
+            const address = base +% self.readRegister(@truncate(word));
+            const load = word & (1 << 20) != 0;
+            return self.accessRam(bus, .work, .byte, address, destination, load, budget);
+        },
+        // Post-indexed byte load with a positive immediate.
+        0x0D => {
+            const base: u4 = @truncate(word >> 16);
+            const destination: u4 = @truncate(word >> 12);
+            if (base == program_counter or destination == program_counter) return null;
+            const address = self.readRegister(base);
+            const cycles = self.accessRam(bus, .work, .byte, address, destination, true, budget) orelse return null;
+            if (base != destination) self.writeGeneralRegister(base, address +% (word & 0xFFF));
+            return cycles;
+        },
+        else => {},
+    };
+    // Leave indexed loads into PC to the redirect handler before evaluating the shifter.
+    if (!extra and word & 0x0210_F000 == 0x0210_F000) return null;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, extra }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
@@ -702,7 +929,7 @@ fn runArmRamTransfer(
 inline fn accessRam(
     self: *Cpu,
     bus: anytype,
-    comptime memory: enum { work, work_and_video },
+    comptime memory: enum { work, work_and_video, video_byte_load },
     comptime op: ArmTransfer.Operation,
     address: u32,
     register: u4,
@@ -714,7 +941,7 @@ inline fn accessRam(
     const region: u8 = @truncate(address >> 24);
     const bytes = bus.workRamBytes(T, aligned) orelse blk: {
         // A byte store to VRAM has mode-dependent duplication and OBJ rules.
-        if (memory == .work or T == u8 or region != 6) return null;
+        if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load))) return null;
         break :blk bus.videoRamBytes(T, aligned) orelse return null;
     };
     const data_cycles = timing.ramAccessCycles(T, region);
@@ -725,10 +952,106 @@ inline fn accessRam(
         self.writeGeneralRegister(register, op.loadValue(std.mem.readInt(T, bytes, .little), address));
     } else {
         std.mem.writeInt(T, bytes, @truncate(self.readRegister(register)), .little);
-        if (memory == .work_and_video and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
+        if (memory != .work and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
     }
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += internal;
+    return cycles;
+}
+
+/// Each BIOS fetch costs one cycle. Work from the live queue, publishing the
+/// final fetch latch and bus state when a budget or unsupported opcode ends the span.
+pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    const bios = bus.bios orelse return .{};
+    var queue = self.pipeline orelse return .{};
+    var run: InstructionRun = .{};
+    const internal_before = self.internal_cycles;
+    var nonsequential = false;
+    var next_rom_address: ?u32 = null;
+    while (run.steps < limit and run.cycles < budget) {
+        const pc = self.instruction_address;
+        if (pc > bios.len - 12) break;
+        const word = queue[0];
+        const condition: u4 = @truncate(word >> 28);
+        if (condition == 15) break;
+        const execute = condition == 14 or conditionPassed(condition, self.readFlags());
+        var extra: u64 = 0;
+        var rom_after: ?u32 = null;
+        if (word & 0x0e00_0000 == 0x0a00_0000) {
+            if (execute) {
+                const target = armBranchTarget(pc, word);
+                if (target > bios.len - 8 or budget - run.cycles < 3) break;
+                if (word & (1 << 24) != 0) self.writeGeneralRegister(link_register, pc + 4);
+                const pair = std.mem.readInt(u64, bios[target..][0..8], .little);
+                queue = .{ @truncate(pair), @truncate(pair >> 32) };
+                self.instruction_address = target;
+                next_rom_address = null;
+                nonsequential = false;
+                run.cycles += 3;
+                run.steps += 1;
+                continue;
+            }
+        } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e50_00f0 == 0x0040_00b0) {
+            if (execute) {
+                extra = self.biosTransfer(bus, word, budget - run.cycles - 1, &rom_after) orelse break;
+            }
+        } else if (word != 0xe1a0_0000) { // MOV r0,r0 only advances the pipeline.
+            const decoded = (decodeArmDataProcessing(word) catch break) orelse break;
+            if (decoded.destination == program_counter) break;
+            if (execute) {
+                extra = @intFromBool(decoded.registerShift());
+                if (budget - run.cycles <= extra) break;
+                _ = self.executeArmDataProcessing(decoded);
+            }
+        }
+        queue = .{ queue[1], std.mem.readInt(u32, bios[pc + 8 ..][0..4], .little) };
+        self.instruction_address = pc + 4;
+        nonsequential = extra != 0;
+        next_rom_address = rom_after;
+        run.cycles += 1 + extra;
+        run.steps += 1;
+    }
+    if (run.steps != 0) {
+        self.pipeline = queue;
+        const internal = self.internal_cycles - internal_before;
+        bus.bus_cycles += run.cycles - internal;
+        bus.cpu_internal_cycles += internal;
+        bus.next_rom_data_address = next_rom_address;
+        bus.next_fetch_nonsequential = nonsequential;
+        bus.cartridge_prefetch = .{};
+        bus.dma_bus_word = null;
+        bus.prefetch_word = queue[1];
+        bus.bios_fetch_word = queue[1];
+    }
+    return run;
+}
+
+// LZ77 reads compressed bytes and backreferences, then writes bytes to WRAM
+// or packs them into halfwords for VRAM. MMIO and special mappings use step.
+fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u32) ?u8 {
+    const halfword = word & (1 << 26) == 0;
+    const transfer = decodeArmTransfer(self, word, halfword) catch return null;
+    if (transfer.data_register == program_counter or (transfer.writeback and transfer.base_register == program_counter)) return null;
+    const address = transfer.address;
+    const reg = transfer.data_register;
+    const cycles = if (halfword)
+        self.accessRam(bus, .work_and_video, .halfword, address, reg, false, budget) orelse return null
+    else if (!transfer.load)
+        self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
+    else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
+        const offset = address & 0x01ff_ffff;
+        if (bus.matrix != null or offset >= bus.rom.len) return null;
+        // The intervening BIOS instruction fetch ends any Game Pak sequence.
+        const window: u2 = @truncate(address >> 25);
+        const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, window) + 1;
+        if (cost > budget) return null;
+        self.writeGeneralRegister(reg, bus.rom[offset]);
+        self.internal_cycles += 1;
+        rom_after.* = (address & ~@as(u32, 1)) + 2;
+        break :read cost;
+    } else self.accessRam(bus, .video_byte_load, .byte, address, reg, true, budget) orelse return null;
+    if (transfer.writeback and (!transfer.load or reg != transfer.base_register))
+        self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
     return cycles;
 }
 
@@ -778,14 +1101,19 @@ fn RomThumbDispatch(comptime BusPtr: type) type {
         const table = blk: {
             @setEvalBranchQuota(20000);
             var handlers: [1024]Handler = undefined;
-            for (&handlers, 0..) |*entry, i| entry.* = handler(thumbOpcode(@as(u16, @intCast(i)) << 6));
+            for (&handlers, 0..) |*entry, i| entry.* = handler(@as(u16, @intCast(i)) << 6);
             break :blk handlers;
         };
 
-        fn handler(comptime opcode: u16) Handler {
+        fn handler(comptime prefix: u16) Handler {
             return &struct {
                 fn run(cpu: *Cpu, bus: BusPtr, op: u16) ThumbStep {
-                    return cpu.executeRomThumb(bus, opcode, op);
+                    if (prefix < 0x1800) {
+                        // This dispatch entry fixes the shift type and immediate amount.
+                        cpu.executeThumbLowAlu(prefix, prefix | (op & 0x3f)) catch unreachable;
+                        return .{};
+                    }
+                    return cpu.executeRomThumb(bus, thumbOpcode(prefix), op);
                 }
             }.run;
         }
@@ -796,7 +1124,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
     // The runner checks its deadline after the complete instruction.
     const budget = std.math.maxInt(u8);
     if (opcode >= 0xD000 and opcode < 0xDF00 or opcode == 0xE000) {
-        if (opcode != 0xE000 and !conditionPassed(@truncate(opcode >> 8), self.readFlags())) return .{};
+        if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         return self.branchRomThumb(bus, target);
     }
@@ -856,6 +1184,19 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         return self.loadCartridge(bus, .word, address, @truncate(op >> 8));
     }
     if (self.decodeThumbTransfer(opcode, op)) |transfer| {
+        // Aligned IWRAM stack slots need one data beat and no load rotation.
+        if (opcode >> 12 == 9 and transfer.address & 0xFF00_0003 == 0x0300_0000) {
+            const cycles = self.accessRam(
+                bus,
+                .work,
+                .word,
+                transfer.address,
+                transfer.register,
+                opcode == 0x9800,
+                budget,
+            ).?;
+            return .{ .cost = @intCast(cycles) };
+        }
         const kind: ArmTransfer.Operation = switch (transfer.operation) {
             .str, .ldr => .word,
             .strh, .ldrh => .halfword,
@@ -1584,7 +1925,7 @@ inline fn executeThumbRegisterAlu(self: *Cpu, opcode: u16, instruction: u16) voi
         12 => left | right, // ORR.
         13 => blk: {
             // Thumb MUL uses the original destination as the timing-sensitive multiplier.
-            self.internal_cycles += multiplyCycles(left, true);
+            self.internal_cycles += timing.multiplyCycles(left, true);
             break :blk left *% right;
         },
         14 => left & ~right, // BIC.
@@ -1632,7 +1973,7 @@ fn executeArmMultiply(self: *Cpu, instruction: u32) ?u32 {
     const left = self.readRegister(left_register);
     const right = self.readRegister(right_register);
     const signed = !long or instruction & (1 << 22) != 0;
-    const iterations = multiplyCycles(right, signed);
+    const iterations = timing.multiplyCycles(right, signed);
     self.internal_cycles += iterations;
     self.internal_cycles += @intFromBool(accumulate);
     var redirect: ?u32 = null;
@@ -1708,15 +2049,6 @@ fn longMultiplyCarry(rm: u32, rs: u32, accumulator: u64, signed: bool, iteration
     // Early termination aligns to the low word, a full multiply to the high word.
     const bit: u5 = @intCast(if (iterations == 4) 30 else 30 - iterations * 8);
     return (carry >> bit) & 1 != 0;
-}
-
-fn multiplyCycles(multiplier: u32, allow_ones: bool) u8 {
-    // ARM7 exits once the unprocessed high bytes are all zero or sign fill.
-    const signed_fill = if (allow_ones and multiplier >> 31 != 0) ~multiplier else multiplier;
-    if (signed_fill >> 8 == 0) return 1;
-    if (signed_fill >> 16 == 0) return 2;
-    if (signed_fill >> 24 == 0) return 3;
-    return 4;
 }
 
 test "SMLALS includes the original high accumulator in the carry flag" {
@@ -2076,12 +2408,13 @@ inline fn shiftByEncodedAmount(self: *const Cpu, value: u32, kind: u2, amount: u
     return .{ .value = result, .carry = (value >> carry_bit) & 1 != 0 };
 }
 
-fn advanceArmPipeline(self: *Cpu, bus: anytype) u32 {
+inline fn advanceArmPipeline(self: *Cpu, bus: anytype) u32 {
     std.debug.assert(self.cpsr & thumb_bit == 0);
+    const address = self.instruction_address;
     const queued = self.pipeline.?;
-    const fetched = bus.fetch32(self.instruction_address +% 8, .sequential);
-    self.pipeline = .{ queued[1], fetched };
-    self.instruction_address +%= 4;
+    const fetched = bus.fetch32(address +% 8, .sequential);
+    self.pipeline.? = .{ queued[1], fetched };
+    self.instruction_address = address +% 4;
     return queued[0];
 }
 

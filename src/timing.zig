@@ -12,6 +12,15 @@ pub const hblank_start = 1006;
 pub const vblank_start = cycles_per_line * 160;
 pub const vblank_end = cycles_per_line * 227;
 
+pub fn multiplyCycles(multiplier: u32, allow_ones: bool) u8 {
+    // ARM7 exits once the unprocessed high bytes are all zero or sign fill.
+    const signed_fill = if (allow_ones and multiplier >> 31 != 0) ~multiplier else multiplier;
+    if (signed_fill >> 8 == 0) return 1;
+    if (signed_fill >> 16 == 0) return 2;
+    if (signed_fill >> 24 == 0) return 3;
+    return 4;
+}
+
 pub fn cyclesUntil(phase: u64, edge: u64, period: u64) u64 {
     std.debug.assert(phase < period);
     std.debug.assert(edge < period);
@@ -22,13 +31,23 @@ pub fn gamePakAccessCycles(comptime T: type, access: Access, waitcnt: u16, windo
     comptime std.debug.assert(T == u8 or T == u16 or T == u32);
     std.debug.assert(window < 3);
     const shift: u4 = 2 + @as(u4, window) * 3;
-    const first_select: u2 = @truncate(waitcnt >> shift);
-    const first_wait = [_]u8{ 4, 3, 2, 8 };
-    const slow_seq = [_]u8{ 2, 4, 8 };
-    const next_wait: u8 = if (waitcnt & (@as(u16, 4) << shift) != 0) 1 else slow_seq[window];
-    // WAITCNT selects wait cycles; each halfword also takes one transfer cycle.
-    const first_cycles = 1 + if (access == .nonsequential) first_wait[first_select] else next_wait;
-    return first_cycles + if (T == u32) 1 + next_wait else 0;
+    const settings: u3 = @truncate(waitcnt >> shift);
+    // Each ROM window has eight WAITCNT settings. A word adds one sequential halfword.
+    const cycles = comptime blk: {
+        var table: [3][2][8]u8 = undefined;
+        for (&table, 0..) |*by_access, bank| {
+            for (0..8) |bits| {
+                const first = [_]u8{ 5, 4, 3, 9 };
+                const slow = [_]u8{ 3, 5, 9 };
+                const next = if (bits & 4 != 0) 2 else slow[bank];
+                const extra = if (T == u32) next else 0;
+                by_access[@intFromEnum(Access.nonsequential)][bits] = first[bits & 3] + extra;
+                by_access[@intFromEnum(Access.sequential)][bits] = next + extra;
+            }
+        }
+        break :blk table;
+    };
+    return cycles[window][@intFromEnum(access)][settings];
 }
 
 // ROM is immutable, so the FIFO only needs its address and the number of
@@ -100,14 +119,21 @@ test "Game Pak window 0 charges each halfword of a word access" {
 }
 
 test "WAITCNT independently selects first and subsequent wait states" {
-    const first_cycles = [_]u8{ 5, 4, 3, 9 };
-    for (first_cycles, 0..) |cycles, select| {
-        const waitcnt = @as(u16, @intCast(select)) << 2;
-        try std.testing.expectEqual(cycles, gamePakAccessCycles(u16, .nonsequential, waitcnt, 0));
-        try std.testing.expectEqual(cycles + 3, gamePakAccessCycles(u32, .nonsequential, waitcnt, 0));
+    for ([_]u8{ 3, 5, 9 }, 0..) |slow, index| {
+        const window: u2 = @intCast(index);
+        const shift: u4 = 2 + @as(u4, window) * 3;
+        for ([_]u8{ 5, 4, 3, 9 }, 0..) |first, select| {
+            for ([_]u8{ slow, 2 }, 0..) |next, fast| {
+                const bits: u16 = @intCast(select + fast * 4);
+                const waitcnt = ~(@as(u16, 7) << shift) | (bits << shift);
+                inline for (.{ u8, u16, u32 }) |T| {
+                    const extra = if (T == u32) next else 0;
+                    try std.testing.expectEqual(first + extra, gamePakAccessCycles(T, .nonsequential, waitcnt, window));
+                    try std.testing.expectEqual(next + extra, gamePakAccessCycles(T, .sequential, waitcnt, window));
+                }
+            }
+        }
     }
-    try std.testing.expectEqual(@as(u8, 5), gamePakAccessCycles(u32, .nonsequential, 0x18, 0));
-    try std.testing.expectEqual(@as(u8, 4), gamePakAccessCycles(u32, .sequential, 0x18, 0));
 }
 
 test "Game Pak prefetch caps at eight halfwords and discards a redirected stream" {

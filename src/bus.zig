@@ -119,6 +119,10 @@ next_fetch_nonsequential: bool = false,
 prefetch_word: u32 = 0,
 // The first instruction after DMA can sample the final transfer on open bus.
 dma_bus_word: ?u32 = null,
+obj_vram_revision: u64 = 0,
+// Track OAM writes while the frame runner owns the bus. Between public
+// calls the caller can also change the backing bytes directly.
+oam_latch: enum { untracked, dirty, clean } = .untracked,
 
 /// Sample BG enables for this scanline, then advance their two-line startup delay.
 pub fn scanlineDisplayControl(self: *Bus) u16 {
@@ -183,21 +187,24 @@ pub fn flushDeferred(self: *Bus) void {
     self.advanceWithinDisplayInterval(cycles);
 }
 
+inline fn isIrqOrWaitcnt(address: u32) bool {
+    return address >= ie_address and address < ime_address + 4;
+}
+
+inline fn chargeControlAccess(self: *Bus, comptime T: type, address: u32) void {
+    self.next_fetch_nonsequential = true;
+    self.chargeInternalAccess(T, 0x04);
+    // IRQ register accesses before the next device event can use the live flags.
+    if (address & ~@as(u32, 3) != waitcnt_address and self.batch_deadline != 0 and
+        self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
+    self.syncPeripheralAccess(address);
+}
+
 fn syncPeripheralAccess(self: *Bus, address: u32) void {
-    // I/O and cartridge save accesses can observe time or change a deadline.
     const region = address >> 24;
-    if (region == 0x04 or region >= 0x0D) {
-        if (self.irq_access_deadline != 0 and self.batch_deadline != 0) {
-            if (address >= ie_address and address < waitcnt_address or
-                address >= ime_address and address < ime_address + 4)
-            {
-                // No device event can change IRQ state before this bus beat.
-                if (self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
-            }
-        }
-        self.flushDeferred();
-        self.batch_deadline = 0;
-    }
+    if (region != 0x04 and region < 0x0D) return;
+    self.flushDeferred();
+    self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
     if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and (address < ie_address or address > ime_address + 3)) return;
     const elapsed = self.bus_cycles - origin;
@@ -525,6 +532,22 @@ pub fn finishIwramRun(self: *Bus, cycles: u64, internal: u64, word: u32) void {
 }
 
 pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
+    // WAITCNT bits 2–4 select the first cartridge window's wait states.
+    const wait_mask = waitcnt_prefetch_enable | (0b111 << 2);
+    if (access == .sequential and address >> 25 == rom_base >> 25 and
+        self.waitcnt & wait_mask == 0 and self.immediate_dma_at == null and self.matrix == null)
+    {
+        const offset = address - rom_base;
+        if (offset + 4 <= self.rom.len) {
+            const nonsequential = self.next_fetch_nonsequential or address & 0x1_FFFF == 0;
+            const cycles = if (nonsequential)
+                timing.gamePakAccessCycles(u32, .nonsequential, 0, 0)
+            else
+                timing.gamePakAccessCycles(u32, .sequential, 0, 0);
+            const value = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
+            return self.finishRomFetch(u32, value, cycles);
+        }
+    }
     if (iwramOffset(address)) |offset| {
         if (self.immediate_dma_at == null) {
             self.next_rom_data_address = null;
@@ -714,11 +737,66 @@ pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
     return tail[0..length];
 }
 
+// A contiguous LDM/STM can share address decoding across its data beats. Keep
+// per-beat arbitration when DMA could become ready inside this instruction.
+pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool) bool {
+    if (@import("builtin").target.cpu.arch.endian() != .little or
+        self.immediate_dma_at != null or self.dma_active) return false;
+    const count: u32 = @intCast(words.len);
+    const aligned = address & ~@as(u32, 3);
+    const region: u8 = @truncate(address >> 24);
+    const size = count * 4;
+    if (romWindow(aligned)) |window| {
+        const offset = aligned & 0x01FF_FFFF;
+        if (!load or region >= 0x0D or self.matrix != null or offset + size > self.rom.len or
+            (aligned & 0x1_FFFF) + size > 0x2_0000) return false;
+        // The first word can finish a prefetch or continue an existing ROM sequence.
+        self.chargeDataAccess(u32, aligned);
+        self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
+        self.next_rom_data_address = aligned + size;
+        @memcpy(std.mem.sliceAsBytes(words), self.rom[offset..][0..size]);
+        return true;
+    }
+    const bytes = switch (region) {
+        5, 7 => blk: {
+            const memory = if (region == 5) &self.palette else &self.oam;
+            const offset = aligned % memory.len;
+            if (offset + size > memory.len) return false;
+            break :blk memory[offset..][0..size];
+        },
+        else => self.ramWordSpan(aligned, count) orelse return false,
+    };
+    const cycles = count * timing.ramAccessCycles(u32, region);
+    if (load) {
+        @memcpy(std.mem.sliceAsBytes(words), bytes);
+    } else {
+        @memcpy(bytes, std.mem.sliceAsBytes(words));
+        if (region == 7 and self.oam_latch == .clean) self.oam_latch = .dirty;
+        if (region == 6) self.noteVramWrite(address & ~@as(u32, 3), count, 4);
+    }
+    self.next_fetch_nonsequential = true;
+    self.next_rom_data_address = null;
+    self.bus_cycles += cycles;
+    self.cartridge_prefetch.advance(cycles);
+    if (region == 3) self.iwram_data_cycles += cycles;
+    return true;
+}
+
 pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     // The CPU uses the original address to rotate or sign-extend the aligned value.
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
     if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.readInt(T, bytes, .little);
+    if (isIrqOrWaitcnt(aligned_address)) {
+        self.chargeControlAccess(T, aligned_address);
+        const word: u32 = switch (aligned_address & ~@as(u32, 3)) {
+            ie_address => @as(u32, self.irq_flags) << 16 | self.irq_enable,
+            waitcnt_address => self.waitcnt,
+            ime_address => @intFromBool(self.ime_enabled),
+            else => unreachable,
+        };
+        return wordLane(T, word, aligned_address);
+    }
     self.chargeDataAccess(T, aligned_address);
     self.syncPeripheralAccess(aligned_address);
     if (self.debug_port.read(T, aligned_address)) |value| return value;
@@ -739,22 +817,6 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
     }
     if (aligned_address == postflg_address) return @intFromBool(self.post_boot);
-    if (aligned_address >= ie_address and aligned_address + @sizeOf(T) <= 0x0400_020C) {
-        var result: T = 0;
-        for (0..@sizeOf(T)) |index| {
-            const byte_address = aligned_address + @as(u32, @intCast(index));
-            const halfword: u16 = switch (byte_address & ~@as(u32, 1)) {
-                ie_address => self.irq_enable,
-                if_address => self.irq_flags,
-                waitcnt_address => self.waitcnt,
-                ime_address => @intFromBool(self.ime_enabled),
-                else => 0,
-            };
-            const byte: u8 = @truncate(halfword >> @intCast((byte_address & 1) * 8));
-            result |= @as(T, byte) << @intCast(index * 8);
-        }
-        return result;
-    }
     switch (aligned_address) {
         0x0400_0058...0x0400_005F, 0x0400_008C...0x0400_008F, 0x0400_00A0...0x0400_00AF, DMA.end...0x0400_00FF, 0x0400_1000...0x0400_1FFF => return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address),
         0x0400_0302...0x0400_0303 => return 0,
@@ -812,6 +874,11 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
     if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.writeInt(T, bytes, value, .little);
+    if (isIrqOrWaitcnt(aligned_address)) {
+        self.chargeControlAccess(T, aligned_address);
+        self.writeControlRegister(T, aligned_address, value);
+        return;
+    }
     self.chargeDataAccess(T, aligned_address);
     self.syncPeripheralAccess(aligned_address);
     if (self.debug_port.write(T, aligned_address, value)) return;
@@ -833,6 +900,34 @@ fn hasEepromAt(self: *const Bus, address: u32) bool {
     return self.save.containsEeprom(self.rom.len, address);
 }
 
+fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
+    const shift: u5 = @intCast((aligned_address & 3) * 8);
+    const bits = @as(u32, value) << shift;
+    const mask = @as(u32, std.math.maxInt(T)) << shift;
+    switch (aligned_address & ~@as(u32, 3)) {
+        ie_address => {
+            if (aligned_address < if_address) {
+                self.irq_enable = @truncate((self.irq_enable & ~mask | bits) & irq_source_mask);
+            }
+            // IF acknowledges only the set bits in the written lanes.
+            self.irq_flags &= ~@as(u16, @truncate(bits >> 16));
+        },
+        waitcnt_address => if (aligned_address < waitcnt_address + 2) {
+            self.waitcnt = @truncate((self.waitcnt & ~mask | bits) & waitcnt_write_mask);
+            self.cartridge_prefetch = .{};
+            self.next_fetch_nonsequential = true;
+        },
+        ime_address => if (aligned_address == ime_address) {
+            self.ime_enabled = bits & 1 != 0;
+        },
+        else => unreachable,
+    }
+    if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
+        // Sample the newly visible IRQ before dispatching another instruction.
+        self.batch_deadline = 0;
+    }
+}
+
 fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
     if (aligned_address >= 0x0400_1000 and aligned_address < 0x0400_2000 or aligned_address >= 0x0400_0302 and aligned_address < 0x0400_0304) return;
     if (T == u8 and aligned_address == postflg_address) {
@@ -842,34 +937,6 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     if (T == u8 and aligned_address == haltcnt_address) {
         if (!self.executing_bios) return;
         self.power_mode = if (value & haltcnt_stop != 0) .stop else .halt;
-        return;
-    }
-    if (aligned_address >= ie_address and aligned_address + @sizeOf(T) <= 0x0400_020C) {
-        for (0..@sizeOf(T)) |index| {
-            const byte_address = aligned_address + @as(u32, @intCast(index));
-            const shift: u4 = @intCast((byte_address & 1) * 8);
-            const byte: u8 = @truncate(value >> @intCast(index * 8));
-            const bits = @as(u16, byte) << shift;
-            const preserve = ~(@as(u16, 0xFF) << shift);
-            switch (byte_address & ~@as(u32, 1)) {
-                ie_address => self.irq_enable = ((self.irq_enable & preserve) | bits) & irq_source_mask,
-                // IF acknowledges only the written byte, without a read-modify-write.
-                if_address => self.irq_flags &= ~bits,
-                waitcnt_address => {
-                    self.cartridge_prefetch = .{};
-                    self.waitcnt = ((self.waitcnt & preserve) | bits) & waitcnt_write_mask;
-                    self.next_fetch_nonsequential = true;
-                },
-                ime_address => if (shift == 0) {
-                    self.ime_enabled = byte & 1 != 0;
-                },
-                else => {}, // Unused halfwords at 0x206 and 0x20A.
-            }
-        }
-        if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
-            // Sample the newly visible IRQ before dispatching another instruction.
-            self.batch_deadline = 0;
-        }
         return;
     }
     if (T == u8 and aligned_address >= dispcnt_address and
@@ -1008,11 +1075,13 @@ inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
 
 pub inline fn noteVramWrite(self: *Bus, address: u32, count: u32, comptime bytes_per_write: u32) void {
     const offset = address & 0x1FFFF;
-    // Mirrors only reach OBJ VRAM. Count each backed BG write, including
-    // each word of a block transfer, so batched and individual writes agree.
+    // The upper mirror maps to OBJ. Batched and individual writes must advance
+    // both revisions equally, including a block spanning the BG/OBJ boundary.
     if (offset < 0x10000) {
-        self.bg_vram_revision +%= @min(count, (0x10000 - offset) / bytes_per_write);
-    }
+        const bg_count = @min(count, (0x10000 - offset) / bytes_per_write);
+        self.bg_vram_revision +%= bg_count;
+        if (bg_count != count) self.obj_vram_revision +%= count - bg_count;
+    } else self.obj_vram_revision +%= count;
 }
 
 fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
@@ -1065,7 +1134,10 @@ fn paletteOffset(address: u32) ?u32 {
 pub inline fn tryWriteOam(self: *Bus, comptime T: type, address: u32, value: T) bool {
     const offset = oamOffset(alignDataAddress(T, address)) orelse return false;
     // Byte stores are ignored throughout the OAM mirrors.
-    if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+    if (T != u8) {
+        std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+        if (self.oam_latch == .clean) self.oam_latch = .dirty;
+    }
     return true;
 }
 
@@ -1236,6 +1308,28 @@ test "IRQ requests latch while masked and IF acknowledges only written ones" {
     bus.writeData(u32, ie_address, 0x0001_C001);
     try std.testing.expectEqual(@as(u32, 0x0002_0001), bus.readData(u32, ie_address));
     try std.testing.expect(!bus.irqLine());
+}
+
+test "IRQ control byte lanes preserve adjacent state and charge the data beat" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u32, waitcnt_address, waitcnt_prefetch_enable);
+    bus.writeData(u16, ie_address, 0x0123);
+    bus.requestInterrupt(0x3456);
+    bus.cartridge_prefetch = .{ .halfword_cycles = 3, .next_address = rom_base + 8 };
+    bus.next_rom_data_address = rom_base + 4;
+    bus.next_fetch_nonsequential = false;
+    const before = bus.bus_cycles;
+    bus.writeData(u8, ie_address + 1, 0xFF);
+    bus.writeData(u8, if_address + 1, 0x14);
+    try std.testing.expectEqual(@as(u32, 0x2056_3F23), bus.readData(u32, ie_address + 2));
+    try std.testing.expectEqual(before + 3, bus.bus_cycles);
+    try std.testing.expectEqual(@as(u8, 3), bus.cartridge_prefetch.progress);
+    try std.testing.expect(bus.next_fetch_nonsequential);
+    try std.testing.expectEqual(null, bus.next_rom_data_address);
+    // A write to the unused high halfword beside WAITCNT leaves the FIFO running.
+    bus.writeData(u16, waitcnt_address + 2, 0xFFFF);
+    try std.testing.expectEqual(@as(u8, 4), bus.cartridge_prefetch.progress);
+    try std.testing.expectEqual(waitcnt_prefetch_enable, bus.waitcnt);
 }
 
 test "IME shares bit zero across access widths and ignores other bits" {
@@ -1772,6 +1866,26 @@ test "ARM BIOS refills match two individual fetches" {
             try std.testing.expectEqual(expected, bus.fetchArmPair(address));
             try std.testing.expectEqual(expected_latch, bus.dma_bus_word);
             try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
+}
+
+test "sequential ARM cartridge fetch preserves wait states and bus latches" {
+    const rom = [_]u8{ 1, 2, 3, 4 } ** 0x8001;
+    for ([_]u16{ 0, 0x0303, 0x001C, 0x4000 }) |waitcnt| {
+        for ([_]bool{ false, true }) |after_data| {
+            var bus: Bus = .{ .rom = &rom, .waitcnt = waitcnt };
+            var reference = bus;
+            for ([_]u32{ 4, 0x1FFFC, 0x20000, 0x20004 }) |offset| {
+                if (after_data) {
+                    _ = bus.readData(u32, iwram_base);
+                    _ = reference.readData(u32, iwram_base);
+                }
+                const address = rom_base + offset;
+                const expected = reference.fetch(u32, address, .sequential);
+                try std.testing.expectEqual(expected, bus.fetch32(address, .sequential));
+                try std.testing.expectEqualDeep(reference, bus);
+            }
         }
     }
 }

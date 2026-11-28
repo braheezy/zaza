@@ -105,11 +105,17 @@ fn transfer(stream: anytype, value: anytype) !void {
             if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
                 if (reading) value.scanline_cache = .{};
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "cartridge_profile")) {
+                // The destination already has the profile for this immutable cartridge.
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
                 // Recalculate this deadline when an ARM batch starts.
                 if (reading) value.irq_access_deadline = 0;
-            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "bg_vram_revision")) {
-                if (reading) value.bg_vram_revision = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "oam_latch")) {
+                if (reading) value.oam_latch = .untracked;
+            } else if (comptime T == Bus and (std.mem.eql(u8, f.name, "bg_vram_revision") or
+                std.mem.eql(u8, f.name, "obj_vram_revision")))
+            {
+                if (reading) @field(value.*, f.name) = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
                     std.mem.eql(u8, f.name, "matrix"))) and
@@ -152,15 +158,17 @@ fn transfer(stream: anytype, value: anytype) !void {
     }
 }
 
-test "desktop state data excludes transient rendering and IRQ batching state" {
+test "desktop state data excludes runtime caches and the cartridge execution profile" {
     var emulator: Emulator = undefined;
     try emulator.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
     var original: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer original.deinit();
     try transfer(&original.writer, &emulator.machine);
 
+    emulator.machine.cartridge_profile = .advance_wars_2_usa;
     emulator.machine.scanline_cache.valid.set(0);
     emulator.machine.bus.bg_vram_revision = 42;
+    emulator.machine.bus.obj_vram_revision = 43;
     emulator.machine.bus.irq_access_deadline = 100;
     var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer cached.deinit();
@@ -170,8 +178,10 @@ test "desktop state data excludes transient rendering and IRQ batching state" {
     var reader = std.Io.Reader.fixed(original.written());
     try transfer(&reader, &emulator.machine);
     try std.testing.expectEqual(original.written().len, reader.seek);
+    try std.testing.expectEqual(.advance_wars_2_usa, emulator.machine.cartridge_profile);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
 }
 

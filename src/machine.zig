@@ -1,4 +1,5 @@
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
+const CartridgeProfile = @import("cartridge_profile.zig").Profile;
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const MatrixMemory = @import("matrix_memory.zig");
@@ -14,6 +15,7 @@ const Serial = @import("serial.zig");
 
 cpu: Cpu,
 bus: Bus,
+cartridge_profile: CartridgeProfile = .standard,
 elapsed_cycles: u64 = 0,
 next_display_edge: u64 = timing.hblank_start,
 dma_cycles_pending: u64 = 0,
@@ -30,11 +32,13 @@ const vblank_start = timing.vblank_start;
 // A valid row's RGB data is already in rendered_frame. Reuse it when the live
 // inputs match or the aligned text row's background VRAM revision still matches.
 const ScanlineCache = struct {
+    effects: Display.EffectsCache = .{},
     valid: ScanlineValidRows = .initEmpty(),
     format: @import("std").meta.Tag(Display.RowSource) = .indexed,
     source_bytes: [video.bitmap_size_bytes]u8 = undefined,
     palette: [512]u8 = @splat(0),
     aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
+    tiled: @import("tiled_rows.zig") = .{},
 
     fn reuse(
         self: *ScanlineCache,
@@ -91,6 +95,7 @@ pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
 // Start directly at the cartridge entry point without running the BIOS.
 pub fn initCartridge(self: *Machine, rom: []const u8) void {
     self.* = .{
+        .cartridge_profile = CartridgeProfile.detect(rom),
         .cpu = .{ .instruction_address = Bus.rom_base },
         .bus = .{
             .rom = rom,
@@ -119,6 +124,7 @@ pub fn initCartridgeWithBios(
 
 pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_bytes]u8) void {
     self.* = .{
+        .cartridge_profile = CartridgeProfile.detect(rom),
         .cpu = .{},
         .bus = .{
             .rom = rom,
@@ -234,16 +240,24 @@ pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
 
 /// Return at the next VBlank or yield for external input when STOP suspends the LCD clock.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
+    self.bus.oam_latch = .dirty;
+    defer self.bus.oam_latch = .untracked;
+    return switch (self.cartridge_profile) {
+        inline else => |profile| self.runProfiledToVBlank(instruction_budget, profile),
+    };
+}
+
+fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profile: CartridgeProfile) !void {
     const phase = self.elapsed_cycles % timing.cycles_per_frame;
     const target = self.elapsed_cycles + timing.cyclesUntil(
         phase,
         timing.vblank_start,
         timing.cycles_per_frame,
     );
-    var cache: Cpu.PollCache = .{};
+    var cache: BatchCache(profile) = .{};
     var remaining = instruction_budget;
     while (remaining != 0) {
-        remaining -= try self.stepBatchCached(remaining, &cache);
+        remaining -= try self.stepBatchCached(remaining, profile, &cache);
         if (self.elapsed_cycles >= target or self.bus.waitingInStop()) return;
     }
     return error.InstructionBudgetExceeded;
@@ -251,16 +265,38 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
 
 // Defer device updates only while every elapsed cycle precedes the first event.
 fn stepBatch(self: *Machine, limit: usize) !usize {
-    var cache: Cpu.PollCache = .{};
-    return self.stepBatchCached(limit, &cache);
+    return switch (self.cartridge_profile) {
+        inline else => |profile| blk: {
+            var cache: BatchCache(profile) = .{};
+            break :blk self.stepBatchCached(limit, profile, &cache);
+        },
+    };
 }
 
-fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
+fn BatchCache(comptime profile: CartridgeProfile) type {
+    return struct {
+        thumb: Cpu.PollCache = .{},
+        trace: switch (profile) {
+            .standard => struct {},
+            .advance_wars_2_usa => @import("cartridge_profile.zig").Aw2PollTrace,
+        } = .{},
+    };
+}
+
+fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProfile, cache: *BatchCache(profile)) !usize {
+    // Ordinary CPU execution breaks trace continuity. DMA rechecks the live inputs.
+    const trace = &cache.trace;
+    const next = if (profile != .standard) trace.next else null;
+    if (profile != .standard) trace.next = null;
     const bus = &self.bus;
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
+        const dma_stall = self.dma_cycles_pending != 0;
         try self.stepTimed();
+        if (profile != .standard and dma_stall) {
+            if (next) |phase| trace.afterDma(bus, phase);
+        }
         return 1;
     }
     var interval = @min(self.next_display_edge - self.elapsed_cycles, bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
@@ -272,13 +308,29 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
     }
     // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
     const region = self.cpu.instruction_address >> 24;
+    const cartridge = region >= 0x08 and region <= 0x0D;
     // The cartridge runners assume immutable data at every CPU ROM address.
-    if (bus.matrix != null and region >= 0x08 and region <= 0x0D)
+    if (bus.matrix != null and cartridge)
         return self.runBatch(limit, .generic);
-    if ((region == 0x03 or (region >= 0x08 and region <= 0x0D)) and self.cpu.inArmState() and !bus.irqLine())
-        return if (region == 3) self.runBatch(limit, .iwram) else self.runBatch(limit, .rom);
-    if (!self.cpu.inArmState() and region >= 0x08 and region <= 0x0D and !bus.irqLine())
-        return self.runThumbBatch(limit, interval, cache);
+    if ((region == 0x03 or cartridge) and self.cpu.inArmState()) {
+        if (!bus.irqLine()) {
+            return if (cartridge) self.runBatch(limit, .rom) else self.runBatch(limit, .iwram);
+        }
+        if (cartridge and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
+    }
+    if (!self.cpu.inArmState() and cartridge and !bus.irqLine()) {
+        if (profile != .standard) {
+            if (try trace.run(self, next, limit, interval)) |run| {
+                if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
+                if (run.edge_cycles != 0) self.advanceClock(run.edge_cycles);
+                return run.instructions;
+            }
+        }
+        return self.runThumbBatch(limit, interval, &cache.thumb);
+    }
+    if (self.cpu.instruction_address < Bus.bios_size_bytes and self.cpu.inArmState() and !bus.irqLine()) {
+        return self.runBatch(limit, .bios);
+    }
     return self.runBatch(limit, .generic);
 }
 
@@ -332,11 +384,12 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, iwram, rom }) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
     const bus = &self.bus;
+    const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = mode != .generic or self.cpu.inArmState();
-    const defer_irq_access = mode == .arm_dispatch or mode == .generic;
+    const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic or mode == .bios;
     if (defer_irq_access and arm_state) {
         bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
             (bus.batch_deadline - self.elapsed_cycles);
@@ -346,12 +399,15 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
     };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
-        if (mode == .iwram or mode == .rom) {
+        if (iwram or mode == .rom or mode == .bios) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
-            const run = if (mode == .iwram)
-                self.cpu.runArmIwram(bus, limit - index, before_edge -| 1)
+            const budget = before_edge -| 1;
+            const run = if (mode == .bios)
+                self.cpu.runBiosArm(bus, limit - index, budget)
+            else if (iwram)
+                self.cpu.runArmIwramSpan(bus, limit - index, budget, mode == .iwram_jumps)
             else
-                self.cpu.runRomAluSpan(bus, u32, limit - index, before_edge -| 1);
+                self.cpu.runRomAluSpan(bus, u32, limit - index, budget);
             // For mixed ROM code, amortize the next span probe across a device interval.
             if (mode == .rom and run.steps == 0) {
                 return index + try self.runBatch(limit - index, .arm_dispatch);
@@ -360,8 +416,19 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
             bus.deferred_cycles += run.cycles;
             index += run.steps;
             if (index == limit) return limit;
+            if (iwram and self.cpu.tryIwramLoadPc(bus, before_edge -| (run.cycles + 1))) {
+                self.elapsed_cycles += Cpu.iwram_load_pc_cycles;
+                bus.deferred_cycles += Cpu.iwram_load_pc_cycles;
+                // Specialize the rest of this batch after the guest takes an IWRAM jump.
+                if (mode == .iwram) {
+                    const done = index + 1;
+                    if (done == limit) return done;
+                    return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
+                }
+                continue;
+            }
         }
-        const cycles = try self.stepInstruction(mode != .generic);
+        const cycles = try self.stepInstruction(mode != .generic and mode != .bios);
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
             self.advanceClock(cycles);
@@ -369,6 +436,8 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
         }
         self.elapsed_cycles += cycles;
         bus.deferred_cycles += cycles;
+        // Resample the IRQ line before the next instruction can take an exception.
+        if (mode == .arm_masked and !self.cpu.irqMasked()) return index + 1;
         // An IRQ or a return from BIOS can change which runner handles the next instruction.
         if (self.cpu.instruction_address >> 24 != region or self.cpu.inArmState() != arm_state)
             return index + 1;
@@ -408,15 +477,25 @@ fn renderVisibleLines(self: *Machine, end: u64) u64 {
     return @min(line_start, edge);
 }
 
+inline fn latchOam(self: *Machine) void {
+    if (self.bus.oam_latch == .clean) return;
+    self.line_oam = self.bus.oam;
+    if (self.bus.oam_latch == .dirty) self.bus.oam_latch = .clean;
+}
+
 fn renderAtHBlank(self: *Machine, edge: u64) void {
     const line: usize = @intCast((edge % timing.cycles_per_frame) / timing.cycles_per_line);
     const control = self.bus.scanlineDisplayControl();
     defer self.bus.bg_pixels_changed = false;
     // OBJ evaluation for the next line precedes OAM writes during HBlank.
-    if (line == timing.lines_per_frame - 1) self.line_oam = self.bus.oam;
+    if (line == timing.lines_per_frame - 1) self.latchOam();
     if (line >= video.height) return;
-    defer self.line_oam = self.bus.oam;
-    if (line == 0) self.rendered_lines = 0;
+    defer self.latchOam();
+    if (line == 0) {
+        self.rendered_lines = 0;
+        self.scanline_cache.tiled.startFrame(&self.bus);
+    }
+    defer if (line == video.height - 1) self.scanline_cache.tiled.finishFrame(&self.bus);
     if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
 
     // Sample the visible line before the bus applies HBlank DMA writes.
@@ -433,12 +512,22 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     };
     const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
     self.scanline_cache.aligned_text[line] = text_cache.next;
+    if (source != null) {
+        self.scanline_cache.effects.valid.unset(line);
+        self.scanline_cache.tiled.valid.unset(line);
+    }
     if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
         const row = &self.rendered_frame[line];
         if (source) |plain| {
             display.renderPlainRow(row, plain);
         } else {
-            display.renderLine(line, row, &self.text_bg_latch);
+            const tiled = &self.scanline_cache.tiled;
+            if (tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
+                var lookup = self.scanline_cache.effects.begin(line);
+                display.effects_row = &lookup;
+                display.renderLine(line, row, &self.text_bg_latch);
+                if (!tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
+            }
         }
     }
     self.rendered_lines += 1;
@@ -593,6 +682,65 @@ test "BIOS batch hands off to the Thumb cartridge runner" {
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
 }
 
+test "BIOS LZ77 WRAM and VRAM calls match timed steps through the copy and return" {
+    const std = @import("std");
+    const bios = @embedFile("emibios");
+    for ([_]u8{ 0x11, 0x12 }) |swi| {
+        var rom: [64]u8 = @splat(0);
+        rom[0..4].* = .{ 0, 0, swi, 0xef };
+        rom[4..8].* = .{ 0xfe, 0xff, 0xff, 0xea }; // B to self.
+        // Two literals, then an 18-byte backreference with distance two.
+        rom[32..41].* = .{ 0x10, 20, 0, 0, 0x20, 0x12, 0x34, 0xf0, 1 };
+        var machine: Machine = undefined;
+        machine.initCartridgeWithBios(&rom, bios);
+        machine.cpu.registers[0] = Bus.rom_base + 32;
+        machine.cpu.registers[1] = if (swi == 0x11) Bus.ewram_base else Bus.vram_base;
+        machine.bus.writeData(u16, Bus.waitcnt_address, 0x401c);
+        machine.advanceClock(timing.hblank_start - 40);
+        var reference = machine;
+
+        // Vary the instruction budget so the last fetch, data sequence, banked
+        // registers and flags are checked at different points within the loop.
+        for (0..512) |i| {
+            const count = try machine.stepBatch(1 + i % 11);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+        } else return error.BiosDidNotReturn;
+        const result = if (swi == 0x11) machine.bus.ewram[0..20] else machine.bus.vram[0..20];
+        try std.testing.expectEqualSlices(u8, &([_]u8{ 0x12, 0x34 } ** 10), result);
+    }
+}
+
+test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0..4], 0xe0c1_00b2, .little); // STRH r0, [r1], #2
+    std.mem.writeInt(u32, bios[4..8], 0xe5d3_2000, .little); // LDRB r2, [r3]
+    std.mem.writeInt(u32, bios[8..12], 0xeaff_fffe, .little);
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    machine.cpu.registers[0] = 0xabcd;
+    machine.cpu.registers[1] = Bus.vram_base;
+    machine.cpu.registers[3] = Bus.vcount_address;
+    machine.advanceClock(timing.hblank_start - 2);
+    var reference = machine;
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 1).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(3));
+    try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 100).steps);
+    try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(1));
+    try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+}
+
 test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     const std = @import("std");
     const bios: [Bus.bios_size_bytes]u8 = @splat(0);
@@ -667,11 +815,11 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             batched.cpu.cpsr |= 1 << 5;
             batched.cpu.instruction_address = pc;
             batched.cpu.pipeline = .{ bus.fetch16(pc, .nonsequential), bus.fetch16(pc + 2, .sequential) };
-            var cache: Cpu.PollCache = .{};
+            var cache: BatchCache(.standard) = .{};
             var reference = batched;
             for (0..64) |i| {
                 const limit = [_]usize{ 1, 4, 17, 200 };
-                const count = try batched.stepBatchCached(limit[i % limit.len], &cache);
+                const count = try batched.stepBatchCached(limit[i % limit.len], .standard, &cache);
                 try std.testing.expect(count > 0 and count <= limit[i % limit.len]);
                 for (0..count) |_| try reference.stepTimed();
                 try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -681,7 +829,7 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
                 if (batched.cpu.registers[4] == 42) break;
             } else return error.DmaNotObserved;
             if (flag_address >> 24 == 3) {
-                for (cache.entries) |entry| {
+                for (cache.thumb.entries) |entry| {
                     if (entry.pc != 0 and entry.address == flag_address) break;
                 } else return error.PollLoopNotCached;
             }
@@ -712,11 +860,11 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
             bus.fetch16(Bus.rom_base + 2, .sequential),
         };
         var reference = batched;
-        var cache: Cpu.PollCache = .{};
+        var cache: BatchCache(.standard) = .{};
         const limits = [_]usize{ 32, 1, 17, 256 };
         for (0..16) |i| {
             const limit = limits[i % limits.len];
-            const count = try batched.stepBatchCached(limit, &cache);
+            const count = try batched.stepBatchCached(limit, .standard, &cache);
             try std.testing.expect(count > 0 and count <= limit);
             for (0..count) |_| try reference.stepTimed();
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -725,8 +873,8 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
             try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
             if (batched.cpu.instruction_address == 0x18) break;
         } else return error.HBlankIrqNotObserved;
-        try std.testing.expectEqual(Bus.rom_base, cache.entries[0].pc);
-        try std.testing.expectEqual(@as(u32, 0), cache.entries[0].address);
+        try std.testing.expectEqual(Bus.rom_base, cache.thumb.entries[0].pc);
+        try std.testing.expectEqual(@as(u32, 0), cache.thumb.entries[0].address);
         try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
     }
 }
@@ -816,6 +964,28 @@ test "Thumb display polling samples the correct bus beat across display edges" {
                 if (batched.cpu.registers[4] == 42) break;
             } else return error.DisplayEdgeNotObserved;
         }
+    }
+}
+
+test "streamed Thumb immediate shifts and branches match timed execution" {
+    const std = @import("std");
+    // Start with a store so the mixed ROM runner executes the shift and branch.
+    var rom = [_]u8{ 0x08, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    for (0..96) |encoding| {
+        const shift: u16 = @intCast(encoding << 6);
+        std.mem.writeInt(u16, rom[2..4], shift | 2, .little); // Shift r0 into r2.
+        rom[5] = 0xD0 + @as(u8, @intCast(encoding % 15));
+        var batched: Machine = undefined;
+        batched.initCartridge(&rom);
+        batched.cpu.cpsr |= (1 << 5) | (1 << 29);
+        batched.cpu.registers[0] = 0x815A_0247;
+        batched.cpu.registers[1] = Bus.iwram_base;
+        batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(3));
+        for (0..3) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
     }
 }
 
@@ -910,15 +1080,20 @@ test "streamed Thumb calls and stack returns match timed execution" {
             // Save r4 and LR, call backwards to 0x10, restore, then BX r0.
             std.mem.writeInt(u16, data[0x1000 + 2 * i ..][0..2], op, .little);
         }
-        for ([_]u16{ 0xB5FF, 0x242A, 0xBCFF, 0xBC08, 0x4718 }, 0..) |op, i| {
-            // Save all low registers and LR, change r4, then return through r3.
+        // Store r4 and load the same slot into r1 at the largest SP-relative word offset.
+        for ([_]u16{ 0xB5FF, 0x94FF, 0x99FF, 0x242A, 0xBCFF, 0xBC08, 0x4718 }, 0..) |op, i| {
             std.mem.writeInt(u16, data[0x10 + 2 * i ..][0..2], op, .little);
         }
         break :blk data;
     };
     for ([_]u16{ 0, 0x4317 }) |waitcnt| {
         // Include a misaligned SP and a stack frame that wraps through an IWRAM mirror.
-        for ([_]u32{ Bus.ewram_base + 0x82, Bus.iwram_base + 0x80, Bus.iwram_base + 0x8010 }) |sp| {
+        for ([_]u32{
+            Bus.ewram_base + 0x82,
+            Bus.iwram_base + 0x80,
+            Bus.iwram_base + 0x82,
+            Bus.iwram_base + 0x8010,
+        }) |sp| {
             var batched: Machine = undefined;
             batched.initCartridge(&rom);
             batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
@@ -1119,6 +1294,127 @@ test "Thumb arithmetic spans hand off to timed MMIO without losing the pipeline"
     }
 }
 
+test "AW2 poll periods match timed Thumb steps up to an instruction or display boundary" {
+    const std = @import("std");
+    // Sparse Thumb fixture. Only the busy returns, their caller and the keypad
+    // routine are executable. Construct the state immediately after LDRH KEYINPUT.
+    const rom = try std.testing.allocator.alloc(u8, 0x91000);
+    defer std.testing.allocator.free(rom);
+    @memset(rom, 0);
+    const parts = [_]struct { offset: usize, words: []const u16 }{
+        .{ .offset = 0x368E8, .words = &.{ 0xB530, 0x4D14, 0x7828, 0x2800, 0xD121 } },
+        .{ .offset = 0x36936, .words = &.{ 0xBC30, 0xBC01, 0x4700, 0x4094, 0x0300 } },
+        .{ .offset = 0x369BC, .words = &.{ 0xB530, 0x481F, 0x6801, 0x7809, 0x1C05, 0x2900, 0xD135 } },
+        .{ .offset = 0x36A36, .words = &.{ 0xBC30, 0xBC01, 0x4700, 0x0EE8, 0x0809 } },
+        .{ .offset = 0x90EE8, .words = &.{ 0x4094, 0x0300 } },
+        .{ .offset = 0x36DFE, .words = &.{ 0x6820, 0x2800, 0xD001, 0xF054, 0xFEDA, 0xF000, 0xF806, 0xE7F7 } },
+        .{ .offset = 0x8BBBC, .words = &.{0x4700} },
+        .{ .offset = 0x36E18, .words = &.{ 0xB500, 0x480B, 0x8801, 0x4A0B, 0x1C10, 0x4388, 0x210F, 0x4008, 0x280F, 0xD10A } },
+        .{ .offset = 0x36E42, .words = &.{ 0xBC01, 0x4700 } },
+        .{ .offset = 0x36E48, .words = &.{ 0x0130, 0x0400, 0x03FF, 0x0000 } },
+    };
+    for (parts) |part| {
+        for (part.words, 0..) |word, i| std.mem.writeInt(u16, rom[part.offset + 2 * i ..][0..2], word, .little);
+    }
+
+    var initial: Machine = undefined;
+    initial.initCartridge(rom);
+    initial.cartridge_profile = .advance_wars_2_usa;
+    initial.cpu.cpsr = 0x2000_003F;
+    initial.cpu.instruction_address = 0x0803_6E1E;
+    initial.cpu.pipeline = .{ 0x4A0B, 0x1C10 };
+    const r = &initial.cpu.registers;
+    r[0] = Bus.keyinput_address;
+    r[1] = 0x3FE;
+    r[2] = 0x3FF;
+    r[4] = 0x0300_40EC;
+    r[5] = 0x1234_5678;
+    r[13] = 0x0300_7DE8;
+    r[14] = 0x0803_6E0D;
+    initial.bus.writeData(u32, r[13], r[14]);
+    initial.bus.writeData(u32, r[13] - 4, r[5]);
+    initial.bus.writeData(u32, r[13] - 8, r[4]);
+    initial.bus.iwram[0x4094] = 1;
+    initial.bus.pressed_buttons = 1;
+    initial.bus.waitcnt = 0x45B7;
+    initial.bus.prefetch_word = 0x1C10_1C10;
+    initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2 };
+
+    for ([_]u32{ 0x0803_68E9, 0x0803_69BD }, [_]usize{ 29, 31 }, [_]usize{ 143, 156 }) |callback, steps, cycles| {
+        std.mem.writeInt(u32, initial.bus.iwram[0x40EC..][0..4], callback, .little);
+        var cache: BatchCache(.advance_wars_2_usa) = .{};
+        var warm = initial;
+        try std.testing.expectEqual(steps, try warm.stepBatchCached(steps, .advance_wars_2_usa, &cache));
+        // Ring the timer across several complete iterations, then let IRQ
+        // synchronization force a handoff from the middle of the recorded loop.
+        var timed = initial;
+        timed.bus.timers.write(u32, 0x0400_0100, 0x00C0_FDFF);
+        timed.bus.irq_enable = 8;
+        var reference = timed;
+        cache.trace.next = null;
+        for ([_]usize{ 3 * steps + 2, @as(usize, std.math.maxInt(usize)), 1, 4 }) |limit| {
+            const done = try timed.stepBatchCached(limit, .advance_wars_2_usa, &cache);
+            for (0..done) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, timed.cpu);
+            try std.testing.expectEqualDeep(reference.bus, timed.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, timed.elapsed_cycles);
+        }
+
+        // Place HBlank at every cycle in the loop. DMA observes the live stack
+        // even inside PUSH or LDRH. Alternate between invalidating the callback
+        // flag and an unrelated write that only disturbs the fetch stream.
+        for (1..cycles + 1) |edge| {
+            var batched = initial;
+            const sp = batched.cpu.registers[13];
+            batched.bus.dma.channels[0] = .{ .control = 0xA400, .latched_count = 1, .next_source = sp, .next_destination = 0x0200_0000 };
+            const changes_flag = edge % 2 == 0;
+            batched.bus.dma.channels[1] = .{ .control = 0xA400, .latched_count = 1, .next_source = 0x0200_0004, .next_destination = if (changes_flag) 0x0300_4094 else 0x0200_0008 };
+            batched.advanceClock(batched.next_display_edge - edge);
+            var scalar = batched;
+            cache.trace.next = null;
+            for ([_]usize{ 1, 5, 3 * steps, steps, 2, 5, steps, 2 * steps }) |limit| {
+                const done = try batched.stepBatchCached(limit, .advance_wars_2_usa, &cache);
+                try std.testing.expect(done > 0 and done <= limit);
+                for (0..done) |_| try scalar.stepTimed();
+                try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+                try std.testing.expectEqual(scalar.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(scalar.dma_cycles_pending, batched.dma_cycles_pending);
+                // The sparse fixture covers only the busy branch, so finish after
+                // DMA invalidation, before the callback enters its work branch.
+                if (batched.bus.iwram[0x4094] == 0) {
+                    _ = try batched.stepBatchCached(1, .advance_wars_2_usa, &cache);
+                    try scalar.stepTimed();
+                    try std.testing.expectEqual(null, cache.trace.next);
+                    try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Both calls can take paths with side effects. An interrupt can also leave
+    // an unrestored scratch word which the ordinary stack stores must repair.
+    for (0..5) |case| {
+        var declined = initial;
+        switch (case) {
+            0 => declined.bus.iwram[0x4094] = 0,
+            1 => {
+                declined.bus.pressed_buttons = 0xF;
+                declined.cpu.registers[1] = 0x3F0;
+            },
+            2 => declined.bus.iwram[0x7DE0] ^= 1,
+            3 => declined.bus.iwram[0x40EC] ^= 4,
+            4 => declined.bus.cartridge_prefetch.progress += 1,
+            else => unreachable,
+        }
+        const expected = declined;
+        try std.testing.expect(@import("cartridge_profile.zig").aw2Loop(&declined.cpu, &declined.bus) == null);
+        try std.testing.expectEqualDeep(expected.cpu, declined.cpu);
+        try std.testing.expectEqualDeep(expected.bus, declined.bus);
+    }
+}
+
 test "ARM spans preserve Game Pak wait states, FIFO and unbacked fetches at a page edge" {
     const std = @import("std");
     const rom = comptime blk: {
@@ -1168,6 +1464,43 @@ test "IWRAM arithmetic run preserves prefetched words, PC operands and bus timin
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
     }
+}
+
+test "IWRAM post-indexed byte loads respect deadlines, register aliases and conditions" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const code = Bus.iwram_base;
+    const data = Bus.ewram_base;
+    const words = [_]u32{
+        0xE4D0_1001, // LDRB r1, [r0], #1
+        0x04D0_2001, // LDRBEQ r2, [r0], #1 (skipped)
+        0xE4D0_2123, // LDRB r2, [r0], #0x123
+        0xE4D0_0001, // LDRB r0, [r0], #1 (loaded value wins)
+        0xE4DD_3001, // LDRB r3, [sp], #1 (banked SP)
+    };
+    for (words, 0..) |word, i| machine.bus.writeData(u32, code + @as(u32, @intCast(i * 4)), word);
+    machine.bus.writeData(u8, data, 0x96);
+    machine.bus.writeData(u8, data + 1, 0x42);
+    machine.bus.writeData(u8, data + 0x124, 0xA5);
+    machine.cpu.cpsr = 0x12;
+    machine.cpu.banked.irq[0] = data;
+    machine.cpu.registers[0] = data;
+    machine.cpu.instruction_address = code;
+    machine.cpu.refillArmPipeline(&machine.bus);
+    var reference = machine;
+
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
+    for (words) |_| try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    try std.testing.expectEqual(@as(u32, 0xA5), machine.cpu.readRegister(0));
+    try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(2));
+    try std.testing.expectEqual(data + 1, machine.cpu.readRegister(13));
 }
 
 test "mixed ARM work RAM runs preserve stores to code, load timing and branch refills" {
@@ -1279,10 +1612,102 @@ test "IWRAM positive-offset word loads preserve PC reads, rotation and the devic
     try std.testing.expectEqual(@as(u32, 0x0401_0203), machine.cpu.readRegister(8));
 }
 
+test "IWRAM indexed byte transfers use the active registers and respect the RAM deadline" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const code = Bus.iwram_base;
+    const data = Bus.ewram_base;
+    const words = [_]u32{
+        0xE7DD_2001, // LDRB r2, [sp, r1]
+        0xE7CD_2003, // STRB r2, [sp, r3]
+        0xE7D4_500F, // LDRB r5, [r4, pc]
+        0xE7DD_6041, // LDRB r6, [sp, r1, ASR #32]
+        0xE7FD_7003, // LDRB r7, [sp, r3]!
+    };
+    for (words, 0..) |word, i| machine.bus.writeData(u32, code + @as(u32, @intCast(i * 4)), word);
+    machine.bus.writeData(u8, data, 0xA5);
+    machine.bus.writeData(u8, data + 1, 0x42);
+    machine.bus.writeData(u8, code + 0x100, 0x96);
+    machine.cpu.cpsr = 0x12; // IRQ mode has its own SP.
+    machine.cpu.banked.irq[0] = data;
+    machine.cpu.registers[1] = 1;
+    machine.cpu.registers[3] = 3;
+    machine.cpu.registers[4] = 0xF0; // The third instruction reads PC as code + 16.
+    machine.cpu.instruction_address = code;
+    machine.cpu.refillArmPipeline(&machine.bus);
+    var reference = machine;
+
+    // Fetch, EWRAM byte read and load completion need five cycles.
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runArmIwram(&machine.bus, 1, 4).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(words.len, try machine.stepBatch(words.len));
+    for (words) |_| try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(u32, 0x96), machine.cpu.readRegister(5));
+    try std.testing.expectEqual(@as(u32, 0xA5), machine.cpu.readRegister(6));
+    try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(7));
+}
+
+test "IWRAM signed Game Pak reads preserve writeback, timing and the last data access" {
+    const std = @import("std");
+    const rom = [_]u8{ 0, 0x80, 0x7F, 0xFE };
+    const words = [_]u32{
+        0xE1F3_80D1, // LDRSB r8, [r3, #1]!
+        0xE193_90D4, // LDRSB r9, [r3, r4]
+        0xE0D3_30D1, // LDRSB r3, [r3], #1 (loaded value wins)
+        0xE1A0_0000, // MOV r0, r0 ends the last Game Pak data sequence.
+    };
+    for ([_]u16{ 0, 0x45B7 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        machine.bus.waitcnt = waitcnt;
+        machine.cpu.cpsr = 0x11; // FIQ banks the destinations of the first two reads.
+        machine.cpu.registers[3] = Bus.rom_base;
+        machine.cpu.registers[4] = 1;
+        for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.iwram_base + @as(u32, @intCast(i * 4)), word);
+        machine.cpu.instruction_address = Bus.iwram_base;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        const cost = 2 + timing.gamePakAccessCycles(u8, .nonsequential, waitcnt, 0);
+        var reference = machine;
+        const short = machine.cpu.runArmIwram(&machine.bus, 1, cost - 1);
+        try std.testing.expectEqual(@as(usize, 0), short.steps);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        for (1..words.len + 1) |count| {
+            try reference.stepTimed();
+            var batched = machine;
+            const run = batched.cpu.runArmIwram(&batched.bus, count, reference.elapsed_cycles);
+            try std.testing.expectEqual(count, run.steps);
+            try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
+            batched = machine;
+            try std.testing.expectEqual(count, try batched.stepBatch(count));
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+        for (1..cost + 2) |edge| {
+            var batched = machine;
+            batched.advanceClock(batched.next_display_edge - edge);
+            reference = batched;
+            const count = try batched.stepBatch(words.len);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+    }
+}
+
 test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and internal cycles" {
     const words = [_]u32{
         0xE28D_8001, // ADD r8, sp, #1
         0xE1B0_911F, // MOVS r9, pc, LSL r1 (sees PC + 12)
+        0xE002_0192, // MUL r2, r2, r1 (aliased destination)
+        0x1008_029D, // MULNE r8, sp, r2 (banked registers, variable cycles)
         0xE004_029F, // MUL r4, pc, r2 (also sees PC + 12)
         0xE0F7_6294, // SMLALS r6, r7, r4, r2
         0xE089_A008, // ADD r10, r9, r8
@@ -1301,13 +1726,118 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
         batched.cpu.instruction_address = Bus.iwram_base;
         batched.cpu.refillArmPipeline(&batched.bus);
         var reference = batched;
-        const run = batched.cpu.runArmIwram(&batched.bus, words.len, 32);
+        const run = batched.cpu.runArmIwram(&batched.bus, words.len, 40);
         try std.testing.expectEqual(words.len, run.steps);
         for (words) |_| try reference.stepTimed();
         try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqual(reference.bus.bus_cycles, batched.bus.bus_cycles);
         try std.testing.expectEqual(reference.bus.cpu_internal_cycles, batched.bus.cpu_internal_cycles);
+    }
+}
+
+test "IWRAM multiply and arithmetic retire the live queue within each budget" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xE002_0192, // MUL r2, r2, r1
+        0xE082_3063, // ADD r3, r2, r3, RRX
+        0xE004_0193, // MUL r4, r3, r1
+        0xE3C4_48FF, // BIC r4, r4, #0x00FF0000
+        0xE084_7467, // ADD r7, r4, r7, ROR #8
+        0xE242_2001, // SUB r2, r2, #1
+        0xE282_6004, // ADD r6, r2, #4
+        0xE092_9003, // ADDS r9, r2, r3
+        0x1084_4006, // ADDNE r4, r4, r6
+        0xE28F_2000, // ADD r2, pc, #0
+    };
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.cpu.cpsr = 0x2000_001F; // Carry supplies bit 31 of RRX.
+    initial.cpu.registers[1] = 0x10203;
+    initial.cpu.registers[2] = 0xFFFF_FFE9;
+    initial.cpu.registers[3] = 0x789A_BCDE;
+    initial.cpu.registers[7] = 0xFFFF_FF01;
+    // The third instruction is fetched across the physical IWRAM mirror.
+    const start = Bus.iwram_base + @as(u32, initial.bus.iwram.len) - 8;
+    for (words, 0..) |word, i| initial.bus.writeData(u32, start + @as(u32, @intCast(4 * i)), word);
+    initial.cpu.instruction_address = start;
+    initial.cpu.refillArmPipeline(&initial.bus);
+    initial.bus.writeData(u32, start + 4, 0xE3A0_3001); // Already prefetched.
+
+    for (1..24) |budget| {
+        for (1..words.len + 1) |limit| {
+            var batched = initial;
+            var reference = initial;
+            const run = batched.cpu.runArmIwram(&batched.bus, limit, budget);
+            try std.testing.expect(run.steps <= limit and run.cycles <= budget);
+            if (budget == 23) try std.testing.expectEqual(limit, run.steps);
+            for (0..run.steps) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqual(reference.bus.bus_cycles, batched.bus.bus_cycles);
+            try std.testing.expectEqual(reference.bus.cpu_internal_cycles, batched.bus.cpu_internal_cycles);
+            try std.testing.expectEqual(reference.bus.prefetch_word, batched.bus.prefetch_word);
+        }
+    }
+}
+
+test "IWRAM signed work RAM loads commit writeback only when the read fits" {
+    const std = @import("std");
+    for ([_]u32{ Bus.ewram_base, Bus.iwram_base + 0x100 }) |base| {
+        var initial: Machine = undefined;
+        initial.initCartridge(&.{});
+        initial.cpu.registers[3] = base;
+        initial.cpu.registers[4] = 1;
+        initial.bus.writeData(u8, base + 1, 0x80);
+        initial.bus.writeData(u32, Bus.iwram_base, 0xE1B3_20D4); // LDRSB r2, [r3, r4]!
+        initial.cpu.instruction_address = Bus.iwram_base;
+        initial.cpu.refillArmPipeline(&initial.bus);
+        var reference = initial;
+        try reference.stepTimed();
+        try std.testing.expectEqual(@as(u32, 0xFFFF_FF80), reference.cpu.registers[2]);
+        try std.testing.expectEqual(base + 1, reference.cpu.registers[3]);
+        for (0..2) |short| {
+            var batched = initial;
+            const run = batched.cpu.runArmIwram(&batched.bus, 1, reference.elapsed_cycles - short);
+            const expected = if (short == 0) &reference else &initial;
+            try std.testing.expectEqual(@as(usize, 1) - short, run.steps);
+            try std.testing.expectEqualDeep(expected.cpu, batched.cpu);
+            try std.testing.expectEqual(expected.bus.bus_cycles, batched.bus.bus_cycles);
+            try std.testing.expectEqual(expected.bus.iwram_data_cycles, batched.bus.iwram_data_cycles);
+        }
+    }
+}
+
+test "contiguous ARM register transfers match individual bus beats" {
+    const std = @import("std");
+    var rom: [0x20040]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(821);
+    random.random().bytes(&rom);
+    for ([_]u32{ Bus.ewram_base, Bus.iwram_base + 64, Bus.palette_base + 5, Bus.oam_base + 1020, Bus.vram_base + 0x17FFC, Bus.rom_base + 2, Bus.rom_base + 0x1FFFC }) |address| {
+        for ([_]bool{ false, true }) |load| {
+            var actual: Machine = undefined;
+            actual.initCartridge(&rom);
+            const bus = &actual.bus;
+            const code = Bus.iwram_base;
+            // STMIA/LDMIA r0!, {r2-r9}, as used by software block copies.
+            bus.writeData(u32, code, if (load) 0xE8B0_03FC else 0xE8A0_03FC);
+            actual.cpu.instruction_address = code;
+            actual.cpu.refillArmPipeline(bus);
+            actual.cpu.registers[0] = address;
+            for (2..10) |r| actual.cpu.registers[r] = random.random().int(u32);
+            random.random().bytes(&bus.palette);
+            random.random().bytes(&bus.oam);
+            random.random().bytes(&bus.vram);
+            bus.waitcnt = 0x45B7;
+            var reference = actual;
+            // An arbitration point beyond the end of this instruction selects per-beat accesses.
+            reference.bus.immediate_dma_at = std.math.maxInt(u64);
+            try reference.cpu.step(&reference.bus);
+            try actual.cpu.step(bus);
+            reference.bus.immediate_dma_at = null;
+            try std.testing.expectEqualDeep(reference.cpu, actual.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
     }
 }
 
@@ -1356,6 +1886,106 @@ test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries 
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
+test "IWRAM loads into PC commit the read and ARM refill together before the deadline" {
+    const std = @import("std");
+    const code = Bus.iwram_base;
+    const cases = [_]struct {
+        word: u32 = 0xE79C_F101, // LDR pc, [r12, r1, LSL #2]
+        address: u32 = code + 0x104,
+        target: u32 = code + 0x7FFF, // Align PC and refill across the physical IWRAM mirror.
+        budget: u64 = 5,
+        handled: bool = false,
+        mapped_refill: bool = true,
+    }{
+        .{ .handled = true },
+        .{ .word = 0xE59F_F0FC, .handled = true }, // LDR pc, [pc, #252]
+        .{ .word = 0x079C_F101 }, // Failed EQ.
+        .{ .budget = 4 },
+        .{ .address = code + 0x105 },
+        .{ .address = Bus.ewram_base + 4 },
+        .{ .target = Bus.ewram_base },
+        .{ .target = 0x03FF_FFFC, .mapped_refill = false }, // Second fetch would be in I/O.
+        .{ .word = 0xE49C_F004 }, // Post-indexed load must write back.
+        .{ .word = 0xE79C_F0A1 }, // LDR pc, [r12, r1, LSR #1]
+        .{ .word = 0xE78C_F101 }, // STR pc, [r12, r1, LSL #2]
+    };
+    for (cases) |case| {
+        var batched: Machine = undefined;
+        batched.initCartridge(&.{});
+        batched.cpu.cpsr = 0x1F;
+        batched.cpu.registers[1] = 1;
+        batched.cpu.registers[12] = case.address - 4;
+        batched.bus.writeData(u32, case.address - 4, case.target); // Post-indexed base.
+        // The scalar LDR rotates an unaligned read right before loading PC.
+        const table_word = std.math.rotl(u32, case.target, (case.address & 3) * 8);
+        batched.bus.writeData(u32, case.address, table_word);
+        batched.bus.writeData(u32, code, case.word);
+        batched.cpu.instruction_address = code;
+        batched.cpu.refillArmPipeline(&batched.bus);
+        if (case.budget == 4) batched.advanceClock(batched.next_display_edge - 5);
+        var reference = batched;
+
+        const loaded = batched.cpu.tryIwramLoadPc(&batched.bus, case.budget);
+        try std.testing.expectEqual(case.handled, loaded);
+        if (!loaded) {
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+        if (!case.mapped_refill) continue;
+        batched = reference;
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
+test "IWRAM jumps reload a modified table and honor the remaining cycle budget" {
+    const std = @import("std");
+    const code = Bus.iwram_base;
+    const table = code + 0x100;
+    const first = code + 0x200;
+    const second = code + 0x300;
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.bus.writeData(u32, code, 0xE3A0_0001); // MOV r0, #1
+    initial.bus.writeData(u32, code + 4, 0xE79C_F100); // LDR pc, [r12, r0, LSL #2]
+    initial.bus.writeData(u32, first, 0xE58C_4004); // STR r4, [r12, #4]
+    initial.bus.writeData(u32, first + 4, 0x179C_F100); // LDRNE pc, [r12, r0, LSL #2]
+    initial.bus.writeData(u32, second, 0xE280_0002); // ADD r0, r0, #2
+    initial.bus.writeData(u32, table + 4, first);
+    initial.cpu.cpsr = 0x11; // FIQ uses a banked r12.
+    initial.cpu.banked.fiq[4] = table;
+    initial.cpu.registers[4] = second;
+    initial.cpu.instruction_address = code;
+    initial.cpu.refillArmPipeline(&initial.bus);
+
+    var uninterrupted = initial;
+    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true);
+    try std.testing.expectEqual(@as(usize, 5), run.steps);
+    try std.testing.expectEqual(@as(u64, 14), run.cycles);
+    try std.testing.expectEqual(second + 4, uninterrupted.cpu.instruction_address);
+
+    // Sweep the display edge across both refills and the intervening table write.
+    for (1..17) |cycles_to_edge| {
+        var batched = initial;
+        batched.advanceClock(batched.next_display_edge - cycles_to_edge);
+        var reference = batched;
+        var remaining: usize = 5;
+        while (remaining != 0) {
+            const count = try batched.stepBatch(remaining);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= count;
+        }
+        try std.testing.expectEqual(second + 4, batched.cpu.instruction_address);
+        try std.testing.expectEqual(@as(u32, 3), batched.cpu.registers[0]);
     }
 }
 
@@ -1654,6 +2284,44 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
 }
 
+test "masked ARM cartridge batch samples a pending IRQ when MSR unmasks it" {
+    const std = @import("std");
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    for ([_]bool{ false, true }) |acknowledge| {
+        // Acknowledge IF or leave it asserted, unmask IRQs, then increment r4.
+        const words = [_]u32{
+            if (acknowledge) 0xE1C0_10B2 else 0xE1A0_0000, // STRH r1, [r0, #2] or NOP
+            0xE121_F003, // MSR CPSR_c, r3
+            0xE284_4001, // ADD r4, r4, #1
+            0xE1A0_0000,
+            0xE1A0_0000,
+        };
+        var rom: [words.len * 4]u8 = undefined;
+        for (words, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        batched.cpu.cpsr = 0x92; // IRQ mode, IRQs masked.
+        batched.cpu.registers[0] = Bus.ie_address;
+        batched.cpu.registers[1] = 2;
+        batched.cpu.registers[3] = 0x1F; // System mode, IRQs enabled.
+        batched.bus.writeData(u16, Bus.ie_address, 2);
+        batched.bus.writeData(u16, Bus.ime_address, 1);
+        batched.bus.requestInterrupt(2);
+
+        var reference = batched;
+        try std.testing.expectEqual(@as(usize, 2), try batched.stepBatch(5));
+        try reference.stepTimed();
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        try reference.stepTimed();
+        try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge)), batched.cpu.registers[4]);
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
 test "batched ARM IRQ register accesses match timed steps at timer and HBlank edges" {
     const std = @import("std");
     const words = [_]u32{
@@ -1869,6 +2537,34 @@ test "Mode 0 composites sprites through window masks, alpha and affine sampling"
     var row: [video.width]video.Rgb = undefined;
     machine.currentDisplay().renderLine(0, &row, &machine.text_bg_latch);
     try std.testing.expectEqual(video.decodeColor(0x3C0F), row[0]);
+
+    // Compare with the per-pixel compositor when a semitransparent sprite wraps
+    // vertically. A uniform row can still require alpha, even in brightness mode.
+    bus.writeData(u16, Bus.oam_base, 0x04FC);
+    bus.writeData(u16, 0x0400_0054, 8);
+    const all_backgrounds: [video.width]u8 = @splat(0x0F);
+    for ([_]u32{
+        0x0808_0100, // BG0 behind a semitransparent OBJ.
+        0x0808_1000, // Only OBJ is a second target.
+        0x0808_0241, // The second target BG1 is disabled.
+        0x0010_0150, // Identity alpha.
+        0x0010_0191, // Identity alpha on OBJ, brighten exposed BG0.
+        0x0808_0181, // Blend OBJ with BG0, brighten exposed BG0.
+    }) |blend| {
+        bus.writeData(u32, 0x0400_0050, blend);
+        const display = machine.currentDisplay();
+        var reference = display;
+        reference.bg_pixel_mask = &all_backgrounds;
+        for ([_]usize{ 0, 3, 4, 64 }) |y| {
+            var expected: [video.width]video.Rgb = undefined;
+            var latch = machine.text_bg_latch;
+            display.renderLine(y, &row, &machine.text_bg_latch);
+            reference.renderLine(y, &expected, &latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &row);
+            try std.testing.expectEqual(latch, machine.text_bg_latch);
+        }
+    }
+    bus.writeData(u32, 0x0400_0050, 0x0808_0100);
     bus.writeData(u16, Bus.oam_base, 0x0300); // Double-size affine OBJ.
     bus.writeData(u16, Bus.oam_base + 6, 0x0100);
     bus.writeData(u16, Bus.oam_base + 30, 0x0100);
@@ -1876,6 +2572,48 @@ test "Mode 0 composites sprites through window masks, alpha and affine sampling"
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[3][4]);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[4][3]);
     try std.testing.expectEqual(video.decodeColor(0x7C00), frame[4][4]);
+}
+
+test "cached Mode 0 effects match a fresh draw through layer, palette and compositor changes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0300;
+    bus.bg_enable_ready = 3;
+    bus.writeData(u16, 0x0400_0008, 0x1000);
+    bus.writeData(u16, 0x0400_000A, 0x1101);
+    bus.writeData(u32, 0x0400_0050, 0x0808_0241);
+    var random = std.Random.DefaultPrng.init(411);
+    random.random().bytes(&bus.vram);
+    random.random().bytes(&bus.palette);
+    for (0..11) |frame| {
+        switch (frame) {
+            2 => bus.writeData(u16, 0x0400_0010, 5), // New BG indices.
+            3 => random.random().bytes(&bus.palette),
+            4 => bus.writeData(u16, 0x0400_0052, 0x0402),
+            5 => bus.greenswap = 1,
+            6 => bus.greenswap = 0,
+            7 => bus.dispcnt = 0x0080, // A different path overwrites the row.
+            8 => bus.dispcnt = 0x0300,
+            9 => {
+                bus.bg_pixels_changed = true;
+                @memset(&bus.bg_pixel_mask, 1);
+            },
+            else => {},
+        }
+        var display = machine.currentDisplay();
+        // The scanline starts after both BG enable delays have elapsed.
+        bus.bg_enable_ready = @truncate(bus.dispcnt >> 8);
+        if (bus.bg_pixels_changed) display.bg_pixel_mask = &bus.bg_pixel_mask;
+        var latch = machine.text_bg_latch;
+        var expected: [video.width]video.Rgb = undefined;
+        display.renderLine(0, &expected, &latch);
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[0]);
+        try std.testing.expectEqual(latch, machine.text_bg_latch);
+        try std.testing.expectEqual(frame != 5 and frame != 7, machine.scanline_cache.effects.valid.isSet(0));
+    }
 }
 
 test "offscreen sprite columns spend the scanline budget before a sprite wraps into view" {
@@ -2016,6 +2754,111 @@ test "HBlank VRAM DMA invalidates a cached text row before the next line" {
     try machine.runFrame(0);
     try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
     try std.testing.expectEqual(green, machine.rendered_frame[1][0]);
+}
+
+test "a tile fetched beyond the last pixel can change only the cached row's bus latch" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0300;
+    bus.bg_enable_ready = 3;
+    bus.bg_enable_previous = 3;
+    bus.writeData(u16, 0x0400_0008, 30 << 8);
+    bus.writeData(u16, 0x0400_000a, 31 << 8);
+    // Both layers draw transparent tile 0. Only BG1's fetch past pixel 239
+    // sees tile 64, on a separate character page.
+    const final_entry = Bus.vram_base + 31 * 2048 + 30 * 2;
+    bus.writeData(u16, final_entry, 64);
+    bus.writeData(u16, Bus.vram_base + 64 * 32 + 2, 0x9876);
+    bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x1234);
+    for (0..6) |frame| {
+        switch (frame) {
+            2 => bus.writeData(u16, Bus.vram_base + 0x4000, 1), // Unused page.
+            3 => bus.writeData(u16, final_entry, 128),
+            5 => bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x4321),
+            else => {},
+        }
+        machine.text_bg_latch = 0;
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        const expected: u16 = if (frame < 3) 0x9876 else if (frame < 5) 0x1234 else 0x4321;
+        try std.testing.expectEqual(expected, machine.text_bg_latch);
+        for (machine.rendered_frame[0]) |pixel| try std.testing.expectEqual(video.decodeColor(0), pixel);
+    }
+}
+
+test "tiled rows follow wrapped OBJ tiles, palette banks, movement and HBlank DMA" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA });
+    const bus = &machine.bus;
+    // BG0 behind an 8bpp OBJ. With 1D mapping the bottom half of tile 1023
+    // wraps through the OBJ VRAM mirror to tile 0.
+    bus.writeData(u16, Bus.dispcnt_address, 0x1140);
+    bus.writeData(u16, 0x0400_0008, 31 << 8);
+    for (0..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i)) * 8, 0x0200);
+    bus.writeData(u16, Bus.oam_base, 0x2000);
+    bus.writeData(u16, Bus.oam_base + 4, 1023);
+    bus.writeData(u32, Bus.vram_base + 0x18008, 0x1111_1111);
+    bus.writeData(u16, Bus.palette_base + 0x222, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 0x244, 0x03E0);
+    for (0..3) |_| try machine.runFrame(0);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    try std.testing.expect(machine.scanline_cache.tiled.valid.isSet(5));
+    try std.testing.expectEqual(red, machine.rendered_frame[5][0]);
+
+    bus.writeData(u32, Bus.vram_base + 0x18008, 0x2222_2222);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(green, machine.rendered_frame[5][0]);
+    bus.writeData(u16, Bus.palette_base + 0x244, 0x001F);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[5][0]);
+
+    // Move the same OBJ to Y=255 so its canvas crosses line 0.
+    bus.writeData(u16, Bus.oam_base, 0x20ff);
+    bus.writeData(u16, Bus.oam_base + 2, 8);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[5][0]);
+    try std.testing.expectEqual(red, machine.rendered_frame[4][8]);
+
+    bus.writeData(u32, Bus.iwram_base, 0x1111_1111);
+    bus.writeData(u16, Bus.palette_base + 0x222, 0x03E0);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.vram_base + 0x18008);
+    bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(green, machine.rendered_frame[4][8]);
+}
+
+test "HBlank DMA changes latched OAM on the following evaluation" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea });
+    const bus = &machine.bus;
+    bus.writeData(u16, Bus.dispcnt_address, 0x1000);
+    for (0..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i)) * 8, 0x0200);
+    bus.writeData(u16, Bus.oam_base, 0);
+    @memset(bus.vram[0x10000..0x10020], 0x11);
+    bus.writeData(u16, Bus.palette_base + 0x202, 0x001f);
+    try machine.runFrame(0);
+    try machine.runFrame(0);
+
+    // DMA moves sprite 0 to X=8 at HBlank 0, after line 1 has latched OAM.
+    bus.writeData(u16, Bus.iwram_base, 8);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.oam_base + 2);
+    bus.writeData(u32, 0x0400_00DC, 0xA000_0001);
+    try machine.runFrame(0);
+    const red = video.decodeColor(0x001f);
+    try std.testing.expectEqual(red, machine.rendered_frame[1][0]);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[2][0]);
+    try std.testing.expectEqual(red, machine.rendered_frame[2][8]);
+
+    // A host can also edit the backing memory between frame calls.
+    bus.oam[2] = 16;
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[2][16]);
 }
 
 test "machine clock routes timer overflow IRQs while delivery is masked" {
