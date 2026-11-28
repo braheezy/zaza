@@ -1,0 +1,17 @@
+{
+  "revision": 1,
+  "cheats": [
+    {
+      "id": "emerald-en.no-wild-encounters",
+      "sha1": "f3ae088181bf583e55daf962a92bb46f4f1d07b7",
+      "name": "Disable random wild encounters",
+      "code": ["32038C00 0001"]
+    },
+    {
+      "id": "emerald-en.safari-balls",
+      "sha1": "f3ae088181bf583e55daf962a92bb46f4f1d07b7",
+      "name": "Keep 30 Safari Balls",
+      "code": ["3203A04C 001E"]
+    }
+  ]
+}

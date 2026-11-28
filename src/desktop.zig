@@ -138,9 +138,13 @@ const Game = struct {
         std.crypto.hash.Blake3.hash(rom, &digest, .{});
         const cheat_path = try std.fmt.allocPrint(allocator, "{s}/{x}.json", .{ storage.cheats, &digest });
         const cheat_crc = @import("codebreaker.zig").gameId(rom);
-        var cheats = Cheats.open(gpa, io, cheat_path, cheat_crc) catch |err| blk: {
+        const catalog = try @import("catalog.zig").open();
+        defer catalog.close();
+        var sha1: [40]u8 = undefined;
+        const available = try catalog.available(allocator, @import("library.zig").fingerprint(rom, &sha1));
+        var cheats = Cheats.open(gpa, io, cheat_path, cheat_crc, available) catch |err| blk: {
             std.log.warn("Couldn’t load cheats for {s}: {s}", .{ filename, @errorName(err) });
-            break :blk Cheats.empty(gpa);
+            break :blk try Cheats.restore(gpa, "[]", cheat_crc, available);
         };
         errdefer cheats.deinit();
         var game: Game = .{

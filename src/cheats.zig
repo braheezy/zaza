@@ -7,7 +7,7 @@ pub const Format = enum {
     codebreaker,
 };
 
-pub const Entry = struct { name: []const u8, format: Format, code: []const u8, enabled: bool };
+pub const Entry = struct { catalog_id: ?[]const u8 = null, name: []const u8 = "", format: Format = .codebreaker, code: []const u8 = "", enabled: bool };
 pub const Problem = struct { entry: usize = 0, line: usize = 0 };
 
 arena: std.heap.ArenaAllocator,
@@ -24,14 +24,21 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *Problem, crc: ?
     errdefer result.deinit();
     const a = result.arena.allocator();
     result.entries = try std.json.parseFromSliceLeaky([]Entry, a, json, .{ .allocate = .alloc_always });
+    try result.compile(problem, crc);
+    return result;
+}
+
+fn compile(result: *Set, problem: *Problem, crc: ?u16) !void {
+    const a = result.arena.allocator();
     var cipher: ?@import("codebreaker_cipher.zig") = null;
     var ops: std.ArrayList(Operation) = .empty;
     for (result.entries, 1..) |entry, n| {
         problem.* = .{ .entry = n };
         if (std.mem.trim(u8, entry.name, " \t\r\n").len == 0) return error.MissingCheatName;
         const start = ops.items.len;
+        var catalog_cipher: @TypeOf(cipher) = null;
         switch (entry.format) {
-            .codebreaker => try @import("codebreaker.zig").compile(a, entry.code, &problem.line, &cipher, crc, &ops),
+            .codebreaker => try @import("codebreaker.zig").compile(a, entry.code, &problem.line, if (entry.catalog_id != null) &catalog_cipher else &cipher, crc, &ops),
         }
         if (!entry.enabled) ops.shrinkRetainingCapacity(start);
     }
@@ -49,17 +56,43 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8, problem: *Problem, crc: ?
     ops.shrinkRetainingCapacity(count);
     if (hook) |op| try ops.insert(a, 0, op);
     result.active = ops.items;
+}
+
+// Resolve selections by stable ID against the currently bundled revision.
+pub fn restore(gpa: std.mem.Allocator, json: []const u8, crc: u16, available: []const Entry) !Set {
+    var result = empty(gpa);
+    errdefer result.deinit();
+    const a = result.arena.allocator();
+    const saved = try std.json.parseFromSliceLeaky([]Entry, a, json, .{ .allocate = .alloc_always });
+    var entries: std.ArrayList(Entry) = .empty;
+    var enabled: std.StringHashMapUnmanaged(void) = .empty;
+    for (saved) |entry| if (entry.catalog_id) |id| {
+        if (entry.enabled) try enabled.put(a, id, {});
+    };
+    for (available) |item| {
+        var entry = item;
+        entry.catalog_id = try a.dupe(u8, item.catalog_id.?);
+        entry.name = try a.dupe(u8, item.name);
+        entry.code = try a.dupe(u8, item.code);
+        entry.enabled = enabled.contains(item.catalog_id.?);
+        try entries.append(a, entry);
+    }
+    for (saved) |entry| if (entry.catalog_id == null) {
+        try entries.append(a, entry);
+    };
+    result.entries = entries.items;
+    var problem: Problem = .{};
+    try result.compile(&problem, crc);
     return result;
 }
 
-pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crc: u16) !Set {
+pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, crc: u16, available: []const Entry) !Set {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes)) catch |err| switch (err) {
-        error.FileNotFound => return empty(gpa),
+        error.FileNotFound => return restore(gpa, "[]", crc, available),
         else => return err,
     };
     defer gpa.free(bytes);
-    var problem: Problem = .{};
-    return parse(gpa, bytes, &problem, crc);
+    return restore(gpa, bytes, crc, available);
 }
 
 pub fn save(set: Set, io: std.Io, path: []const u8) !void {
@@ -69,7 +102,18 @@ pub fn save(set: Set, io: std.Io, path: []const u8) !void {
     defer file.deinit(io);
     var buffer: [4096]u8 = undefined;
     var writer = file.file.writer(io, &buffer);
-    try std.json.Stringify.value(set.entries, .{}, &writer.interface);
+    const w = &writer.interface;
+    try w.writeByte('[');
+    var first = true;
+    for (set.entries) |entry| {
+        if (entry.catalog_id != null and !entry.enabled) continue;
+        if (!first) try w.writeByte(',');
+        first = false;
+        if (entry.catalog_id) |id| {
+            try std.json.Stringify.value(.{ .catalog_id = id, .enabled = true }, .{}, w);
+        } else try std.json.Stringify.value(entry, .{}, w);
+    }
+    try w.writeByte(']');
     try writer.interface.flush();
     try file.file.sync(io);
     try file.replace(io);

@@ -1,0 +1,20 @@
+# Bundled catalog
+
+Run `python3 scripts/build_catalog.py` from the checkout to regenerate
+`src/catalog.sqlite`. The generator uses the Python standard library and
+local inputs. Commit the generated snapshot with the source changes.
+The desktop executable embeds that single snapshot and opens it read-only.
+
+`PRAGMA user_version` identifies the schema. The `release` table identifies
+the content revision. Increment the revision in `cheats.json` when changing
+published content, including titles. Keep each published cheat ID stable.
+The optional `master` array precedes that entry's ordered `code` lines.
+Each catalog entry has its own CodeBreaker cipher context.
+
+The title input is the existing [regional title index](../../src/gba_titles.tsv).
+The two original Pokémon Emerald entries were encoded for SHA-1
+`f3ae088181bf583e55daf962a92bb46f4f1d07b7` using the byte addresses of
+`sWildEncountersDisabled` and `gNumSafariBalls`.
+[Symbol map](https://raw.githubusercontent.com/pret/pokeemerald/symbols/pokeemerald.sym) ·
+[Encounter flag](https://github.com/pret/pokeemerald/blob/master/src/wild_encounter.c) ·
+[Safari Ball counter](https://github.com/pret/pokeemerald/blob/master/src/safari_zone.c)

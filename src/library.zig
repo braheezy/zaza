@@ -1,5 +1,6 @@
 //! Read-only library index. File paths stay local; only verified catalog titles select art.
 const std = @import("std");
+const Catalog = @import("catalog.zig");
 const gba = @import("libzaza");
 pub const Cache = @import("library_cache.zig");
 const Archive = @import("library_archive.zig").Archive;
@@ -60,6 +61,8 @@ pub const Entry = struct {
 pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool), cache: ?*Cache) ![]Entry {
     var directory = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
     defer directory.close(io);
+    const catalog = try Catalog.open();
+    defer catalog.close();
     var walker = try directory.walkSelectively(arena);
     defer walker.deinit();
     const Group = struct { images: std.ArrayList(Cover.Source) = .empty, patches: usize = 0 };
@@ -110,7 +113,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
                 const format = Format.from(member.name) orelse continue;
                 const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ file.path, member.name });
                 if ((try seen.getOrPut(arena, path)).found_existing) continue;
-                const entry = try entryFor(arena, io, path, format, stamp, cache, .{ .archive = .{ .reader = archive, .member = member } }) orelse continue;
+                const entry = try entryFor(catalog, arena, io, path, format, stamp, cache, .{ .archive = .{ .reader = archive, .member = member } }) orelse continue;
                 var archived = entry;
                 archived.archive_path = try arena.dupe(u8, file.path);
                 archived.member = try arena.dupe(u8, member.name);
@@ -125,7 +128,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             if (!group.found_existing) group.value_ptr.* = .{};
             try group.value_ptr.images.append(arena, .{ .path = try std.fs.path.join(arena, &.{ folder, file.path }) });
         } else if (Format.from(file.basename)) |format| {
-            if (try entryFor(arena, io, file.path, format, stamp, cache, .{ .file = .{ .dir = file.dir, .name = file.basename } })) |entry|
+            if (try entryFor(catalog, arena, io, file.path, format, stamp, cache, .{ .file = .{ .dir = file.dir, .name = file.basename } })) |entry|
                 try entries.append(arena, entry);
         }
     }
@@ -180,7 +183,7 @@ const ScanFile = union(enum) {
     archive: struct { reader: Archive, member: Archive.Member },
 };
 
-fn entryFor(arena: std.mem.Allocator, io: std.Io, path: []const u8, format: Format, stamp: Cache.Stamp, cache: ?*Cache, source: ScanFile) !?Entry {
+fn entryFor(catalog: Catalog, arena: std.mem.Allocator, io: std.Io, path: []const u8, format: Format, stamp: Cache.Stamp, cache: ?*Cache, source: ScanFile) !?Entry {
     var hex: [40]u8 = undefined;
     var info: ?bps.Info = null;
     const cached = if (cache) |c| try c.lookup(path, stamp) else null;
@@ -210,7 +213,7 @@ fn entryFor(arena: std.mem.Allocator, io: std.Io, path: []const u8, format: Form
     };
     if (hash.len == 0) return null;
     var media: Media = .{};
-    const cover = if (format == .gba) catalogRow(@embedFile("gba_titles.tsv"), hash) else null;
+    const cover = if (format == .gba) try catalog.title(arena, hash) else null;
     if (format == .gba) {
         if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
             var fields = std.mem.splitScalar(u8, row, '\t');
@@ -227,7 +230,7 @@ fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     return fingerprint(rom, hex);
 }
 
-fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
+pub fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
     var digest: [20]u8 = undefined;
     if (@import("builtin").os.tag == .macos) {
         _ = CC_SHA1(rom.ptr, @intCast(rom.len), &digest);

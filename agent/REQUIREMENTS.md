@@ -303,7 +303,7 @@ Users shall be able to capture native-resolution screenshots, processed screensh
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.
 
-The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. Additional device formats remain open. [Cheats](../docs/input.md#cheats)
+The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled SQLite catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](../docs/input.md#cheats)
 
 - [ ] **REQ-064 — Per-game configuration**
 

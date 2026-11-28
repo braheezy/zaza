@@ -436,7 +436,9 @@ Enable **Audio → Show Channel Meters** to see the peak level of each routed ch
 
 ## Cheats
 
-Open **Emulation → Cheats…** while a game is loaded. Add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
+Open **Emulation → Cheats…** while a game is loaded. **Available cheats** lists offline presets for an exact ROM revision. Check a preset and save to enable it. A patched ROM is matched by its resulting bytes. The first catalog includes Pokémon Emerald (USA, Europe).
+
+Under **Custom cheats**, add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
 
 Paste codes in their published order, one <code>XXXXXXXX YYYY</code> per line. Zaza supports byte and halfword writes, bitwise AND and OR, addition, slide writes, literal blocks (super codes), memory comparisons and button conditions. A condition controls the next complete command in its group, including every value of a slide or block. For example, the following group writes 99 to the first EWRAM byte while A and B are held. The address is illustrative and depends on the game.
 
