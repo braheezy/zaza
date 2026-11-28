@@ -120,7 +120,20 @@ pub fn verifyTranscript(
 
     const arena = init.arena.allocator();
     const rom = try cartridge.loadRom(init.io, arena, rom_path);
-    const emulator_options = try options.emulatorOptions(init.io, arena);
+    var emulator_options = try options.emulatorOptions(init.io, arena);
+    const start_header = if (!desktop_recording)
+        try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript
+    else
+        null;
+    if (start_header) |header| {
+        if (std.mem.indexOf(u8, header, " rtc=")) |index| {
+            const seed = std.fmt.parseInt(i64, header[index + 5 ..], 10) catch return error.InvalidTranscriptCommand;
+            if (options.rtc_enabled == false or (options.rtc_start != null and options.rtc_start.? != seed))
+                return error.TranscriptStartMismatch;
+            emulator_options.rtc_enabled = true;
+            emulator_options.rtc_start = seed;
+        } else if (options.rtc_enabled == null) emulator_options.rtc_enabled = false;
+    }
     const machine = try arena.create(zaza.Emulator);
     try machine.init(rom, emulator_options);
     if (!desktop_recording) try options.save.loadInitial(init.io, arena, machine.saveMemory());
@@ -135,8 +148,7 @@ pub fn verifyTranscript(
     } else {
         var header_buffer: [256]u8 = undefined;
         const expected_header = try transcriptHeader(&header_buffer, rom, emulator_options, machine);
-        const header = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
-        if (!std.mem.eql(u8, header, expected_header)) return error.TranscriptStartMismatch;
+        if (!std.mem.eql(u8, start_header.?, expected_header)) return error.TranscriptStartMismatch;
     }
 
     var state: State = .{ .machine = machine };
@@ -220,13 +232,18 @@ fn transcriptHeader(
     machine: *zaza.Emulator,
 ) ![]const u8 {
     const save = machine.saveMemory();
-    return std.fmt.bufPrint(buffer, "start {s} {s} {s} {s} {s}", .{
+    const header = try std.fmt.bufPrint(buffer, "start {s} {s} {s} {s} {s}", .{
         @tagName(options.boot),
         &std.fmt.bytesToHex(hash(rom), .lower),
         &std.fmt.bytesToHex(hash(options.bios), .lower),
         @tagName(save.kind),
         &std.fmt.bytesToHex(hash(save.bytes()), .lower),
     });
+    if (machine.machine.bus.rtc != null) {
+        const suffix = try std.fmt.bufPrint(buffer[header.len..], " rtc={d}", .{options.rtc_start});
+        return buffer[0 .. header.len + suffix.len];
+    }
+    return header;
 }
 
 pub fn transcriptFooter(buffer: []u8, frame: u64, digest: ?Digest) ![]const u8 {

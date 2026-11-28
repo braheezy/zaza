@@ -11,6 +11,7 @@ const Config = @import("desktop_config.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Store = @import("state_file.zig");
 const Menu = @import("macos_menu.zig");
+const Rtc = @import("libzaza").Rtc;
 const SaveFile = @import("save_file.zig");
 const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
@@ -72,6 +73,8 @@ const Game = struct {
     save: ?SaveSession,
     title: [:0]const u8,
     rom_name: []const u8,
+    clock_path: ?[]const u8 = null,
+    saved_clock: ?Rtc.Data = null,
     paused: bool = false,
     speed: Config.Speed = .normal,
     speed_notice_until_ns: i96 = 0,
@@ -127,7 +130,7 @@ const Game = struct {
         const states = try Store.init(allocator, io, storage.states, machine, kind);
         if (audio) |playback| machine.setAudioCapture(&playback.capture);
         var game: Game = .{
-            .arena = arena,
+            .arena = undefined, // Take ownership after the final load allocation.
             .machine = machine,
             .save = null,
             .title = title,
@@ -145,19 +148,64 @@ const Game = struct {
                 storage.saves, &digest,
             });
         }
-        if (previous_save) |session| {
-            if (save_options.path) |save_path| {
-                if (std.mem.eql(u8, session.path, save_path)) {
-                    const reused = try session.reload(io, allocator, save_path, save_memory);
-                    return .{ .game = game, .reused_save = reused };
-                }
+        if (machine.machine.bus.rtc) |*rtc| {
+            if (options.rtc_start == null) {
+                syncWallClock(machine, io);
+                game.clock_path = if (save_options.path) |path|
+                    try std.fmt.allocPrint(allocator, "{s}.rtc", .{path})
+                else
+                    try std.fs.path.join(allocator, &.{ states.directory, "clock.json" });
+                const bytes = std.Io.Dir.cwd().readFileAlloc(io, game.clock_path.?, allocator, .limited(512)) catch |err| switch (err) {
+                    error.FileNotFound => null,
+                    else => return err,
+                };
+                if (bytes) |data| {
+                    const saved = try std.json.parseFromSliceLeaky(Rtc.Data, allocator, data, .{});
+                    if (saved.weekday_adjust >= 7) return error.InvalidClockData;
+                    game.saved_clock = saved;
+                    rtc.battery = saved;
+                } else rtc.battery.offset = Menu.localClockOffset();
             }
         }
-        game.save = try save_options.open(io, allocator, save_memory);
-        return .{ .game = game };
+        const reused = reuse: {
+            if (previous_save) |session| {
+                if (save_options.path) |path| {
+                    if (std.mem.eql(u8, session.path, path))
+                        break :reuse try session.reload(io, allocator, path, save_memory);
+                }
+            }
+            game.save = try save_options.open(io, allocator, save_memory);
+            break :reuse null;
+        };
+        game.arena = arena;
+        return .{ .game = game, .reused_save = reused };
+    }
+
+    fn syncWallClock(machine: *Machine, io: std.Io) void {
+        const rtc = &machine.machine.bus.rtc.?;
+        rtc.host_driven = true;
+        const ns = std.Io.Clock.real.now(io).nanoseconds;
+        if (rtc.setSeconds(@intCast(@divFloor(ns, std.time.ns_per_s)))) machine.machine.bus.requestInterrupt(1 << 13);
+        rtc.phase = @intCast(@divFloor(@mod(ns, std.time.ns_per_s) * (1 << 24), std.time.ns_per_s));
     }
 
     fn flush(self: *Game, io: std.Io) !void {
+        if (self.clock_path) |path| {
+            const battery = self.machine.machine.bus.rtc.?.battery;
+            if (self.saved_clock == null or !std.meta.eql(battery, self.saved_clock.?)) {
+                const dir = try std.Io.Dir.cwd().createDirPathOpen(io, std.fs.path.dirname(path) orelse ".", .{});
+                defer dir.close(io);
+                var file = try dir.createFileAtomic(io, std.fs.path.basename(path), .{ .replace = true });
+                defer file.deinit(io);
+                var buffer: [256]u8 = undefined;
+                var writer = file.file.writer(io, &buffer);
+                try std.json.Stringify.value(battery, .{}, &writer.interface);
+                try writer.interface.flush();
+                try file.file.sync(io);
+                try file.replace(io);
+                self.saved_clock = battery;
+            }
+        }
         if (self.save) |*session| try session.flush(io, self.machine.saveMemory());
     }
 
@@ -274,6 +322,8 @@ const App = struct {
     }
 
     fn openFromFinder(app: *App, path: []const u8) bool {
+        // AppKit also offers file-valued command-line options such as --save and --bios.
+        if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".gba")) return false;
         // AppKit can deliver the initial document before Mach creates the player window.
         if (!app.finder_ready) {
             const allocator = app.finder_allocator;
@@ -502,7 +552,9 @@ const App = struct {
             const directory = try std.fmt.allocPrint(game.arena.allocator(), "{s}/{d}", .{
                 app.storage.recordings, std.Io.Clock.real.now(core.io).nanoseconds,
             });
+            if (game.clock_path != null) Game.syncWallClock(game.machine, core.io);
             game.recording = try Recording.start(core.allocator, core.io, directory, game.machine);
+            if (game.machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
             std.log.info("recording session to {s}", .{directory});
         }
         core.windows.lock();
@@ -687,6 +739,7 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.machine;
+        if (game.clock_path != null and game.recording == null) Game.syncWallClock(machine, io);
         const frames = speed.framesPerTick();
         if (app.audio) |audio| audio.setSourceRate(speed.audioRate());
         if (speed == .fast) machine.setAudioCapture(null);
@@ -695,7 +748,7 @@ const App = struct {
             game.history.beforeFrame(machine);
             const buttons = app.keys.sample();
             machine.runFrame(buttons) catch |err| {
-                std.log.err("live emulation stopped at 0x{x:0>8}", .{machine.instructionAddress()});
+                std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
                 core.exit();
                 return;

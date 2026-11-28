@@ -8,6 +8,7 @@ pub const frame_period_ns = api.frame_period_ns;
 pub const Bios = api.Bios;
 pub const validateRom = api.validateRom;
 pub const max_rom_size = api.max_rom_size;
+pub const Rtc = api.Rtc;
 pub const Options = api.Options;
 pub const Emulator = api.Emulator;
 pub const bundled_bios = api.bundled_bios;

@@ -162,8 +162,7 @@ to whole bytes, and signed values use two’s complement. Booleans use one byte
 Memory cartridges append their mapper registers and sector offsets after the
 common machine state. A change to field order, width, or meaning requires a
 format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
-A state saved in STOP uses v2 and stores 2 in that same byte. Running and
-halted machines still write v1.
+A cartridge with an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
 ## FPS and emulator hotkeys
 
@@ -413,3 +412,11 @@ Choose **Display → Display Profile** to preview the current frame, even while 
 Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). The Mac remembers the choice.
 
 Enable **Display → Bicubic Filtering** for smoother edges when resizing. It works with either scaling mode and all display profiles. Turn it off to restore nearest-neighbor sampling. The preference persists across launches.
+
+## Cartridge clock
+
+Zaza detects clock-equipped cartridges such as Pokémon Ruby, Sapphire and Emerald. The desktop player initializes a new clock to local time. Its battery-backed calendar then follows elapsed wall time across pauses, fast-forward, and time spent with Zaza closed. Game-written date, weekday, hour mode and time adjustments persist when you quit or switch cartridges. The player stores them beside the battery save in a `.sav.rtc` file (or `clock.json` in the cartridge’s state directory for a cartridge without save memory). Back up that file along with the save.
+
+For a repeatable clock, pass `--rtc-start <Unix seconds>` before the ROM or CLI command. The timestamp represents UTC and advances with emulated cycles. For example, `zaza --rtc-start 1709164800 game.gba` starts at midnight on February 29, 2024. Fixed-time runs leave the desktop battery-clock settings alone. Headless sessions default to midnight on January 1, 2000. Use `--rtc on` for a homebrew or patched ROM without a recognized clock signature, or `--rtc off` to emulate a cartridge without clock hardware.
+
+A desktop recording captures the current clock, then advances it using emulated time for the duration of the recording. Headless session transcripts carry the starting clock seed. Replays and rewind checkpoints restore the serial transaction as well as the calendar.

@@ -231,9 +231,11 @@ Cartridge save hardware shall be detected automatically where possible, with man
 
 Battery-backed saves shall persist independently of emulator save states, with protections against corruption or accidental overwriting.
 
-- [ ] **REQ-049 — Real-time clock**
+- [x] **REQ-049 — Real-time clock**
 
 Cartridge-based real-time clocks shall be supported, including configurable clock behavior for deterministic execution.
+
+The cartridge GPIO clock supports a battery-backed wall clock in the desktop player and reproducible emulation-time clocks in headless sessions, recordings, and native hosts. [Clock options](../docs/input.md#cartridge-clock)
 
 - [ ] **REQ-050 — Cartridge sensors**
 

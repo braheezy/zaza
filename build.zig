@@ -119,7 +119,10 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     options.addOption(bool, "external_checkpoint", checkpoint != null);
     module.addOptions("test_options", options);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} })).step);
+    const unit_tests = b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} });
+    // Debug differential tests hold several complete machines and compare their buses.
+    unit_tests.stack_size = 32 * 1024 * 1024;
+    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(unit_tests).step);
 }
 
 fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {

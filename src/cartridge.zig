@@ -5,13 +5,23 @@ const save_file = @import("save_file.zig");
 
 pub const Options = struct {
     bios_path: ?[]const u8 = null,
+    rtc_start: ?i64 = null,
+    rtc_enabled: ?bool = null,
     boot: bool = false,
     save: save_file.Options = .{},
 
     pub fn take(self: *Options, args: *[]const [:0]const u8) !bool {
         if (try self.save.take(args)) return true;
         if (args.len == 0) return false;
-        if (std.mem.eql(u8, args.*[0], "--bios")) {
+        if (std.mem.eql(u8, args.*[0], "--rtc-start")) {
+            if (args.len < 2 or self.rtc_start != null) return error.InvalidArguments;
+            self.rtc_start = try std.fmt.parseInt(i64, args.*[1], 10);
+            args.* = args.*[2..];
+        } else if (std.mem.eql(u8, args.*[0], "--rtc")) {
+            if (args.len < 2 or self.rtc_enabled != null) return error.InvalidArguments;
+            self.rtc_enabled = if (std.mem.eql(u8, args.*[1], "on")) true else if (std.mem.eql(u8, args.*[1], "off")) false else return error.InvalidArguments;
+            args.* = args.*[2..];
+        } else if (std.mem.eql(u8, args.*[0], "--bios")) {
             if (args.len < 2 or self.bios_path != null) return error.InvalidArguments;
             self.bios_path = args.*[1];
             args.* = args.*[2..];
@@ -29,6 +39,8 @@ pub const Options = struct {
 
     pub fn emulatorOptions(self: Options, io: std.Io, arena: std.mem.Allocator) !zaza.Options {
         return .{
+            .rtc_start = self.rtc_start orelse zaza.Rtc.epoch,
+            .rtc_enabled = self.rtc_enabled,
             .bios = if (self.bios_path) |path| try loadBios(io, arena, path) else zaza.bundled_bios,
             .boot = if (self.boot) .bios else .cartridge,
         };

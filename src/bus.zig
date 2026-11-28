@@ -123,6 +123,7 @@ obj_vram_revision: u64 = 0,
 // Track OAM writes while the frame runner owns the bus. Between public
 // calls the caller can also change the backing bytes directly.
 oam_latch: enum { untracked, dirty, clean } = .untracked,
+rtc: ?@import("rtc.zig") = null,
 
 /// Sample BG enables for this scanline, then advance their two-line startup delay.
 pub fn scanlineDisplayControl(self: *Bus) u16 {
@@ -271,9 +272,18 @@ fn advanceTimersAndSerial(self: *Bus, cycles: u64) void {
     }
 }
 
+noinline fn advanceCartridge(self: *Bus, cycles: u64) void {
+    if (self.rtc) |*rtc| {
+        if (rtc.advance(cycles)) self.requestInterrupt(1 << 13);
+    }
+    self.save.advance(cycles);
+}
+
 fn advancePeripherals(self: *Bus, cycles: u64) void {
     self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
-    self.save.advance(cycles);
+    // Most device intervals have neither a clock nor a pending cartridge operation.
+    if (self.rtc != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
+        self.advanceCartridge(cycles);
     self.advanceTimers(cycles - self.timer_elapsed);
     self.timer_elapsed = 0;
     if (self.sound_dma_requests != 0) self.serviceSoundDma();
@@ -750,6 +760,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         const offset = aligned & 0x01FF_FFFF;
         if (!load or region >= 0x0D or self.matrix != null or offset + size > self.rom.len or
             (aligned & 0x1_FFFF) + size > 0x2_0000) return false;
+        if (self.rtc != null and offset < 0xca and offset + size > 0xc4) return false;
         // The first word can finish a prefetch or continue an existing ROM sequence.
         self.chargeDataAccess(u32, aligned);
         self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
@@ -867,6 +878,17 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     if (romWindow(aligned_address) == null) {
         std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
     }
+    if (self.gpioRegister(aligned_address)) {
+        const rtc = &self.rtc.?;
+        if (rtc.readable) {
+            const offset = aligned_address & 0x01ff_fffe;
+            const low = rtc.reg(offset);
+            if (T == u8) return @truncate(low >> @intCast((address & 1) * 8));
+            if (T == u16) return low;
+            const high = if (offset == 0xc8) self.readRom(u16, aligned_address + 2) else rtc.reg(offset + 2);
+            return @as(T, high) << 16 | low;
+        }
+    }
     return self.readRom(T, aligned_address);
 }
 
@@ -889,11 +911,24 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
     if (romWindow(aligned_address) != null) {
+        if (T != u8 and self.gpioRegister(aligned_address)) {
+            self.flushDeferred();
+            self.batch_deadline = 0;
+            const offset = aligned_address & 0x01ff_ffff;
+            const rtc = &self.rtc.?;
+            if (rtc.write(offset, @truncate(value))) self.requestInterrupt(1 << 13);
+            if (T == u32 and rtc.write(offset + 2, @truncate(value >> 16))) self.requestInterrupt(1 << 13);
+            return;
+        }
         if (self.matrix) |*matrix| matrix.write(T, aligned_address & 0x01FF_FFFF, value);
         return;
     }
     if (aligned_address < ewram_base or aligned_address >= unused_high_base) return;
     self.writeAligned(T, aligned_address, value);
+}
+
+pub inline fn gpioRegister(self: *const Bus, address: u32) bool {
+    return (address & 0x01ff_ffff) -% 0xc4 < 6 and self.rtc != null;
 }
 
 fn hasEepromAt(self: *const Bus, address: u32) bool {

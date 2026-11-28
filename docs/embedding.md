@@ -107,3 +107,7 @@ then keeps the candidate that brings the sign closest to the interaction
 tile. It checks the pixels of the resulting dialogue before writing the PNG.
 This greedy search works while at least one move reduces the distance. A map
 that requires a detour can return `NoImprovingMove`. The save is read-only.
+
+### Cartridge time
+
+`Options.rtc_enabled` defaults to cartridge detection and accepts an explicit boolean override. `Options.rtc_start` sets the initial Unix timestamp (UTC), defaulting to 946684800. The core advances the clock once per 16,777,216 emulated cycles. Its checkpoints include clock adjustments, subsecond phase, and partially transferred GPIO commands. Independent emulator instances can use different seeds.

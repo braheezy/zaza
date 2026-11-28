@@ -18,7 +18,10 @@ pub fn validateRom(rom: []const u8) !void {
         return error.RomTooLarge;
 }
 
+pub const Rtc = @import("rtc.zig");
 pub const Options = struct {
+    rtc_start: i64 = Rtc.epoch,
+    rtc_enabled: ?bool = null,
     bios: *const Bios = bundled_bios,
     boot: enum { cartridge, bios } = .cartridge,
 };
@@ -33,6 +36,7 @@ pub const Emulator = struct {
             .cartridge => self.machine.initCartridgeWithBios(rom, options.bios),
             .bios => self.machine.initBios(rom, options.bios),
         }
+        if (options.rtc_enabled orelse Rtc.detect(rom)) self.machine.bus.rtc = .{ .seconds = options.rtc_start };
     }
 
     pub fn runFrame(self: *Emulator, buttons: input.Buttons) !void {

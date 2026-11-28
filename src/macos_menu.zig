@@ -237,6 +237,11 @@ fn applyIcon(menu: @This(), index: usize) void {
     for (menu.icon_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == index))});
 }
 
+pub fn localClockOffset() i64 {
+    const zone = send(class("NSTimeZone"), "localTimeZone", *Id, .{});
+    return send(zone, "secondsFromGMT", isize, .{});
+}
+
 fn recentDefaults() *Id {
     return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
 }
