@@ -237,12 +237,12 @@ pub fn waveBank(self: *const Psg) u1 {
     return @truncate(self.regs[8] >> 6);
 }
 
-pub fn mix(self: *const Psg, left: bool, ratio: u2, ram: *const [2][16]u8) i16 {
+pub fn mix(self: *const Psg, left: bool, ratio: u2, ram: *const [2][16]u8, audible: u4) i16 {
     const control = self.regs[16];
     const routes: u4 = @truncate(control >> @as(u4, if (left) 12 else 8));
     var sum: i16 = 0;
     for (0..4) |ch| {
-        if (routes & self.active & bit(ch) != 0) sum += self.output(ch, ram);
+        if (routes & audible & self.active & bit(ch) != 0) sum += self.output(ch, ram);
     }
     const gain: i16 = @intCast(1 + ((control >> @as(u4, if (left) 4 else 0)) & 7));
     return switch (ratio) {

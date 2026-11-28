@@ -10,6 +10,7 @@ const string = ns.String.stringWithUTF8String;
 
 pub const Action = enum(isize) {
     toggle_mute,
+    toggle_channel,
     open_rom,
     library,
     configure_keyboard,
@@ -58,6 +59,7 @@ screenshot_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
+channel_items: [6]*Id,
 recent_items: [10]*Id,
 recent_menu_item: *Id,
 
@@ -140,6 +142,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
+    const channels = addSubmenu(audio, "Mute Channels");
+    send(channels, "setAutoenablesItems:", void, .{false});
+    var channel_items: [6]*Id = undefined;
+    for (&channel_items, [_][:0]const u8{ "Square 1", "Square 2", "Wave", "Noise", "Direct Sound A", "Direct Sound B" }, 0..) |*item, label, i| {
+        item.* = addCommand(channels, target, action, .toggle_channel, label, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
     const states = addSubmenu(bar, "States");
     const manage_states_item = addCommand(states, target, action, .manage_states, "Manage Save States…", "");
     send(states, "setAutoenablesItems:", void, .{false});
@@ -177,6 +186,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .manage_states_item = manage_states_item,
         .state_items = items,
         .mute_item = mute_item,
+        .channel_items = channel_items,
     };
     const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
     menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
@@ -285,6 +295,14 @@ pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
         send(paths, "removeLastObject", void, .{});
     send(defaults, "setObject:forKey:", void, .{ paths, key });
     menu.refreshRecent();
+}
+
+pub fn updateChannels(menu: @This(), muted: ?u6) void {
+    for (menu.channel_items, 0..) |item, i| {
+        send(item, "setEnabled:", void, .{muted != null});
+        const checked = (muted orelse 0) & (@as(u6, 1) << @intCast(i)) != 0;
+        send(item, "setState:", void, .{@as(isize, @intFromBool(checked))});
+    }
 }
 
 pub fn updateMute(menu: @This(), muted: ?bool) void {

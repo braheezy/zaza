@@ -427,3 +427,7 @@ Zaza detects clock-equipped cartridges such as Pokémon Ruby, Sapphire and Emera
 For a repeatable clock, pass `--rtc-start <Unix seconds>` before the ROM or CLI command. The timestamp represents UTC and advances with emulated cycles. For example, `zaza --rtc-start 1709164800 game.gba` starts at midnight on February 29, 2024. Fixed-time runs leave the desktop battery-clock settings alone. Headless sessions default to midnight on January 1, 2000. Use `--rtc on` for a homebrew or patched ROM without a recognized clock signature, or `--rtc off` to emulate a cartridge without clock hardware.
 
 A desktop recording captures the current clock, then advances it using emulated time for the duration of the recording. Headless session transcripts carry the starting clock seed. Replays and rewind checkpoints restore the serial transaction as well as the calendar.
+
+## Audio channels
+
+Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The selection carries over when switching games during the session. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.

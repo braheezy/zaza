@@ -309,6 +309,7 @@ const App = struct {
         app.menu.checkProfile(profile);
         app.display_profile.store(profile, .monotonic);
         if (app.initial_rom) |path| app.menu.rememberRom(io, path);
+        app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
@@ -342,6 +343,14 @@ const App = struct {
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
+            .toggle_channel => {
+                const audio = app.audio orelse return;
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                audio.capture.muted_channels ^= @as(u6, 1) << @intCast(slot);
+                audio.discardQueued();
+                app.menu.updateChannels(audio.capture.muted_channels);
+            },
             .toggle_mute => {
                 const audio = app.audio orelse return;
                 const muted = !audio.muted.load(.monotonic);
