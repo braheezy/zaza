@@ -1688,3 +1688,61 @@ The change saved 10.68 ms with drawing enabled and closed 33% of the drawing-dis
 Six paired 3,000-frame benchmarks put the AW2 intro at **3,723 → 3,849 FPS** against **4,750 FPS** for mGBA. Mission 1 map panning used 0.50% more CPU. Fresh-process control CPU changed by +1.04% on interrupts, −0.31% on bgAffine, −1.98% on LeafGreen and +0.02% on Donkey Kong. [Full intro and controls](../.zig-cache/bench/aw2-early-cpu/controls.log) · [Map panning](../.zig-cache/bench/aw2-early-cpu/map.log)
 
 Thirty-two bounded, drawing-disabled profiles per build estimated that CPU and bus work in the Thumb save routines fell from **9.7 to 2.4 ms**, with mGBA at **1.1 ms**. Across the rest of the opening, cartridge Thumb code outside the known poll measured about **14.5 vs 8.1 ms**. The ARM mixer measured about **24.3 vs 19.6 ms**. Some samples lacked a guest PC, so these estimates only include samples assigned to the specified regions. The next experiment is to count why the cartridge Thumb runner hands instructions back to the general interpreter and time the most frequent handoffs. [Guest-PC samples](../.zig-cache/bench/aw2-early-cpu/residual.log) · [Remaining CPU breakdown](../.zig-cache/bench/aw2-early-cpu/next.log)
+
+### Cartridge Thumb execution during the AW2 opening
+
+At `632a200`, both emulators entered the flash byte-program routine at `0x0808B184` exactly 4,096 times in the first 452 frames from an empty save. Both executed the timer setup store at `0x0808ACCE` 4,097 times. Outside the three known polling ranges, the Zaza execution probes counted 3.00 million individually executed cartridge Thumb instructions. The stable-loop path also credited 0.17 million skipped instructions across the opening. mGBA executed 3.38 million cartridge Thumb instructions outside the same ranges. Repeating the flash driver more often does not explain Zaza's higher cost. [Zaza counts](../.zig-cache/bench/rom-thumb-632/census.log) · [mGBA counts](../.zig-cache/bench/rom-thumb-632/mgba-census.log)
+
+Reclassifying the 32 drawing-disabled profiles by guest address puts about 40% of the cartridge Thumb gap in three small ranges. The times below estimate host CPU and bus work while the guest PC was in each range. They exclude device service and time spent in callees outside those addresses. [Sample breakdown](../.zig-cache/bench/rom-thumb-632/regions.log) · [Guest disassembly](../.zig-cache/bench/rom-thumb-632/guest.asm)
+
+| Guest code, frames 1–452 | Zaza | mGBA |
+| --- | ---: | ---: |
+| Timer setup and shutdown, `0x0808AC80–0x0808AD3F` | 2.48 ms | 0.43 ms |
+| Flash byte programming, `0x0808B180–0x0808B1BF` | 0.79 ms | 0.26 ms |
+| All other cartridge Thumb outside the known polls | 11.19 ms | 7.38 ms |
+
+Five separately instrumented Zaza runs timed the three parts of the cartridge Thumb batch. Median times were 4.47 ms in the read-only prefix (750,488 guest steps including skipped iterations), 11.78 ms in the streaming runner (2,320,900 steps) and 1.42 ms inside the 106,019 scalar fallback instructions. The fallback timer excludes publishing the runner state, advancing devices and entering the next batch. These instrumented timings cover the entire cartridge Thumb batch and use a different denominator from the drawing-disabled samples above. [Batch timings](../.zig-cache/bench/rom-thumb-632/counts.log)
+
+All 57,884 immediate halfword-store fallbacks targeted I/O, including 12,291 writes to timer 2 control and 8,194 to its reload register. Another 16,396 byte stores targeted flash. Letting the runner handle display-setting writes reduced opening CPU time by 0.52% in one rotation and 1.63% in another, but only 0.35% over the full 3,000-frame intro. Specializing common zero-offset transfers and high-register moves yielded less than 0.5% in the opening and no gain over the full intro. [Access counts](../.zig-cache/bench/rom-thumb-632/addresses.log) · [Display trial](../.zig-cache/bench/rom-thumb-632/first.log) · [Opening and intro trials](../.zig-cache/bench/rom-thumb-632/operands.log)
+
+A switch on the upper opcode byte increased paired CPU time by 1.58% in the opening and 0.90% on `interrupts.gba` over ten rotations. The separate trial inlining all 1,024 dispatch entries was stopped during compilation and has no runtime measurement. [Grouped-dispatch trial](../.zig-cache/bench/rom-thumb-632/grouped.log)
+
+Six fresh-process runs per build, with empty saves and drawing enabled, gave the following median wall-clock FPS. The full intro gained 22 FPS from the display-write prototype against a 911 FPS baseline gap. All runtime experiments stayed in scratch builds. [Fresh-process measurements](../.zig-cache/bench/rom-thumb-632/fps.log)
+
+| AW2 from boot | Zaza at `632a200` | Display-write trial | mGBA |
+| --- | ---: | ---: | ---: |
+| 452 frames | 3,486 | 3,492 | 3,955 |
+| 3,000 frames | 3,704 | 3,726 | 4,615 |
+
+In seven instrumented openings all 20,494 timer halfword accesses ended the batch. On 20,493 subsequent scheduler entries the probe observed a pending timer write, which selects `stepTimed` for the following instruction. The timer accesses themselves took 0.36 ms and finishing their batches took another 0.20 ms. [Handoff and re-entry measurements](../.zig-cache/bench/rom-thumb-632/resume.log)
+
+A separate probe timed the following `stepTimed` call in nine fresh-save runs. All 20,494 calls occurred by frame 452. The counts and cumulative times stayed flat through frame 3,000. The times include executing the next CPU instruction and advancing devices. The sum of the per-category medians was 0.55 ms before subtracting any measurement overhead. Back-to-back clock reads accumulated 0.11 ms across the same calls. [Follow-up step timings](../.zig-cache/bench/rom-thumb-632/follow.log)
+
+| Previous timer write | Following steps | Time in following steps |
+| --- | ---: | ---: |
+| Reload | 8,197 | 0.185 ms |
+| Start | 4,100 | 0.118 ms |
+| Stop | 4,099 | 0.095 ms |
+| Control write while already stopped | 4,098 | 0.152 ms |
+
+A shared scheduler prototype allowed batching after a reload-only write. The bus still applied the write one clock later. The current counter determines the first overflow, and the new reload sets the period after it. In twelve alternating ReleaseFast pairs, opening CPU time rose 0.09% and full-intro CPU time fell 0.25%. The prototype was dropped. [Paired CPU measurements](../.zig-cache/bench/rom-thumb-632/defer-reload.log)
+
+Six fresh-save runs per configuration measured the later intro scenes on the baseline and mGBA, with drawing enabled and disabled. Frames 453–3,000 used 669.0 ms on Zaza and 527.7 ms on mGBA, a 141.3 ms gap. With drawing disabled the gap was still 119.4 ms. The next profiling window is frames 1,001–2,000, where 56.4 ms of the 59.9 ms gap remained with drawing disabled. Compare guest-PC and device-service samples in that window to identify which subsystem accounts for the difference. [Scene CPU measurements](../.zig-cache/bench/rom-thumb-632/follow-phase.log)
+
+### PSG noise generation in AW2 frames 1,001–2,000
+
+At `632a200`, eighteen drawing-disabled profiles per emulator sampled only this window, after booting with an empty save. Zaza spent an estimated 159 ms in CPU and bus execution against 117 ms in mGBA. Device timing and service accounted for about 33 and 31 ms respectively. Within Zaza, roughly 16 ms landed on the loop that shifts the PSG noise register. A separate counter found 8,778,000 noise clocks in 886,786 updates, all in 15-bit mode. Individual updates ran up to 32 clocks. [Bounded profiles](../.zig-cache/bench/aw2-middle/profile.log) · [Noise loop samples](../.zig-cache/bench/aw2-middle/noise-lines.log) · [Clock counts](../.zig-cache/bench/aw2-middle/count.log)
+
+The shared PSG now advances up to 14 noise clocks together. The GBA inserts the XOR of bits 0 and 1 at bit 14. For the first 14 clocks neither tap can see a newly inserted bit, so adjacent bit pairs in the original register give all 14 feedback bits. The implementation shifts in those bits directly and handles a partial group with the same rule. A differential test checks the full register against single-clock updates around the 14-clock boundary, through changes of width and across a frame-sequencer tick. [Noise generator](../src/psg.zig) · [Audio tests](../src/audio.zig)
+
+With drawing enabled, six rotating fresh-save runs measured median CPU time for the 1,000 target frames. Each emulator ran the first 1,000 frames before timing began. Zaza saved 15.84 ms and closed 27% of the 58.19 ms baseline gap. Eight checkpoint-based comparisons independently measured a 5.51% median paired CPU reduction. [Fresh-save comparison](../.zig-cache/bench/aw2-middle/result.log) · [Checkpoint comparison](../.zig-cache/bench/aw2-middle/variants.log)
+
+| AW2 frames 1,001–2,000 | Zaza before | Zaza after | mGBA |
+| --- | ---: | ---: | ---: |
+| Median CPU time | 290.61 ms | 274.77 ms | 232.42 ms |
+
+All eight audio tests passed. The 9,088-frame AW2 replay and 3,000 frames apiece of ziggba's `soundDemo` and `audio` produced byte-identical WAV files and final framebuffers before and after the change. [Replay hashes](../.zig-cache/bench/aw2-middle/verify.log)
+
+Six rotating fresh-process runs of the full 3,000-frame intro measured **3,800 → 4,039 FPS** for Zaza and **4,719 FPS** for mGBA, including process startup and shutdown. Median paired process CPU time fell 6.04%. In six pairs per control, CPU time changed by +0.48% on soundDemo, −0.33% on audio, −1.47% on Donkey Kong and −0.62% on interrupts. [Full intro and control timings](../.zig-cache/bench/aw2-middle/controls.log)
+
+The next target in this window is the guest ARM mixer at `0x03001180–0x0300132F`. In the baseline samples it accounted for 65.9 ms on Zaza and 55.3 ms on mGBA. Split the conditional branches, sample loads and arithmetic around `0x030012C0–0x030012FF` before extending the existing multiply optimization. [Guest-PC breakdown](../.zig-cache/bench/aw2-middle/profile.log)

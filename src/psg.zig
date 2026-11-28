@@ -145,10 +145,14 @@ pub fn advance(self: *Psg, cycles: u64) void {
                 },
                 3 => {
                     if ((self.regs[14] & 0xF0) >= 0xE0) continue;
-                    for (0..steps) |_| {
-                        const feedback = (self.lfsr ^ (self.lfsr >> 1)) & 1;
-                        self.lfsr = (self.lfsr >> 1) | (feedback << 14);
-                        if (self.regs[14] & 8 != 0) self.lfsr = (self.lfsr & ~@as(u15, 64)) | (feedback << 6);
+                    if (self.regs[14] & 8 == 0) {
+                        self.lfsr = advanceNoise15(self.lfsr, steps);
+                    } else {
+                        for (0..steps) |_| {
+                            const feedback = (self.lfsr ^ (self.lfsr >> 1)) & 1;
+                            self.lfsr = (self.lfsr >> 1) | (feedback << 14);
+                            self.lfsr = (self.lfsr & ~@as(u15, 64)) | (feedback << 6);
+                        }
                     }
                 },
                 else => unreachable,
@@ -161,6 +165,19 @@ pub fn advance(self: *Psg, cycles: u64) void {
         }
         left -= batch;
     }
+}
+
+fn advanceNoise15(initial: u15, steps: u32) u15 {
+    // For the first 14 clocks, taps 0 and 1 both come from the initial register.
+    // Bit i of this XOR is the feedback bit inserted on clock i + 1.
+    var state = initial;
+    var left = steps;
+    while (left >= 14) : (left -= 14) {
+        state = (state >> 14) | ((state ^ (state >> 1)) << 1);
+    }
+    if (left == 0) return state;
+    const clocks: u4 = @intCast(left);
+    return (state >> clocks) | ((state ^ (state >> 1)) << (15 - clocks));
 }
 
 fn clockLength(self: *Psg, ch: usize) void {

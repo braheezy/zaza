@@ -312,6 +312,27 @@ test "noise feedback repeats at 127 or 32767 clocks and retrigger reseeds it" {
     }
 }
 
+test "noise batches retain every feedback bit across width changes" {
+    var audio: Audio = .{};
+    audio.write(u8, base + 0x24, 0x80);
+    audio.write(u16, base + 24, 0xF000);
+    audio.write(u16, base + 28, 0x8000);
+    var expected: u15 = 0x7FFF;
+    for ([_]u8{ 0, 8, 0 }) |width| {
+        audio.write(u8, base + 28, width);
+        for ([_]u32{ 1, 13, 14, 15, 27, 28, 29, 32, 1025 }) |clocks| {
+            for (0..clocks) |_| {
+                const feedback = (expected ^ (expected >> 1)) & 1;
+                expected = (expected >> 1) | (feedback << 14);
+                if (width == 8) expected = (expected & ~@as(u15, 64)) | (feedback << 6);
+            }
+            audio.psg.advance(32 * clocks - 1);
+            audio.psg.advance(1);
+            try std.testing.expectEqual(expected, audio.psg.lfsr);
+        }
+    }
+}
+
 test "Direct Sound requests DMA before fetching the next output word" {
     var audio: Audio = .{ .master_enabled = true, .direct_control = 0x0300 };
     const fifo_address = base + fifo_start;
