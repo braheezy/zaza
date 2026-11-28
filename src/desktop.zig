@@ -8,6 +8,7 @@ const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
 const input = @import("libzaza").input;
 const Config = @import("desktop_config.zig");
+const Keyboard = @import("keyboard_window.zig");
 const Store = @import("state_file.zig");
 const Menu = @import("macos_menu.zig");
 const SaveFile = @import("save_file.zig");
@@ -50,7 +51,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .storage = storage, .options = options, .audio = live_audio, .config = config };
+    app.* = .{ .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, initial, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
@@ -191,6 +192,9 @@ const App = struct {
     menu: Menu = undefined,
     initial_rom: ?[]const u8 = null,
     config: Config,
+    bindings: Keyboard.Bindings,
+    bindings_mutex: std.Io.Mutex = .init,
+    bindings_changed: bool = false,
     storage: Storage,
     options: cartridge.Options,
     game: ?Game = null,
@@ -283,6 +287,18 @@ const App = struct {
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
+            },
+            .configure_keyboard => {
+                const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
+                    Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
+                    return;
+                };
+                if (result) |bindings| {
+                    app.bindings_mutex.lockUncancelable(app.core.io);
+                    defer app.bindings_mutex.unlock(app.core.io);
+                    app.bindings = bindings;
+                    app.bindings_changed = true;
+                }
             },
             .library => {
                 var arena = std.heap.ArenaAllocator.init(app.core.allocator);
@@ -515,6 +531,12 @@ const App = struct {
     }
 
     pub fn pollInput(app: *App, core: *mach.Core) void {
+        app.bindings_mutex.lockUncancelable(core.io);
+        defer app.bindings_mutex.unlock(core.io);
+        if (app.bindings_changed) {
+            app.keys = .{};
+            app.bindings_changed = false;
+        }
         var events = core.events(.default);
         while (events.next()) |event| {
             switch (event) {
@@ -541,14 +563,14 @@ const App = struct {
                             .quit => core.exit(),
                             .showFps => app.config.show_fps = !app.config.show_fps,
                         }
-                    } else if (mappedButton(key.key)) |button| {
+                    } else if (app.bindings.button(physicalKey(key.key))) |button| {
                         app.keys.press(button);
                     }
                 },
                 .key_release => |key| {
                     if (app.rewind_key == key.key) app.endRewind();
                     if (app.fast_forward_key == key.key) app.fast_forward_key = null;
-                    if (mappedButton(key.key)) |button| app.keys.release(button);
+                    if (app.bindings.button(physicalKey(key.key))) |button| app.keys.release(button);
                 },
                 else => {},
             }
@@ -739,25 +761,12 @@ fn lockWindowSize(window: *objc.app_kit.Window) void {
 }
 
 fn shortcutAction(config: *const Config, key: mach.Core.KeyButtonID, mods: mach.Core.KeyMods) ?Config.Action {
-    const physical: Config.Key = switch (key) {
-        inline else => |button| @field(Config.Key, @tagName(button)),
-    };
-    return config.action(physical, .{ .ctrl = mods.control, .shift = mods.shift, .alt = mods.alt, .meta = mods.super });
+    return config.action(physicalKey(key), .{ .ctrl = mods.control, .shift = mods.shift, .alt = mods.alt, .meta = mods.super });
 }
 
-fn mappedButton(key: mach.Core.KeyButtonID) ?input.Button {
+fn physicalKey(key: mach.Core.KeyButtonID) Config.Key {
     return switch (key) {
-        .x => .a,
-        .z => .b,
-        .left_shift => .select,
-        .enter => .start,
-        .right => .right,
-        .left => .left,
-        .up => .up,
-        .down => .down,
-        .s => .r,
-        .a => .l,
-        else => null,
+        inline else => |button| @field(Config.Key, @tagName(button)),
     };
 }
 

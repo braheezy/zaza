@@ -12,6 +12,7 @@ pub const Action = enum(isize) {
     toggle_mute,
     open_rom,
     library,
+    configure_keyboard,
     open_recent,
     apply_patch,
     save_screenshot,
@@ -69,6 +70,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const bar = send(class("NSMenu"), "new", *Id, .{});
     defer bar.release();
     const application_menu = addSubmenu(bar, "Zaza");
+    _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", ",");
     _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
     const file_menu = addSubmenu(bar, "File");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");

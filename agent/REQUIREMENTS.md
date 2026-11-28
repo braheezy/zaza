@@ -283,6 +283,8 @@ The emulator shall support configurable input-latency reduction through speculat
 
 Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
 
+The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings and restoring defaults. Controller support and binding profiles remain open.
+
 - [x] **REQ-061 — Input recording**
 
 The emulator shall support deterministic input recording and playback, including frame-exact reproduction where the initial machine state and configuration are identical.
