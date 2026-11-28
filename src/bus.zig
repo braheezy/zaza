@@ -649,6 +649,10 @@ inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value
     return value;
 }
 
+pub inline fn iwramHalfword(self: *const Bus, address: u32) u16 {
+    return std.mem.readInt(u16, self.iwram[address % iwram_size_bytes ..][0..2], .little);
+}
+
 pub inline fn iwramWord(self: *const Bus, address: u32) u32 {
     return std.mem.readInt(u32, self.iwram[address % iwram_size_bytes ..][0..4], .little);
 }
@@ -773,6 +777,13 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
     self.cartridge_prefetch.advance(cycles);
     if (region == 3) self.iwram_data_cycles += cycles;
     return true;
+}
+
+// A parallel save read has no side effects. An outstanding flash erase can
+// change its result as devices advance, so that read needs the timed bus.
+pub fn stableSaveByte(self: *const Bus, address: u32) ?u8 {
+    if (!SaveMemory.containsParallel(address) or self.save.flash.pending_erase != null) return null;
+    return self.save.readParallel(address);
 }
 
 pub fn readData(self: *Bus, comptime T: type, address: u32) T {

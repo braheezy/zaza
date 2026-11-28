@@ -328,6 +328,9 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
     if (self.cpu.instruction_address < Bus.bios_size_bytes and self.cpu.inArmState() and !bus.irqLine()) {
         return self.runBatch(limit, .bios);
     }
+    if (region == 0x03 and !self.cpu.inArmState() and !bus.irqLine()) {
+        return @call(.never_inline, runBatch, .{ self, limit, .iwram_thumb });
+    }
     return self.runBatch(limit, .generic);
 }
 
@@ -381,11 +384,11 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, arm_dispatch, arm_masked, iwram, iwram_jumps, iwram_thumb, rom }) !usize {
     const bus = &self.bus;
     const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
-    const arm_state = mode != .generic or self.cpu.inArmState();
+    const arm_state = if (mode == .generic) self.cpu.inArmState() else mode != .iwram_thumb;
     const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic or mode == .bios;
     if (defer_irq_access and arm_state) {
         bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
@@ -396,11 +399,13 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, a
     };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
-        if (iwram or mode == .rom or mode == .bios) {
+        if (iwram or mode == .rom or mode == .bios or mode == .iwram_thumb) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const budget = before_edge -| 1;
             const run = if (mode == .bios)
                 self.cpu.runBiosArm(bus, limit - index, budget)
+            else if (mode == .iwram_thumb)
+                self.cpu.runIwramThumb(bus, limit - index, budget)
             else if (iwram)
                 self.cpu.runArmIwramSpan(bus, limit - index, budget, mode == .iwram_jumps)
             else
@@ -425,7 +430,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, a
                 continue;
             }
         }
-        const cycles = try self.stepInstruction(mode != .generic and mode != .bios);
+        const cycles = try self.stepInstruction(mode != .generic and mode != .bios and mode != .iwram_thumb);
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
             self.advanceClock(cycles);
@@ -773,6 +778,59 @@ test "IWRAM ARM batch stops after switching to Thumb" {
     try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(8));
     _ = try machine.stepBatch(1);
     try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[1]);
+}
+
+test "IWRAM Thumb spans preserve queued code and save reads across HBlank" {
+    const std = @import("std");
+    const start = Bus.iwram_base + 0x7FFA;
+    const program = [_]u16{
+        0x7008, // STRB r0, [r1] patches the instruction fetched by this store.
+        0x7835, // LDRB r5, [r6]
+        0x2201, // MOV r2, #1 (patched to #42 on the second visit)
+        0x3401, // ADD r4, #1
+        0x2C01, // CMP r4, #1
+        0xD0FA, // BEQ to LDRB across the IWRAM mirror boundary
+        0x4282, // CMP r2, r0
+        0xE7FD, // B to CMP
+    };
+    for ([_]u32{ Bus.ewram_base, 0x0E00_0000, 0x0F00_0000 }, 0..) |source, case| {
+        var machine: Machine = undefined;
+        machine.initCartridge("FLASH_V126");
+        const bus = &machine.bus;
+        bus.save.storage[0] = 0x55;
+        if (case == 2) bus.save.flash.pending_erase = .{ .offset = 0, .size = 4096, .cycles_left = 8 };
+        for (program, 0..) |op, i| bus.writeData(u16, start + @as(u32, @intCast(i * 2)), op);
+        bus.writeData(u32, Bus.iwram_base + 0x80, 0x7B);
+        bus.writeData(u32, 0x0400_00D4, Bus.iwram_base + 0x80);
+        bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+        bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // Transfer one word on HBlank.
+        machine.elapsed_cycles = timing.hblank_start - 7;
+        bus.display_phase = machine.elapsed_cycles;
+        machine.cpu.cpsr |= 1 << 5;
+        machine.cpu.instruction_address = start;
+        machine.cpu.pipeline = bus.fetchThumbPair(start);
+        machine.cpu.registers[0] = 42;
+        machine.cpu.registers[1] = start + 4;
+        machine.cpu.registers[6] = source;
+        var reference = machine;
+        var saw_prefetched = false;
+        for ([_]usize{ 1, 1, 1, 1, 1, 8, 8, 8, 8 }) |limit| {
+            const count = try machine.stepBatch(limit);
+            try std.testing.expect(count > 0 and count <= limit);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, machine.dma_cycles_pending);
+            if (machine.cpu.instruction_address == start + 6 and machine.cpu.registers[4] == 0) {
+                try std.testing.expectEqual(@as(u32, 1), machine.cpu.registers[2]);
+                saw_prefetched = true;
+            }
+        }
+        try std.testing.expect(saw_prefetched);
+        try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
+        try std.testing.expectEqual(@as(u8, 0x7B), bus.ewram[0]);
+    }
 }
 
 test "Thumb polling observes HBlank DMA at the same instruction as single stepping" {

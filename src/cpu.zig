@@ -1088,6 +1088,64 @@ pub fn runRomAluSpan(self: *Cpu, bus: anytype, comptime T: type, limit: usize, c
     return .{ .steps = count, .cycles = cycles };
 }
 
+// IWRAM is writable. Fetch before a data store, and keep both queued halfwords
+// until they execute or a taken branch refills the pipeline.
+pub fn runIwramThumb(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    var run: InstructionRun = .{};
+    var pc = self.instruction_address;
+    var queue = self.pipeline orelse return run;
+    var latch = bus.prefetch_word;
+    const internal_before = self.internal_cycles;
+    while (run.steps < limit and run.cycles < budget) {
+        const fetch = pc +% 4;
+        if (fetch >> 24 != 3) break;
+        const op: u16 = @truncate(queue[0]);
+        const next = bus.iwramHalfword(fetch);
+        var next_pc = pc + 2;
+        var next_queue = [2]u32{ queue[1], next };
+        const shift: u5 = @intCast((fetch & 2) * 8);
+        var next_latch = (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
+        var extra: u8 = 0;
+        const available = budget - run.cycles - 1;
+        if (op < 0x4000 or op & 0xFFC0 == 0x4280) {
+            self.executeThumbLowAlu(op, op) catch unreachable;
+        } else if (op >> 12 == 7) {
+            const address = self.registers[@as(u3, @truncate(op >> 3))] +% @as(u5, @truncate(op >> 6));
+            const reg: u3 = @truncate(op);
+            const load = op & 0x0800 != 0;
+            extra = self.accessRam(bus, .work, .byte, address, reg, load, available) orelse blk: {
+                // The opcode fetch has already stopped cartridge prefetch.
+                const cycles = timing.saveAccessCycles(bus.waitcnt) + 1;
+                if (!load or cycles > available) break;
+                self.finishThumbLoad(reg, bus.stableSaveByte(address) orelse break);
+                break :blk cycles;
+            };
+        } else if (op >= 0xD000 and op < 0xDE00 or op >> 11 == 0x1C) {
+            const unconditional = op >> 11 == 0x1C;
+            if (unconditional or evaluateCondition(@truncate(op >> 8), self.readFlags())) {
+                next_pc = thumbBranchTarget(fetch, op, unconditional);
+                if (available < 2 or next_pc >> 24 != 3 or (next_pc +% 2) >> 24 != 3) break;
+                next_queue = .{ bus.iwramHalfword(next_pc), bus.iwramHalfword(next_pc + 2) };
+                const pair = next_queue[0] | (next_queue[1] << 16);
+                next_latch = if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
+                extra = 2;
+            }
+        } else break;
+        latch = next_latch;
+        queue = next_queue;
+        pc = next_pc;
+        run.steps += 1;
+        run.cycles += 1 + extra;
+    }
+    if (run.steps != 0) {
+        self.instruction_address = pc;
+        self.pipeline = queue;
+        const internal = self.internal_cycles - internal_before;
+        bus.finishIwramRun(run.cycles - internal, internal, latch);
+    }
+    return run;
+}
+
 const ThumbStep = packed struct(u8) {
     // The runner charges Game Pak cycles after the handler returns.
     // ROM loads use this field for the number of Game Pak halfword transfers.
