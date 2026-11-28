@@ -325,6 +325,9 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         }
         return self.runThumbBatch(limit, interval, &cache.thumb);
     }
+    if (self.cpu.instruction_address < Bus.bios_size_bytes and self.cpu.inArmState() and !bus.irqLine()) {
+        return self.runBatch(limit, .bios);
+    }
     return self.runBatch(limit, .generic);
 }
 
@@ -378,12 +381,12 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, bios, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
     const bus = &self.bus;
     const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = mode != .generic or self.cpu.inArmState();
-    const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic;
+    const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic or mode == .bios;
     if (defer_irq_access and arm_state) {
         bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
             (bus.batch_deadline - self.elapsed_cycles);
@@ -393,12 +396,15 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
     };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
-        if (iwram or mode == .rom) {
+        if (iwram or mode == .rom or mode == .bios) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
-            const run = if (iwram)
-                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps)
+            const budget = before_edge -| 1;
+            const run = if (mode == .bios)
+                self.cpu.runBiosArm(bus, limit - index, budget)
+            else if (iwram)
+                self.cpu.runArmIwramSpan(bus, limit - index, budget, mode == .iwram_jumps)
             else
-                self.cpu.runRomAluSpan(bus, u32, limit - index, before_edge -| 1);
+                self.cpu.runRomAluSpan(bus, u32, limit - index, budget);
             // For mixed ROM code, amortize the next span probe across a device interval.
             if (mode == .rom and run.steps == 0) {
                 return index + try self.runBatch(limit - index, .arm_dispatch);
@@ -419,7 +425,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
                 continue;
             }
         }
-        const cycles = try self.stepInstruction(mode != .generic);
+        const cycles = try self.stepInstruction(mode != .generic and mode != .bios);
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
             self.advanceClock(cycles);
@@ -671,6 +677,65 @@ test "BIOS batch hands off to the Thumb cartridge runner" {
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqualDeep(reference.bus, batched.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+}
+
+test "BIOS LZ77 WRAM and VRAM calls match timed steps through the copy and return" {
+    const std = @import("std");
+    const bios = @embedFile("emibios");
+    for ([_]u8{ 0x11, 0x12 }) |swi| {
+        var rom: [64]u8 = @splat(0);
+        rom[0..4].* = .{ 0, 0, swi, 0xef };
+        rom[4..8].* = .{ 0xfe, 0xff, 0xff, 0xea }; // B to self.
+        // Two literals, then an 18-byte backreference with distance two.
+        rom[32..41].* = .{ 0x10, 20, 0, 0, 0x20, 0x12, 0x34, 0xf0, 1 };
+        var machine: Machine = undefined;
+        machine.initCartridgeWithBios(&rom, bios);
+        machine.cpu.registers[0] = Bus.rom_base + 32;
+        machine.cpu.registers[1] = if (swi == 0x11) Bus.ewram_base else Bus.vram_base;
+        machine.bus.writeData(u16, Bus.waitcnt_address, 0x401c);
+        machine.advanceClock(timing.hblank_start - 40);
+        var reference = machine;
+
+        // Vary the instruction budget so the last fetch, data sequence, banked
+        // registers and flags are checked at different points within the loop.
+        for (0..512) |i| {
+            const count = try machine.stepBatch(1 + i % 11);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+        } else return error.BiosDidNotReturn;
+        const result = if (swi == 0x11) machine.bus.ewram[0..20] else machine.bus.vram[0..20];
+        try std.testing.expectEqualSlices(u8, &([_]u8{ 0x12, 0x34 } ** 10), result);
+    }
+}
+
+test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0..4], 0xe0c1_00b2, .little); // STRH r0, [r1], #2
+    std.mem.writeInt(u32, bios[4..8], 0xe5d3_2000, .little); // LDRB r2, [r3]
+    std.mem.writeInt(u32, bios[8..12], 0xeaff_fffe, .little);
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    machine.cpu.registers[0] = 0xabcd;
+    machine.cpu.registers[1] = Bus.vram_base;
+    machine.cpu.registers[3] = Bus.vcount_address;
+    machine.advanceClock(timing.hblank_start - 2);
+    var reference = machine;
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 1).steps);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(3));
+    try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(@as(usize, 0), machine.cpu.runBiosArm(&machine.bus, 3, 100).steps);
+    try std.testing.expectEqual(@as(usize, 1), try machine.stepBatch(1));
+    try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
 }
 
 test "IWRAM ARM batch observes an IRQ enabled by a guest store" {

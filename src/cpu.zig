@@ -842,7 +842,7 @@ fn runArmRamTransfer(
 inline fn accessRam(
     self: *Cpu,
     bus: anytype,
-    comptime memory: enum { work, work_and_video },
+    comptime memory: enum { work, work_and_video, video_byte_load },
     comptime op: ArmTransfer.Operation,
     address: u32,
     register: u4,
@@ -854,7 +854,7 @@ inline fn accessRam(
     const region: u8 = @truncate(address >> 24);
     const bytes = bus.workRamBytes(T, aligned) orelse blk: {
         // A byte store to VRAM has mode-dependent duplication and OBJ rules.
-        if (memory == .work or T == u8 or region != 6) return null;
+        if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load))) return null;
         break :blk bus.videoRamBytes(T, aligned) orelse return null;
     };
     const data_cycles = timing.ramAccessCycles(T, region);
@@ -865,10 +865,106 @@ inline fn accessRam(
         self.writeGeneralRegister(register, op.loadValue(std.mem.readInt(T, bytes, .little), address));
     } else {
         std.mem.writeInt(T, bytes, @truncate(self.readRegister(register)), .little);
-        if (memory == .work_and_video and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
+        if (memory != .work and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
     }
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += internal;
+    return cycles;
+}
+
+/// Each BIOS fetch costs one cycle. Work from the live queue, publishing the
+/// final fetch latch and bus state when a budget or unsupported opcode ends the span.
+pub fn runBiosArm(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    const bios = bus.bios orelse return .{};
+    var queue = self.pipeline orelse return .{};
+    var run: InstructionRun = .{};
+    const internal_before = self.internal_cycles;
+    var nonsequential = false;
+    var next_rom_address: ?u32 = null;
+    while (run.steps < limit and run.cycles < budget) {
+        const pc = self.instruction_address;
+        if (pc > bios.len - 12) break;
+        const word = queue[0];
+        const condition: u4 = @truncate(word >> 28);
+        if (condition == 15) break;
+        const execute = condition == 14 or conditionPassed(condition, self.readFlags());
+        var extra: u64 = 0;
+        var rom_after: ?u32 = null;
+        if (word & 0x0e00_0000 == 0x0a00_0000) {
+            if (execute) {
+                const target = armBranchTarget(pc, word);
+                if (target > bios.len - 8 or budget - run.cycles < 3) break;
+                if (word & (1 << 24) != 0) self.writeGeneralRegister(link_register, pc + 4);
+                const pair = std.mem.readInt(u64, bios[target..][0..8], .little);
+                queue = .{ @truncate(pair), @truncate(pair >> 32) };
+                self.instruction_address = target;
+                next_rom_address = null;
+                nonsequential = false;
+                run.cycles += 3;
+                run.steps += 1;
+                continue;
+            }
+        } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e50_00f0 == 0x0040_00b0) {
+            if (execute) {
+                extra = self.biosTransfer(bus, word, budget - run.cycles - 1, &rom_after) orelse break;
+            }
+        } else if (word != 0xe1a0_0000) { // MOV r0,r0 only advances the pipeline.
+            const decoded = (decodeArmDataProcessing(word) catch break) orelse break;
+            if (decoded.destination == program_counter) break;
+            if (execute) {
+                extra = @intFromBool(decoded.registerShift());
+                if (budget - run.cycles <= extra) break;
+                _ = self.executeArmDataProcessing(decoded);
+            }
+        }
+        queue = .{ queue[1], std.mem.readInt(u32, bios[pc + 8 ..][0..4], .little) };
+        self.instruction_address = pc + 4;
+        nonsequential = extra != 0;
+        next_rom_address = rom_after;
+        run.cycles += 1 + extra;
+        run.steps += 1;
+    }
+    if (run.steps != 0) {
+        self.pipeline = queue;
+        const internal = self.internal_cycles - internal_before;
+        bus.bus_cycles += run.cycles - internal;
+        bus.cpu_internal_cycles += internal;
+        bus.next_rom_data_address = next_rom_address;
+        bus.next_fetch_nonsequential = nonsequential;
+        bus.cartridge_prefetch = .{};
+        bus.dma_bus_word = null;
+        bus.prefetch_word = queue[1];
+        bus.bios_fetch_word = queue[1];
+    }
+    return run;
+}
+
+// LZ77 reads compressed bytes and backreferences, then writes bytes to WRAM
+// or packs them into halfwords for VRAM. MMIO and special mappings use step.
+fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u32) ?u8 {
+    const halfword = word & (1 << 26) == 0;
+    const transfer = decodeArmTransfer(self, word, halfword) catch return null;
+    if (transfer.data_register == program_counter or (transfer.writeback and transfer.base_register == program_counter)) return null;
+    const address = transfer.address;
+    const reg = transfer.data_register;
+    const cycles = if (halfword)
+        self.accessRam(bus, .work_and_video, .halfword, address, reg, false, budget) orelse return null
+    else if (!transfer.load)
+        self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
+    else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
+        const offset = address & 0x01ff_ffff;
+        if (bus.matrix != null or offset >= bus.rom.len) return null;
+        // The intervening BIOS instruction fetch ends any Game Pak sequence.
+        const window: u2 = @truncate(address >> 25);
+        const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, window) + 1;
+        if (cost > budget) return null;
+        self.writeGeneralRegister(reg, bus.rom[offset]);
+        self.internal_cycles += 1;
+        rom_after.* = (address & ~@as(u32, 1)) + 2;
+        break :read cost;
+    } else self.accessRam(bus, .video_byte_load, .byte, address, reg, true, budget) orelse return null;
+    if (transfer.writeback and (!transfer.load or reg != transfer.base_register))
+        self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
     return cycles;
 }
 

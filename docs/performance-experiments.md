@@ -1435,3 +1435,34 @@ Each fresh process ran 3,000 frames against the same BIOS and an empty save. The
 | ziggba mode4flip | 52,621 | 53,563 | -1.9% |
 
 On Mission 1, six alternating pairs measured the same 3,000 frames of map panning after the 6,088-frame setup. Median CPU time fell from **1.180 s to 1.048 s**, or **11.3%** by paired change. [Input tape](replays/aw2-cleanup.input) · [Mission 1 measurements](../.zig-cache/bench/aw2-render-live/retained-map.log)
+
+### BIOS LZ77 decompression in the ARM interpreter
+
+At `8f16d40`, the bundled BIOS decompressed AW2's graphics using an ARM loop with conditional branches, shifts, byte reads and halfword stores. During the 3,000-frame intro, 1,703,101 instructions in that range were `MOV r0,r0` padding. Each BIOS instruction fetch takes one guest cycle. The interpreter now reads consecutive words directly from the BIOS image and carries the two-word instruction queue through arithmetic, BIOS-local branches and ordinary byte or halfword transfers. A padding instruction still consumes its instruction slot and fetch cycle. On leaving the batch, the interpreter publishes its cycle totals, Game Pak sequence state and protected BIOS fetch word. The timed interpreter handles peripheral accesses, exceptions and the instruction that reaches a device deadline. Any cartridge or BIOS image can use the same path. [BIOS interpreter](../src/cpu.zig) · [Device deadlines and differential tests](../src/machine.zig)
+
+In the intro, 4,931,272 of the 4,950,617 instructions at `0x640–0x73F` retired in the batch (99.6%). The total matches the earlier counts from stock Zaza and mGBA. Mission 1 executed zero instructions in this range during the measured map window. A separate 90-frame cartridge repeatedly invoked `LZ77UnCompVram` with two literal bytes followed by 455 overlapping 18-byte backreferences at distance two, expanding to 8 KiB. In the initial four-run experiment, batching arithmetic and branches saved 47% of CPU time on that cartridge. Including VRAM byte reads and halfword stores raised the saving to 62%. The retained version also handles WRAM byte stores and backed Game Pak byte reads. [Instruction counts](../.zig-cache/bench/bios-lz/counts.log) · [Isolated experiments](../.zig-cache/bench/bios-lz/trials.log)
+
+Nine fresh runs per emulator measured the decompression-heavy windows below, including process startup. Both ziggba demos decompress their images at boot. Afterward they mostly wait for VBlank and flip pages every 120 frames. The 30-frame window shows the startup improvement more clearly than the standard 3,000-frame score. [Short-window timings](../.zig-cache/bench/bios-lz/short.log)
+
+| Workload | Frames | Previous FPS | Updated FPS | mGBA FPS | Paired Zaza CPU change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repeated BIOS LZ77 backreferences to VRAM | 90 | 427 | 1,075 | 1,665 | −60.6% |
+| ziggba mode4fliplz, WRAM destination | 30 | 2,995 | 3,941 | 3,292 | −27.9% |
+| ziggba mode4flip, VRAM destination | 30 | 1,466 | 2,849 | 2,641 | −52.1% |
+
+Both BIOS calls produced the expected bytes in differential tests against single steps. The tests compare the CPU, bus and elapsed cycles across instruction budgets, a display edge, a peripheral read and the return to cartridge code. Stock and candidate matched at all 37 serialized-state and framebuffer checkpoints across AW2 (including reset), DK, SM64, LeafGreen and both ziggba demos. AW2 also produced byte-identical WAV and BMP files over the 9,088-frame route. [Replay verification](../.zig-cache/bench/bios-lz/verify.log)
+
+Six runs per build measured the standard 3,000-frame boot window. The AW2 intro reached **2,884 FPS** against mGBA's **4,616 FPS** in the same rotation. [Fresh-start timings](../.zig-cache/bench/bios-lz/boot.log)
+
+| ROM | Previous FPS | Updated FPS | Paired Zaza CPU change |
+| --- | ---: | ---: | ---: |
+| Advance Wars 2 intro | 2,766 | 2,884 | −4.3% |
+| ziggba mode4fliplz | 63,089 | 66,909 | −5.7% |
+| ziggba mode4flip | 52,077 | 63,013 | −18.2% |
+| ziggba interrupts | 3,350 | 3,306 | +1.0% |
+| Donkey Kong | 1,560 | 1,523 | −0.3% |
+| SM64 benchmark | 1,993 | 1,998 | +0.1% |
+
+Mission 1 took **1.097 s before and 1.068 s after** over 3,000 map frames (−2.5% paired CPU time). Other BIOS code can use the same interpreter path, so this scene measures its broader effect. [Mission 1 replay timings](../.zig-cache/bench/bios-lz/map.log)
+
+Donkey Kong and interrupts both lost wall-clock FPS in the fresh-start run. Five more pairs replayed the same window from an in-process checkpoint, alternating build order. Median paired CPU time changed by −0.01% on Donkey Kong and −0.13% on interrupts. [Control repeats](../.zig-cache/bench/bios-lz/controls.log)
