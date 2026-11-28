@@ -33,9 +33,9 @@ pub fn frame(self: *Recording, io: std.Io, buttons: zaza.input.Buttons, active: 
     if (self.cheats_changed) {
         if (active.len != 0 or self.had_cheats) {
             try self.file.writeStreamingAll(io, "freeze-clear\n");
-            var line: [64]u8 = undefined;
+            var line: [256]u8 = undefined;
             for (active) |op| {
-                const text = try std.fmt.bufPrint(&line, "freeze {s} {x} {x}\n", .{ @tagName(op.width), op.address, op.value });
+                const text = try std.fmt.bufPrint(&line, "cheat-op {f}\n", .{std.json.fmt(op, .{})});
                 try self.file.writeStreamingAll(io, text);
             }
         }
@@ -99,12 +99,11 @@ test "cheat changes in a mid-game recording replay through the session entry poi
     defer recording.close(io);
     const Op = @import("cheats.zig").Operation;
     const red = [_]Op{try Op.init(.halfword, 0x02000000, 0x001f)};
-    const blue = [_]Op{try Op.init(.halfword, 0x02000000, 0x7c00)};
+    const blue = [_]Op{ .{ .kind = .hook, .address = 0x08000018, .value = 0 }, .{ .kind = .keys_exact, .address = 0, .value = 1 }, try Op.init(.halfword, 0x02000000, 0x7c00) };
     for ([_][]const Op{ &red, &.{}, &blue }) |active| {
-        const buttons: zaza.input.Buttons = 0;
+        const buttons: zaza.input.Buttons = 1;
         recording.cheats_changed = true;
-        for (active) |op| op.apply(machine);
-        try machine.runFrame(buttons);
+        try Op.runFrame(active, machine, buttons);
         try recording.frame(io, buttons, active);
     }
     var pixels: zaza.video.Frame = undefined;

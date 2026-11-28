@@ -160,6 +160,13 @@ pub fn verifyTranscript(
             state.cheats = freezes.items;
             continue;
         }
+        if (desktop_recording and std.mem.startsWith(u8, line, "cheat-op ")) {
+            const op = try std.json.parseFromSliceLeaky(Operation, arena, line[9..], .{});
+            try op.validate();
+            try freezes.append(arena, op);
+            state.cheats = freezes.items;
+            continue;
+        }
         if (desktop_recording and std.mem.startsWith(u8, line, "freeze ")) {
             var fields = std.mem.tokenizeScalar(u8, line[7..], ' ');
             const width = std.meta.stringToEnum(Operation.Width, fields.next() orelse return error.InvalidTranscriptCommand) orelse return error.InvalidTranscriptCommand;
@@ -213,8 +220,7 @@ const State = struct {
                 self.frame = slot.frame;
             },
             .step => |step| for (0..step.frames) |_| {
-                for (self.cheats) |op| op.apply(self.machine);
-                try self.machine.runFrame(step.buttons);
+                try Operation.runFrame(self.cheats, self.machine, step.buttons);
                 self.frame += 1;
             },
         }

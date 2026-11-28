@@ -83,6 +83,7 @@ const Game = struct {
     frames_to_advance: u32 = 0,
     states: Store,
     cheats: Cheats,
+    cheat_crc: u16,
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -136,7 +137,8 @@ const Game = struct {
         var digest: [32]u8 = undefined;
         std.crypto.hash.Blake3.hash(rom, &digest, .{});
         const cheat_path = try std.fmt.allocPrint(allocator, "{s}/{x}.json", .{ storage.cheats, &digest });
-        var cheats = Cheats.open(gpa, io, cheat_path) catch |err| blk: {
+        const cheat_crc = @import("codebreaker.zig").gameId(rom);
+        var cheats = Cheats.open(gpa, io, cheat_path, cheat_crc) catch |err| blk: {
             std.log.warn("Couldn’t load cheats for {s}: {s}", .{ filename, @errorName(err) });
             break :blk Cheats.empty(gpa);
         };
@@ -149,6 +151,7 @@ const Game = struct {
             .rom_name = rom_name,
             .states = states,
             .cheat_path = cheat_path,
+            .cheat_crc = cheat_crc,
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
@@ -509,7 +512,7 @@ const App = struct {
         const game = if (app.game) |*g| g else return;
         const identity = game.states.identity;
         // The modal can process Finder opens. The editor owns its draft before polling events.
-        var edited = try @import("cheat_window.zig").edit(core.allocator, game.title, game.cheats.entries) orelse return;
+        var edited = try @import("cheat_window.zig").edit(core.allocator, game.title, game.cheats.entries, game.cheat_crc) orelse return;
         errdefer edited.deinit();
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
@@ -856,8 +859,7 @@ const App = struct {
         for (0..frames) |_| {
             game.history.beforeFrame(machine);
             const buttons = app.keys.sample();
-            for (game.cheats.active) |op| op.apply(machine);
-            machine.runFrame(buttons) catch |err| {
+            Cheats.Operation.runFrame(game.cheats.active, machine, buttons) catch |err| {
                 std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
                 core.exit();

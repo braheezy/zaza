@@ -438,6 +438,11 @@ Enable **Audio → Show Channel Meters** to see the peak level of each routed ch
 
 Open **Emulation → Cheats…** while a game is loaded. Add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
 
-The initial decoder accepts unencrypted GBA CodeBreaker constant writes to external or internal work RAM. Type 3 writes a byte (`3AAAAAAA 00VV`), and type 8 writes a little-endian halfword at an even address (`8AAAAAAA VVVV`). For example, `82000000 1234` writes `0x1234` to `0x02000000`. This illustrates the syntax; the meaning of that address depends on the game. Master codes, encryption, and conditional sequences are unsupported. An invalid line prevents the entire draft from being applied.
+Paste codes in their published order, one <code>XXXXXXXX YYYY</code> per line. Zaza supports byte and halfword writes, bitwise AND and OR, addition, slide writes, literal blocks (super codes), memory comparisons and button conditions. A condition controls the next complete command in its group, including every value of a slide or block. For example, the following group writes 99 to the first EWRAM byte while A and B are held. The address is illustrative and depends on the game.
 
-Enabled writes repeat before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.
+```text
+D0000020 0003
+32000000 0063
+```
+
+For encrypted lists, put the type 9 seed before its encrypted lines. The seed applies to subsequent groups in list order, even when its group is unchecked. Game ID codes with a checksum must match the loaded ROM. An enabled type 1 master hook runs the cheats whenever the game reaches that instruction. Without a hook, enabled cheats run before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.

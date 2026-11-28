@@ -2,7 +2,7 @@ const std = @import("std");
 const Cheats = @import("cheats.zig");
 const escaped = @import("library_page.zig").escaped;
 
-pub fn edit(gpa: std.mem.Allocator, title: []const u8, entries: []const Cheats.Entry) !?Cheats {
+pub fn edit(gpa: std.mem.Allocator, title: []const u8, entries: []const Cheats.Entry, crc: u16) !?Cheats {
     var json = try std.json.Stringify.valueAlloc(gpa, entries, .{});
     defer gpa.free(json);
     var message: []const u8 = "";
@@ -21,13 +21,19 @@ pub fn edit(gpa: std.mem.Allocator, title: []const u8, entries: []const Cheats.E
         const next = try @import("web_dialog.zig").run(gpa, caption, .{ .width = 610, .height = 440 }, @ptrCast(html.written().ptr), "cheats:") orelse return null;
         defer gpa.free(next);
         var problem: Cheats.Problem = .{};
-        if (Cheats.parse(gpa, next, &problem)) |set| return set else |err| {
+        if (Cheats.parse(gpa, next, &problem, crc)) |set| return set else |err| {
             const detail: []const u8 = switch (err) {
                 error.MissingCheatName => "Enter a name.",
                 error.MissingCheatCode => "Enter at least one code.",
-                error.UnsupportedCodeBreakerType => "Only unencrypted type 3 and type 8 writes are supported.",
+                error.UnalignedWord => "A word add needs a four-byte aligned target.",
+                error.ConflictingHooks => "Use one master hook for the game.",
+                error.WrongGameId => "The master code checksum belongs to a different ROM.",
+                error.MissingContinuation => "This code needs more data lines.",
+                error.EmptyBlock => "A block write needs at least one halfword.",
+                error.InvalidButtonCode => "Unknown button test or button mask.",
+                error.MissingConditionalTarget => "Add the command this condition controls.",
+                error.InvalidAddress => "The address is outside the GBA address space.",
                 error.ExpectedEightAndFourHexDigits => "Enter eight hex digits, a space, then four hex digits.",
-                error.WorkRamOnly => "Choose an EWRAM or IWRAM address.",
                 error.UnalignedHalfword => "A halfword write needs an even address.",
                 error.ByteValueTooLarge => "A byte value must fit in 00–FF.",
                 error.CheatListTooLarge => "The cheat list exceeds 512 KiB.",

@@ -44,6 +44,26 @@ pub const Emulator = struct {
         if (self.machine.bus.audio.capture) |sink| if (sink.failure) |err| return err;
     }
 
+    /// Observe the exact cartridge instruction selected by a cheat master code.
+    /// Ordinary frames continue to use the batched CPU path.
+    pub fn runFrameWithHook(self: *Emulator, buttons: input.Buttons, address: u32, context: anytype, comptime handler: anytype) !void {
+        const timing = @import("timing.zig");
+        const m = &self.machine;
+        m.bus.setPressedButtons(buttons);
+        m.bus.oam_latch = .dirty;
+        defer m.bus.oam_latch = .untracked;
+        const target = m.elapsed_cycles + timing.cyclesUntil(m.elapsed_cycles % timing.cycles_per_frame, timing.vblank_start, timing.cycles_per_frame);
+        for (0..timing.cycles_per_frame) |_| {
+            if (self.instructionAddress() == address and m.bus.power_mode == .running and m.dma_cycles_pending == 0 and !(m.bus.irqLine() and !m.cpu.irqMasked())) handler(context, self, buttons);
+            try self.stepTimed();
+            if (m.elapsed_cycles >= target or m.bus.waitingInStop()) {
+                if (m.bus.audio.capture) |sink| if (sink.failure) |err| return err;
+                return;
+            }
+        }
+        return error.InstructionBudgetExceeded;
+    }
+
     pub fn snapshotFrame(self: *const Emulator, out: *video.Frame) !void {
         try self.machine.snapshotFrame(out);
     }
