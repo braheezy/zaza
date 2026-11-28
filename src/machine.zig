@@ -2224,6 +2224,34 @@ test "Mode 0 composites sprites through window masks, alpha and affine sampling"
     var row: [video.width]video.Rgb = undefined;
     machine.currentDisplay().renderLine(0, &row, &machine.text_bg_latch);
     try std.testing.expectEqual(video.decodeColor(0x3C0F), row[0]);
+
+    // Compare with the per-pixel compositor when a semitransparent sprite wraps
+    // vertically. A uniform row can still require alpha, even in brightness mode.
+    bus.writeData(u16, Bus.oam_base, 0x04FC);
+    bus.writeData(u16, 0x0400_0054, 8);
+    const all_backgrounds: [video.width]u8 = @splat(0x0F);
+    for ([_]u32{
+        0x0808_0100, // BG0 behind a semitransparent OBJ.
+        0x0808_1000, // Only OBJ is a second target.
+        0x0808_0241, // The second target BG1 is disabled.
+        0x0010_0150, // Identity alpha.
+        0x0010_0191, // Identity alpha on OBJ, brighten exposed BG0.
+        0x0808_0181, // Blend OBJ with BG0, brighten exposed BG0.
+    }) |blend| {
+        bus.writeData(u32, 0x0400_0050, blend);
+        const display = machine.currentDisplay();
+        var reference = display;
+        reference.bg_pixel_mask = &all_backgrounds;
+        for ([_]usize{ 0, 3, 4, 64 }) |y| {
+            var expected: [video.width]video.Rgb = undefined;
+            var latch = machine.text_bg_latch;
+            display.renderLine(y, &row, &machine.text_bg_latch);
+            reference.renderLine(y, &expected, &latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &row);
+            try std.testing.expectEqual(latch, machine.text_bg_latch);
+        }
+    }
+    bus.writeData(u32, 0x0400_0050, 0x0808_0100);
     bus.writeData(u16, Bus.oam_base, 0x0300); // Double-size affine OBJ.
     bus.writeData(u16, Bus.oam_base + 6, 0x0100);
     bus.writeData(u16, Bus.oam_base + 30, 0x0100);

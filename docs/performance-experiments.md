@@ -1243,3 +1243,21 @@ Each window used five alternating pairs from the same starting checkpoint. In th
 The differential test compares the batched paths against timed single instructions at display and instruction-budget boundaries. Framebuffers and serialized machine states matched stock at 17 checkpoints, including a reset-chord replay. The full 9,088-frame mission replay also produced byte-identical audio and final video output. [Replay verification](../.zig-cache/bench/aw2-poll/verify.log)
 
 After removing the mixer shortcut, six 3,000-frame boot runs per binary measured 1,420 FPS for Zaza before cartridge profiles (`ab72c8e`), **1,805 FPS with only idle-loop batching** and 4,789 FPS for mGBA. The idle loop alone improved Zaza throughput by 27.1%. The 9,088-frame replay again produced byte-identical final frames and WAVs between the two Zaza builds. [Idle-loop-only timings and replay hashes](../.zig-cache/bench/aw2-poll/idle-only.json)
+
+### Shared renderer skips ineffective color effects
+
+At `6b26acd`, 365,440 scanlines in the 3,000-frame Advance Wars 2 intro entered the color-effects compositor. Of their 87.7 million pixels, 12.5 million changed color. Many lines selected backgrounds as second blend targets even when only a semitransparent sprite could initiate a blend. The renderer now intersects the blend targets with the layers visible through a uniform window. It also recognizes alpha weights of 16 and 0, which return the foreground color. When only semitransparent sprites could blend, it checks the scanline's latched sprite attributes before choosing the cheaper compositor. [Renderer](../src/display.zig)
+
+The same intro then sent 178,860 scanlines through the effects compositor, a 51.1% reduction. Both builds counted exactly 12,505,815 pixels whose color changed. Framebuffers matched at 25 checkpoints across the AW2 intro and mission replay, Pokémon LeafGreen, Harvest Moon and ziggba's `bgAffine`. A differential test covers a vertically wrapped semitransparent sprite, identity alpha and brightness on an exposed background. [Baseline counts](../.zig-cache/bench/shared-effects/intro.baseline-counts) · [Updated counts](../.zig-cache/bench/shared-effects/intro.counts) · [Framebuffer comparisons](../.zig-cache/bench/shared-effects/verify.log)
+
+| 3,000-frame window | Baseline CPU seconds | Updated CPU seconds | Median paired change |
+| --- | ---: | ---: | ---: |
+| AW2 intro | 1.711 | 1.565 | −8.55% |
+| AW2 Mission 1 map | 1.701 | 1.698 | −0.22% |
+| Pokémon LeafGreen intro | 1.335 | 1.332 | −0.31% |
+| Harvest Moon intro | 0.965 | 0.963 | −0.21% |
+| ziggba `bgAffine` | 0.253 | 0.254 | +0.37% |
+
+Each workload used four alternating release-build pairs from the same checkpoint. In the separate fresh-boot AW2 comparison, six runs per binary measured 1,730 FPS for the baseline, **1,882 FPS** for the updated renderer and 4,584 FPS for mGBA. [Paired timings](../.zig-cache/bench/shared-effects/timing.log) · [Boot timings](../.zig-cache/bench/shared-effects/line-fps.json)
+
+LeafGreen still sent 227,901 scanlines through the effects compositor with only 192,645 changed pixels across the entire intro. Profile partial-width windows in that replay to locate the remaining per-pixel work. [LeafGreen counts](../.zig-cache/bench/shared-effects/leaf.counts)

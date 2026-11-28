@@ -57,7 +57,7 @@ pub const Display = struct {
             }
         }
         const effect = Effects.init(self.registers);
-        const front_mask = self.frontLayerMask(effect);
+        const front_mask = self.frontLayerMask(effect, y);
         var text_pixels: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
             self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
@@ -211,12 +211,12 @@ pub const Display = struct {
             if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
         }
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
-        if (self.frontLayerMask(Effects.init(self.registers)) == null) return null;
+        if (self.frontLayerMask(Effects.init(self.registers), y) == null) return null;
         if (self.control & 0x1000 != 0) {
             // OAM is already latched for this line. The same conservative Y filter
             // used by the compositor can rule out every sprite before cache lookup.
             for (0..16) |group| {
-                if (objectCandidates(self.oam, group * 8, @intCast(y)) != 0) return null;
+                if (objectCandidates(self.oam, group * 8, @intCast(y), false) != 0) return null;
             }
         }
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
@@ -734,14 +734,26 @@ pub const Display = struct {
         return indices;
     }
 
-    fn frontLayerMask(self: Display, effect: Effects) ?u8 {
+    fn frontLayerMask(self: Display, effect: Effects, y: usize) ?u8 {
         if (self.bg_pixel_mask != null) return null;
         const mask = self.uniformWindowMask() orelse return null;
         if (mask & 0x20 == 0) return mask;
-        // A semitransparent OBJ can use a second target in any effect mode.
-        if (effect.control & 0x3F00 != 0) return null;
+        const visible = ((self.control >> 8) & mask & 0x1F) | (1 << backdrop_layer);
+        const first = effect.control & visible;
         const mode: u2 = @truncate(effect.control >> 6);
-        if (mode >= 2 and effect.brightness != 0 and effect.control & 0x3F != 0) return null;
+        if (mode >= 2 and effect.brightness != 0 and first != 0) return null;
+        const second = (effect.control >> 8) & visible;
+        if (second == 0 or (effect.first == 16 and effect.second == 0)) return mask;
+        if (mode == 1 and first != 0) return null;
+
+        // Only a semitransparent OBJ could still blend. Its second pixel must be
+        // a background or the backdrop because OBJ priority is resolved first.
+        const obj = 1 << object_layer;
+        if (visible & obj != 0 and second & ~@as(u16, obj) != 0) {
+            for (0..16) |group| {
+                if (objectCandidates(self.oam, group * 8, @intCast(y), true) != 0) return null;
+            }
+        }
         return mask;
     }
 
@@ -783,7 +795,7 @@ pub const Display = struct {
     fn drawObjects(self: Display, y: usize, mosaic: u16, row: *[video.width]PalettePixel) void {
         var cycles: usize = if (self.control & (1 << 5) != 0) 954 else 1210;
         for (0..16) |group| {
-            var mask = objectCandidates(self.oam, group * 8, @intCast(y));
+            var mask = objectCandidates(self.oam, group * 8, @intCast(y), false);
             while (mask != 0) : (mask &= mask - 1) {
                 if (cycles == 0) return;
                 const oam_index = group * 8 + @as(usize, @ctz(mask));
@@ -995,7 +1007,7 @@ const Background = struct {
 
 // A regular sprite can cover at most 64 lines, a double-size affine sprite 128.
 // Test eight Y coordinates together. Bit zero is the earliest sprite in OAM.
-fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8) u8 {
+fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8, comptime semitransparent_only: bool) u8 {
     const Lanes = @Vector(8, u16);
     var attr: Lanes = undefined;
     inline for (0..8) |i| attr[i] = readHalf(oam, (first + i) * 8);
@@ -1004,7 +1016,11 @@ fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8) u8 {
     const bound = @select(u16, style == @as(Lanes, @splat(3)), @as(Lanes, @splat(128)), @as(Lanes, @splat(64)));
     const height = @select(u16, style == @as(Lanes, @splat(2)), @as(Lanes, @splat(0)), bound);
     const bits: Lanes = .{ 1, 2, 4, 8, 16, 32, 64, 128 };
-    return @intCast(@reduce(.Or, @select(u16, distance < height, bits, @as(Lanes, @splat(0)))));
+    const selected = if (semitransparent_only)
+        @select(u16, (attr & @as(Lanes, @splat(0xC00))) == @as(Lanes, @splat(0x400)), bits, @as(Lanes, @splat(0)))
+    else
+        bits;
+    return @intCast(@reduce(.Or, @select(u16, distance < height, selected, @as(Lanes, @splat(0)))));
 }
 
 const Object = struct {
