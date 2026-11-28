@@ -403,3 +403,7 @@ scopes, including `mach`, `sysaudio`, and `default` for unscoped messages.
 With no settings, guest messages at every level and the host's normal
 build-mode diagnostics are visible. Embedders retain their own root
 `std_options` and logging policy.
+
+## Display profiles
+
+Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. The Mac remembers the selected profile across launches. Native screenshots and replay hashes use the original framebuffer.

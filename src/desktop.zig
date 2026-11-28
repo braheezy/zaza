@@ -195,6 +195,7 @@ const App = struct {
     });
 
     menu: Menu = undefined,
+    display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
     finder_ready: bool = false,
     pending_finder_rom: ?[]u8 = null,
@@ -252,6 +253,9 @@ const App = struct {
         app.window_id = window_id;
         lockWindowSize(window);
         app.menu = try Menu.install(app, performCommand);
+        const profile = Menu.savedProfile();
+        app.menu.checkProfile(profile);
+        app.display_profile.store(profile, .monotonic);
         if (app.initial_rom) |path| app.menu.rememberRom(io, path);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
@@ -320,6 +324,11 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
+            .display_profile => {
+                const profile: u32 = @intCast(slot);
+                app.menu.selectProfile(profile);
+                app.display_profile.store(profile, .monotonic);
+            },
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => {
                 const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
@@ -752,7 +761,8 @@ const App = struct {
             );
             pass.setPipeline(renderer.pipeline);
             pass.setBindGroup(0, renderer.bind_group, &.{});
-            pass.draw(3, 1, 0, 0);
+            // The single fullscreen triangle carries the selected profile as its instance index.
+            pass.draw(3, 1, 0, app.display_profile.load(.monotonic));
         }
         pass.end();
         const command = encoder.finish(&.{});

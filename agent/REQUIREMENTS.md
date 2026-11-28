@@ -173,7 +173,7 @@ Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered
 
 The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.
 
-- [ ] **REQ-036 — Color reproduction**
+- [x] **REQ-036 — Color reproduction**
 
 The application shall support selectable display profiles approximating original GBA and GBA SP screen characteristics, including appropriate color and gamma adjustments.
 
@@ -301,9 +301,11 @@ The emulator shall support memory-based cheats, memory freezing, and established
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-- [ ] **REQ-065 — Game identification**
+- [x] **REQ-065 — Game identification**
 
 The application shall identify games using cartridge metadata and hashes, preserving compatibility across alternate regions and revisions.
+
+The library checks the cartridge header or boot branch, then looks up the full ROM SHA-1 in its [regional and revision title catalog](../src/gba_titles.tsv). A saved patch pairing follows the exact base ROM when moved and distinguishes other revisions. [Implementation and pairing tests](../src/library.zig)
 
 - [ ] **REQ-066 — Error recovery**
 
@@ -383,11 +385,11 @@ The interface shall remain sharp and readable on Retina and other high-density d
 
 The application shall support keyboard navigation, appropriate contrast, adjustable text scaling, and relevant OS accessibility integrations.
 
-- [ ] **REQ-084 — OS integration**
+- [x] **REQ-084 — OS integration**
 
 The application shall support native file dialogs, drag-and-drop ROM loading, file associations, system menus, and platform-appropriate application behavior.
 
-The macOS player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
+The macOS app declares the GBA document type in its [bundle manifest](../src/branding/Info.plist) and provides [AppKit menus and native file dialogs](../src/macos_menu.zig). The player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
 
 - [ ] **REQ-085 — Configuration persistence**
 

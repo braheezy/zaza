@@ -14,6 +14,7 @@ pub const Action = enum(isize) {
     library,
     configure_keyboard,
     dock_icon,
+    display_profile,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -41,6 +42,7 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
+profile_items: [3]*Id,
 icon_items: [3]*Id,
 pause_item: *Id,
 fast_forward_item: *Id,
@@ -120,6 +122,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "Advance One Frame",
         "]",
     );
+    const display_menu = addSubmenu(bar, "Display");
+    const profiles = addSubmenu(display_menu, "Display Profile");
+    var profile_items: [3]*Id = undefined;
+    for (&profile_items, [_][:0]const u8{ "Raw", "Original GBA", "GBA SP (AGS-101)" }, 0..) |*item, title, i| {
+        item.* = addCommand(profiles, target, action, .display_profile, title, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
@@ -144,6 +153,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
+        .profile_items = profile_items,
         .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
@@ -160,6 +170,20 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
     return menu;
+}
+
+pub fn savedProfile() u32 {
+    const value = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDisplayProfile")});
+    return if (value >= 0 and value < 3) @intCast(value) else 0;
+}
+
+pub fn checkProfile(menu: @This(), profile: u32) void {
+    for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
+}
+
+pub fn selectProfile(menu: @This(), profile: u32) void {
+    menu.checkProfile(profile);
+    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, profile), string("ZazaDisplayProfile") });
 }
 
 pub fn selectIcon(menu: @This(), index: usize) void {
