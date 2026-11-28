@@ -29,6 +29,15 @@ main>p {padding:6vw}
 .flap {inset:auto 0;height:var(--depth);background:#71647a}
 .top {top:0;transform:translateY(-50%) rotateX(90deg)}
 .bottom {top:100%;transform:translateY(-50%) rotateX(-90deg)}
+.edge::before,.flap::before {content:"";position:absolute;inset:-9px;background:var(--cover-ink,none) center/cover;filter:blur(9px);opacity:.48}
+.edge.left::before,.flap.bottom::before {opacity:.16}
+.edge b,.flap b {position:relative;min-width:0;min-height:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;color:#fff9ed;text-shadow:0 1px 3px #19121a;font-weight:700}
+.edge b {writing-mode:vertical-rl;text-orientation:mixed;max-height:94%;font-size:calc(var(--depth)*.48)}
+.flap b {max-width:90%;font-size:calc(var(--depth)*.36)}
+.edge,.flap {box-shadow:inset 0 0 0 1px #19121a66}
+.flap::after {content:"";position:absolute;inset:2px 5% auto;height:3px;border:1px solid #221e259c;border-top:0;border-radius:0 0 5px 5px}
+.flap.bottom {background:#302a33}
+.flap.bottom::after {inset:auto 3% 20%;height:1px;border:0;background:#18151d;box-shadow:0 1px #ffffff28}
 .showcase img {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .face img,.edge img,.neighbor img {object-fit:fill}
 .neighbor {position:absolute;top:46%;width:calc(var(--size)*.72);height:calc(var(--size)*.72);background:#423b4c;overflow:hidden;opacity:.65;box-shadow:0 14px 24px #14121b66;transition:opacity .15s}

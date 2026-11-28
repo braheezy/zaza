@@ -101,7 +101,9 @@ if (location.origin === 'https://library.zaza.invalid') {
             const entry = entries[index], data = entry.dataset;
             const title = entry.querySelector('strong').textContent;
             const tags = title.match(/(?: \([^()]*\))+$/);
-            get('h2').textContent = tags ? title.slice(0, tags.index) : title;
+            const displayTitle = tags ? title.slice(0, tags.index) : title;
+            get('h2').textContent = displayTitle;
+            get('.edge.right b').textContent = get('.flap.top b').textContent = displayTitle;
             const path = entry.querySelector('small').textContent;
             const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
             get('#description').textContent = data.patch === 'yes' || path.includes('/') ? path :
@@ -117,7 +119,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             pair.dataset.row = data.row;
             pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
             box.style.width = box.style.height = '100%';
+            box.style.removeProperty('--cover-ink');
             image(get('.front'), data.front, data.fallback, img => {
+                // Reuse the decoded front artwork as a soft ink wash behind the fold labels.
+                box.style.setProperty('--cover-ink', 'url("' + img.src + '")');
                 const aspect = img.naturalWidth / img.naturalHeight;
                 box.style.width = Math.min(1, aspect) * 100 + '%';
                 box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
@@ -130,7 +135,6 @@ if (location.origin === 'https://library.zaza.invalid') {
                 image(get('.rear'), data.back);
                 image(cart, data.cart, null, () => { get('.shell').hidden = true; });
             }, 220);
-            image(get('.edge.left'), data.spine);
             image(get('.edge.right'), data.spine);
             for (const [selector, step] of [['.previous', -1], ['.next', 1]]) {
                 const button = get(selector);
