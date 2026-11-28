@@ -12,6 +12,15 @@ pub const hblank_start = 1006;
 pub const vblank_start = cycles_per_line * 160;
 pub const vblank_end = cycles_per_line * 227;
 
+pub fn multiplyCycles(multiplier: u32, allow_ones: bool) u8 {
+    // ARM7 exits once the unprocessed high bytes are all zero or sign fill.
+    const signed_fill = if (allow_ones and multiplier >> 31 != 0) ~multiplier else multiplier;
+    if (signed_fill >> 8 == 0) return 1;
+    if (signed_fill >> 16 == 0) return 2;
+    if (signed_fill >> 24 == 0) return 3;
+    return 4;
+}
+
 pub fn cyclesUntil(phase: u64, edge: u64, period: u64) u64 {
     std.debug.assert(phase < period);
     std.debug.assert(edge < period);

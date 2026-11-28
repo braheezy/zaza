@@ -61,6 +61,14 @@ a native C toolchain, and a sibling `../mgba` checkout. It builds Zaza
 directory. mGBA uses idle-loop detection. Use `--baseline /path/to/zaza-cli`
 to compare against an earlier Zaza build.
 
+## Cartridge execution profiles
+
+The shared core identifies the cartridge at initialization and dispatches to its runner once per frame. Each entry identifies a measured ROM revision by size, header code and full SHA-256. Unrecognized images use the standard runners. A save state uses the profile selected for its loaded cartridge.
+
+The first entry covers the US release of Advance Wars 2. Its profile groups eight ARM arithmetic instructions seen together in the game's IWRAM trace. The runner checks both prefetched instructions and the six remaining live words, allows only user or system mode, and requires enough instruction and cycle budget to finish before the next device event. It charges each instruction fetch and the operand-dependent multiply cycles. Any failed check leaves execution with the ordinary instruction handlers. [Profile implementation](../src/cartridge_profile.zig)
+
+To add a profile, start with a reproducible replay and a guest-PC profile. Identify a block from the guest instructions, implement its register and cycle effects, and compare it with timed single steps across device deadlines. Measure an uninstrumented release build against the preceding build on the target scene and an unrelated control. Use the same input for framebuffer, audio and state comparisons. [Advance Wars 2 replay](replays/aw2-cleanup.input)
+
 ## Profile a scene
 
 Use the same starting battery save, BIOS, input schedule and frame range on

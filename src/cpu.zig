@@ -12,6 +12,7 @@ const Mode = enum(u5) {
 };
 
 const Cpu = @This();
+const CartridgeProfile = @import("cartridge_profile.zig").Profile;
 const timing = @import("timing.zig");
 pub const FetchAccess = timing.Access;
 
@@ -566,10 +567,10 @@ const IwramAlu = struct {
 
 /// In IWRAM each instruction fetch costs one cycle, including both words of a branch refill.
 pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
-    return self.runArmIwramSpan(bus, limit, budget, false);
+    return self.runArmIwramSpan(bus, limit, budget, false, .standard);
 }
 
-pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
+pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool, comptime profile: CartridgeProfile) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
     const internal_before = self.internal_cycles;
@@ -579,6 +580,16 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
         const pc = self.instruction_address;
         const fetch = pc +% 8;
         if (fetch >> 24 != 3) break;
+        if (profile != .standard and unbanked) {
+            if (profile.runIwramBlock(self, bus, queue, limit - run.steps, budget - run.cycles)) |block| {
+                self.internal_cycles += block.internal_cycles;
+                self.instruction_address = pc + 4 * @as(u32, block.instructions);
+                queue = .{ bus.iwramWord(self.instruction_address), bus.iwramWord(self.instruction_address + 4) };
+                run.cycles += @as(u64, block.instructions) + block.internal_cycles;
+                run.steps += block.instructions;
+                continue;
+            }
+        }
         const word = queue[0];
         const condition: u4 = @truncate(word >> 28);
         if (condition == 0xF) break;
@@ -1690,7 +1701,7 @@ inline fn executeThumbRegisterAlu(self: *Cpu, opcode: u16, instruction: u16) voi
         12 => left | right, // ORR.
         13 => blk: {
             // Thumb MUL uses the original destination as the timing-sensitive multiplier.
-            self.internal_cycles += multiplyCycles(left, true);
+            self.internal_cycles += timing.multiplyCycles(left, true);
             break :blk left *% right;
         },
         14 => left & ~right, // BIC.
@@ -1738,7 +1749,7 @@ fn executeArmMultiply(self: *Cpu, instruction: u32) ?u32 {
     const left = self.readRegister(left_register);
     const right = self.readRegister(right_register);
     const signed = !long or instruction & (1 << 22) != 0;
-    const iterations = multiplyCycles(right, signed);
+    const iterations = timing.multiplyCycles(right, signed);
     self.internal_cycles += iterations;
     self.internal_cycles += @intFromBool(accumulate);
     var redirect: ?u32 = null;
@@ -1814,15 +1825,6 @@ fn longMultiplyCarry(rm: u32, rs: u32, accumulator: u64, signed: bool, iteration
     // Early termination aligns to the low word, a full multiply to the high word.
     const bit: u5 = @intCast(if (iterations == 4) 30 else 30 - iterations * 8);
     return (carry >> bit) & 1 != 0;
-}
-
-fn multiplyCycles(multiplier: u32, allow_ones: bool) u8 {
-    // ARM7 exits once the unprocessed high bytes are all zero or sign fill.
-    const signed_fill = if (allow_ones and multiplier >> 31 != 0) ~multiplier else multiplier;
-    if (signed_fill >> 8 == 0) return 1;
-    if (signed_fill >> 16 == 0) return 2;
-    if (signed_fill >> 24 == 0) return 3;
-    return 4;
 }
 
 test "SMLALS includes the original high accumulator in the carry flag" {

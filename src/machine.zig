@@ -1,4 +1,5 @@
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
+const CartridgeProfile = @import("cartridge_profile.zig").Profile;
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const MatrixMemory = @import("matrix_memory.zig");
@@ -14,6 +15,7 @@ const Serial = @import("serial.zig");
 
 cpu: Cpu,
 bus: Bus,
+cartridge_profile: CartridgeProfile = .standard,
 elapsed_cycles: u64 = 0,
 next_display_edge: u64 = timing.hblank_start,
 dma_cycles_pending: u64 = 0,
@@ -91,6 +93,7 @@ pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
 // Start directly at the cartridge entry point without running the BIOS.
 pub fn initCartridge(self: *Machine, rom: []const u8) void {
     self.* = .{
+        .cartridge_profile = CartridgeProfile.detect(rom),
         .cpu = .{ .instruction_address = Bus.rom_base },
         .bus = .{
             .rom = rom,
@@ -119,6 +122,7 @@ pub fn initCartridgeWithBios(
 
 pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_bytes]u8) void {
     self.* = .{
+        .cartridge_profile = CartridgeProfile.detect(rom),
         .cpu = .{},
         .bus = .{
             .rom = rom,
@@ -231,6 +235,12 @@ pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
 
 /// Stop on the first timed step boundary at or after the next VBlank edge.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
+    return switch (self.cartridge_profile) {
+        inline else => |profile| self.runProfiledToVBlank(instruction_budget, profile),
+    };
+}
+
+fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profile: CartridgeProfile) !void {
     const phase = self.elapsed_cycles % timing.cycles_per_frame;
     const target = self.elapsed_cycles + timing.cyclesUntil(
         phase,
@@ -240,7 +250,7 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
     var cache: Cpu.PollCache = .{};
     var remaining = instruction_budget;
     while (remaining != 0) {
-        remaining -= try self.stepBatchCached(remaining, &cache);
+        remaining -= try self.stepBatchCached(remaining, &cache, profile);
         if (self.elapsed_cycles >= target) return;
     }
     return error.InstructionBudgetExceeded;
@@ -249,10 +259,12 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
 // Defer device updates only while every elapsed cycle precedes the first event.
 fn stepBatch(self: *Machine, limit: usize) !usize {
     var cache: Cpu.PollCache = .{};
-    return self.stepBatchCached(limit, &cache);
+    return switch (self.cartridge_profile) {
+        inline else => |profile| self.stepBatchCached(limit, &cache, profile),
+    };
 }
 
-fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
+fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache, comptime profile: CartridgeProfile) !usize {
     const bus = &self.bus;
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.halted or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
@@ -275,7 +287,8 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache) !usize {
         return self.runBatch(limit, .generic);
     if ((region == 0x03 or cartridge) and self.cpu.inArmState()) {
         if (!bus.irqLine()) {
-            return if (cartridge) self.runBatch(limit, .rom) else self.runBatch(limit, .iwram);
+            if (cartridge) return self.runBatch(limit, .rom);
+            return self.runProfiledBatch(limit, .iwram, profile);
         }
         if (cartridge and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
     }
@@ -334,7 +347,13 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
+const BatchMode = enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom };
+
+inline fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
+    return self.runProfiledBatch(limit, mode, .standard);
+}
+
+fn runProfiledBatch(self: *Machine, limit: usize, comptime mode: BatchMode, comptime profile: CartridgeProfile) !usize {
     const bus = &self.bus;
     const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
@@ -352,7 +371,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
         if (iwram or mode == .rom) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const run = if (iwram)
-                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps)
+                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps, profile)
             else
                 self.cpu.runRomAluSpan(bus, u32, limit - index, before_edge -| 1);
             // For mixed ROM code, amortize the next span probe across a device interval.
@@ -370,7 +389,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
                 if (mode == .iwram) {
                     const done = index + 1;
                     if (done == limit) return done;
-                    return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
+                    return done + try @call(.never_inline, runProfiledBatch, .{ self, limit - done, .iwram_jumps, profile });
                 }
                 continue;
             }
@@ -687,7 +706,7 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             var reference = batched;
             for (0..64) |i| {
                 const limit = [_]usize{ 1, 4, 17, 200 };
-                const count = try batched.stepBatchCached(limit[i % limit.len], &cache);
+                const count = try batched.stepBatchCached(limit[i % limit.len], &cache, .standard);
                 try std.testing.expect(count > 0 and count <= limit[i % limit.len]);
                 for (0..count) |_| try reference.stepTimed();
                 try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -732,7 +751,7 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
         const limits = [_]usize{ 32, 1, 17, 256 };
         for (0..16) |i| {
             const limit = limits[i % limits.len];
-            const count = try batched.stepBatchCached(limit, &cache);
+            const count = try batched.stepBatchCached(limit, &cache, .standard);
             try std.testing.expect(count > 0 and count <= limit);
             for (0..count) |_| try reference.stepTimed();
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -1162,6 +1181,50 @@ test "Thumb arithmetic spans hand off to timed MMIO without losing the pipeline"
     }
 }
 
+test "cartridge mixer matches timed ARM steps across deadlines and rewritten code" {
+    const std = @import("std");
+    const start = Bus.iwram_base + 0x12AC;
+    const words = [_]u32{
+        0xE009019E, 0xE0809BC9, 0xE00C099A, 0xE3CCC8FF,
+        0xE08C6466, 0xE00C099B, 0xE3CCC8FF, 0xE08C7467,
+    };
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.cartridge_profile = .advance_wars_2_usa;
+    for (words, 0..) |word, index| {
+        initial.bus.writeData(u32, start + @as(u32, @intCast(index * 4)), word);
+    }
+    for (&initial.cpu.registers, 0..) |*reg, i| reg.* = 0xA123_ABCD *% @as(u32, @intCast(i + 1));
+    initial.cpu.instruction_address = start;
+    initial.cpu.refillArmPipeline(&initial.bus);
+
+    for (0..27) |case| {
+        var batched = initial;
+        batched.cpu.cpsr = if (case == 0) 0xA000_0011 else 0xA000_001F;
+        batched.cpu.registers[1] = switch (case % 4) {
+            0 => 0x0000_0001,
+            1 => 0xFFFF_F100,
+            2 => 0x0012_3456,
+            else => 0x8234_5678,
+        };
+        // Mismatched prefetched words and a subsequent IWRAM write each force fallback.
+        if (case == 1 or case == 2) batched.cpu.pipeline.?[case - 1] = 0xE1A0_0000;
+        if (case == 3) batched.bus.writeData(u32, start + 20, 0xE1A0_0000);
+        const edge: u64 = if (case < 5) 100 else case - 4;
+        batched.advanceClock(batched.next_display_edge - edge);
+        var scalar = batched;
+        var remaining: usize = if (case == 4) 7 else words.len;
+        while (remaining > 0) {
+            const done = try batched.stepBatch(remaining);
+            for (0..done) |_| try scalar.stepTimed();
+            try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+            try std.testing.expectEqual(scalar.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= done;
+        }
+    }
+}
+
 test "ARM spans preserve Game Pak wait states, FIFO and unbacked fetches at a page edge" {
     const std = @import("std");
     const rom = comptime blk: {
@@ -1555,7 +1618,7 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
     initial.cpu.refillArmPipeline(&initial.bus);
 
     var uninterrupted = initial;
-    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true);
+    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true, .standard);
     try std.testing.expectEqual(@as(usize, 5), run.steps);
     try std.testing.expectEqual(@as(u64, 14), run.cycles);
     try std.testing.expectEqual(second + 4, uninterrupted.cpu.instruction_address);

@@ -1197,3 +1197,32 @@ apparent slowdowns measured +0.71% on `secondsTimer`, +0.82% on
 `mode3draw`, +0.79% on `surfaces` and 0.00% on `keydemo`.
 [Corpus timings](../.zig-cache/bench/iwram-jump-run/production-corpus-summary.log)
 and [repeat timings](../.zig-cache/bench/iwram-jump-run/production-repeat.log).
+
+### Corpus after the Donkey Kong jump-table change
+
+At `ab72c8e`, Donkey Kong reached 0.90× mGBA throughput. Advance Wars 2 had the largest gap across 49 ROMs at 0.30×. The intro profile attributed about 0.97 seconds of the 3,000-frame gap to CPU and bus work and 0.44 seconds to rendering. On the Mission 1 map, disabling mGBA’s cartridge-specific idle-loop removal explained 0.520 seconds (45%) of the gap. The intro still showed about 0.41 seconds of excess rendering time with removal disabled. [Full FPS comparison and Advance Wars 2 profile](rom-benchmark-ab72c8e.md)
+
+### First cartridge execution profile
+
+On top of `ab72c8e`, Zaza groups eight register-only ARM instructions in the
+US Advance Wars 2 mixer at `0x030012AC`. The observed block occurs in both the
+intro and Mission 1. It includes three multiplies with operand-dependent timing.
+The profile recognizes the exact ROM and rechecks the queued and live IWRAM
+instructions before using the block. The game still runs the callback and
+keypad checks measured in the idle-loop experiment. [Adding a profile](profiling.md#cartridge-execution-profiles)
+
+Selecting the profile at each IWRAM batch reduced median paired CPU time by
+0.85% in the intro and 2.65% on the mission map across six alternating pairs.
+The retained version selects once per frame. Across four alternating pairs it
+reduced CPU time by **2.16% in the intro and 2.53% on the map**. Classic NES
+Donkey Kong took 0.96% more CPU time. Three pairs each on `interrupts` and
+SM64 measured +0.04% and +0.23%. Each process restored its starting
+checkpoint before timing the 3,000-frame window. [Batch-selection trial](../.zig-cache/bench/aw2-profile/final.log) ·
+[Frame-selection timings](../.zig-cache/bench/aw2-profile/frame.log) · [Additional controls](../.zig-cache/bench/aw2-profile/frame-controls.log)
+
+The block matched stock framebuffer and serialized machine state at eleven
+checkpoints spanning the intro, map and reset-key chord in the batch-selection
+trial. The timed-step differential also covers rewritten code, banked registers,
+instruction limits and a display deadline at each cycle of the block.
+The retained build produced byte-identical final frames and audio with capture enabled for
+all 9,088 frames of the mission replay. [State comparisons](../.zig-cache/bench/aw2-profile/verify.log) · [Audio and framebuffer comparison](../.zig-cache/bench/aw2-profile/frame-verify.log)
