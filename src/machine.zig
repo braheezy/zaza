@@ -1560,10 +1560,62 @@ test "IWRAM indexed byte transfers use the active registers and respect the RAM 
     try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(7));
 }
 
+test "IWRAM signed Game Pak reads preserve writeback, timing and the last data access" {
+    const std = @import("std");
+    const rom = [_]u8{ 0, 0x80, 0x7F, 0xFE };
+    const words = [_]u32{
+        0xE1F3_80D1, // LDRSB r8, [r3, #1]!
+        0xE193_90D4, // LDRSB r9, [r3, r4]
+        0xE0D3_30D1, // LDRSB r3, [r3], #1 (loaded value wins)
+        0xE1A0_0000, // MOV r0, r0 ends the last Game Pak data sequence.
+    };
+    for ([_]u16{ 0, 0x45B7 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        machine.bus.waitcnt = waitcnt;
+        machine.cpu.cpsr = 0x11; // FIQ banks the destinations of the first two reads.
+        machine.cpu.registers[3] = Bus.rom_base;
+        machine.cpu.registers[4] = 1;
+        for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.iwram_base + @as(u32, @intCast(i * 4)), word);
+        machine.cpu.instruction_address = Bus.iwram_base;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        const cost = 2 + timing.gamePakAccessCycles(u8, .nonsequential, waitcnt, 0);
+        var reference = machine;
+        const short = machine.cpu.runArmIwram(&machine.bus, 1, cost - 1);
+        try std.testing.expectEqual(@as(usize, 0), short.steps);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        for (1..words.len + 1) |count| {
+            try reference.stepTimed();
+            var batched = machine;
+            const run = batched.cpu.runArmIwram(&batched.bus, count, reference.elapsed_cycles);
+            try std.testing.expectEqual(count, run.steps);
+            try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
+            batched = machine;
+            try std.testing.expectEqual(count, try batched.stepBatch(count));
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+        for (1..cost + 2) |edge| {
+            var batched = machine;
+            batched.advanceClock(batched.next_display_edge - edge);
+            reference = batched;
+            const count = try batched.stepBatch(words.len);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        }
+    }
+}
+
 test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and internal cycles" {
     const words = [_]u32{
         0xE28D_8001, // ADD r8, sp, #1
         0xE1B0_911F, // MOVS r9, pc, LSL r1 (sees PC + 12)
+        0xE002_0192, // MUL r2, r2, r1 (aliased destination)
+        0x1008_029D, // MULNE r8, sp, r2 (banked registers, variable cycles)
         0xE004_029F, // MUL r4, pc, r2 (also sees PC + 12)
         0xE0F7_6294, // SMLALS r6, r7, r4, r2
         0xE089_A008, // ADD r10, r9, r8
@@ -1582,7 +1634,7 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
         batched.cpu.instruction_address = Bus.iwram_base;
         batched.cpu.refillArmPipeline(&batched.bus);
         var reference = batched;
-        const run = batched.cpu.runArmIwram(&batched.bus, words.len, 32);
+        const run = batched.cpu.runArmIwram(&batched.bus, words.len, 40);
         try std.testing.expectEqual(words.len, run.steps);
         for (words) |_| try reference.stepTimed();
         try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);

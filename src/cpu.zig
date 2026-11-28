@@ -572,6 +572,9 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
 pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
+    // Only the last retired instruction can leave a Game Pak data sequence open.
+    var rom_step: usize = 0;
+    var next_rom_address: u32 = undefined;
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
@@ -642,10 +645,21 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                 // boundaries to the timed step. Six internal cycles cover even UMLAL.
                 if (budget - run.cycles < 7 or (word >> 16) & 15 == program_counter or
                     (word & (1 << 23) != 0 and (word >> 12) & 15 == program_counter)) break;
-                self.instruction_address = pc + 4;
-                const before = self.internal_cycles;
-                _ = self.executeArmMultiply(word);
-                run.cycles += self.internal_cycles - before;
+                const left: u4 = @truncate(word);
+                const right: u4 = @truncate(word >> 8);
+                const plain_mul = word & 0x00B0_0000 == 0;
+                if (plain_mul and unbanked and left != program_counter and right != program_counter) {
+                    const operand = self.registers[right];
+                    const cycles = timing.multiplyCycles(operand, true);
+                    self.registers[@as(u4, @truncate(word >> 16))] = self.registers[left] *% operand;
+                    self.internal_cycles += cycles;
+                    run.cycles += cycles;
+                } else {
+                    self.instruction_address = pc + 4;
+                    const before = self.internal_cycles;
+                    _ = self.executeArmMultiply(word);
+                    run.cycles += self.internal_cycles - before;
+                }
             }
         } else if (isArmExtraTransfer(word)) {
             if (execute) {
@@ -654,7 +668,12 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                 const cycles = @call(.never_inline, runArmRamTransfer, .{
                     self, bus, word, true, data_budget,
                 });
-                run.cycles += cycles orelse break;
+                run.cycles += cycles orelse rom: {
+                    const read = self.iwramRomSignedByte(bus, word, data_budget) orelse break;
+                    rom_step = run.steps + 1;
+                    next_rom_address = read.next_address;
+                    break :rom read.cycles;
+                };
             }
         } else break;
         queue = .{ queue[1], next };
@@ -666,8 +685,28 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
         self.pipeline = queue;
         const internal = self.internal_cycles - internal_before;
         bus.finishIwramRun(run.cycles - internal, internal, queue[1]);
+        if (rom_step == run.steps) bus.next_rom_data_address = next_rom_address;
     }
     return run;
+}
+
+// Every IWRAM instruction fetch ends the preceding Game Pak access sequence.
+fn iwramRomSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: u32 } {
+    if (word & 0x0010_0060 != 0x0010_0040) return null;
+    const transfer = decodeArmTransfer(self, word, true) catch return null;
+    if (transfer.data_register == program_counter or
+        (transfer.writeback and transfer.base_register == program_counter)) return null;
+    const address = transfer.address;
+    const offset = address -% @TypeOf(bus.*).rom_base;
+    if (offset >= 0x0200_0000 or offset >= bus.rom.len or bus.matrix != null) return null;
+    const cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
+    if (cycles > budget) return null;
+    const value = signExtendByte(bus.rom[offset]);
+    if (transfer.writeback and transfer.base_register != transfer.data_register)
+        self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
+    self.writeGeneralRegister(transfer.data_register, value);
+    self.internal_cycles += 1;
+    return .{ .cycles = cycles, .next_address = (address & ~@as(u32, 1)) + 2 };
 }
 
 // One sequential fetch, one data read, one internal cycle and two ARM refill fetches.
