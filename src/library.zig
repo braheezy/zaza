@@ -19,7 +19,7 @@ pub const Format = enum {
 };
 pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
 
-pub const Face = enum { front, back, left, right, top, bottom, cart };
+pub const Face = enum { front, back, left, right, top, bottom, cart, label };
 pub const Overrides = std.EnumArray(Face, ?[:0]const u8);
 
 pub const Entry = struct {

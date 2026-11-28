@@ -205,6 +205,13 @@ if (location.origin === 'https://library.zaza.invalid') {
             draw(start);
         }
 
+        const cartArt = get('.cart-art');
+        function loadCart(data) {
+            images(cartArt, [data.localLabel, data.localCart, data.cart], img => {
+                cart.dataset.art = img.src === data.localLabel ? 'label' : 'scan';
+            });
+        }
+
         function inspect(value) {
             cartridge = value;
             box.hidden = value;
@@ -212,14 +219,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             const label = value ? 'View box' : 'View cartridge';
             object.setAttribute('aria-label', label);
             get('#inspect').textContent = label;
-            get('#flip').hidden = value;
-            yaw = value ? 0 : -16;
-            pitch = value ? 0 : -6;
-            if (value) {
-                get('.shell').hidden = false;
-                image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
-            }
-            else get('.shell').hidden = false;
+            get('#flip').textContent = value ? 'Flip cartridge' : 'Flip box';
+            yaw = value ? -14 : -16;
+            pitch = -6;
+            if (value) loadCart(entries[index].dataset);
             pose(false);
         }
 
@@ -266,11 +269,12 @@ if (location.origin === 'https://library.zaza.invalid') {
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
             image(get('.rear'), null);
-            image(cart, null);
+            delete cart.dataset.art;
+            image(cartArt, null);
             preloadTimer = setTimeout(() => {
                 if (screenshot) displayFront();
                 image(get('.rear'), data.back, null, null, data.localBack);
-                image(cart, data.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
+                loadCart(data);
             }, 220);
             image(get('.edge.right'), data.spine, null, null, data.localRight);
             image(get('.edge.left'), data.localLeft);
@@ -321,7 +325,6 @@ if (location.origin === 'https://library.zaza.invalid') {
             if (!dragged && Math.hypot(dx, dy) < 4) return;
             dragged = true;
             yaw = drag.yaw + dx * .9;
-            if (cartridge) yaw = Math.max(-42, Math.min(42, yaw));
             pitch = Math.max(-65, Math.min(65, drag.pitch - dy * .6));
             pose(false);
         };

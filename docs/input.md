@@ -89,8 +89,9 @@ hash/title index uses the 2026-11-14 No-Intro GBA catalog and the Libretro GBA h
 
 To use your own scans, create a sibling folder named after the full filename
 plus `.art`. For example, `My Game.gba.art/right.png` replaces the right spine
-of `My Game.gba`. Use `front`, `back`, `left`, `right`, `top`, `bottom`, or
-`cart` as the image name, with a lowercase `.png`, `.jpg`, or `.jpeg` extension.
+of `My Game.gba`. Use `front`, `back`, `left`, `right`, `top`, `bottom`, `cart`, or `label` as the image name, with a lowercase `.png`, `.jpg`, or `.jpeg` extension.
+Use `label.png` for a tightly cropped sticker on the 3D cartridge shell, or `cart.png` for a full front scan. A readable label takes priority. Drag the cartridge to rotate it or use **Flip cartridge** to inspect the back.
+
 Orient side images vertically and flap images horizontally. Add any subset of
 faces, then choose **Rescan**. Missing or unreadable images fall back to the
 usual artwork or generated panels. A patch uses its own folder, such as
