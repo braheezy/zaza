@@ -1,6 +1,5 @@
 const std = @import("std");
 const mach = @import("mach");
-const objc = @import("objc");
 const gpu = mach.gpu;
 const cartridge = @import("cartridge.zig");
 const video = @import("libzaza").video;
@@ -195,6 +194,7 @@ const App = struct {
     });
 
     menu: Menu = undefined,
+    bicubic: std.atomic.Value(bool) = .init(false),
     fractional_scaling: std.atomic.Value(bool) = .init(false),
     display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
@@ -242,7 +242,7 @@ const App = struct {
             .height = window_height,
             .on_render = app_mod.id.render,
         });
-        // Create the AppKit window and set its constraints on the main thread
+        // Create the AppKit window on the main thread
         // before starting the input and emulation thread.
         try core.tick(core_mod, io);
         const window = blk: {
@@ -252,7 +252,7 @@ const App = struct {
             break :blk native.window;
         };
         app.window_id = window_id;
-        lockWindowSize(window);
+        app.bicubic.store(Menu.savedBicubic(), .monotonic);
         app.menu = try Menu.install(app, performCommand);
         app.fractional_scaling.store(Menu.savedFractionalScaling(), .monotonic);
         const profile = Menu.savedProfile();
@@ -326,6 +326,11 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
+            .toggle_bicubic => {
+                const enabled = !app.bicubic.load(.monotonic);
+                app.menu.selectBicubic(enabled);
+                app.bicubic.store(enabled, .monotonic);
+            },
             .toggle_fractional_scaling => {
                 const enabled = !app.fractional_scaling.load(.monotonic);
                 app.menu.selectFractionalScaling(enabled);
@@ -565,13 +570,20 @@ const App = struct {
     fn clickRewind(app: *App, pos: mach.Core.Position) void {
         if (app.rewind_key == null) return;
         // Mach's macOS mouse-down event carries AppKit points measured from the bottom left.
-        const y = window_height - pos.y;
-        if (pos.x < 0 or pos.x >= window_width or y < 0 or y >= window_height) return;
+        const window = blk: {
+            app.core.windows.lockShared();
+            defer app.core.windows.unlockShared();
+            break :blk app.core.windows.getValue(app.window_id);
+        };
+        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
+        const x = pos.x * window.pixel_density - viewport.x;
+        const y = (@as(f64, @floatFromInt(window.height)) - pos.y) * window.pixel_density - viewport.y;
+        if (x < 0 or y < 0 or x >= viewport.width or y >= viewport.height) return;
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return;
         const strip = game.rewind_strip orelse return;
-        const position = strip.hit(@intFromFloat(pos.x / window_scale), @intFromFloat(y / window_scale)) orelse return;
+        const position = strip.hit(@intFromFloat(x * video.width / viewport.width), @intFromFloat(y * video.height / viewport.height)) orelse return;
         game.next_rewind_ns = null;
         if (game.history.select(game.machine, position)) {
             game.refresh_frame = true;
@@ -754,25 +766,14 @@ const App = struct {
             }},
         }));
         defer pass.release();
-        const bounds_w: f32 = @floatFromInt(window.framebuffer_width);
-        const bounds_h: f32 = @floatFromInt(window.framebuffer_height);
-        const fit = @min(bounds_w / video.width, bounds_h / video.height);
-        const scale = if (app.fractional_scaling.load(.monotonic)) fit else @floor(fit);
-        if (scale > 0) {
-            const width = @min(bounds_w, scale * video.width);
-            const height = @min(bounds_h, scale * video.height);
-            pass.setViewport(
-                @floor((bounds_w - width) / 2),
-                @floor((bounds_h - height) / 2),
-                width,
-                height,
-                0,
-                1,
-            );
+        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
+        if (viewport.width > 0 and viewport.height > 0) {
+            pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setPipeline(renderer.pipeline);
             pass.setBindGroup(0, renderer.bind_group, &.{});
-            // The single fullscreen triangle carries the selected profile as its instance index.
-            pass.draw(3, 1, 0, app.display_profile.load(.monotonic));
+            // The shader reads profile bits 0–1 and the bicubic flag in bit 2.
+            const filter_bit: u32 = @intFromBool(app.bicubic.load(.monotonic));
+            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2));
         }
         pass.end();
         const command = encoder.finish(&.{});
@@ -798,20 +799,22 @@ const App = struct {
     }
 };
 
-fn lockWindowSize(window: *objc.app_kit.Window) void {
-    // Mach's decorated windows are resizable in this version. Keep the title
-    // bar so the window can take keyboard focus and be moved normally.
-    const send = objc.objc.msgSend;
-    const style = send(window, "styleMask", objc.app_kit.WindowStyleMask, .{});
-    send(window, "setStyleMask:", void, .{style & ~objc.app_kit.WindowStyleMaskResizable});
-    const size: objc.app_kit.Size = .{ .width = window_width, .height = window_height };
-    send(window, "setContentMinSize:", void, .{size});
-    send(window, "setContentMaxSize:", void, .{size});
-    send(window, "setContentSize:", void, .{size});
-    const content = window.contentRectForFrameRect(window.frame()).size;
-    std.debug.assert(content.width == size.width);
-    std.debug.assert(content.height == size.height);
-}
+const Viewport = struct {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+
+    fn fit(window_w: u32, window_h: u32, fractional: bool) Viewport {
+        const w: f32 = @floatFromInt(window_w);
+        const h: f32 = @floatFromInt(window_h);
+        const maximum = @min(w / video.width, h / video.height);
+        const scale = if (fractional) maximum else @floor(maximum);
+        const width = @min(w, scale * video.width);
+        const height = @min(h, scale * video.height);
+        return .{ .x = @floor((w - width) / 2), .y = @floor((h - height) / 2), .width = width, .height = height };
+    }
+};
 
 fn shortcutAction(config: *const Config, key: mach.Core.KeyButtonID, mods: mach.Core.KeyMods) ?Config.Action {
     return config.action(physicalKey(key), .{ .ctrl = mods.control, .shift = mods.shift, .alt = mods.alt, .meta = mods.super });

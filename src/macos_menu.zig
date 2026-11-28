@@ -16,6 +16,7 @@ pub const Action = enum(isize) {
     dock_icon,
     display_profile,
     toggle_fractional_scaling,
+    toggle_bicubic,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -44,6 +45,7 @@ fn class(comptime name: []const u8) *Class {
 const slots = @import("state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
 fractional_scaling_item: *Id,
+bicubic_item: *Id,
 profile_items: [3]*Id,
 icon_items: [3]*Id,
 pause_item: *Id,
@@ -126,6 +128,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     );
     const display_menu = addSubmenu(bar, "Display");
     const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
+    const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
     const profiles = addSubmenu(display_menu, "Display Profile");
     var profile_items: [3]*Id = undefined;
     for (&profile_items, [_][:0]const u8{ "Raw", "Original GBA", "GBA SP (AGS-101)" }, 0..) |*item, title, i| {
@@ -157,6 +160,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
         .fractional_scaling_item = fractional_scaling_item,
+        .bicubic_item = bicubic_item,
         .profile_items = profile_items,
         .icon_items = icon_items,
         .recent_items = recent_items,
@@ -173,6 +177,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
     menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
     menu.checkScaling(savedFractionalScaling());
+    menu.checkBicubic(savedBicubic());
     menu.refreshRecent();
     return menu;
 }
@@ -188,6 +193,19 @@ fn checkScaling(menu: @This(), enabled: bool) void {
 pub fn selectFractionalScaling(menu: @This(), enabled: bool) void {
     menu.checkScaling(enabled);
     send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intFromBool(enabled)), string("ZazaFractionalScaling") });
+}
+
+pub fn savedBicubic() bool {
+    return send(recentDefaults(), "integerForKey:", isize, .{string("ZazaBicubic")}) != 0;
+}
+
+fn checkBicubic(menu: @This(), enabled: bool) void {
+    send(menu.bicubic_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
+}
+
+pub fn selectBicubic(menu: @This(), enabled: bool) void {
+    menu.checkBicubic(enabled);
+    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intFromBool(enabled)), string("ZazaBicubic") });
 }
 
 pub fn savedProfile() u32 {

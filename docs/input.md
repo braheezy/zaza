@@ -411,3 +411,5 @@ Choose **Display → Display Profile** to preview the current frame, even while 
 ### Window scaling
 
 Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). The Mac remembers the choice.
+
+Enable **Display → Bicubic Filtering** for smoother edges when resizing. It works with either scaling mode and all display profiles. Turn it off to restore nearest-neighbor sampling. The preference persists across launches.

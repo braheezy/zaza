@@ -165,11 +165,11 @@ The emulator shall accurately render the original 240×160 display at native res
 
 The renderer shall support enhanced internal resolutions for eligible graphics, preserving correct ordering, transparency, and game effects. Unsupported enhancements shall fall back to accurate rendering without corrupting the image.
 
-- [ ] **REQ-034 — Scaling**
+- [x] **REQ-034 — Scaling**
 
 Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered scaling shall be supported.
 
-The macOS player supports integer and fractional scaling with nearest-neighbor sampling. High-quality filtered scaling remains open.
+The macOS player supports integer and fractional scaling with selectable nearest-neighbor or bicubic filtering.
 
 - [ ] **REQ-035 — Shader effects**
 
