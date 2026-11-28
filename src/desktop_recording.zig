@@ -7,6 +7,8 @@ const Recording = @This();
 
 file: std.Io.File,
 frames: u64 = 0,
+cheats_changed: bool = true,
+had_cheats: bool = false,
 
 pub fn start(
     allocator: std.mem.Allocator,
@@ -27,7 +29,19 @@ pub fn start(
     return .{ .file = file };
 }
 
-pub fn frame(self: *Recording, io: std.Io, buttons: zaza.input.Buttons) !void {
+pub fn frame(self: *Recording, io: std.Io, buttons: zaza.input.Buttons, active: []const @import("cheats.zig").Operation) !void {
+    if (self.cheats_changed) {
+        if (active.len != 0 or self.had_cheats) {
+            try self.file.writeStreamingAll(io, "freeze-clear\n");
+            var line: [64]u8 = undefined;
+            for (active) |op| {
+                const text = try std.fmt.bufPrint(&line, "freeze {s} {x} {x}\n", .{ @tagName(op.width), op.address, op.value });
+                try self.file.writeStreamingAll(io, text);
+            }
+        }
+        self.had_cheats = active.len != 0;
+        self.cheats_changed = false;
+    }
     var buffer: [128]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     try writer.writeAll("step 1");
@@ -53,7 +67,7 @@ pub fn close(self: *Recording, io: std.Io) void {
     self.file.close(io);
 }
 
-test "recording mid-game bundle replays through the session entry point" {
+test "cheat changes in a mid-game recording replay through the session entry point" {
     // Exercise the desktop recorder against CLI replay, including starting save memory.
     const io = std.testing.io;
     var temporary = std.testing.tmpDir(.{});
@@ -64,7 +78,15 @@ test "recording mid-game bundle replays through the session entry point" {
     const directory = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}", .{temporary.sub_path});
     const transcript = try std.fs.path.join(allocator, &.{ directory, "recording.zaza-session" });
     const rom_path = try std.fs.path.join(allocator, &.{ directory, "game.gba" });
-    const rom = @embedFile("direct_sound_rom");
+    // Mode 3 cartridge: copy the first EWRAM halfword into the top-left pixel.
+    const words = [_]u32{
+        0xe3a00301, 0xe3a01b01, 0xe2811003, 0xe1c010b0, // DISPCNT = 0x403
+        0xe3a02402, 0xe3a03406, 0xe1d210b0, 0xe1c310b0,
+        0xeafffffc,
+    };
+    var image: [words.len * 4]u8 = undefined;
+    for (words, 0..) |word, i| std.mem.writeInt(u32, image[i * 4 ..][0..4], word, .little);
+    const rom = &image;
     const rom_file = try temporary.dir.createFile(io, "game.gba", .{ .exclusive = true });
     defer rom_file.close(io);
     try rom_file.writeStreamingAll(io, rom);
@@ -75,10 +97,19 @@ test "recording mid-game bundle replays through the session entry point" {
     try machine.runFrame(0);
     var recording = try start(allocator, io, directory, machine);
     defer recording.close(io);
-    for ([_]zaza.input.Buttons{ 0, zaza.input.Button.a.mask(), 0 }) |buttons| {
+    const Op = @import("cheats.zig").Operation;
+    const red = [_]Op{try Op.init(.halfword, 0x02000000, 0x001f)};
+    const blue = [_]Op{try Op.init(.halfword, 0x02000000, 0x7c00)};
+    for ([_][]const Op{ &red, &.{}, &blue }) |active| {
+        const buttons: zaza.input.Buttons = 0;
+        recording.cheats_changed = true;
+        for (active) |op| op.apply(machine);
         try machine.runFrame(buttons);
-        try recording.frame(io, buttons);
+        try recording.frame(io, buttons, active);
     }
+    var pixels: zaza.video.Frame = undefined;
+    try machine.snapshotFrame(&pixels);
+    try std.testing.expect(pixels[0][0].blue > pixels[0][0].red);
     try recording.finish(io, machine);
     const init: std.process.Init = .{
         .minimal = undefined,

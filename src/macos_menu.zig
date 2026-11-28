@@ -23,6 +23,7 @@ pub const Action = enum(isize) {
     open_recent,
     apply_patch,
     save_screenshot,
+    cheats,
     toggle_pause,
     toggle_fast_forward,
     toggle_half_speed,
@@ -51,6 +52,7 @@ fractional_scaling_item: *Id,
 bicubic_item: *Id,
 profile_items: [3]*Id,
 icon_items: [3]*Id,
+cheats_item: *Id,
 pause_item: *Id,
 fast_forward_item: *Id,
 half_speed_item: *Id,
@@ -121,6 +123,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     );
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
+    const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
     const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
     const half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
@@ -180,6 +183,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
+        .cheats_item = cheats_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
         .half_speed_item = half_speed_item,
@@ -347,6 +351,7 @@ pub fn confirmChange(comptime verb: [:0]const u8, slot: usize) bool {
 }
 
 pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @import("desktop_config.zig").Speed) void {
+    send(menu.cheats_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
     send(menu.fast_forward_item, "setEnabled:", void, .{loaded});

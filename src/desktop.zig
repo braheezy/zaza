@@ -26,7 +26,8 @@ const window_height = video.height * window_scale;
 const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 
 const Modules = mach.Modules(.{ mach.Core, App });
-const Storage = struct { states: []const u8, saves: []const u8, recordings: []const u8 };
+const Cheats = @import("cheats.zig");
+const Storage = struct { cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: u8) !void {
     const arena = init.arena.allocator();
@@ -48,6 +49,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
     const storage: Storage = .{
+        .cheats = try std.fs.path.join(arena, &.{ data_root, "Cheats" }),
         .recordings = try std.fs.path.join(arena, &.{ data_root, "Recordings" }),
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
@@ -80,6 +82,8 @@ const Game = struct {
     speed_notice_until_ns: i96 = 0,
     frames_to_advance: u32 = 0,
     states: Store,
+    cheats: Cheats,
+    cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
     recording: ?Recording = null,
@@ -129,6 +133,14 @@ const Game = struct {
         save_memory.kind = kind;
         const states = try Store.init(allocator, io, storage.states, machine, kind);
         if (audio) |playback| machine.setAudioCapture(&playback.capture);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.Blake3.hash(rom, &digest, .{});
+        const cheat_path = try std.fmt.allocPrint(allocator, "{s}/{x}.json", .{ storage.cheats, &digest });
+        var cheats = Cheats.open(gpa, io, cheat_path) catch |err| blk: {
+            std.log.warn("Couldn’t load cheats for {s}: {s}", .{ filename, @errorName(err) });
+            break :blk Cheats.empty(gpa);
+        };
+        errdefer cheats.deinit();
         var game: Game = .{
             .arena = undefined, // Take ownership after the final load allocation.
             .machine = machine,
@@ -136,14 +148,15 @@ const Game = struct {
             .title = title,
             .rom_name = rom_name,
             .states = states,
+            .cheat_path = cheat_path,
+            .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
         var save_options = options.save;
         if (save_options.path == null and kind != .none) {
             const directory = try std.Io.Dir.cwd().createDirPathOpen(io, storage.saves, .{});
             defer directory.close(io);
-            var digest: [32]u8 = undefined;
-            std.crypto.hash.Blake3.hash(rom, &digest, .{});
+
             save_options.path = try std.fmt.allocPrint(allocator, "{s}/{x}.sav", .{
                 storage.saves, &digest,
             });
@@ -222,6 +235,7 @@ const Game = struct {
     fn deinit(self: *Game, io: std.Io) void {
         if (self.recording) |*recording| recording.close(io);
         if (self.save) |session| session.close(io);
+        self.cheats.deinit();
         self.arena.deinit();
     }
 };
@@ -366,6 +380,7 @@ const App = struct {
                 audio.muted.store(muted, .monotonic);
                 app.menu.updateMute(muted);
             },
+            .cheats => app.editCheats() catch |err| Menu.showError("Couldn’t save cheats", "Cheats", err),
             .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
             .save_state, .load_state, .delete_state => {
                 const game = if (app.game) |*current| current else return;
@@ -487,6 +502,23 @@ const App = struct {
         game.frames_to_advance = 0;
         if (app.audio) |audio| audio.discardQueued();
         game.refresh_frame = true;
+    }
+
+    fn editCheats(app: *App) !void {
+        const core = app.core;
+        const game = if (app.game) |*g| g else return;
+        const identity = game.states.identity;
+        // The modal can process Finder opens. The editor owns its draft before polling events.
+        var edited = try @import("cheat_window.zig").edit(core.allocator, game.title, game.cheats.entries) orelse return;
+        errdefer edited.deinit();
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        if (app.game == null or !std.mem.eql(u8, &identity, &app.game.?.states.identity))
+            return error.CartridgeChanged;
+        try edited.save(core.io, game.cheat_path);
+        game.cheats.deinit();
+        game.cheats = edited;
+        if (game.recording) |*recording| recording.cheats_changed = true;
     }
 
     fn manageStates(app: *App) !void {
@@ -824,6 +856,7 @@ const App = struct {
         for (0..frames) |_| {
             game.history.beforeFrame(machine);
             const buttons = app.keys.sample();
+            for (game.cheats.active) |op| op.apply(machine);
             machine.runFrame(buttons) catch |err| {
                 std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
@@ -831,7 +864,7 @@ const App = struct {
                 return;
             };
             if (game.recording) |*recording| {
-                recording.frame(io, buttons) catch |err| {
+                recording.frame(io, buttons, game.cheats.active) catch |err| {
                     std.log.err("recording input failed: {s}", .{@errorName(err)});
                     recording.close(io);
                     game.recording = null;

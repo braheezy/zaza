@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<style>
+*{box-sizing:border-box}body{font:14px -apple-system,system-ui;color:CanvasText;background:Canvas;margin:20px}
+header,footer,.row{display:flex;align-items:center;gap:8px}header{justify-content:space-between}h1{font-size:21px;margin:0}
+article{border-top:1px solid GrayText;padding:12px 0}.row input[type=text]{flex:1}input,button,textarea{font:inherit}
+textarea{width:100%;margin-top:7px;font:13px ui-monospace,monospace;resize:vertical;padding:6px}footer{justify-content:flex-end}
+#error{color:light-dark(#a02222,#ffabab)}#error:empty{display:none}
+</style><header><h1>Cheats</h1><button id="add">Add cheat</button></header>
+<p>Enter unencrypted CodeBreaker work RAM writes, one per line. Use <code>3AAAAAAA 00VV</code> for a byte or <code>8AAAAAAA VVVV</code> for a halfword.</p>
+<section></section><footer><button id="cancel">Cancel</button><button id="save">Save changes</button></footer>
+<template><article><div class="row"><label><input type="checkbox"> Enabled</label><input type="text" aria-label="Cheat name" placeholder="Cheat name"><button class="remove">Remove</button></div><textarea rows="2" aria-label="CodeBreaker codes" spellcheck="false" placeholder="82000000 0001"></textarea></article></template>

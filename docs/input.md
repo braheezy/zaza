@@ -433,3 +433,11 @@ A desktop recording captures the current clock, then advances it using emulated 
 Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The selection carries over when switching games during the session. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
 
 Enable **Audio → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
+
+## Cheats
+
+Open **Emulation → Cheats…** while a game is loaded. Add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
+
+The initial decoder accepts unencrypted GBA CodeBreaker constant writes to external or internal work RAM. Type 3 writes a byte (`3AAAAAAA 00VV`), and type 8 writes a little-endian halfword at an even address (`8AAAAAAA VVVV`). For example, `82000000 1234` writes `0x1234` to `0x02000000`. This illustrates the syntax; the meaning of that address depends on the game. Master codes, encryption, and conditional sequences are unsupported. An invalid line prevents the entire draft from being applied.
+
+Enabled writes repeat before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.
