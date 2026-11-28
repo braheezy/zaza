@@ -667,6 +667,23 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
                     self.registers[@as(u4, @truncate(word >> 16))] = self.registers[left] *% operand;
                     self.internal_cycles += cycles;
                     run.cycles += cycles;
+                    // Probe a straight-line run after MUL when the next word is
+                    // unconditional register arithmetic with the flag bit clear.
+                    if (queue[1] & 0xFE10_0000 == 0xE000_0000) {
+                        const tail = self.runIwramProducts(
+                            bus,
+                            pc + 4,
+                            .{ queue[1], next },
+                            limit - run.steps - 1,
+                            budget - run.cycles - 1,
+                        );
+                        if (tail.steps != 0) {
+                            run.steps += tail.steps + 1;
+                            run.cycles += tail.cycles + 1;
+                            queue = self.pipeline.?;
+                            continue;
+                        }
+                    }
                 } else {
                     self.instruction_address = pc + 4;
                     const before = self.internal_cycles;
@@ -677,16 +694,18 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
         } else if (isArmExtraTransfer(word)) {
             if (execute) {
                 const data_budget = budget - run.cycles - 1;
-                // Keep the less frequent halfword and signed handlers out of the hot loop.
-                const cycles = @call(.never_inline, runArmRamTransfer, .{
-                    self, bus, word, true, data_budget,
-                });
-                run.cycles += cycles orelse rom: {
-                    const read = self.iwramRomSignedByte(bus, word, data_budget) orelse break;
-                    rom_step = run.steps + 1;
-                    next_rom_address = read.next_address;
-                    break :rom read.cycles;
-                };
+                if (word & 0x0010_0060 == 0x0010_0040) {
+                    const signed = self.iwramSignedByte(bus, word, data_budget) orelse break;
+                    run.cycles += signed.cycles;
+                    if (signed.next_address) |next_address| {
+                        rom_step = run.steps + 1;
+                        next_rom_address = next_address;
+                    }
+                } else {
+                    run.cycles += @call(.never_inline, runArmRamTransfer, .{
+                        self, bus, word, true, data_budget,
+                    }) orelse break;
+                }
             }
         } else break;
         queue = .{ queue[1], next };
@@ -703,23 +722,91 @@ pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comp
     return run;
 }
 
-// Every IWRAM instruction fetch ends the preceding Game Pak access sequence.
-fn iwramRomSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: u32 } {
-    if (word & 0x0010_0060 != 0x0010_0040) return null;
+// Continue straight-line integer arithmetic with the pipeline in registers.
+// These operations use ordinary registers and cannot observe or change memory.
+noinline fn runIwramProducts(
+    self: *Cpu,
+    bus: anytype,
+    start_pc: u32,
+    prefetched: [2]u32,
+    limit: usize,
+    budget: u64,
+) InstructionRun {
+    var pc = start_pc;
+    var current = prefetched;
+    var cycles: u64 = 0;
+    var steps: usize = 0;
+    var internal: u64 = 0;
+    while (steps < limit and cycles < budget and (pc +% 8) >> 24 == 3) {
+        const word = current[0];
+        if (word & 0xf000_0000 != 0xe000_0000) break;
+        if (word & 0x0ff0_00f0 == 0x0000_0090) {
+            const rm: u4 = @truncate(word);
+            const rs: u4 = @truncate(word >> 8);
+            const rd: u4 = @truncate(word >> 16);
+            if (rm == program_counter or rs == program_counter or rd == program_counter) break;
+            const multiplier = self.registers[rs];
+            const extra = timing.multiplyCycles(multiplier, true);
+            if (budget - cycles <= extra) break;
+            self.registers[rd] = self.registers[rm] *% multiplier;
+            cycles += extra;
+            internal += extra;
+        } else {
+            const rn: u4 = @truncate(word >> 16);
+            const rd: u4 = @truncate(word >> 12);
+            if (rn == program_counter or rd == program_counter) break;
+            switch (word & 0x0ff0_0000) {
+                // ADD with an immediate shift or plain register.
+                0x0080_0000 => {
+                    const rm: u4 = @truncate(word);
+                    if (rm == program_counter or word & 16 != 0) break;
+                    const right = self.shiftByEncodedAmount(
+                        self.registers[rm],
+                        @truncate(word >> 5),
+                        @truncate(word >> 7),
+                    );
+                    self.registers[rd] = self.registers[rn] +% right.value;
+                },
+                // Immediate masks and offsets.
+                0x03c0_0000 => self.registers[rd] = self.registers[rn] & ~armImmediateValue(@truncate(word)),
+                0x0280_0000 => self.registers[rd] = self.registers[rn] +% armImmediateValue(@truncate(word)),
+                0x0240_0000 => self.registers[rd] = self.registers[rn] -% armImmediateValue(@truncate(word)),
+                else => break,
+            }
+        }
+        current = .{ current[1], bus.iwramWord(pc + 8) };
+        pc += 4;
+        cycles += 1;
+        steps += 1;
+    }
+    if (steps != 0) {
+        self.pipeline = current;
+        self.instruction_address = pc;
+        self.internal_cycles += internal;
+    }
+    return .{ .steps = steps, .cycles = cycles };
+}
+
+// Decode LDRSB once for both sample ROM and work RAM. Only a ROM read
+// leaves a Game Pak data sequence open until the next IWRAM fetch.
+fn iwramSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
     const transfer = decodeArmTransfer(self, word, true) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
     const address = transfer.address;
     const offset = address -% @TypeOf(bus.*).rom_base;
-    if (offset >= 0x0200_0000 or offset >= bus.rom.len or bus.matrix != null) return null;
-    const cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
-    if (cycles > budget) return null;
-    const value = signExtendByte(bus.rom[offset]);
+    var next_address: ?u32 = null;
+    const cycles = if (offset < 0x0200_0000 and offset < bus.rom.len and bus.matrix == null) rom: {
+        const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
+        if (cost > budget) return null;
+        self.writeGeneralRegister(transfer.data_register, signExtendByte(bus.rom[offset]));
+        self.internal_cycles += 1;
+        next_address = (address & ~@as(u32, 1)) + 2;
+        break :rom cost;
+    } else self.accessRam(bus, .work, .signed_byte, address, transfer.data_register, true, budget) orelse return null;
     if (transfer.writeback and transfer.base_register != transfer.data_register)
         self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
-    self.writeGeneralRegister(transfer.data_register, value);
-    self.internal_cycles += 1;
-    return .{ .cycles = cycles, .next_address = (address & ~@as(u32, 1)) + 2 };
+    return .{ .cycles = cycles, .next_address = next_address };
 }
 
 // One sequential fetch, one data read, one internal cycle and two ARM refill fetches.

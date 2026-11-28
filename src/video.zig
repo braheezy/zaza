@@ -30,7 +30,7 @@ pub fn decodeColor(color: u16) Rgb {
     };
 }
 
-fn expandChannel(channel: u5) u8 {
+pub fn expandChannel(channel: u5) u8 {
     const value: u8 = channel;
     // Repeat the high bits so full intensity maps from 31 to 255.
     return (value << 3) | (value >> 2);

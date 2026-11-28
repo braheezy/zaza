@@ -1466,3 +1466,79 @@ Six runs per build measured the standard 3,000-frame boot window. The AW2 intro 
 Mission 1 took **1.097 s before and 1.068 s after** over 3,000 map frames (−2.5% paired CPU time). Other BIOS code can use the same interpreter path, so this scene measures its broader effect. [Mission 1 replay timings](../.zig-cache/bench/bios-lz/map.log)
 
 Donkey Kong and interrupts both lost wall-clock FPS in the fresh-start run. Five more pairs replayed the same window from an in-process checkpoint, alternating build order. Median paired CPU time changed by −0.01% on Donkey Kong and −0.13% on interrupts. [Control repeats](../.zig-cache/bench/bios-lz/controls.log)
+
+### IWRAM ARM arithmetic in the Advance Wars 2 audio mixer
+
+At `55e4433`, the three multiplies in the interpolation and stereo packing loop at `0x030012AC–0x030012CC` executed 6,474,696 times during the 3,000-frame intro and 6,799,689 times during 3,000 frames of Mission 1 map panning. Each pass scales the sample delta, applies a gain to each channel and adds the results to packed output words. The signed sample reads at `0x030012EC` and `0x030012F0` executed another 2,661,647 times in the intro. [Retired instruction counts](../.zig-cache/bench/mixer-arm/counts.log)
+
+The shared ARM interpreter now follows an unbanked multiply through consecutive unconditional multiplies, shifted adds, immediate masks and offsets. It reads live prefetched instructions, charges each fetch and the operand-dependent multiply cycles, and stops before exceeding either the instruction limit or the device deadline. Signed byte loads also decode their address once for both Game Pak and work RAM. The same interpreter path is available to every cartridge. [IWRAM runner](../src/cpu.zig)
+
+To isolate the cost, a local test cartridge relocates the guest loop at `0x030012A4–0x0300130C` to the start of IWRAM and feeds it synthetic signed ROM samples. It mixes 256 output samples per group with fixed pitch and gains. Decoding the signed loads once saved about 4% of CPU time on this cartridge. An early arithmetic implementation also sped up the mixer but added about 6% CPU time on Donkey Kong. Passing the prefetched words and remaining budgets by value kept that cost out of the surrounding interpreter loop. [Local benchmark setup](../.zig-cache/bench/mixer-arm/kernel.py) · [Arithmetic trials](../.zig-cache/bench/mixer-arm/round2.log)
+
+Six fresh runs per build and workload used the same BIOS, software rendering and empty saves, rotating the order of the three executables. FPS is the median wall throughput. The last column is the median paired change in Zaza process CPU time. [Fresh-start comparison](profiling.md#repeat-the-fresh-start-comparison) · [Measurements](../.zig-cache/bench/mixer-arm/final-targets.log)
+
+| Workload | Frames | Previous FPS | Updated FPS | mGBA FPS | Zaza CPU change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Isolated stereo mixer loop | 350 | 1,168 | 1,474 | 1,607 | −21.3% |
+| Advance Wars 2 intro | 3,000 | 2,774 | 2,896 | 4,422 | −4.4% |
+
+On Mission 1, six alternating pairs replayed the same 3,000 map frames from the frame-6,088 checkpoint. Median CPU time fell from **1.091 s to 1.039 s** (−5.0% paired). The isolated loop reached 92% of mGBA's throughput. The full intro reached 65%. [Mission 1 replay timings](../.zig-cache/bench/mixer-arm/final-map.log)
+
+The timed interpreter and the batched path matched across cycle and instruction limits, including a deadline too short to retire a multiply, a rotate through carry and a prefetched instruction overwritten at an IWRAM mirror boundary. All 37 serialized-state and framebuffer checkpoints matched across AW2, its reset sequence, Donkey Kong, SM64, LeafGreen and the two ziggba sound demos. The full 9,088-frame AW2 replay also produced byte-identical WAV and BMP files. [Differential tests](../src/machine.zig) · [Replay checks](../.zig-cache/bench/mixer-arm/verify.log)
+
+Six alternating fresh-start pairs per control ROM covered 3,000 frames each. Donkey Kong and SM64 stayed within 0.2% of their previous CPU time. [Control measurements](../.zig-cache/bench/mixer-arm/final-controls.log)
+
+| Control ROM | Previous FPS | Updated FPS | Paired CPU change |
+| --- | ---: | ---: | ---: |
+| Donkey Kong | 1,533 | 1,535 | +0.02% |
+| SM64 benchmark | 1,938 | 1,945 | −0.11% |
+| ziggba interrupts | 3,248 | 3,348 | −3.32% |
+| ziggba audio | 5,138 | 5,267 | −2.26% |
+| ziggba soundDemo | 6,459 | 6,673 | −3.27% |
+| Pokémon LeafGreen | 2,656 | 2,783 | −4.84% |
+
+### Advance Wars 2 intro after the IWRAM mixer change
+
+Over the first 3,000 frames, the mixer build above reached **3,025 FPS** against **4,598 FPS** for mGBA `feeea8f5c` in six alternating fresh-start pairs. Both used the bundled BIOS, empty saves, no input and software rendering. Six separate timings excluding process startup put the median host CPU cost at **974 ms for Zaza and 624 ms for mGBA**, a 351 ms gap before rounding. [Fresh-start procedure](profiling.md#repeat-the-fresh-start-comparison) · [Timings](../.zig-cache/bench/aw2-after-mixer/times.log)
+
+| Host work over 3,000 frames | Zaza CPU ms | mGBA CPU ms | Estimated excess ms |
+| --- | ---: | ---: | ---: |
+| LCD rendering | 357 | 172 | 185 |
+| CPU interpreter and bus | 504 | 347 | 156 |
+| Device timing and service | 111 | 102 | 9 |
+| Other host work | 3 | 2 | 1 |
+
+The table scales ten host-stack profiles per core by its uninstrumented median CPU time. Each run used a different sampling interval and received equal weight. Both interleaved halves ranked rendering first (184–186 ms of excess) and CPU/bus second (152–161 ms). In a separate control, disabling drawing in both cores reduced the gap to **165 ms**. Zaza still serviced display edges and latched OAM. The difference between the full and drawing-disabled gaps attributes **185 ms**, or **53%**, to rendering. [Host and guest-PC samples](../.zig-cache/bench/aw2-after-mixer/profiles.log) · [Breakdown and split checks](../.zig-cache/bench/aw2-after-mixer/breakdown.log)
+
+Within CPU/bus execution, the mixer at `0x03001180–0x0300132F` took about **210 ms versus 184 ms**. The sampler read the live guest PC from the arithmetic runner's host register, so its batched instructions could be attributed individually. The polling loop and its busy callbacks accounted for another **28 ms** of excess, the rest of Thumb ROM for **36 ms** across many addresses, and BIOS LZ77 for **12 ms**. These are components of the 156 ms CPU/bus gap. All 5,326 Zaza samples had a valid guest PC, as did 3,717 of 3,755 mGBA samples. [Guest attribution](../.zig-cache/bench/aw2-after-mixer/breakdown.log)
+
+Zaza spent an estimated **197 ms** in color-effects composition and its callees. Two diagnostic builds kept the upstream text fetches and sprite evaluation, then skipped effects composition for one video mode. Across six comparisons per build, skipping Mode 0 saved **99 ms** of host CPU and skipping Mode 1 saved **103 ms**. These controls omit pixels and measure the cost of the whole stage. [Per-mode timing controls](../.zig-cache/bench/aw2-after-mixer/modes.log)
+
+**The next experiment is to apply brightness after choosing the front pixel on eligible Mode 1 rows.** Of 68,320 Mode 1 rows entering the effects compositor, 27,520 (40.3%) could exclude alpha blending from the blend settings and the scanline's sprite pixels. All 6,604,800 pixels on those rows used brightness increase. The shared renderer currently ranks the two frontmost layers and resolves palette colors on that path. Measure the saving from tracking only the winning layer, retaining its identity for brightness targeting and preserving the existing text fetches, windows and semitransparent sprite behavior. [Pixel and row counters](../.zig-cache/bench/aw2-after-mixer/census.log) · [Renderer](../src/display.zig)
+
+### Uniform Mode 1 brightness fades
+
+The 27,520 eligible AW2 intro scanlines fall in three fades at frames 251–281, 359–452 and 777–823 (inclusive). Each uses a uniform window and selects every visible layer, including the backdrop, as a brightness target. The renderer can choose the winning text, affine, OBJ or backdrop pixel with its existing front-layer compositor and apply the same five-bit brightness calculation to the completed row. At maximum intensity it fills the row after the text fetches update the bus latch. A possible semitransparent OBJ blend still needs the second layer, even when its alpha weights would exactly reproduce the OBJ color. [Frame counts](../.zig-cache/bench/mode1-bright/frames.log) · [Renderer](../src/display.zig)
+
+A diagnostic build redrew every optimized row through the per-pixel compositor and compared all 240 RGB pixels and the outgoing text-fetch latch. All 27,520 intro rows matched, as did all 32,526 optimized rows over the full 9,088-frame replay. The differential test covers both fade directions at factors 0–16, selective targets, identity alpha on a semitransparent OBJ, and green swap. [Differential test](../src/display.zig) · [Replay checks](../.zig-cache/bench/mode1-bright/verify.log)
+
+Ten alternating pairs timed the three fades from checkpoints immediately before their first frames. Together the 172 frames took **81.7 ms before and 57.4 ms after**, a **29.7%** median paired reduction in host CPU time. The table gives median CPU milliseconds per window. The baseline includes the IWRAM mixer change. [Checkpoint timings](../.zig-cache/bench/mode1-bright/fades.log)
+
+| AW2 frames | Previous ms | Updated ms |
+| --- | ---: | ---: |
+| 251–281 | 13.9 | 11.0 |
+| 359–452 | 46.5 | 30.6 |
+| 777–823 | 21.3 | 15.8 |
+
+Six fresh runs per build covered the standard 3,000-frame boot window. The AW2 intro gained **84 FPS** and used **2.66% less CPU**. The 46 serialized-state and framebuffer checkpoints matched the previous build across the AW2 route and reset, DK, SM64, LeafGreen, bgAffine and objAffine. The final AW2 BMP and WAV were byte-identical over 9,088 frames. [Fresh-start timings](../.zig-cache/bench/mode1-bright/boot.log) · [Replay verification](../.zig-cache/bench/mode1-bright/verify.log)
+
+| ROM | Previous FPS | Updated FPS | Paired CPU change |
+| --- | ---: | ---: | ---: |
+| Advance Wars 2 intro (mGBA 4,586 FPS) | 3,021 | 3,105 | −2.66% |
+| Donkey Kong | 1,554 | 1,550 | +0.02% |
+| SM64 benchmark | 1,932 | 1,923 | −1.01% |
+| ziggba bgAffine | 27,478 | 27,394 | −0.09% |
+| ziggba objDemo | 15,634 | 15,595 | +0.28% |
+| Pokémon LeafGreen | 2,815 | 2,816 | +0.03% |
+
+Mission 1 map panning took 1.008 s before and 1.001 s after over six pairs (−0.45% paired CPU time). The larger remaining rendering experiment is Mode 0 effects composition. The prior intro counter observed 3.75 million alpha blends among 19.92 million Mode 0 effects pixels. Measuring where the second layer can be skipped within those rows would guide a separate change. [Mission 1 timings](../.zig-cache/bench/mode1-bright/map.log) · [Effects counters](../.zig-cache/bench/aw2-after-mixer/census.log)

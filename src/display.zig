@@ -125,10 +125,17 @@ pub const Display = struct {
             }
         }
         const effect = Effects.init(self.registers);
-        const front_mask = self.frontLayerMask(effect, y);
+        const front = self.frontRow(effect, y);
+        const front_mask = if (front) |plan| plan.mask else null;
         var text_pixels: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
             self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
+        }
+        // Text fetches still drive the bus when a full fade makes every output identical.
+        const brightness = if (front) |plan| plan.brightness else false;
+        if (brightness and effect.brightness == 16) {
+            row.* = @splat(video.decodeColor(if (effect.control & 0x40 == 0) 0x7FFF else 0));
+            return;
         }
         var affine: [2]?AffineLine = @splat(null);
         for (&affine, 0..) |*layer, i| {
@@ -184,7 +191,20 @@ pub const Display = struct {
             };
             self.composeEffects(row, backgrounds[0..text_count], &text_pixels, affine, &pixels, backdrop, effect);
         }
+        if (brightness) adjustRowBrightness(row, effect);
         if (self.green_swap) video.swapGreen(row);
+    }
+
+    // RGB expansion preserves the original five bits in the high bits of each channel.
+    noinline fn adjustRowBrightness(row: *[video.width]video.Rgb, effect: Effects) void {
+        for (std.mem.asBytes(row)) |*component| {
+            const channel: u16 = component.* >> 3;
+            const adjusted = if (effect.control & 0x40 == 0)
+                channel + (((31 - channel) * effect.brightness) >> 4)
+            else
+                channel - ((channel * effect.brightness) >> 4);
+            component.* = video.expandChannel(@intCast(adjusted));
+        }
     }
 
     // Text backgrounds and sprites share a palette address space. Carry the winning
@@ -279,7 +299,8 @@ pub const Display = struct {
             if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
         }
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
-        if (self.frontLayerMask(Effects.init(self.registers), y) == null) return null;
+        const front = self.frontRow(Effects.init(self.registers), y) orelse return null;
+        if (front.brightness) return null;
         if (self.control & 0x1000 != 0) {
             // OAM is already latched for this line. The same conservative Y filter
             // used by the compositor can rule out every sprite before cache lookup.
@@ -806,16 +827,23 @@ pub const Display = struct {
         return indices;
     }
 
-    fn frontLayerMask(self: Display, effect: Effects, y: usize) ?u8 {
+    const FrontRow = struct { mask: u8, brightness: bool = false };
+
+    fn frontRow(self: Display, effect: Effects, y: usize) ?FrontRow {
         if (self.bg_pixel_mask != null) return null;
         const mask = self.uniformWindowMask() orelse return null;
-        if (mask & 0x20 == 0) return mask;
+        if (mask & 0x20 == 0) return .{ .mask = mask };
         const visible = ((self.control >> 8) & mask & 0x1F) | (1 << backdrop_layer);
         const first = effect.control & visible;
         const mode: u2 = @truncate(effect.control >> 6);
-        if (mode >= 2 and effect.brightness != 0 and first != 0) return null;
+        const brightness = mode >= 2 and effect.brightness != 0 and first != 0;
+        // A uniform fade can follow front-layer composition when every possible
+        // winner, including the backdrop, is a brightness target.
+        if (brightness and (self.control & 7 != 1 or first != visible)) return null;
+        const front: FrontRow = .{ .mask = mask, .brightness = brightness };
         const second = (effect.control >> 8) & visible;
-        if (second == 0 or (effect.first == 16 and effect.second == 0)) return mask;
+        // Even identity alpha takes precedence over brightness on a semitransparent OBJ.
+        if (second == 0 or (!brightness and effect.first == 16 and effect.second == 0)) return front;
         if (mode == 1 and first != 0) return null;
 
         // Only a semitransparent OBJ could still blend. Its second pixel must be
@@ -826,7 +854,7 @@ pub const Display = struct {
                 if (objectCandidates(self.oam, group * 8, @intCast(y), true) != 0) return null;
             }
         }
-        return mask;
+        return front;
     }
 
     // The first covering window decides visibility for the entire row.
@@ -1559,6 +1587,51 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
             }
+        }
+    }
+}
+
+test "Mode 1 brightness matches per-pixel composition across fade levels and OBJ blending" {
+    var random = std.Random.DefaultPrng.init(192);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    var regs: DisplayRegisters = .{};
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2; // Hide every regular OBJ.
+    oam[1] = 4; // One semitransparent OBJ at (0, 0), priority zero.
+    @memset(vram[background_vram_size..][0..32], 0x11);
+    std.mem.writeInt(u16, palette[0x202..0x204], 0x03E0, .little);
+    regs.write(0x0400_0008, 0x0381);
+    regs.write(0x0400_000C, 0x2580);
+    regs.write(0x0400_0052, 16); // Identity alpha must still suppress the fade on OBJ.
+
+    const display: Display = .{
+        .control = 0x1501,
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    const all_visible: [video.width]u8 = @splat(0x0F);
+    var reference = display;
+    reference.bg_pixel_mask = &all_visible; // Force the per-pixel compositor.
+    for ([_]u16{ 0x00BF, 0x00FF, 0x3FBF, 0x0095 }) |control| {
+        regs.write(0x0400_0050, control);
+        for (0..17) |factor| {
+            regs.write(0x0400_0054, @intCast(factor));
+            var actual: [video.width]video.Rgb = undefined;
+            var expected: @TypeOf(actual) = undefined;
+            var latch: u16 = 0x59C3;
+            var expected_latch = latch;
+            display.renderLine(0, &actual, &latch);
+            reference.renderLine(0, &expected, &expected_latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+            try std.testing.expectEqual(expected_latch, latch);
+            if (control == 0x3FBF) try std.testing.expectEqual(video.decodeColor(0x03E0), actual[0]);
         }
     }
 }

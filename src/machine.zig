@@ -1733,6 +1733,78 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
     }
 }
 
+test "IWRAM multiply and arithmetic retire the live queue within each budget" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xE002_0192, // MUL r2, r2, r1
+        0xE082_3063, // ADD r3, r2, r3, RRX
+        0xE004_0193, // MUL r4, r3, r1
+        0xE3C4_48FF, // BIC r4, r4, #0x00FF0000
+        0xE084_7467, // ADD r7, r4, r7, ROR #8
+        0xE242_2001, // SUB r2, r2, #1
+        0xE282_6004, // ADD r6, r2, #4
+        0xE092_9003, // ADDS r9, r2, r3
+        0x1084_4006, // ADDNE r4, r4, r6
+        0xE28F_2000, // ADD r2, pc, #0
+    };
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.cpu.cpsr = 0x2000_001F; // Carry supplies bit 31 of RRX.
+    initial.cpu.registers[1] = 0x10203;
+    initial.cpu.registers[2] = 0xFFFF_FFE9;
+    initial.cpu.registers[3] = 0x789A_BCDE;
+    initial.cpu.registers[7] = 0xFFFF_FF01;
+    // The third instruction is fetched across the physical IWRAM mirror.
+    const start = Bus.iwram_base + @as(u32, initial.bus.iwram.len) - 8;
+    for (words, 0..) |word, i| initial.bus.writeData(u32, start + @as(u32, @intCast(4 * i)), word);
+    initial.cpu.instruction_address = start;
+    initial.cpu.refillArmPipeline(&initial.bus);
+    initial.bus.writeData(u32, start + 4, 0xE3A0_3001); // Already prefetched.
+
+    for (1..24) |budget| {
+        for (1..words.len + 1) |limit| {
+            var batched = initial;
+            var reference = initial;
+            const run = batched.cpu.runArmIwram(&batched.bus, limit, budget);
+            try std.testing.expect(run.steps <= limit and run.cycles <= budget);
+            if (budget == 23) try std.testing.expectEqual(limit, run.steps);
+            for (0..run.steps) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqual(reference.bus.bus_cycles, batched.bus.bus_cycles);
+            try std.testing.expectEqual(reference.bus.cpu_internal_cycles, batched.bus.cpu_internal_cycles);
+            try std.testing.expectEqual(reference.bus.prefetch_word, batched.bus.prefetch_word);
+        }
+    }
+}
+
+test "IWRAM signed work RAM loads commit writeback only when the read fits" {
+    const std = @import("std");
+    for ([_]u32{ Bus.ewram_base, Bus.iwram_base + 0x100 }) |base| {
+        var initial: Machine = undefined;
+        initial.initCartridge(&.{});
+        initial.cpu.registers[3] = base;
+        initial.cpu.registers[4] = 1;
+        initial.bus.writeData(u8, base + 1, 0x80);
+        initial.bus.writeData(u32, Bus.iwram_base, 0xE1B3_20D4); // LDRSB r2, [r3, r4]!
+        initial.cpu.instruction_address = Bus.iwram_base;
+        initial.cpu.refillArmPipeline(&initial.bus);
+        var reference = initial;
+        try reference.stepTimed();
+        try std.testing.expectEqual(@as(u32, 0xFFFF_FF80), reference.cpu.registers[2]);
+        try std.testing.expectEqual(base + 1, reference.cpu.registers[3]);
+        for (0..2) |short| {
+            var batched = initial;
+            const run = batched.cpu.runArmIwram(&batched.bus, 1, reference.elapsed_cycles - short);
+            const expected = if (short == 0) &reference else &initial;
+            try std.testing.expectEqual(@as(usize, 1) - short, run.steps);
+            try std.testing.expectEqualDeep(expected.cpu, batched.cpu);
+            try std.testing.expectEqual(expected.bus.bus_cycles, batched.bus.bus_cycles);
+            try std.testing.expectEqual(expected.bus.iwram_data_cycles, batched.bus.iwram_data_cycles);
+        }
+    }
+}
+
 test "contiguous ARM register transfers match individual bus beats" {
     const std = @import("std");
     var rom: [0x20040]u8 = undefined;
