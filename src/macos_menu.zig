@@ -98,7 +98,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         send(item.*, "setRepresentedObject:", void, .{index});
     }
     _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
-    const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply IPS Patch…", "");
+    const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     const screenshot_item = addCommand(
         file_menu,
         target,
@@ -286,13 +286,15 @@ pub const FileKind = enum { rom, patch };
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
 pub fn chooseFile(kind: FileKind) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
-    send(panel, "setTitle:", void, .{string(if (kind == .rom) "Open ROM" else "Apply IPS Patch")});
+    send(panel, "setTitle:", void, .{string(if (kind == .rom) "Open ROM" else "Apply ROM Patch")});
     if (kind == .patch) {
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
-        send(panel, "setMessage:", void, .{string("Choose a patch for the current game. Applying it restarts the game with the patch active.")});
+        send(panel, "setMessage:", void, .{string("Choose an IPS or BPS patch for the current game. Applying it restarts the game with the patch active.")});
     }
     const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .rom) "gba" else "ips")});
-    send(panel, "setAllowedContentTypes:", void, .{send(class("NSArray"), "arrayWithObject:", *Id, .{file_type})});
+    const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
+    if (kind == .patch) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bps")})});
+    send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
     return std.mem.span(url.fileSystemRepresentation());
@@ -320,7 +322,10 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
-            error.IpsPatchTooLarge => "Choose an IPS file of 64 MiB or smaller.",
+            error.DamagedBpsPatch => "The BPS checksum failed. Check the patch download.",
+            error.WrongBaseRom => "This BPS patch requires a different base ROM or revision.",
+            error.UnsupportedXdelta => "This release uses xdelta. Zaza can currently apply IPS and BPS patches.",
+            error.PatchTooLarge => "Choose a patch file of 64 MiB or smaller.",
             error.InvalidIpsHeader => "Choose a classic IPS file with a PATCH header.",
             error.IncompleteIpsPatch, error.InvalidIpsTrailer, error.EmptyIpsRun => "This IPS file is incomplete or damaged.",
             error.RomTooShort => "The resulting cartridge image is too short to play.",

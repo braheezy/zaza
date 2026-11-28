@@ -21,11 +21,15 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try w.writeAll("</nav></header><main><template id=entries>");
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
-        if (selecting != null and entry.kind == .patch) continue;
+        if (selecting) |row| {
+            if (entry.kind == .patch) continue;
+            if (entries[row].format == .bps and !std.meta.eql(entries[row].source_info, entry.source_info)) continue;
+        }
         shown += 1;
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
             i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
         });
+        if (entry.format == .xdelta) try w.writeAll(" data-unsupported=xdelta");
         if (entry.kind == .patch) {
             try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
         }
@@ -49,11 +53,16 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.writeAll("><strong>");
         try escaped(w, entry.title);
         try w.writeAll("</strong><small>");
+        if (entry.kind == .patch) try w.writeAll(switch (entry.format) {
+            .bps => "BPS",
+            .xdelta => "xdelta",
+            else => "IPS",
+        });
         if (entry.base_row) |base| {
-            try w.writeAll("IPS hack for ");
+            try w.writeAll(" hack for ");
             try escaped(w, entries[base].title);
         } else {
-            if (entry.kind == .patch) try w.writeAll("IPS hack · ");
+            if (entry.kind == .patch) try w.writeAll(" hack · ");
             try escaped(w, entry.path);
         }
         try w.writeAll("</small>");
@@ -66,7 +75,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     }
     try w.writeAll("</template>");
     if (shown == 0) {
-        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
+        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives.</p>");
     } else try w.writeAll("<p id=no-matches hidden>No matching games.</p>" ++ @embedFile("library_carousel.html"));
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);

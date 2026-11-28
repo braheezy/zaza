@@ -245,7 +245,7 @@ Supported cartridge-specific devices and behaviors shall include commercially re
 
 The emulator shall support common patch formats, including IPS, UPS, and BPS, without requiring modification of the original ROM.
 
-The desktop player applies classic IPS patches in memory. UPS and BPS remain open.
+The desktop player applies classic IPS and BPS patches in memory. UPS remains open.
 
 - [x] **REQ-053 — External BIOS and ROM ownership**
 
@@ -361,7 +361,7 @@ The application shall support light and dark themes, automatic system-theme sele
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
-The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS hacks. Favorites and user-selectable sorting remain open.
+The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS and BPS hacks, including members of ZIP and RAR archives. Favorites and user-selectable sorting remain open.
 
 - [ ] **REQ-079 — Game management**
 

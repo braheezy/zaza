@@ -7,6 +7,7 @@ const video = @import("libzaza").video;
 const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
 const input = @import("libzaza").input;
+const Source = @import("library_archive.zig").Source;
 const Config = @import("desktop_config.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Store = @import("state_file.zig");
@@ -53,7 +54,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     };
     app.* = .{ .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
     if (path) |initial| {
-        const loaded = try Game.load(init.gpa, init.io, initial, null, options, live_audio, storage, config.rewind_seconds, null);
+        const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.initial_rom = initial;
         app.options.save = .{};
@@ -91,7 +92,7 @@ const Game = struct {
     fn load(
         gpa: std.mem.Allocator,
         io: std.Io,
-        path: []const u8,
+        source: Source,
         patch_base: ?PatchBase,
         options: cartridge.Options,
         audio: ?*Playback,
@@ -102,16 +103,18 @@ const Game = struct {
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const allocator = arena.allocator();
-        const filename = std.fs.path.basename(path);
+        const filename = source.name();
         const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.name else filename);
         const rom = if (patch_base) |base| patched: {
-            const patch = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
-                error.StreamTooLong => return error.IpsPatchTooLarge,
+            const patch = source.read(io, gpa, 64 * 1024 * 1024) catch |err| switch (err) {
+                error.StreamTooLong => return error.PatchTooLarge,
                 else => return err,
             };
             defer gpa.free(patch);
+            if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("bps.zig").apply(allocator, base.rom, patch);
+            if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) return error.UnsupportedXdelta;
             break :patched try @import("ips.zig").apply(allocator, base.rom, patch);
-        } else try cartridge.loadRom(io, allocator, path);
+        } else try source.read(io, allocator, @import("libzaza").max_rom_size);
         const title = if (patch_base != null)
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
         else
@@ -272,7 +275,7 @@ const App = struct {
             app.pending_finder_rom = owned;
             return true;
         }
-        app.openCartridge(path, .rom, null) catch |err| {
+        app.openCartridge(.{ .path = path }, .rom, null) catch |err| {
             Menu.showError("Couldn’t open the ROM", path, err);
             return false;
         };
@@ -340,7 +343,7 @@ const App = struct {
                 if (chosen) |launch| {
                     const path = launch.patch orelse launch.rom;
                     app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
-                        Menu.showError("Couldn’t launch the game", path, err);
+                        Menu.showError("Couldn’t launch the game", path.name(), err);
                         return;
                     };
                     launch.remember();
@@ -348,11 +351,11 @@ const App = struct {
             },
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
-                app.openCartridge(path, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+                app.openCartridge(.{ .path = path }, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
             },
             .apply_patch => {
                 const path = Menu.chooseFile(.patch) orelse return;
-                app.openCartridge(path, .patch, null) catch |err| Menu.showError("Couldn’t apply the IPS patch", path, err);
+                app.openCartridge(.{ .path = path }, .patch, null) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
             },
             .save_screenshot => {
                 var frame: video.Frame = undefined;
@@ -417,15 +420,15 @@ const App = struct {
         }
     }
 
-    fn openCartridge(app: *App, path: []const u8, kind: Menu.FileKind, base_path: ?[]const u8) !void {
+    fn openCartridge(app: *App, source: Source, kind: Menu.FileKind, base_path: ?Source) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
-        const disk_base = if (base_path) |base| try cartridge.loadRom(core.io, core.allocator, base) else null;
+        const disk_base = if (base_path) |base| try base.read(core.io, core.allocator, @import("libzaza").max_rom_size) else null;
         defer if (disk_base) |rom| core.allocator.free(rom);
         const patch_base: ?Game.PatchBase = switch (kind) {
             .rom => null,
-            .patch => if (disk_base) |rom| .{ .rom = rom, .name = std.fs.path.basename(base_path.?) } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .name = current.rom_name } else return error.NoCartridge,
+            .patch => if (disk_base) |rom| .{ .rom = rom, .name = base_path.?.name() } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .name = current.rom_name } else return error.NoCartridge,
         };
         const previous_save = if (app.game) |*current| previous: {
             try current.flush(core.io);
@@ -434,7 +437,7 @@ const App = struct {
         const loaded = try Game.load(
             core.allocator,
             core.io,
-            path,
+            source,
             patch_base,
             app.options,
             app.audio,
@@ -457,7 +460,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
-        if (kind == .rom) app.menu.rememberRom(core.io, path);
+        if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);
         // Explicit save options belong to the first successfully opened cartridge.

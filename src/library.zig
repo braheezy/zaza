@@ -2,6 +2,20 @@
 const std = @import("std");
 const gba = @import("libzaza");
 pub const Cache = @import("library_cache.zig");
+const Archive = @import("library_archive.zig").Archive;
+const bps = @import("bps.zig");
+pub const Format = enum {
+    gba,
+    ips,
+    bps,
+    xdelta,
+    fn from(name: []const u8) ?Format {
+        const ext = std.fs.path.extension(name);
+        if (ext.len == 0) return null;
+        for (std.enums.values(Format)) |tag| if (std.ascii.eqlIgnoreCase(ext[1..], @tagName(tag))) return tag;
+        return null;
+    }
+};
 pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
 
 pub const Face = enum { front, back, left, right, top, bottom, cart };
@@ -17,6 +31,10 @@ pub const Entry = struct {
     content_hash: []const u8 = "",
     rhdn_id: u32 = 0,
     screenshot: ?[]const u8 = null,
+    format: Format = .gba,
+    source_info: ?bps.Info = null,
+    archive_path: ?[]const u8 = null,
+    member: ?[]const u8 = null,
     base_row: ?usize = null,
 };
 
@@ -36,8 +54,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         if (file.kind == .directory) {
             if (std.mem.endsWith(u8, file.basename, ".art")) {
                 const owner = file.path[0 .. file.path.len - ".art".len];
-                const owner_ext = std.fs.path.extension(owner);
-                if (std.ascii.eqlIgnoreCase(owner_ext, ".gba") or std.ascii.eqlIgnoreCase(owner_ext, ".ips")) {
+                if (Format.from(owner) != null) {
                     const overrides = readOverrides(arena, io, folder, file) catch |err| switch (err) {
                         error.AccessDenied, error.FileNotFound => continue,
                         else => return err,
@@ -54,43 +71,27 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         }
         if (file.kind != .file or !std.unicode.utf8ValidateSlice(file.path)) continue;
         const ext = std.fs.path.extension(file.basename);
-        const is_patch = std.ascii.eqlIgnoreCase(ext, ".ips");
-        if (!is_patch and !std.ascii.eqlIgnoreCase(ext, ".gba")) continue;
-        var media: Media = .{};
-        var cover: ?[]const u8 = null;
-        const stat = file.dir.statFile(io, file.basename, .{}) catch continue;
-        const stamp = Cache.Stamp.from(stat);
-        const cached = if (cache) |c| try c.lookup(file.path, stamp) else null;
-        var hex: [40]u8 = undefined;
-        const hash = cached orelse identify: {
-            const limit: usize = if (is_patch) 64 * 1024 * 1024 else gba.max_rom_size;
-            const bytes = file.dir.readFileAlloc(io, file.basename, std.heap.page_allocator, .limited(limit)) catch continue;
-            defer std.heap.page_allocator.free(bytes);
-            const value = if (is_patch) patch: {
-                if (!std.mem.startsWith(u8, bytes, "PATCH")) break :patch "";
-                break :patch fingerprint(bytes, &hex);
-            } else identifyRom(bytes, &hex);
-            if (cache) |c| try c.remember(file.path, stamp, value);
-            break :identify value;
-        };
-        if (hash.len == 0) continue;
-        if (!is_patch) {
-            cover = catalogRow(@embedFile("gba_titles.tsv"), hash);
-            if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
-                var fields = std.mem.splitScalar(u8, row, '\t');
-                media = .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? };
+        const stamp = Cache.Stamp.from(file.dir.statFile(io, file.basename, .{}) catch continue);
+        if (std.ascii.eqlIgnoreCase(ext, ".rar") or std.ascii.eqlIgnoreCase(ext, ".zip")) {
+            const full = try std.fs.path.join(arena, &.{ folder, file.path });
+            var archive = Archive.open(arena, full) catch continue;
+            defer archive.close();
+            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            while (!cancel.load(.acquire)) {
+                const member = (archive.next() catch break) orelse break;
+                const format = Format.from(member.name) orelse continue;
+                const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ file.path, member.name });
+                if ((try seen.getOrPut(arena, path)).found_existing) continue;
+                const entry = try entryFor(arena, io, path, format, stamp, cache, .{ .archive = .{ .reader = archive, .member = member } }) orelse continue;
+                var archived = entry;
+                archived.archive_path = try arena.dupe(u8, file.path);
+                archived.member = try arena.dupe(u8, member.name);
+                try entries.append(arena, archived);
             }
+        } else if (Format.from(file.basename)) |format| {
+            if (try entryFor(arena, io, file.path, format, stamp, cache, .{ .file = .{ .dir = file.dir, .name = file.basename } })) |entry|
+                try entries.append(arena, entry);
         }
-        const path = try arena.dupe(u8, file.path);
-        try entries.append(arena, .{
-            .path = path,
-            .title = cover orelse std.fs.path.stem(path),
-            .cover = cover,
-            .content_hash = try arena.dupe(u8, hash),
-            .screenshot = if (is_patch) hackScreenshot(std.fs.path.stem(file.basename)) else null,
-            .media = media,
-            .kind = if (is_patch) .patch else .rom,
-        });
     }
     for (entries.items) |*entry| {
         if (art.get(entry.path)) |overrides| entry.overrides = overrides;
@@ -128,6 +129,52 @@ fn readOverrides(arena: std.mem.Allocator, io: std.Io, folder: []const u8, entry
 
 // CommonCrypto is part of macOS and uses the system's optimized SHA-1 even in debug builds.
 extern "c" fn CC_SHA1(data: [*]const u8, len: u32, output: *[20]u8) [*]u8;
+
+const ScanFile = union(enum) {
+    file: struct { dir: std.Io.Dir, name: []const u8 },
+    archive: struct { reader: Archive, member: Archive.Member },
+};
+
+fn entryFor(arena: std.mem.Allocator, io: std.Io, path: []const u8, format: Format, stamp: Cache.Stamp, cache: ?*Cache, source: ScanFile) !?Entry {
+    var hex: [40]u8 = undefined;
+    var info: ?bps.Info = null;
+    const cached = if (cache) |c| try c.lookup(path, stamp) else null;
+    const hash = if (cached) |record| cached_hash: {
+        info = record.source;
+        break :cached_hash record.hash;
+    } else identify: {
+        const alloc = std.heap.page_allocator;
+        const limit: usize = if (format == .gba) gba.max_rom_size else 64 * 1024 * 1024;
+        const bytes = switch (source) {
+            .file => |f| f.dir.readFileAlloc(io, f.name, alloc, .limited(limit)) catch return null,
+            .archive => |a| a.reader.read(alloc, a.member, limit) catch return null,
+        };
+        defer alloc.free(bytes);
+        const value = switch (format) {
+            .gba => identifyRom(bytes, &hex),
+            .bps => valid: {
+                info = bps.source(bytes) catch break :valid "";
+                break :valid fingerprint(bytes, &hex);
+            },
+            .ips => if (std.mem.startsWith(u8, bytes, "PATCH")) fingerprint(bytes, &hex) else "",
+            .xdelta => if (std.mem.startsWith(u8, bytes, "\xd6\xc3\xc4\x00")) fingerprint(bytes, &hex) else "",
+        };
+        if (format == .gba and value.len != 0) info = .{ .size = bytes.len, .crc32 = std.hash.Crc32.hash(bytes) };
+        if (cache) |c| try c.remember(path, stamp, value, info);
+        break :identify value;
+    };
+    if (hash.len == 0) return null;
+    var media: Media = .{};
+    const cover = if (format == .gba) catalogRow(@embedFile("gba_titles.tsv"), hash) else null;
+    if (format == .gba) {
+        if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
+            var fields = std.mem.splitScalar(u8, row, '\t');
+            media = .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? };
+        }
+    }
+    const owned = try arena.dupe(u8, path);
+    return .{ .path = owned, .title = cover orelse std.fs.path.stem(owned), .cover = cover, .media = media, .content_hash = try arena.dupe(u8, hash), .screenshot = if (format != .gba) hackScreenshot(std.fs.path.stem(owned)) else null, .kind = if (format == .gba) .rom else .patch, .format = format, .source_info = info };
+}
 
 fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     gba.validateRom(rom) catch return "";
@@ -197,6 +244,10 @@ pub fn baseByFingerprint(entries: []const Entry, saved: []const u8) ?usize {
 pub fn pairedBase(entries: []const Entry, patch: Entry, saved: ?[]const u8) ?usize {
     for (entries, 0..) |entry, i| {
         if (entry.kind != .rom) continue;
+        if (patch.format == .bps) {
+            if (patch.source_info != null and std.meta.eql(patch.source_info, entry.source_info)) return i;
+            continue;
+        }
         if (saved) |path| {
             if (std.mem.eql(u8, entry.path, path)) return i;
         } else if (std.mem.eql(u8, std.fs.path.dirname(entry.path) orelse "", std.fs.path.dirname(patch.path) orelse "") and

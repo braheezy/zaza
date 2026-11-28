@@ -89,6 +89,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
+    app.linkSystemLibrary("archive", .{});
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("WebKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
@@ -108,6 +109,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    if (target.result.os.tag == .macos) module.linkSystemLibrary("archive", .{});
     module.addImport("libzaza", module);
     module.addImport("ini", ini);
     module.addAnonymousImport("direct_sound_rom", .{ .root_source_file = rom });

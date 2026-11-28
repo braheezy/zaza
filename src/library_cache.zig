@@ -18,6 +18,7 @@ pub const Record = struct {
     stamp: Stamp,
     // An empty hash remembers a rejected cartridge too.
     hash: []const u8,
+    source: ?@import("bps.zig").Info = null,
 };
 
 allocator: std.mem.Allocator,
@@ -29,7 +30,7 @@ hits: usize = 0,
 pub fn open(arena: std.mem.Allocator, io: std.Io, root: []const u8, folder: []const u8) !Cache {
     var digest: [32]u8 = undefined;
     std.crypto.hash.Blake3.hash(folder, &digest, .{});
-    var cache: Cache = .{ .allocator = arena, .path = try std.fmt.allocPrint(arena, "{s}/v1-{x}.json", .{ root, &digest }) };
+    var cache: Cache = .{ .allocator = arena, .path = try std.fmt.allocPrint(arena, "{s}/v2-{x}.json", .{ root, &digest }) };
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, cache.path, arena, .limited(32 * 1024 * 1024)) catch return cache;
     const records = std.json.parseFromSliceLeaky([]Record, arena, bytes, .{}) catch return cache;
     for (records) |record| {
@@ -41,18 +42,19 @@ pub fn open(arena: std.mem.Allocator, io: std.Io, root: []const u8, folder: []co
     return cache;
 }
 
-pub fn lookup(cache: *Cache, path: []const u8, stamp: Stamp) !?[]const u8 {
+pub fn lookup(cache: *Cache, path: []const u8, stamp: Stamp) !?Record {
     const record = cache.old.get(path) orelse return null;
     if (!std.meta.eql(stamp, record.stamp)) return null;
     try cache.current.append(cache.allocator, record);
     cache.hits += 1;
-    return record.hash;
+    return record;
 }
 
-pub fn remember(cache: *Cache, path: []const u8, stamp: Stamp, hash: []const u8) !void {
+pub fn remember(cache: *Cache, path: []const u8, stamp: Stamp, hash: []const u8, source: ?@import("bps.zig").Info) !void {
     try cache.current.append(cache.allocator, .{
         .path = try cache.allocator.dupe(u8, path),
         .stamp = stamp,
+        .source = source,
         .hash = try cache.allocator.dupe(u8, hash),
     });
 }

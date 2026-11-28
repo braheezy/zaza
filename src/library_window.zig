@@ -40,9 +40,14 @@ fn folderPicker() ?[]const u8 {
     return std.mem.span(url.fileSystemRepresentation());
 }
 
+const Source = @import("library_archive.zig").Source;
+fn sourceFor(arena: std.mem.Allocator, folder: []const u8, entry: index.Entry) !Source {
+    return .{ .path = try std.fs.path.join(arena, &.{ folder, entry.archive_path orelse entry.path }), .member = if (entry.member) |m| try arena.dupe(u8, m) else null };
+}
+
 pub const Launch = struct {
-    rom: [:0]const u8,
-    patch: ?[:0]const u8 = null,
+    rom: Source,
+    patch: ?Source = null,
     pair_key: ?[:0]const u8 = null,
     pair_value: [:0]const u8,
 
@@ -188,8 +193,13 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         };
         if (row >= entries.?.len) continue;
         const selected = entries.?[row];
+        if (selected.format == .xdelta) continue;
         if (action == .choose_patch_base and selected.kind != .patch) continue;
-        if (action == .select_base and selected.kind != .rom) continue;
+        if (action == .select_base) {
+            if (selected.kind != .rom) continue;
+            const hack = entries.?[selecting.?];
+            if (hack.format == .bps and !std.meta.eql(hack.source_info, selected.source_info)) continue;
+        }
         var base = row;
         var patch = selecting;
         if (selected.kind == .patch) {
@@ -202,11 +212,11 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             }
             base = known.?;
         }
-        const relative = entries.?[base].path;
+
         return .{ .launch = .{
-            .rom = try std.fmt.allocPrintSentinel(result, "{s}/{s}", .{ folder, relative }, 0),
+            .rom = try sourceFor(result, folder, entries.?[base]),
             .pair_value = if (patch != null) try pairValue(result, entries.?[base]) else "",
-            .patch = if (patch) |i| try std.fmt.allocPrintSentinel(result, "{s}/{s}", .{ folder, entries.?[i].path }, 0) else null,
+            .patch = if (patch) |i| try sourceFor(result, folder, entries.?[i]) else null,
             .pair_key = if (patch) |i| try pairKey(result, entries.?[i].content_hash) else null,
         } };
     }
