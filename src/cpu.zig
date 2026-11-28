@@ -566,6 +566,10 @@ const IwramAlu = struct {
 
 /// In IWRAM each instruction fetch costs one cycle, including both words of a branch refill.
 pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    return self.runArmIwramSpan(bus, limit, budget, false);
+}
+
+pub fn runArmIwramSpan(self: *Cpu, bus: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
     const internal_before = self.internal_cycles;
@@ -599,6 +603,20 @@ pub fn runArmIwram(self: *Cpu, bus: anytype, limit: usize, budget: u64) Instruct
             }
         } else if (word & 0x0C00_0000 == 0x0400_0000) {
             if (execute) {
+                // A word-indexed jump can refill the local queue and keep the current cycle budget.
+                if (indexed_jumps and word & 0x0FF0_FFF0 == 0x0790_F100) {
+                    if (budget - run.cycles < iwram_load_pc_cycles) break;
+                    const base = self.readRegister(@truncate(word >> 16));
+                    const index = self.readRegister(@truncate(word));
+                    const target = iwramJumpTarget(bus, base +% (index << 2)) orelse break;
+                    queue = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+                    self.instruction_address = target;
+                    self.internal_cycles += 1;
+                    bus.iwram_data_cycles += 1;
+                    run.cycles += iwram_load_pc_cycles;
+                    run.steps += 1;
+                    continue;
+                }
                 const data_budget = budget - run.cycles - 1;
                 const cycles = @call(.always_inline, runArmRamTransfer, .{
                     self, bus, word, false, data_budget,
@@ -671,15 +689,20 @@ pub noinline fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
         break :offset self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7));
     };
     const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
-    if (address >> 24 != 3 or address & 3 != 0) return false;
-    const target = bus.iwramWord(address) & ~@as(u32, 3);
-    if (target >> 24 != 3 or (target +% 4) >> 24 != 3) return false;
+    const target = iwramJumpTarget(bus, address) orelse return false;
     self.pipeline = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
     self.instruction_address = target;
     self.internal_cycles += 1;
     bus.iwram_data_cycles += 1;
     bus.finishIwramRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
     return true;
+}
+
+inline fn iwramJumpTarget(bus: anytype, address: u32) ?u32 {
+    if (address >> 24 != 3 or address & 3 != 0) return null;
+    const target = bus.iwramWord(address) & ~@as(u32, 3);
+    if (target >> 24 != 3 or (target +% 4) >> 24 != 3) return null;
+    return target;
 }
 
 // All bus beats must fit within one mapped bank and before the next device event.

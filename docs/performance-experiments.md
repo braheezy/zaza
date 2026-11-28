@@ -1113,3 +1113,87 @@ next experiment. [Stock profile](../.zig-cache/bench/iwram-post-byte/fresh-stock
 [updated profile](../.zig-cache/bench/iwram-post-byte/matched-trial.log),
 [Zaza instruction costs](../.zig-cache/bench/iwram-post-byte/next-trial.log)
 and [mGBA instruction costs](../.zig-cache/bench/iwram-post-byte/next-mgba.log).
+
+### Word-indexed IWRAM jumps and the cost of a batch handoff
+
+On `5a48b21`, four fresh 3,000-frame Donkey Kong replays per build
+compared where to handle a load into PC. Recognizing the common jump-table
+form, `LDR pc, [Rn, Rm, LSL #2]`, before ordinary transfers and continuing
+from the refilled queue saved 5.45% CPU. Specializing the address calculation
+while keeping the existing batch handoff saved 3.03%. Trying every supported
+PC load only after the ordinary transfer failed gave a +0.09% change.
+Testing the destination earlier saved 3.14%. Each version read the live
+table word and both target instructions and required five cycles before
+the device deadline. [Jump placement trials](../.zig-cache/bench/iwram-jump-run/screen.log)
+
+In three more DK runs, the word-indexed version saved 5.59%. A control
+used the same table read and refill but ended the CPU span at each
+successful jump. That control saved 1.31%. Continuing at the target
+explained about four percentage points of the difference in these builds.
+The faster version also cost 2.07% on SM64, 2.41% on `interrupts`,
+4.96% on `audio` and 4.42% on `soundDemo`.
+[Handoff and regression comparisons](../.zig-cache/bench/iwram-jump-run/shortlist.log)
+
+A separate counter in the stock boundary handler recorded 23,869,261
+successful redirects on DK and zero on the other four ROMs. SM64 reached
+the opcode check 8,534 times with a matching instruction and sufficient
+budget, and none passed all checks. The sound demos called the handler
+but never passed the opcode check. The interrupt demo never called it.
+[Boundary counts](../.zig-cache/bench/iwram-jump-run/count.log)
+
+Recognizing only the scaled jump after an ordinary transfer declined it
+did better in the six-round confirmation. DK rose from 1,568 to 1,664 FPS,
+with 6.16% less CPU. mGBA reached 1,822 FPS. SM64's paired change was
+−0.23%, but `soundDemo` used 1.46% more CPU in all six pairs. Across the
+32 ziggba demos the median per-ROM CPU change was +0.91%, and their summed
+median CPU time rose 1.35%. The new test and 18 state and framebuffer
+checkpoints passed. [Six-round comparison](../.zig-cache/bench/iwram-jump-run/confirmation.log),
+[corpus results](../.zig-cache/bench/iwram-jump-run/corpus-summary.log)
+and [replay checks](../.zig-cache/bench/iwram-jump-run/states-tailword.log).
+
+A boundary-only variant recognized the scaled address directly and skipped
+the flag lookup on unconditional loads. In a seven-build sweep it appeared
+6.88% faster on DK. In eight fresh comparisons with stock and mGBA, the
+median paired CPU saving was 0.42% (1,592 to 1,595 FPS, mGBA 1,819 FPS).
+Across the 32-ROM stock comparison the median per-ROM CPU change was −0.15%
+and the sum of median CPU times rose 0.01%. Eight further pairs measured
++0.98% for `interrupts` and +1.14% for `audioSmoke`. The larger DK saving
+from the sweep did not reproduce. [Sweep](../.zig-cache/bench/iwram-jump-run/sweep.log),
+[eight-round comparison](../.zig-cache/bench/iwram-jump-run/release.log),
+[corpus](../.zig-cache/bench/iwram-jump-run/release-corpus-summary.log)
+and [outlier repeats](../.zig-cache/bench/iwram-jump-run/outliers.log).
+
+The batch-local version starts with the existing IWRAM runner. Once the
+boundary handler takes an eligible table jump, the rest of that device
+interval can handle subsequent word-indexed jumps directly in the local
+queue. The first redirect pays the original handoff cost. The next batch
+starts in the ordinary runner. Keeping the specialization active for the
+rest of a frame saved more CPU on DK but added 2.33% on `interrupts`.
+[Batch and frame comparison](../.zig-cache/bench/iwram-jump-run/adaptive.log)
+
+| 3,000 frames from boot | Stock FPS | Batch-local FPS | Median paired CPU change |
+| --- | ---: | ---: | ---: |
+| Classic NES Donkey Kong | 1,573 | 1,630 | −3.65% |
+| SM64 tour | 2,094 | 2,082 | −0.16% |
+| `interrupts` | 3,572 | 3,590 | −0.04% |
+| `audio` | 5,691 | 5,671 | +0.33% |
+| `soundDemo` | 7,127 | 7,145 | −0.11% |
+
+mGBA reached 1,826 FPS on DK in those runs. The batch-local build used
+less CPU in all six DK pairs. Median CPU time fell from 1.904 to 1.838 s,
+closing 25% of the 0.265 s difference from mGBA.
+[Six-round release timings](../.zig-cache/bench/iwram-jump-run/production.log)
+
+All 167 tests passed. The differential test rewrites the jump table
+between two branches using a banked FIQ register and moves the display
+deadline across both refills. Framebuffer and serialized state matched
+stock at 12 DK checkpoints and three each on SM64 and `interrupts`.
+[Replay comparisons](../.zig-cache/bench/iwram-jump-run/states-production.log)
+
+The batch-local version was retained. Across all 32 ziggba ROMs, three
+pairs per ROM measured +0.12% median paired CPU time and +0.20% in the
+sum of per-ROM medians. Eight additional pairs on the four largest
+apparent slowdowns measured +0.71% on `secondsTimer`, +0.82% on
+`mode3draw`, +0.79% on `surfaces` and 0.00% on `keydemo`.
+[Corpus timings](../.zig-cache/bench/iwram-jump-run/production-corpus-summary.log)
+and [repeat timings](../.zig-cache/bench/iwram-jump-run/production-repeat.log).

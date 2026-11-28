@@ -334,8 +334,9 @@ fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCa
     return count;
 }
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, rom }) !usize {
+fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dispatch, arm_masked, iwram, iwram_jumps, rom }) !usize {
     const bus = &self.bus;
+    const iwram = mode == .iwram or mode == .iwram_jumps;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = mode != .generic or self.cpu.inArmState();
     const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic;
@@ -348,10 +349,10 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
     };
     var index: usize = 0;
     while (index < limit) : (index += 1) {
-        if (mode == .iwram or mode == .rom) {
+        if (iwram or mode == .rom) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
-            const run = if (mode == .iwram)
-                self.cpu.runArmIwram(bus, limit - index, before_edge -| 1)
+            const run = if (iwram)
+                self.cpu.runArmIwramSpan(bus, limit - index, before_edge -| 1, mode == .iwram_jumps)
             else
                 self.cpu.runRomAluSpan(bus, u32, limit - index, before_edge -| 1);
             // For mixed ROM code, amortize the next span probe across a device interval.
@@ -362,9 +363,15 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: enum { generic, arm_dis
             bus.deferred_cycles += run.cycles;
             index += run.steps;
             if (index == limit) return limit;
-            if (mode == .iwram and self.cpu.tryIwramLoadPc(bus, before_edge -| (run.cycles + 1))) {
+            if (iwram and self.cpu.tryIwramLoadPc(bus, before_edge -| (run.cycles + 1))) {
                 self.elapsed_cycles += Cpu.iwram_load_pc_cycles;
                 bus.deferred_cycles += Cpu.iwram_load_pc_cycles;
+                // Specialize the rest of this batch after the guest takes an IWRAM jump.
+                if (mode == .iwram) {
+                    const done = index + 1;
+                    if (done == limit) return done;
+                    return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
+                }
                 continue;
             }
         }
@@ -1524,6 +1531,51 @@ test "IWRAM loads into PC commit the read and ARM refill together before the dea
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
+test "IWRAM jumps reload a modified table and honor the remaining cycle budget" {
+    const std = @import("std");
+    const code = Bus.iwram_base;
+    const table = code + 0x100;
+    const first = code + 0x200;
+    const second = code + 0x300;
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.bus.writeData(u32, code, 0xE3A0_0001); // MOV r0, #1
+    initial.bus.writeData(u32, code + 4, 0xE79C_F100); // LDR pc, [r12, r0, LSL #2]
+    initial.bus.writeData(u32, first, 0xE58C_4004); // STR r4, [r12, #4]
+    initial.bus.writeData(u32, first + 4, 0x179C_F100); // LDRNE pc, [r12, r0, LSL #2]
+    initial.bus.writeData(u32, second, 0xE280_0002); // ADD r0, r0, #2
+    initial.bus.writeData(u32, table + 4, first);
+    initial.cpu.cpsr = 0x11; // FIQ uses a banked r12.
+    initial.cpu.banked.fiq[4] = table;
+    initial.cpu.registers[4] = second;
+    initial.cpu.instruction_address = code;
+    initial.cpu.refillArmPipeline(&initial.bus);
+
+    var uninterrupted = initial;
+    const run = uninterrupted.cpu.runArmIwramSpan(&uninterrupted.bus, 5, 14, true);
+    try std.testing.expectEqual(@as(usize, 5), run.steps);
+    try std.testing.expectEqual(@as(u64, 14), run.cycles);
+    try std.testing.expectEqual(second + 4, uninterrupted.cpu.instruction_address);
+
+    // Sweep the display edge across both refills and the intervening table write.
+    for (1..17) |cycles_to_edge| {
+        var batched = initial;
+        batched.advanceClock(batched.next_display_edge - cycles_to_edge);
+        var reference = batched;
+        var remaining: usize = 5;
+        while (remaining != 0) {
+            const count = try batched.stepBatch(remaining);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= count;
+        }
+        try std.testing.expectEqual(second + 4, batched.cpu.instruction_address);
+        try std.testing.expectEqual(@as(u32, 3), batched.cpu.registers[0]);
     }
 }
 
