@@ -1542,3 +1542,30 @@ Six fresh runs per build covered the standard 3,000-frame boot window. The AW2 i
 | Pokémon LeafGreen | 2,815 | 2,816 | +0.03% |
 
 Mission 1 map panning took 1.008 s before and 1.001 s after over six pairs (−0.45% paired CPU time). The larger remaining rendering experiment is Mode 0 effects composition. The prior intro counter observed 3.75 million alpha blends among 19.92 million Mode 0 effects pixels. Measuring where the second layer can be skipped within those rows would guide a separate change. [Mission 1 timings](../.zig-cache/bench/mode1-bright/map.log) · [Effects counters](../.zig-cache/bench/aw2-after-mixer/census.log)
+
+### Mode 0 palette reads for alpha blending
+
+At `ff9db88`, the Mode 0 text-effects compositor resolved two background colors per pixel before inserting the visible sprite and checking BLDCNT. Counters on cache misses found that only **3,748,671 of 19,924,080** output pixels blended during the 3,000-frame AW2 intro (18.8%). On the 3,000-frame Mission 1 map replay the count was **570,958 of 13,963,440** (4.1%). In both windows, every pixel that could start an alpha blend had a valid second target. The intro had 1,961,052 eight-pixel groups with no blend at all (78.7%) and the map had 1,633,815 (93.6%). [Pixel and group counters](../.zig-cache/bench/mode0-blend/counts.log)
+
+The shared compositor now ranks the visible sprite and text backgrounds together using their palette indices. It carries each layer's BLDCNT target bits alongside its hardware priority. A group with any potential alpha blend finds the next visible layer underneath each winner. Only pixels that actually blend read a second palette color. A semitransparent OBJ can initiate a blend regardless of the selected effect mode, and an intervening layer blocks blending with a deeper target. Window masks apply per pixel. The existing scalar path handles horizontal BG mosaic. [Renderer and differential test](../src/display.zig)
+
+The retained implementation processes colors across eight pixels. In four alternating intro runs, a trial that deferred second-layer ranking but resolved palette colors and effects one pixel at a time saved 2.7% CPU. The vector color calculation with deferred ranking saved 6.1% in that comparison. Separate five-run trials that always ranked two layers and deferred only the second color read saved 5.1–5.8%. These timings cover the whole intro. [Deferred-ranking trial](../.zig-cache/bench/mode0-blend/deferred.log) · [Color calculation trials](../.zig-cache/bench/mode0-blend/trials.log)
+
+An instrumented build redrew every Mode 0 text-effects row through the scalar compositor. All 84,305 intro rows matched across all 240 pixels, including row-cache hits. All 351,545 such rows matched over the 9,088-frame route. The previous and updated builds matched at 46 framebuffer and serialized-state checkpoints across AW2 and its reset, Donkey Kong, SM64, LeafGreen, objDemo and objAffine. The final AW2 BMP and WAV matched byte for byte. [Replay checks](../.zig-cache/bench/mode0-blend/verify.log)
+
+Keeping the text-effects compositor out of the general render loop mattered on a control that never entered it. Each of six checkpoint measurements timed four replays of the same 3,000 frames. On objDemo, the inlined trial used 1.87% more CPU than baseline and the out-of-line version used 0.14% more. On bgAffine the respective changes were +0.85% and +0.52%. In the same executable comparison the out-of-line path saved 5.19% CPU on the AW2 intro. [Inlining control](../.zig-cache/bench/mode0-blend/control.log)
+
+Six runs per build measured the standard 3,000-frame fresh start. AW2 reached **3,308 FPS**, up from **3,134 FPS**, against mGBA's **4,637 FPS** in the same rotation. LeafGreen also benefited. Both ziggba controls lost throughput in this window. [Fresh-start timings](../.zig-cache/bench/mode0-blend/boot.log)
+
+| ROM | Previous FPS | Updated FPS | Paired CPU change |
+| --- | ---: | ---: | ---: |
+| Advance Wars 2 intro | 3,134 | 3,308 | −5.59% |
+| Pokémon LeafGreen | 2,765 | 2,915 | −4.81% |
+| Donkey Kong | 1,563 | 1,561 | −0.67% |
+| SM64 benchmark | 1,931 | 1,923 | +0.44% |
+| ziggba bgAffine | 27,179 | 26,255 | +1.96% |
+| ziggba objDemo | 15,098 | 14,695 | +1.01% |
+
+On Mission 1, six alternating pairs replayed 3,000 map frames from the same checkpoint. Median CPU time fell from **1.024 s to 0.987 s** (−3.20% paired). [Mission 1 timings](../.zig-cache/bench/mode0-blend/map.log)
+
+Five alternating instrumented runs timed entry to exit of the Mode 0 text-effects compositor, including its cache checks. The median fell from **104.9 to 45.7 ms** in the intro and from **70.4 to 37.9 ms** on the map. These are elapsed times summed across calls. The whole-scene CPU figures above come from uninstrumented binaries. [Compositor timings](../.zig-cache/bench/mode0-blend/final-stage.log)

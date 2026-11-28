@@ -434,7 +434,7 @@ pub const Display = struct {
                     if (bg.mosaic_width != 1) break;
                 }
             } else {
-                self.composeTextEffects(row, backgrounds, text_pixels, objects, backdrop, effect);
+                self.composeTextEffects(row, backgrounds, text_pixels, objects, effect);
                 return;
             }
         }
@@ -460,19 +460,20 @@ pub const Display = struct {
         }
     }
 
-    // Sort palette indices by BG rank eight pixels at a time. Only the two
-    // visible layers need palette reads when resolving OBJ and color effects.
-    fn composeTextEffects(
+    const TextEffectLayer = struct {
+        indices: *const [video.width]u8,
+        enabled: @Vector(8, u8),
+        priority: @Vector(8, u16),
+    };
+
+    noinline fn composeTextEffects(
         self: Display,
         row: *[video.width]video.Rgb,
         backgrounds: []const ?Background,
         text_pixels: *const [4][video.width]u8,
         objects: *const [video.width]PalettePixel,
-        backdrop: Pixel,
         effect: Effects,
     ) void {
-        const Bytes = @Vector(8, u8);
-        const Words = @Vector(8, u16);
         var masks: [video.width]u8 = undefined;
         for (&masks, objects, 0..) |*mask, obj, x| {
             mask.* = self.windowMask(x, obj.window);
@@ -483,38 +484,103 @@ pub const Display = struct {
             // Green swap runs after composition and must never be applied twice.
             if (!self.green_swap and lookup.reuse(self.palette, backgrounds, text_pixels, objects, &masks, effect)) return;
         }
-        const empty = (@as(u16, backdrop_rank) << 11) | (backdrop_layer << 8);
-        var front: [video.width / 8]Words = @splat(@splat(empty));
-        var behind = front;
+        var layers: [4]TextEffectLayer = undefined;
+        var count: usize = 0;
         for (backgrounds, 0..) |layer, i| {
             const bg = layer orelse continue;
-            const rank: Words = @splat((@as(u16, bg.rank) << 11) | (@as(u16, @intCast(i)) << 8));
-            const enable: Bytes = @splat(@as(u8, 1) << @intCast(i));
-            for (&front, &behind, 0..) |*top, *second, group| {
-                const x = group * 8;
-                const mask: Bytes = masks[x..][0..8].*;
-                const indices: Bytes = text_pixels[i][x..][0..8].*;
-                const visible = (mask & enable) != @as(Bytes, @splat(0));
-                const index = @select(u8, visible, indices, @as(Bytes, @splat(0)));
-                const candidate = @select(u16, index != @as(Bytes, @splat(0)), rank | @as(Words, index), @as(Words, @splat(empty)));
-                second.* = @min(second.*, @max(top.*, candidate));
-                top.* = @min(top.*, candidate);
-            }
+            layers[count] = .{
+                .indices = &text_pixels[i],
+                .enabled = @splat(@as(u8, 1) << @intCast(i)),
+                .priority = @splat(TextEffectGroup.entry(bg.rank, effect, @intCast(i))),
+            };
+            count += 1;
         }
-        for (row, objects, masks, 0..) |*output, obj, mask, x| {
-            var layers: Layers = .{ .front = backdrop, .behind = backdrop };
-            inline for (.{ &front, &behind }, .{ &layers.front, &layers.behind }) |packed_row, pixel| {
-                const entries: [8]u16 = packed_row[x / 8];
-                const entry = entries[x % 8];
-                pixel.* = .{
-                    .color = readHalf(self.palette, (entry & 255) * 2),
-                    .rank = @truncate(entry >> 11),
-                    .layer = @truncate(entry >> 8),
-                };
-            }
-            output.* = self.finishEffects(layers, obj, mask, effect);
+        for (0..video.width / 8) |group| {
+            const x = group * 8;
+            TextEffectGroup.draw(row[x..][0..8], self.palette, layers[0..count], x, objects[x..][0..8], masks[x..][0..8].*, effect);
         }
     }
+
+    const TextEffectGroup = struct {
+        const Bytes = @Vector(8, u8);
+        const Words = @Vector(8, u16);
+        const Flags = @Vector(8, bool);
+        const palette_mask: Words = @splat(0x1FF);
+        const obj_bank: Words = @splat(0x100);
+        const second_target: Words = @splat(0x200);
+        const first_target: Words = @splat(0x400);
+        const zero: Words = @splat(0);
+
+        // The high five bits sort by hardware priority. The two BLDCNT bits
+        // and the nine-bit palette index travel with the winning layer.
+        fn entry(rank: u5, effect: Effects, layer: u3) u16 {
+            const targets = effect.control >> layer;
+            return (@as(u16, rank) << 11) | ((targets & 1) << 10) | ((targets & 0x100) << 1);
+        }
+
+        inline fn draw(
+            row: *[8]video.Rgb,
+            palette: *const [1024]u8,
+            layers: []const TextEffectLayer,
+            x: usize,
+            objects: *const [8]PalettePixel,
+            mask: Bytes,
+            effect: Effects,
+        ) void {
+            const empty: Words = @splat(entry(backdrop_rank, effect, backdrop_layer));
+            const obj: Words = @bitCast(objects.*);
+            const index = obj & palette_mask;
+            const enabled = (mask & @as(Bytes, @splat(0x10))) != @as(Bytes, @splat(0));
+            // PalettePixel stores rank in bits 9–13, followed by semitransparency and OBJ window.
+            const rank = (obj & @as(Words, @splat(0x3E00))) << @splat(2);
+            const sprite_flags: Words = @splat(entry(0, effect, object_layer));
+            const sprite = @select(u16, enabled & (index != zero), rank | index | sprite_flags, empty);
+            var top = sprite;
+            var candidates: [4]Words = undefined;
+            for (layers, 0..) |bg, i| {
+                const indices: Bytes = bg.indices[x..][0..8].*;
+                const visible = (mask & bg.enabled) != @as(Bytes, @splat(0));
+                candidates[i] = @select(u16, visible & (indices != @as(Bytes, @splat(0))), bg.priority | @as(Words, indices), empty);
+                top = @min(top, candidates[i]);
+            }
+
+            const effects_enabled = (mask & @as(Bytes, @splat(0x20))) != @as(Bytes, @splat(0));
+            const first = (top & first_target) != zero;
+            const semi = ((top & obj_bank) != zero) & ((obj & @as(Words, @splat(0x4000))) != zero);
+            const mode: u2 = @truncate(effect.control >> 6);
+            const can_blend = effects_enabled & (semi | (first & @as(Flags, @splat(mode == 1))));
+            var below = empty;
+            var alpha: Flags = @splat(false);
+            if (@reduce(.Or, can_blend)) {
+                // BG and OBJ ranks are distinct. Excluding the winner leaves
+                // the nearest visible layer underneath, including the backdrop.
+                below = @select(u16, sprite != top, sprite, empty);
+                for (candidates[0..layers.len]) |candidate| {
+                    below = @min(below, @select(u16, candidate != top, candidate, empty));
+                }
+                alpha = can_blend & ((below & second_target) != zero) & (top != below);
+            }
+            const fade = effects_enabled & first & @as(Flags, @splat(mode >= 2));
+            var colors: Words = undefined;
+            inline for (0..8) |lane| colors[lane] = readHalf(palette, (top[lane] & 0x1FF) * 2);
+            if (@reduce(.Or, alpha | fade)) {
+                var others: Words = @splat(0);
+                inline for (0..8) |lane| {
+                    if (alpha[lane]) others[lane] = readHalf(palette, (below[lane] & 0x1FF) * 2);
+                }
+                var result: Words = @splat(0);
+                inline for (.{ 0, 5, 10 }) |shift| {
+                    const channel = (colors >> @splat(shift)) & @as(Words, @splat(31));
+                    const other = (others >> @splat(shift)) & @as(Words, @splat(31));
+                    const blend = effect.blendChannels(channel, other);
+                    const bright = effect.fadeChannels(channel);
+                    result |= @select(u16, alpha, blend, @select(u16, fade, bright, channel)) << @splat(shift);
+                }
+                colors = result;
+            }
+            inline for (0..8) |lane| row[lane] = video.decodeColor(colors[lane]);
+        }
+    };
 
     inline fn finishEffects(self: Display, backgrounds: Layers, object: PalettePixel, mask: u8, effect: Effects) video.Rgb {
         var layers = backgrounds;
@@ -1385,17 +1451,26 @@ const Effects = struct {
         const Channels = @Vector(4, u16);
         const shifts: @Vector(4, u4) = .{ 0, 5, 10, 0 };
         const channels = (@as(Channels, @splat(top.color)) >> shifts) & @as(Channels, @splat(31));
-        const maximum: Channels = @splat(31);
-        const fraction_shift: @Vector(4, u4) = @splat(4);
-        const brightness: Channels = @splat(self.brightness);
         const values = if (alpha) blk: {
             const other = (@as(Channels, @splat(below.color)) >> shifts) & @as(Channels, @splat(31));
-            break :blk @min(maximum, (channels * @as(Channels, @splat(self.first)) + other * @as(Channels, @splat(self.second))) >> fraction_shift);
-        } else if (mode == 2)
-            channels + (((maximum - channels) * brightness) >> fraction_shift)
-        else
-            channels - ((channels * brightness) >> fraction_shift);
+            break :blk self.blendChannels(channels, other);
+        } else self.fadeChannels(channels);
         return values[0] | (values[1] << 5) | (values[2] << 10);
+    }
+
+    inline fn blendChannels(self: Effects, front: anytype, behind: @TypeOf(front)) @TypeOf(front) {
+        const Channels = @TypeOf(front);
+        const sum = front * @as(Channels, @splat(self.first)) + behind * @as(Channels, @splat(self.second));
+        return @min(@as(Channels, @splat(31)), sum >> @splat(4));
+    }
+
+    inline fn fadeChannels(self: Effects, channels: anytype) @TypeOf(channels) {
+        const Channels = @TypeOf(channels);
+        const factor: Channels = @splat(self.brightness);
+        return if (self.control & 0x40 == 0)
+            channels + (((@as(Channels, @splat(31)) - channels) * factor) >> @splat(4))
+        else
+            channels - ((channels * factor) >> @splat(4));
     }
 };
 
@@ -1587,6 +1662,58 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
             }
+        }
+    }
+}
+
+test "Mode 0 ranks sprites and reads blend colors through windows" {
+    var random = std.Random.DefaultPrng.init(184);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    // BG3 is transparent. Enabling horizontal mosaic on it selects the
+    // per-pixel compositor without changing any pixel or text fetch.
+    @memset(vram[0xF800..0x10000], 0);
+    @memset(vram[0xC000..][0..64], 0);
+    var regs: DisplayRegisters = .{};
+    regs.write(0x0400_004C, 1);
+    regs.write(0x0400_0040, (65 << 8) | 183);
+    regs.write(0x0400_0048, 0x0037); // WIN0 hides BG3 and allows effects.
+    regs.write(0x0400_004A, 0x001F); // Outside WIN0, all layers draw without effects.
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2;
+    for (0..8) |i| {
+        const obj = oam[8 * i ..][0..8];
+        std.mem.writeInt(u16, obj[0..2], if (i % 2 == 0) 0x0400 else 0, .little);
+        std.mem.writeInt(u16, obj[2..4], @intCast(61 + 6 * i), .little);
+        std.mem.writeInt(u16, obj[4..6], @intCast(((i % 4) << 10) | i), .little);
+    }
+    const display: Display = .{
+        .control = 0x3F00,
+        .green_swap = true,
+        .vertical_windows = .{ .active = .{ true, false } },
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    for (0..4) |priority| {
+        for (0..3) |i| regs.write(0x0400_0008 + @as(u32, @intCast(i * 2)), @intCast(0x0080 | (i << 8) | ((i + priority) % 4)));
+        for ([_]u16{ 0x3F40, 0x3F41, 0x1043, 0x3F7F, 0x2240, 0x3FBF, 0x3FFF, 0 }) |targets| {
+            regs.write(0x0400_0050, targets);
+            regs.write(0x0400_0052, if (priority == 0) 16 else 0x0C0F);
+            regs.write(0x0400_0054, @intCast(priority * 5));
+            var actual: [video.width]video.Rgb = undefined;
+            var expected: @TypeOf(actual) = undefined;
+            var actual_latch: u16 = 0x5A59;
+            var expected_latch = actual_latch;
+            regs.write(0x0400_000E, 0x1F8C);
+            display.renderLine(3, &actual, &actual_latch);
+            regs.write(0x0400_000E, 0x1FCC);
+            display.renderLine(3, &expected, &expected_latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+            try std.testing.expectEqual(expected_latch, actual_latch);
         }
     }
 }
