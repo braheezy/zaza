@@ -96,6 +96,10 @@ faces, then choose **Rescan**. Missing or unreadable images fall back to the
 usual artwork or generated panels. A patch uses its own folder, such as
 `Translation.ips.art/`, even if its base ROM shares the same stem.
 
+Select a base game or a paired IPS patch to see its related local releases. Select any title in that strip to inspect it. If a related title falls outside the active search, selecting it clears the search.
+
+For IPS files named after a published hack, Zaza matches the filename against an offline GBA title index from the [August 2024 RHDN website backup](https://archive.org/details/romhackingbackup08102024). Matching ignores case, spaces and punctuation and accepts the archived version suffix. After you pause on a match, the library requests its first gameplay screenshot (or its title screen) from Romhacking.net. Unmatched names and unavailable images leave the preview hidden. The patch and its filename stay on your machine.
+
 Extract ROMs and IPS files from archives before scanning. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
 or asks you to select the base game. Zaza remembers a successful pairing.

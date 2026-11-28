@@ -148,7 +148,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             for (entries.?) |*entry| {
                 if (entry.kind != .patch) continue;
                 const key = try pairKey(temp, folder, entry.path);
-                if (index.pairedBase(entries.?, entry.*, pref(key))) |base| entry.base_title = entries.?[base].title;
+                entry.base_row = index.pairedBase(entries.?, entry.*, pref(key));
             }
             bridge.entries = entries.?;
             setPref("ZazaLibraryFolder", folder);

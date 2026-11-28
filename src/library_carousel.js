@@ -5,6 +5,38 @@ if (location.origin === 'https://library.zaza.invalid') {
         if (!root) return;
         const allEntries = [...document.querySelector('#entries').content.children];
         const searchText = allEntries.map(entry => [...entry.children].map(child => child.textContent.toLowerCase()).join(' '));
+        const byRow = new Map(allEntries.map(entry => [entry.dataset.row, entry]));
+        const patches = new Map();
+        for (const entry of allEntries) {
+            if (!entry.hasAttribute('data-base')) continue;
+            const base = entry.dataset.base;
+            if (!patches.has(base)) patches.set(base, []);
+            patches.get(base).push(entry);
+        }
+        function showFamily(entry) {
+            const family = get('#family');
+            const base = entry.dataset.base ?? entry.dataset.row;
+            const hacks = patches.get(base);
+            family.replaceChildren();
+            family.hidden = !hacks;
+            if (!hacks) return;
+            for (const member of [byRow.get(base), ...hacks]) {
+                const button = document.createElement('button');
+                const label = document.createElement('small');
+                label.textContent = member.dataset.patch === 'yes' ? 'ROM hack' : 'Base game';
+                button.append(label, member.querySelector('strong').textContent);
+                button.setAttribute('aria-current', String(member === entry));
+                button.onclick = () => {
+                    if (!entries.includes(member)) {
+                        search.value = '';
+                        entries = allEntries;
+                    }
+                    show(entries.indexOf(member));
+                    get('#family [aria-current=true]').focus();
+                };
+                family.append(button);
+            }
+        }
         let entries = allEntries;
         const get = selector => root.querySelector(selector);
         const object = get('#object');
@@ -17,6 +49,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         // Keep recently displayed artwork decoded. WebKit manages the persistent HTTP cache.
         // Budget by decoded pixels as box scans can be much larger than the viewport.
         const recent = new Map();
+        const missingScreenshots = new Set();
         const pixelBudget = 8 * 1024 * 1024;
         let pixels = 0, preloadTimer;
         function retain(img) {
@@ -100,6 +133,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         function show(i, direction = 0) {
             index = (i + entries.length) % entries.length;
             const entry = entries[index], data = entry.dataset;
+            showFamily(entry);
             const title = entry.querySelector('strong').textContent;
             const tags = title.match(/(?: \([^()]*\))+$/);
             const displayTitle = tags ? title.slice(0, tags.index) : title;
@@ -130,9 +164,18 @@ if (location.origin === 'https://library.zaza.invalid') {
             }, data.localFront);
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
+            const preview = get('#hack-preview');
+            preview.hidden = true;
+            image(preview, null);
             image(get('.rear'), null);
             image(cart, null);
             preloadTimer = setTimeout(() => {
+                if (data.screenshot && !missingScreenshots.has(data.screenshot)) {
+                    image(preview, data.screenshot, null, () => { preview.hidden = false; });
+                    const img = preview.querySelector('img');
+                    img.alt = title + ' screenshot';
+                    img.onerror = () => { missingScreenshots.add(data.screenshot); img.remove(); };
+                }
                 image(get('.rear'), data.back, null, null, data.localBack);
                 image(cart, data.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
             }, 220);

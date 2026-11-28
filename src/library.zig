@@ -14,7 +14,8 @@ pub const Entry = struct {
     title: []const u8,
     kind: enum { rom, patch },
     cover: ?[]const u8 = null,
-    base_title: ?[]const u8 = null,
+    screenshot: ?[]const u8 = null,
+    base_row: ?usize = null,
 };
 
 pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool), cache: ?*Cache) ![]Entry {
@@ -83,6 +84,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             .path = path,
             .title = cover orelse std.fs.path.stem(path),
             .cover = cover,
+            .screenshot = if (is_patch) hackScreenshot(std.fs.path.stem(file.basename)) else null,
             .media = media,
             .kind = if (is_patch) .patch else .rom,
         });
@@ -135,16 +137,29 @@ fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     return hex;
 }
 
-// Both bundled TSVs are sorted by SHA-1. Search complete rows without building a map on each open.
-fn catalogRow(table: []const u8, hash: []const u8) ?[]const u8 {
+fn hackScreenshot(name: []const u8) ?[]const u8 {
+    var key: [255]u8 = undefined;
+    var len: usize = 0;
+    for (name) |byte| {
+        if (!std.ascii.isAlphanumeric(byte)) continue;
+        if (len == key.len) return null;
+        key[len] = std.ascii.toLower(byte);
+        len += 1;
+    }
+    return catalogRow(@embedFile("gba_hack_screens.tsv"), key[0..len]);
+}
+
+// Search sorted TSV keys directly without allocating a map on each scan.
+fn catalogRow(table: []const u8, key: []const u8) ?[]const u8 {
     var rows = std.mem.trimEnd(u8, table, "\n");
     while (rows.len != 0) {
         const mid = rows.len / 2;
         const start = if (std.mem.lastIndexOfScalar(u8, rows[0..mid], '\n')) |n| n + 1 else 0;
         const end = std.mem.indexOfScalarPos(u8, rows, mid, '\n') orelse rows.len;
         const row = rows[start..end];
-        switch (std.mem.order(u8, row[0..40], hash)) {
-            .eq => return row[41..],
+        const separator = std.mem.indexOfScalar(u8, row, '\t').?;
+        switch (std.mem.order(u8, row[0..separator], key)) {
+            .eq => return row[separator + 1 ..],
             .lt => rows = rows[@min(end + 1, rows.len)..],
             .gt => rows = rows[0..start -| 1],
         }
@@ -227,4 +242,9 @@ test "library disk cache reuses unchanged ROMs and reconciles modified, added an
     var repaired = try Cache.open(a, io, root, folder);
     try std.testing.expectEqual(1, (try scan(a, io, folder, &cancel, &repaired)).len);
     try std.testing.expectEqual(0, repaired.hits);
+}
+
+test "library matches archived hack screenshots by exact normalized release title" {
+    try std.testing.expectEqualStrings("1086screenshot1.png", hackScreenshot("Final Fantasy VI Advance - Font Facelift v0.5").?);
+    try std.testing.expectEqual(null, hackScreenshot("Final Fantasy VI"));
 }

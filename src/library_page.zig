@@ -4,7 +4,7 @@ const Entry = @import("library.zig").Entry;
 const style = @embedFile("library.css");
 const preamble =
     \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://www.romhacking.net/hacks/gba/images/ zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
     \\<meta name=referrer content=no-referrer><style>
 ;
 
@@ -24,8 +24,10 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         if (selecting != null and entry.kind == .patch) continue;
         shown += 1;
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
-            i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_title != null) "yes" else "no",
+            i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
         });
+        if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
+        if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
         inline for (.{ "front", "back", "cart", "spine" }) |face| {
             const file = @field(entry.media, face);
             if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
@@ -44,15 +46,15 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.writeAll("><strong>");
         try escaped(w, entry.title);
         try w.writeAll("</strong><small>");
-        if (entry.base_title) |base| {
+        if (entry.base_row) |base| {
             try w.writeAll("IPS hack for ");
-            try escaped(w, base);
+            try escaped(w, entries[base].title);
         } else {
             if (entry.kind == .patch) try w.writeAll("IPS hack · ");
             try escaped(w, entry.path);
         }
         try w.writeAll("</small>");
-        if (entry.base_title != null) {
+        if (entry.base_row != null) {
             try w.writeAll("<span hidden>");
             try escaped(w, entry.path);
             try w.writeAll("</span>");
@@ -89,12 +91,13 @@ fn artName(w: *std.Io.Writer, name: []const u8) !void {
 test "library page preserves scan rows for search and restricts the base picker to games" {
     const entries = [_]Entry{
         .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom },
-        .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch },
+        .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch, .base_row = 0 },
     };
     const html = try render(std.testing.allocator, "/games", &entries, null);
     defer std.testing.allocator.free(html);
     try std.testing.expect(std.mem.indexOf(u8, html, "Named_Boxarts/Game%20%28USA%29.png") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "data-base='0'") != null);
     const filtered = try render(std.testing.allocator, "/games", &entries, 1);
     defer std.testing.allocator.free(filtered);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
