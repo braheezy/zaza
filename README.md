@@ -26,7 +26,7 @@ open zig-out/Zaza.app
 
 The build also installs the command-line launcher at `zig-out/bin/zaza`. The app uses the Cobalt clamshell logo in Finder. Choose **Zaza → Dock Icon** for Cobalt, Onyx, or Platinum during playback. Zaza remembers the choice across launches.
 
-In Finder, Control-click a `.gba` file and choose **Open With → Zaza**. To launch all GBA ROMs by double-clicking, open **Zaza → Set as Default for GBA ROMs…** in the app bundle and confirm if macOS prompts. Opening another ROM switches the current player to that game.
+In Finder, Control-click a `.gba` file and choose **Open With → Zaza**. To launch all GBA ROMs by double-clicking, open **Zaza → Set as Default for GBA ROMs…** in the app bundle and confirm if macOS prompts. You can also drag one `.gba` file from Finder onto the player window to start or switch games.
 
 Choose **File → Open ROM…** (⌘O), or pass a ROM path when launching the player.
 

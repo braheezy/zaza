@@ -253,6 +253,7 @@ const App = struct {
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
+        try Menu.installRomDrop(window, app, App.openFromFinder);
         app.finder_ready = true;
         if (app.pending_finder_rom) |path| {
             app.pending_finder_rom = null;

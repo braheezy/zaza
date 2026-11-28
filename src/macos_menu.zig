@@ -331,6 +331,41 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     _ = send(alert, "runModal", isize, .{});
 }
 
+// Finder supplies one public.file-url pasteboard item per dragged file.
+fn droppedRom(sender: *Id) ?[]const u8 {
+    const source_mask = send(sender, "draggingSourceOperationMask", usize, .{});
+    if (source_mask & 1 == 0) return null; // NSDragOperationCopy
+    const board = send(sender, "draggingPasteboard", *Id, .{});
+    const items = send(board, "pasteboardItems", ?*Id, .{}) orelse return null;
+    if (send(items, "count", usize, .{}) != 1) return null;
+    const item = send(items, "firstObject", *Id, .{});
+    const raw = send(item, "stringForType:", ?*Id, .{string("public.file-url")}) orelse return null;
+    const url = send(class("NSURL"), "URLWithString:", ?*Id, .{raw}) orelse return null;
+    if (!send(url, "isFileURL", bool, .{}) or send(url, "hasDirectoryPath", bool, .{})) return null;
+    const path = std.mem.span(send(url, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return null);
+    return if (std.ascii.endsWithIgnoreCase(path, ".gba")) path else null;
+}
+
+fn draggingEntered(_: *Id, _: Selector, sender: *Id) callconv(.c) usize {
+    return @intFromBool(droppedRom(sender) != null);
+}
+
+pub fn installRomDrop(window: *objc.app_kit.Window, context: anytype, comptime open: fn (@TypeOf(context), []const u8) bool) !void {
+    const Handler = struct {
+        fn perform(block: *ns.BlockLiteral(@TypeOf(context)), _: *Id, sender: *Id) callconv(.c) bool {
+            return open(block.context, droppedRom(sender) orelse return false);
+        }
+    };
+    const view = send(window, "contentView", *Id, .{});
+    const view_class = objc.mach.View.InternalInfo.class();
+    var block = ns.stackBlockLiteral(Handler.perform, context, null, null);
+    if (!class_addMethod(view_class, sel_registerName("draggingEntered:"), &draggingEntered, "Q@:@") or
+        !class_addMethod(view_class, sel_registerName("performDragOperation:"), imp_implementationWithBlock(block.asBlock()), "B@:@"))
+        return error.RomDropUnavailable;
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{string("public.file-url")});
+    send(view, "registerForDraggedTypes:", void, .{types});
+}
+
 pub fn installFinderHandler(context: anytype, comptime open: fn (@TypeOf(context), []const u8) bool) !void {
     const Handler = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Id, _: *Id, file: *Id) callconv(.c) bool {

@@ -387,6 +387,8 @@ The application shall support keyboard navigation, appropriate contrast, adjusta
 
 The application shall support native file dialogs, drag-and-drop ROM loading, file associations, system menus, and platform-appropriate application behavior.
 
+The macOS player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
+
 - [ ] **REQ-085 — Configuration persistence**
 
 Application and per-game preferences shall persist across sessions using a documented, portable configuration format.
