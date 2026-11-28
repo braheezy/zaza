@@ -8,7 +8,7 @@ const preamble =
     \\<meta name=referrer content=no-referrer><style>
 ;
 
-pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize, query: []const u8) ![:0]const u8 {
+pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize) ![:0]const u8 {
     var output: std.Io.Writer.Allocating = .init(arena);
     defer output.deinit();
     const w = &output.writer;
@@ -16,13 +16,12 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try w.writeAll(if (selecting != null) "Choose a base game" else "Game library");
     try w.writeAll("</h1><p>");
     try escaped(w, if (selecting) |i| entries[i].path else folder);
-    try w.writeAll("</p></div><nav>");
+    try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search games and ROM hacks'><nav>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
     try w.writeAll("</nav></header><main><template id=entries>");
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
         if (selecting != null and entry.kind == .patch) continue;
-        if (std.ascii.indexOfIgnoreCase(entry.title, query) == null and std.ascii.indexOfIgnoreCase(entry.path, query) == null) continue;
         shown += 1;
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
             i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_title != null) "yes" else "no",
@@ -46,12 +45,18 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
             if (entry.kind == .patch) try w.writeAll("IPS hack · ");
             try escaped(w, entry.path);
         }
-        try w.writeAll("</small></article>");
+        try w.writeAll("</small>");
+        if (entry.base_title != null) {
+            try w.writeAll("<span hidden>");
+            try escaped(w, entry.path);
+            try w.writeAll("</span>");
+        }
+        try w.writeAll("</article>");
     }
     try w.writeAll("</template>");
     if (shown == 0) {
-        try w.writeAll(if (query.len > 0) "<p>No matching games.</p>" else if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
-    } else try w.writeAll(@embedFile("library_carousel.html"));
+        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
+    } else try w.writeAll("<p id=no-matches hidden>No matching games.</p>" ++ @embedFile("library_carousel.html"));
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);
 }
@@ -75,17 +80,17 @@ fn artName(w: *std.Io.Writer, name: []const u8) !void {
     }
 }
 
-test "library shelf searches local names, escapes markup and chooses exact art URLs" {
+test "library page preserves scan rows for search and restricts the base picker to games" {
     const entries = [_]Entry{
         .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom },
         .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch },
     };
-    const html = try render(std.testing.allocator, "/games", &entries, null, "");
+    const html = try render(std.testing.allocator, "/games", &entries, null);
     defer std.testing.allocator.free(html);
     try std.testing.expect(std.mem.indexOf(u8, html, "Named_Boxarts/Game%20%28USA%29.png") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
-    const filtered = try render(std.testing.allocator, "/games", &entries, null, "PATCHES");
+    const filtered = try render(std.testing.allocator, "/games", &entries, 1);
     defer std.testing.allocator.free(filtered);
-    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") == null);
-    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") == null);
 }

@@ -75,12 +75,14 @@ const Scan = struct {
     arena: std.mem.Allocator,
     io: std.Io,
     folder: []const u8,
+    cache_root: ?[]const u8,
     cancel: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     result: anyerror![]index.Entry = undefined,
 
     fn run(scan: *Scan) void {
-        scan.result = index.scan(scan.arena, scan.io, scan.folder, &scan.cancel);
+        var cache = if (scan.cache_root) |root| index.Cache.open(scan.arena, scan.io, root, scan.folder) catch null else null;
+        scan.result = index.scan(scan.arena, scan.io, scan.folder, &scan.cancel, if (cache) |*c| c else null);
         scan.done.store(true, .release);
     }
 };
@@ -104,15 +106,10 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer config.release();
     try bridge.install(config);
     defer Bridge.uninstall(config);
-    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ rect(0, 0, 820, 518), config });
+    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ rect(0, 0, 820, 560), config });
     defer web.release();
     send(web, "setAutoresizingMask:", void, .{@as(usize, 18)});
     send(content, "addSubview:", void, .{web});
-    const search = send(send(class("NSSearchField"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{rect(12, 528, 796, 23)});
-    defer search.release();
-    send(search, "setPlaceholderString:", void, .{string("Search games and ROM hacks")});
-    send(search, "setAutoresizingMask:", void, .{@as(usize, 10)});
-    send(content, "addSubview:", void, .{search});
     load(web, "<body style='background:#191b20;color:#eee;font:18px -apple-system;padding:32px'>Scanning your game folder…</body>");
     const app = objc.app_kit.Application.sharedApplication();
     const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});
@@ -121,7 +118,11 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         send(panel, "orderOut:", void, .{@as(?*Id, null)});
     }
 
-    var job: Scan = .{ .arena = temp, .io = io, .folder = folder };
+    const manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
+    const urls = send(manager, "URLsForDirectory:inDomains:", *Id, .{ @as(usize, 13), @as(usize, 1) }); // User caches directory.
+    const cache_url = send(urls, "firstObject", ?*objc.foundation.URL, .{});
+    const cache_root = if (cache_url) |url| try std.fs.path.join(temp, &.{ std.mem.span(url.fileSystemRepresentation()), "Zaza", "Library" }) else null;
+    var job: Scan = .{ .arena = temp, .io = io, .folder = folder, .cache_root = cache_root };
     const thread = try std.Thread.spawn(.{}, Scan.run, .{&job});
     defer {
         job.cancel.store(true, .release);
@@ -130,8 +131,6 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     var entries: ?[]index.Entry = null;
     var selecting: ?usize = null;
     var dirty = true;
-    var previous_query: std.ArrayList(u8) = .empty;
-    defer previous_query.deinit(std.heap.page_allocator);
     while (true) {
         const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
         defer send(pool, "drain", void, .{});
@@ -153,14 +152,10 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             }
             setPref("ZazaLibraryFolder", folder);
         }
-        const text = send(search, "stringValue", *Id, .{});
-        const query = std.mem.span(send(text, "UTF8String", [*:0]const u8, .{}));
-        if (dirty or !std.mem.eql(u8, previous_query.items, query)) {
-            const html = try page.render(std.heap.page_allocator, folder, entries.?, selecting, query);
+        if (dirty) {
+            const html = try page.render(std.heap.page_allocator, folder, entries.?, selecting);
             defer std.heap.page_allocator.free(html);
             load(web, html);
-            previous_query.clearRetainingCapacity();
-            try previous_query.appendSlice(std.heap.page_allocator, query);
             dirty = false;
         }
         const action = bridge.pending orelse continue;
@@ -188,7 +183,6 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             const known = index.pairedBase(entries.?, selected, pref(key));
             if (action == .choose_patch_base or known == null) {
                 selecting = row;
-                send(search, "setStringValue:", void, .{string("")});
                 dirty = true;
                 continue;
             }

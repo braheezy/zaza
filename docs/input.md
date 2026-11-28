@@ -68,7 +68,11 @@ Search by title, filename, or subfolder. Browse with the arrow buttons,
 neighboring boxes, or Left and Right. Drag the center box to turn it in place,
 or use **Flip box**. Select the box or **View cartridge** to inspect the cart.
 **Play game** launches the displayed entry.
-Use **Rescan** after adding files or **Change folder…** to switch collections.
+Opening the library or choosing **Rescan** checks for added, changed, and removed
+files on a background thread. Zaza caches fingerprints in
+`~/Library/Caches/Zaza/Library/` so unchanged ROMs can be identified without
+reading them again. Search filters the open carousel as you type.
+Use **Change folder…** to switch collections.
 
 The scanner recognizes GBA headers and common headerless homebrew entry
 branches. An exact ROM SHA-1 match supplies the catalog title, including region

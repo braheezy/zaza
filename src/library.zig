@@ -1,6 +1,7 @@
 //! Read-only library index. File paths stay local; only verified catalog titles select art.
 const std = @import("std");
 const gba = @import("libzaza");
+pub const Cache = @import("library_cache.zig");
 pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
 
 pub const Entry = struct {
@@ -12,21 +13,11 @@ pub const Entry = struct {
     base_title: ?[]const u8 = null,
 };
 
-pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool)) ![]Entry {
+pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool), cache: ?*Cache) ![]Entry {
     var directory = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
     defer directory.close(io);
     var walker = try directory.walkSelectively(arena);
     defer walker.deinit();
-    var catalog: std.StringHashMapUnmanaged([]const u8) = .empty;
-    var lines = std.mem.tokenizeScalar(u8, @embedFile("gba_titles.tsv"), '\n');
-    while (lines.next()) |line| try catalog.put(arena, line[0..40], line[41..]);
-    var media_index: std.StringHashMapUnmanaged(Media) = .empty;
-    var media_lines = std.mem.tokenizeScalar(u8, @embedFile("gba_media.tsv"), '\n');
-    while (media_lines.next()) |line| {
-        var fields = std.mem.splitScalar(u8, line, '\t');
-        const hash = fields.next().?;
-        try media_index.put(arena, hash, .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? });
-    }
     var entries: std.ArrayList(Entry) = .empty;
     while (!cancel.load(.acquire)) {
         const file = (walker.next(io) catch |err| switch (err) {
@@ -52,17 +43,23 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             const head = file.dir.readFile(io, file.basename, &header) catch continue;
             if (!std.mem.eql(u8, head, "PATCH")) continue;
         } else {
-            const rom = file.dir.readFileAlloc(io, file.basename, std.heap.page_allocator, .limited(gba.max_rom_size)) catch continue;
-            defer std.heap.page_allocator.free(rom);
-            gba.validateRom(rom) catch continue;
-            // Retail images carry the fixed header byte and complement. Headerless
-            // development images commonly start with an unconditional ARM branch.
-            if (!hasHeader(rom) and rom[3] != 0xea) continue;
-            var digest: [20]u8 = undefined;
-            std.crypto.hash.Sha1.hash(rom, &digest, .{});
-            const hash = std.fmt.bytesToHex(digest, .lower);
-            cover = catalog.get(&hash);
-            media = media_index.get(&hash) orelse .{};
+            const stat = file.dir.statFile(io, file.basename, .{}) catch continue;
+            const stamp = Cache.Stamp.from(stat);
+            var hex: [40]u8 = undefined;
+            const cached = if (cache) |c| try c.lookup(file.path, stamp) else null;
+            const hash = cached orelse identify: {
+                const rom = file.dir.readFileAlloc(io, file.basename, std.heap.page_allocator, .limited(gba.max_rom_size)) catch continue;
+                defer std.heap.page_allocator.free(rom);
+                const value = identifyRom(rom, &hex);
+                if (cache) |c| try c.remember(file.path, stamp, value);
+                break :identify value;
+            };
+            if (hash.len == 0) continue;
+            cover = catalogRow(@embedFile("gba_titles.tsv"), hash);
+            if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
+                var fields = std.mem.splitScalar(u8, row, '\t');
+                media = .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? };
+            }
         }
         const path = try arena.dupe(u8, file.path);
         try entries.append(arena, .{
@@ -79,7 +76,41 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             return if (order == .eq) std.mem.lessThan(u8, a.path, b.path) else order == .lt;
         }
     }.less);
+    if (!cancel.load(.acquire)) {
+        if (cache) |c| c.save(io) catch |err| std.log.warn("saving library index: {s}", .{@errorName(err)});
+    }
     return entries.items;
+}
+
+// CommonCrypto is part of macOS and uses the system's optimized SHA-1 even in debug builds.
+extern "c" fn CC_SHA1(data: [*]const u8, len: u32, output: *[20]u8) [*]u8;
+
+fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
+    gba.validateRom(rom) catch return "";
+    if (!hasHeader(rom) and rom[3] != 0xea) return "";
+    var digest: [20]u8 = undefined;
+    if (@import("builtin").os.tag == .macos) {
+        _ = CC_SHA1(rom.ptr, @intCast(rom.len), &digest);
+    } else std.crypto.hash.Sha1.hash(rom, &digest, .{});
+    hex.* = std.fmt.bytesToHex(digest, .lower);
+    return hex;
+}
+
+// Both bundled TSVs are sorted by SHA-1. Search complete rows without building a map on each open.
+fn catalogRow(table: []const u8, hash: []const u8) ?[]const u8 {
+    var rows = std.mem.trimEnd(u8, table, "\n");
+    while (rows.len != 0) {
+        const mid = rows.len / 2;
+        const start = if (std.mem.lastIndexOfScalar(u8, rows[0..mid], '\n')) |n| n + 1 else 0;
+        const end = std.mem.indexOfScalarPos(u8, rows, mid, '\n') orelse rows.len;
+        const row = rows[start..end];
+        switch (std.mem.order(u8, row[0..40], hash)) {
+            .eq => return row[41..],
+            .lt => rows = rows[@min(end + 1, rows.len)..],
+            .gt => rows = rows[0..start -| 1],
+        }
+    }
+    return null;
 }
 
 fn hasHeader(rom: []const u8) bool {
@@ -115,11 +146,46 @@ test "library scans nested cartridges, ignores unrelated files, and pairs IPS ha
     try tmp.dir.writeFile(io, .{ .sub_path = "Empty.gba", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "Fake.ips", .data = "bogus" });
     var cancel = std.atomic.Value(bool).init(false);
-    const games = try scan(a, io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}), &cancel);
+    const games = try scan(a, io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}), &cancel, null);
     try std.testing.expectEqual(3, games.len);
     try std.testing.expectEqual(.rom, games[0].kind);
     try std.testing.expectEqual(@as(?usize, 0), pairedBase(games, games[1], null));
     try std.testing.expectEqual(null, pairedBase(games, games[2], null));
     try std.testing.expectEqual(@as(?usize, 0), pairedBase(games, games[2], "Game.GBA"));
     try std.testing.expectEqual(null, pairedBase(games, games[2], "missing.gba"));
+}
+
+test "library disk cache reuses unchanged ROMs and reconciles modified, added and removed games" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const folder = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const root = try std.fs.path.join(a, &.{ folder, ".cache" });
+    const rom = "\xfe\xff\xff\xea" ** 2;
+    try tmp.dir.writeFile(io, .{ .sub_path = "one.gba", .data = rom });
+    try tmp.dir.writeFile(io, .{ .sub_path = "two.gba", .data = rom });
+    var cancel = std.atomic.Value(bool).init(false);
+    var cold = try Cache.open(a, io, root, folder);
+    try std.testing.expectEqual(2, (try scan(a, io, folder, &cancel, &cold)).len);
+    var warm = try Cache.open(a, io, root, folder);
+    try std.testing.expectEqual(2, (try scan(a, io, folder, &cancel, &warm)).len);
+    try std.testing.expectEqual(2, warm.hits);
+    try tmp.dir.writeFile(io, .{ .sub_path = "one.gba", .data = "invalid!" });
+    try tmp.dir.deleteFile(io, "two.gba");
+    try tmp.dir.writeFile(io, .{ .sub_path = "three.gba", .data = rom });
+    var changed = try Cache.open(a, io, root, folder);
+    const games = try scan(a, io, folder, &cancel, &changed);
+    try std.testing.expectEqual(1, games.len);
+    try std.testing.expectEqualStrings("three.gba", games[0].path);
+    try std.testing.expectEqual(0, changed.hits);
+    const updated = try Cache.open(a, io, root, folder);
+    try std.testing.expect(!updated.old.contains("two.gba"));
+    try std.testing.expectEqualStrings("", updated.old.get("one.gba").?.hash);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = cold.path, .data = "partial" });
+    var repaired = try Cache.open(a, io, root, folder);
+    try std.testing.expectEqual(1, (try scan(a, io, folder, &cancel, &repaired)).len);
+    try std.testing.expectEqual(0, repaired.hits);
 }

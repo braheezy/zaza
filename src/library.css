@@ -54,3 +54,7 @@ h2 {font:normal clamp(20px,3vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;m
 .neighbor,.front,.rear {background:linear-gradient(140deg,transparent 53%,#beb2db14 53% 54%,transparent 54% 58%,#beb2db14 58% 59%,transparent 59%),linear-gradient(45deg,#272330,#574662)}
 .neighbor {border-left:5px solid #282333;border-top:1px solid #8b78944a;box-shadow:5px 15px 17px #100b1990}
 .neighbor span {display:grid;align-content:center;min-height:100%;margin:0 9%;border-block:8px solid #e6c49433}
+
+#search {min-width:8em;width:min(30vw,22em);border:1px solid #514c5c;border-radius:8px;padding:7px 10px;background:#292631;color:inherit;font:inherit}
+header div {min-width:0} header nav {flex-shrink:0}
+@media(max-width:600px){header{flex-wrap:wrap}#search{order:1;width:100%}}

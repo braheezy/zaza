@@ -3,7 +3,9 @@ if (location.origin === 'https://library.zaza.invalid') {
     document.addEventListener('DOMContentLoaded', () => {
         const root = document.querySelector('#carousel');
         if (!root) return;
-        const entries = [...document.querySelector('#entries').content.children];
+        const allEntries = [...document.querySelector('#entries').content.children];
+        const searchText = allEntries.map(entry => [...entry.children].map(child => child.textContent.toLowerCase()).join(' '));
+        let entries = allEntries;
         const get = selector => root.querySelector(selector);
         const object = get('#object');
         const box = get('#box');
@@ -12,19 +14,52 @@ if (location.origin === 'https://library.zaza.invalid') {
         let index = 0, cartridge = false, yaw = -16, pitch = -6;
         let drag = null, dragged = false, animation = 0, displayedYaw = yaw;
 
+        // Keep recently displayed artwork decoded. WebKit manages the persistent HTTP cache.
+        // Budget by decoded pixels as box scans can be much larger than the viewport.
+        const recent = new Map();
+        const pixelBudget = 8 * 1024 * 1024;
+        let pixels = 0, preloadTimer;
+        function retain(img) {
+            const key = img.dataset.key;
+            const size = img.naturalWidth * img.naturalHeight;
+            if (!size || size > pixelBudget || recent.has(key)) return;
+            recent.set(key, img);
+            pixels += size;
+            while (pixels > pixelBudget || recent.size > 12) {
+                const [first, oldest] = recent.entries().next().value;
+                recent.delete(first);
+                pixels -= oldest.naturalWidth * oldest.naturalHeight;
+            }
+        }
+
         function image(face, url, fallback, loaded) {
-            face.querySelector('img')?.remove();
-            if (!url && !fallback) return;
-            const img = new Image();
+            const key = url || fallback;
+            const old = face.querySelector('img');
+            if (old && old.dataset.key === key) {
+                if (old.naturalWidth && loaded) loaded(old);
+                return;
+            }
+            if (old) {
+                old.remove();
+                old.onload = old.onerror = null;
+                if (old.naturalWidth) retain(old);
+                else old.removeAttribute('src');
+            }
+            if (!key) return;
+            const img = recent.get(key) || new Image();
+            if (recent.delete(key)) pixels -= img.naturalWidth * img.naturalHeight;
+            img.dataset.key = key;
             img.alt = '';
             img.draggable = false;
-            img.addEventListener('error', () => {
+            img.decoding = 'async';
+            img.onerror = () => {
                 if (fallback && img.src !== fallback) img.src = fallback;
                 else img.remove();
-            });
-            if (loaded) img.onload = () => { if (img.isConnected) loaded(img); };
+            };
+            img.onload = loaded ? () => loaded(img) : null;
             face.append(img);
-            img.src = url || fallback;
+            if (img.naturalWidth) { if (loaded) loaded(img); }
+            else img.src = key;
         }
 
         function pose(animate) {
@@ -53,7 +88,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#flip').hidden = value;
             yaw = value ? 0 : -16;
             pitch = value ? 0 : -6;
-            if (value) image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; });
+            if (value) {
+                get('.shell').hidden = false;
+                image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; });
+            }
             else get('.shell').hidden = false;
             pose(false);
         }
@@ -84,7 +122,14 @@ if (location.origin === 'https://library.zaza.invalid') {
                 box.style.width = Math.min(1, aspect) * 100 + '%';
                 box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
             });
-            image(get('.rear'), data.back);
+            // Give front covers priority, and skip background loads for titles scrolled past.
+            clearTimeout(preloadTimer);
+            image(get('.rear'), null);
+            image(cart, null);
+            preloadTimer = setTimeout(() => {
+                image(get('.rear'), data.back);
+                image(cart, data.cart, null, () => { get('.shell').hidden = true; });
+            }, 220);
             image(get('.edge.left'), data.spine);
             image(get('.edge.right'), data.spine);
             for (const [selector, step] of [['.previous', -1], ['.next', 1]]) {
@@ -103,6 +148,17 @@ if (location.origin === 'https://library.zaza.invalid') {
                 { translate: (direction * 36) + 'px', opacity: .65 }, { translate: '0px', opacity: 1 }
             ], { duration: 200, easing: 'ease-out' });
         }
+
+        const search = document.querySelector('#search');
+        search.oninput = () => {
+            const query = search.value.trim().toLowerCase();
+            const selected = entries[index];
+            entries = query ? allEntries.filter((_, i) => searchText[i].includes(query)) : allEntries;
+            root.hidden = !entries.length;
+            document.querySelector('#no-matches').hidden = !!entries.length;
+            if (entries.length) show(Math.max(0, entries.indexOf(selected)));
+            else clearTimeout(preloadTimer);
+        };
 
         get('#prev').onclick = get('.previous').onclick = () => show(index - 1, -1);
         get('#next').onclick = get('.next').onclick = () => show(index + 1, 1);
@@ -127,6 +183,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
+            if (event.target === search || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
