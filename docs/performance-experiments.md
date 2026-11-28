@@ -1569,3 +1569,45 @@ Six runs per build measured the standard 3,000-frame fresh start. AW2 reached **
 On Mission 1, six alternating pairs replayed 3,000 map frames from the same checkpoint. Median CPU time fell from **1.024 s to 0.987 s** (−3.20% paired). [Mission 1 timings](../.zig-cache/bench/mode0-blend/map.log)
 
 Five alternating instrumented runs timed entry to exit of the Mode 0 text-effects compositor, including its cache checks. The median fell from **104.9 to 45.7 ms** in the intro and from **70.4 to 37.9 ms** on the map. These are elapsed times summed across calls. The whole-scene CPU figures above come from uninstrumented binaries. [Compositor timings](../.zig-cache/bench/mode0-blend/final-stage.log)
+
+### Advance Wars 2 after the Mode 0 blending change
+
+At Zaza `77dafa0` and mGBA `feeea8f5c`, the no-input intro ran at **71.5% of mGBA's throughput**. Mission 1 map panning reached **89.3%**. Both used the bundled BIOS, empty saves, software rendering and the established idle-loop settings. Each window covers 3,000 frames. Intro FPS includes process startup. Map FPS starts after the 6,088-frame input sequence and ends at frame 9,088. Wall throughput and process CPU time come from separate sets of six uninstrumented runs per core and window. [Benchmark procedure](profiling.md#repeat-the-fresh-start-comparison) · [Intro wall timings](../.zig-cache/bench/aw2-77dafa0/fps.json) · [Map wall timings](../.zig-cache/bench/aw2-77dafa0/map-fps.log)
+
+| Window | Zaza FPS | mGBA FPS | Zaza CPU ms | mGBA CPU ms | Excess CPU ms | Excess with drawing disabled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intro | 3,266 | 4,568 | 903 | 639 | 264 | 173 ms |
+| Mission 1 map pan | 3,044 | 3,409 | 986 | 875 | 111 | 191 ms |
+
+The last column compares a Zaza build that skips visible-line drawing while retaining display edges and OAM latching with mGBA's null renderer. Subtracting the gaps using the unrounded medians attributes **92 ms of intro overhead** to drawing. On Mission 1, drawing instead **saves Zaza 79 ms relative to mGBA**. All six paired comparisons gave the same direction in both scenes. [Intro CPU timings](../.zig-cache/bench/aw2-77dafa0/intro-times.json) · [Map CPU timings](../.zig-cache/bench/aw2-77dafa0/map-times.json)
+
+| Host work, estimated excess CPU ms | Intro | Mission 1 |
+| --- | ---: | ---: |
+| CPU interpreter and bus | +131 | +178 |
+| LCD renderer | +117 | −69 |
+| Device timing and service | +14 | +1 |
+| Other host work | +2 | +1 |
+
+Each estimate weights ten host-stack profiles per core equally and scales the result to its uninstrumented CPU median. The sample intervals ranged from 211 to 1,109 µs. The intro yielded 5,679 Zaza and 4,156 mGBA samples. For the map, Zaza's interactive session overrepresented the 84 progress replies, so the same input was replayed through the transcript reader, which checks the final frame digest. This yielded 5,544 Zaza and 5,648 mGBA samples. The two halves of the intro profile put CPU/bus excess at 121–142 ms and LCD excess at 111–123 ms. On the map, both halves put CPU/bus excess at 176–181 ms. The drawing-disabled control and the stack estimates agree on the direction in both scenes. [Intro breakdown](../.zig-cache/bench/aw2-77dafa0/intro-breakdown.log) · [Map breakdown](../.zig-cache/bench/aw2-77dafa0/quiet-breakdown.log)
+
+The existing IWRAM mixer at `0x03001180–0x0300132F` took about **209 vs 190 ms** in the intro and **223 vs 203 ms** on the map. Polling and its busy callbacks added 26 and 24 ms of excess respectively. Outside those polling ranges, Thumb cartridge execution added 20 ms in the intro and 51 ms on the map, spread over many addresses. BIOS software-interrupt dispatch and return at `0x140–0x188` added 3 ms in the intro and 21 ms on the map. [Intro guest profile](../.zig-cache/bench/aw2-77dafa0/intro-breakdown.log) · [Map guest profile](../.zig-cache/bench/aw2-77dafa0/quiet-breakdown.log) · [Bundled BIOS disassembly](../.zig-cache/bench/aw2-77dafa0/bios.asm)
+
+**The next shared CPU investigation is ARM signed-byte loads in IWRAM.** A separate loop at `0x03000FCC–0x03001004` loads four signed bytes, sums and scales them, and writes two bytes per iteration. The loop took **63 vs 36 ms** in the intro and **60 vs 36 ms** on the map. The four `LDRSB` instructions alone accounted for approximately **22 ms** and **20 ms** of excess. They use register-offset, zero-offset and post-increment addressing. Zaza's general transfer decoder was the sampled host leaf for about 13 ms and 9 ms at those four addresses. A trial that simplifies address decoding in the shared interpreter can be measured against those four guest PCs and both whole-scene timings. The achievable saving remains unmeasured. [Loop disassembly](../.zig-cache/bench/aw2-77dafa0/loop.asm) · [Interpreter](../src/cpu.zig) · [Intro guest PCs](../.zig-cache/bench/aw2-77dafa0/intro-breakdown.log) · [Map guest PCs](../.zig-cache/bench/aw2-77dafa0/quiet-breakdown.log)
+
+### Inlined ARM signed-byte address decoding
+
+The IWRAM interpreter now inlines the existing ARM transfer decoder at its signed-byte load call site. This lets the compiler discard unused transfer fields while keeping the shared calculation for register offsets, immediate offsets and writeback. The change applies to any cartridge executing ARM `LDRSB` from IWRAM. [Interpreter](../src/cpu.zig)
+
+Six alternating pairs compared the change with `77dafa0` using the same checkpoints and inputs. A diagnostic cartridge repeated the 15-instruction loop at `0x03000FCC` with its data buffers in IWRAM. A second trial passed the known signed-byte operation directly to an extracted address decoder. That trial saved 8.8% on the isolated loop, versus 11.7% for inlining the original decoder in the same rotation. [Paired timings](../.zig-cache/bench/arm-signed-byte/inlined.log) · [Three-build comparison](../.zig-cache/bench/arm-signed-byte/specialized.log)
+
+| Workload | Frames | Baseline CPU ms | Inlined CPU ms | Median paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Isolated signed-byte loop | 180 | 155 | 137 | −11.67% |
+| AW2 intro | 3,000 | 887 | 877 | −1.17% |
+| AW2 Mission 1 map pan | 3,000 | 968 | 960 | −0.91% |
+
+Ten host and guest-PC profiles per build and window attributed **32.2 → 20.8 ms** to the four signed-byte loads in the intro and **29.0 → 20.6 ms** on Mission 1. The estimates scale each build's sample fractions to its uninstrumented CPU time above. On both workloads, both alternating halves of the profiles showed a reduction at those four instructions. [Guest-PC attribution](../.zig-cache/bench/arm-signed-byte/attribution.log)
+
+Three differential tests passed against timed single steps, covering signed reads from both work RAM regions and Game Pak ROM, register banking, writeback and device deadlines. The debug test executable needed a 64 MiB stack for its full-machine comparisons. Seven AW2 framebuffer checkpoints matched the baseline, and the complete 9,088-frame replay produced byte-identical BMP and WAV output. Fresh-start controls measured a paired CPU change of −0.52% on Donkey Kong and +0.03% on ziggba interrupts. [Replay comparisons](../.zig-cache/bench/arm-signed-byte/verify.log) · [Control timings](../.zig-cache/bench/arm-signed-byte/fps.log)
+
+In a separate six-run wall-clock comparison, intro throughput rose from **3,279 to 3,311 FPS**, against **4,578 FPS** for mGBA. Mission 1 rose from **3,053 to 3,070 FPS**, against **3,428 FPS** for mGBA. The map timings exclude the 6,088 setup frames. The larger remaining opportunity specific to the intro is its renderer. Timing both emulators across the same scene transitions would locate where its roughly 0.1 s excess concentrates. [Wall timings](../.zig-cache/bench/arm-signed-byte/final-wall.log)

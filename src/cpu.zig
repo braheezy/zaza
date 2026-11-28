@@ -790,7 +790,7 @@ noinline fn runIwramProducts(
 // Decode LDRSB once for both sample ROM and work RAM. Only a ROM read
 // leaves a Game Pak data sequence open until the next IWRAM fetch.
 fn iwramSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
-    const transfer = decodeArmTransfer(self, word, true) catch return null;
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
     const address = transfer.address;
