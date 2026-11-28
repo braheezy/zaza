@@ -9,7 +9,7 @@ const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
 pending: ?Action = null,
-entries: []const @import("library.zig").Entry = &.{},
+entries: []@import("library.zig").Entry = &.{},
 
 extern "objc" fn sel_registerName([*:0]const u8) *anyopaque;
 extern "objc" fn objc_lookUpClass([*:0]const u8) ?*Class;
@@ -28,7 +28,7 @@ fn class(comptime name: []const u8) *Class {
 fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void {
     const context = objc_getAssociatedObject(handler, &context_key) orelse return;
     const self = send(context, "pointerValue", *Bridge, .{});
-    if (self.pending != null) return;
+
     const frame = send(message, "frameInfo", *Id, .{});
     if (!send(frame, "isMainFrame", bool, .{})) return;
     const body = send(message, "body", *Id, .{});
@@ -36,7 +36,23 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     const n = send(body, "lengthOfBytesUsingEncoding:", usize, .{@as(usize, 4)}); // UTF-8
     if (n > 128) return;
     const bytes = send(body, "UTF8String", ?[*]const u8, .{}) orelse return;
-    self.pending = Action.decode(bytes[0..n]);
+    const action = Action.decode(bytes[0..n]) orelse return;
+    if (action == .assign_rhdn) {
+        const match = action.assign_rhdn;
+        if (match.row >= self.entries.len) return;
+        const hash = self.entries[match.row].patch_hash orelse return;
+        const prefs = send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
+        var buf: [64]u8 = undefined;
+        const key = string(std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{hash}) catch return);
+        if (match.id == 0) send(prefs, "removeObjectForKey:", void, .{key}) else send(prefs, "setInteger:forKey:", void, .{ @as(isize, match.id), key });
+        for (self.entries) |*entry| {
+            if (entry.patch_hash) |other| {
+                if (std.mem.eql(u8, other, hash)) entry.rhdn_id = match.id;
+            }
+        }
+        return;
+    }
+    if (self.pending == null) self.pending = action;
 }
 
 // Requests address a scanned row and face. No filesystem paths come from the page.
@@ -107,7 +123,7 @@ pub fn install(self: *Bridge, config: *Id) !void {
         \\  });
         \\}
     ;
-    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(script ++ "\n" ++ @embedFile("library_carousel.js")), @as(isize, 0), true, world });
+    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(script ++ "\nconst rhdnCatalog = " ++ @embedFile("gba_hack_catalog.json") ++ ";\n" ++ @embedFile("library_carousel.js")), @as(isize, 0), true, world });
     defer user_script.release();
     send(controller, "addUserScript:", void, .{user_script});
 }

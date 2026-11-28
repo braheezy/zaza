@@ -39,6 +39,46 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
         let entries = allEntries;
         const get = selector => root.querySelector(selector);
+        const catalogById = new Map(rhdnCatalog.map(row => [String(row[0]), row]));
+        const picker = get('#hack-picker'), query = get('#hack-query'), results = get('#hack-results');
+        function filterHacks() {
+            const terms = query.value.toLowerCase().trim().split(/\s+/);
+            results.replaceChildren();
+            for (const [id, title, base] of rhdnCatalog) {
+                const label = title + ' — ' + base + ' (#' + id + ')';
+                if (!terms.every(term => label.toLowerCase().includes(term))) continue;
+                results.add(new Option(label, String(id)));
+            }
+            results.selectedIndex = results.length ? 0 : -1;
+            get('#hack-empty').hidden = results.length > 0;
+            get('#use-match').disabled = !results.length;
+        }
+        get('#match-hack').onclick = () => {
+            const entry = entries[index];
+            const current = catalogById.get(entry.dataset.rhdn);
+            query.value = current ? String(current[0]) : '';
+            get('#picker-patch').textContent = entry.querySelector('strong').textContent;
+            get('#clear-match').hidden = !current;
+            filterHacks();
+            if (current) results.value = String(current[0]);
+            picker.showModal();
+            query.select();
+        };
+        function assign(id) {
+            const entry = entries[index];
+            window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({
+                action: 'assign_rhdn', row: Number(entry.dataset.row), id
+            }));
+            for (const other of allEntries) {
+                if (other.dataset.hash === entry.dataset.hash) other.dataset.rhdn = String(id);
+            }
+            picker.close();
+            show(index);
+        }
+        query.oninput = filterHacks;
+        get('#clear-match').onclick = () => assign(0);
+        get('#use-match').onclick = () => { if (results.value) assign(Number(results.value)); };
+        get('#cancel-match').onclick = () => picker.close();
         const object = get('#object');
         const box = get('#box');
         const cart = get('#cart');
@@ -134,6 +174,11 @@ if (location.origin === 'https://library.zaza.invalid') {
             index = (i + entries.length) % entries.length;
             const entry = entries[index], data = entry.dataset;
             showFamily(entry);
+            const assigned = catalogById.get(data.rhdn);
+            const screenshot = assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
+            const matchButton = get('#match-hack');
+            matchButton.hidden = !data.hash;
+            matchButton.textContent = assigned ? 'Change RHDN match · ' + assigned[1] : 'Match RHDN entry…';
             const title = entry.querySelector('strong').textContent;
             const tags = title.match(/(?: \([^()]*\))+$/);
             const displayTitle = tags ? title.slice(0, tags.index) : title;
@@ -170,11 +215,11 @@ if (location.origin === 'https://library.zaza.invalid') {
             image(get('.rear'), null);
             image(cart, null);
             preloadTimer = setTimeout(() => {
-                if (data.screenshot && !missingScreenshots.has(data.screenshot)) {
-                    image(preview, data.screenshot, null, () => { preview.hidden = false; });
+                if (screenshot && !missingScreenshots.has(screenshot)) {
+                    image(preview, screenshot, null, () => { preview.hidden = false; });
                     const img = preview.querySelector('img');
                     img.alt = title + ' screenshot';
-                    img.onerror = () => { missingScreenshots.add(data.screenshot); img.remove(); };
+                    img.onerror = () => { missingScreenshots.add(screenshot); img.remove(); };
                 }
                 image(get('.rear'), data.back, null, null, data.localBack);
                 image(cart, data.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
@@ -234,7 +279,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (event.target === search || !entries.length) return;
+            if (picker.open || event.target === search || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();

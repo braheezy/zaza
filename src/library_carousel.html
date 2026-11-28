@@ -18,6 +18,15 @@
     <div class="controls"><button id="flip">Flip box</button><button id="inspect">View cartridge</button><button class="game" id="play">Play game</button></div>
     <figure id="hack-preview" hidden><figcaption>Romhacking.net screenshot</figcaption></figure>
     <nav id="family" aria-label="Base game and ROM hacks" hidden></nav>
+    <button id="match-hack" hidden></button>
+    <dialog id="hack-picker" aria-labelledby="picker-title">
+      <h2 id="picker-title">Match RHDN entry</h2>
+      <p id="picker-patch"></p>
+      <label>Search by hack title, base game, or RHDN ID<input id="hack-query" type="search" autofocus></label>
+      <select id="hack-results" size="7" aria-label="Matching entries"></select>
+      <p id="hack-empty" hidden>No matching entries in the local catalog.</p>
+      <div class="controls"><button id="clear-match">Clear assignment</button><button id="cancel-match">Cancel</button><button class="game" id="use-match">Use entry</button></div>
+    </dialog>
     <button class="pair" hidden data-action="choose_patch_base"></button>
   </div>
 </section>

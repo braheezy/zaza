@@ -14,6 +14,8 @@ pub const Entry = struct {
     title: []const u8,
     kind: enum { rom, patch },
     cover: ?[]const u8 = null,
+    patch_hash: ?[]const u8 = null,
+    rhdn_id: u32 = 0,
     screenshot: ?[]const u8 = null,
     base_row: ?usize = null,
 };
@@ -56,23 +58,23 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         if (!is_patch and !std.ascii.eqlIgnoreCase(ext, ".gba")) continue;
         var media: Media = .{};
         var cover: ?[]const u8 = null;
-        if (is_patch) {
-            var header: [5]u8 = undefined;
-            const head = file.dir.readFile(io, file.basename, &header) catch continue;
-            if (!std.mem.eql(u8, head, "PATCH")) continue;
-        } else {
-            const stat = file.dir.statFile(io, file.basename, .{}) catch continue;
-            const stamp = Cache.Stamp.from(stat);
-            var hex: [40]u8 = undefined;
-            const cached = if (cache) |c| try c.lookup(file.path, stamp) else null;
-            const hash = cached orelse identify: {
-                const rom = file.dir.readFileAlloc(io, file.basename, std.heap.page_allocator, .limited(gba.max_rom_size)) catch continue;
-                defer std.heap.page_allocator.free(rom);
-                const value = identifyRom(rom, &hex);
-                if (cache) |c| try c.remember(file.path, stamp, value);
-                break :identify value;
-            };
-            if (hash.len == 0) continue;
+        const stat = file.dir.statFile(io, file.basename, .{}) catch continue;
+        const stamp = Cache.Stamp.from(stat);
+        const cached = if (cache) |c| try c.lookup(file.path, stamp) else null;
+        var hex: [40]u8 = undefined;
+        const hash = cached orelse identify: {
+            const limit: usize = if (is_patch) 64 * 1024 * 1024 else gba.max_rom_size;
+            const bytes = file.dir.readFileAlloc(io, file.basename, std.heap.page_allocator, .limited(limit)) catch continue;
+            defer std.heap.page_allocator.free(bytes);
+            const value = if (is_patch) patch: {
+                if (!std.mem.startsWith(u8, bytes, "PATCH")) break :patch "";
+                break :patch fingerprint(bytes, &hex);
+            } else identifyRom(bytes, &hex);
+            if (cache) |c| try c.remember(file.path, stamp, value);
+            break :identify value;
+        };
+        if (hash.len == 0) continue;
+        if (!is_patch) {
             cover = catalogRow(@embedFile("gba_titles.tsv"), hash);
             if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
                 var fields = std.mem.splitScalar(u8, row, '\t');
@@ -84,6 +86,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             .path = path,
             .title = cover orelse std.fs.path.stem(path),
             .cover = cover,
+            .patch_hash = if (is_patch) try arena.dupe(u8, hash) else null,
             .screenshot = if (is_patch) hackScreenshot(std.fs.path.stem(file.basename)) else null,
             .media = media,
             .kind = if (is_patch) .patch else .rom,
@@ -129,6 +132,10 @@ extern "c" fn CC_SHA1(data: [*]const u8, len: u32, output: *[20]u8) [*]u8;
 fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     gba.validateRom(rom) catch return "";
     if (!hasHeader(rom) and rom[3] != 0xea) return "";
+    return fingerprint(rom, hex);
+}
+
+fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
     var digest: [20]u8 = undefined;
     if (@import("builtin").os.tag == .macos) {
         _ = CC_SHA1(rom.ptr, @intCast(rom.len), &digest);

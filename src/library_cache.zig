@@ -33,7 +33,10 @@ pub fn open(arena: std.mem.Allocator, io: std.Io, root: []const u8, folder: []co
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, cache.path, arena, .limited(32 * 1024 * 1024)) catch return cache;
     const records = std.json.parseFromSliceLeaky([]Record, arena, bytes, .{}) catch return cache;
     for (records) |record| {
-        if (record.hash.len == 0 or record.hash.len == 40) try cache.old.put(arena, record.path, record);
+        if (record.hash.len != 0 and record.hash.len != 40) continue;
+        for (record.hash) |byte| if (!std.ascii.isHex(byte)) break else {} else {
+            try cache.old.put(arena, record.path, record);
+        }
     }
     return cache;
 }

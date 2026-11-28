@@ -2,6 +2,7 @@
 const std = @import("std");
 
 pub const Action = union(enum) {
+    assign_rhdn: struct { row: usize, id: u32 },
     launch_game: usize,
     choose_patch_base: usize,
     select_base: usize,
@@ -13,9 +14,11 @@ pub const Action = union(enum) {
         if (json.len > 128) return null;
         var storage: [512]u8 = undefined;
         var fixed = std.heap.FixedBufferAllocator.init(&storage);
-        const Message = struct { action: std.meta.Tag(Action), row: ?usize = null };
+        const Message = struct { action: std.meta.Tag(Action), row: ?usize = null, id: ?u32 = null };
         const msg = std.json.parseFromSliceLeaky(Message, fixed.allocator(), json, .{}) catch return null;
+        if (msg.id != null and msg.action != .assign_rhdn) return null;
         return switch (msg.action) {
+            .assign_rhdn => .{ .assign_rhdn = .{ .row = msg.row orelse return null, .id = msg.id orelse return null } },
             inline .launch_game, .choose_patch_base, .select_base => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
             inline .back, .rescan, .choose_folder => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
         };

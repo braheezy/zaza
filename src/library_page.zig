@@ -26,6 +26,9 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
             i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
         });
+        if (entry.patch_hash) |hash| {
+            try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ hash, entry.rhdn_id });
+        }
         if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
         if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
         inline for (.{ "front", "back", "cart", "spine" }) |face| {

@@ -147,6 +147,11 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             };
             for (entries.?) |*entry| {
                 if (entry.kind != .patch) continue;
+                if (entry.patch_hash) |hash| {
+                    var buf: [64]u8 = undefined;
+                    const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{hash});
+                    entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
+                }
                 const key = try pairKey(temp, folder, entry.path);
                 entry.base_row = index.pairedBase(entries.?, entry.*, pref(key));
             }
@@ -162,6 +167,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const action = bridge.pending orelse continue;
         bridge.pending = null;
         const row = switch (action) {
+            .assign_rhdn => unreachable, // Handled immediately in the bridge.
             .choose_folder => return .folder,
             .rescan => return .rescan,
             .back => {
