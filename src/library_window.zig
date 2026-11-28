@@ -150,6 +150,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 const key = try pairKey(temp, folder, entry.path);
                 if (index.pairedBase(entries.?, entry.*, pref(key))) |base| entry.base_title = entries.?[base].title;
             }
+            bridge.entries = entries.?;
             setPref("ZazaLibraryFolder", folder);
         }
         if (dirty) {

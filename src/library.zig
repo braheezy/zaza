@@ -4,7 +4,11 @@ const gba = @import("libzaza");
 pub const Cache = @import("library_cache.zig");
 pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
 
+pub const Face = enum { front, back, left, right, top, bottom, cart };
+pub const Overrides = std.EnumArray(Face, ?[:0]const u8);
+
 pub const Entry = struct {
+    overrides: Overrides = Overrides.initFill(null),
     media: Media = .{},
     path: []const u8, // relative to the selected folder
     title: []const u8,
@@ -18,6 +22,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
     defer directory.close(io);
     var walker = try directory.walkSelectively(arena);
     defer walker.deinit();
+    var art: std.StringHashMapUnmanaged(Overrides) = .empty;
     var entries: std.ArrayList(Entry) = .empty;
     while (!cancel.load(.acquire)) {
         const file = (walker.next(io) catch |err| switch (err) {
@@ -26,6 +31,18 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         }) orelse break;
         if (file.basename[0] == '.') continue;
         if (file.kind == .directory) {
+            if (std.mem.endsWith(u8, file.basename, ".art")) {
+                const owner = file.path[0 .. file.path.len - ".art".len];
+                const owner_ext = std.fs.path.extension(owner);
+                if (std.ascii.eqlIgnoreCase(owner_ext, ".gba") or std.ascii.eqlIgnoreCase(owner_ext, ".ips")) {
+                    const overrides = readOverrides(arena, io, folder, file) catch |err| switch (err) {
+                        error.AccessDenied, error.FileNotFound => continue,
+                        else => return err,
+                    };
+                    try art.put(arena, try arena.dupe(u8, owner), overrides);
+                    continue;
+                }
+            }
             walker.enter(io, file) catch |err| switch (err) {
                 error.AccessDenied, error.FileNotFound => continue,
                 else => return err,
@@ -70,6 +87,9 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             .kind = if (is_patch) .patch else .rom,
         });
     }
+    for (entries.items) |*entry| {
+        if (art.get(entry.path)) |overrides| entry.overrides = overrides;
+    }
     std.mem.sort(Entry, entries.items, {}, struct {
         fn less(_: void, a: Entry, b: Entry) bool {
             const order = std.ascii.orderIgnoreCase(a.title, b.title);
@@ -80,6 +100,25 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         if (cache) |c| c.save(io) catch |err| std.log.warn("saving library index: {s}", .{@errorName(err)});
     }
     return entries.items;
+}
+
+fn readOverrides(arena: std.mem.Allocator, io: std.Io, folder: []const u8, entry: std.Io.Dir.Walker.Entry) !Overrides {
+    var overrides = Overrides.initFill(null);
+    const dir = try entry.dir.openDir(io, entry.basename, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |file| {
+        if (file.kind != .file) continue;
+        const face = std.meta.stringToEnum(Face, std.fs.path.stem(file.name)) orelse continue;
+        const ext = std.fs.path.extension(file.name);
+        if (!std.mem.eql(u8, ext, ".png") and !std.mem.eql(u8, ext, ".jpg") and !std.mem.eql(u8, ext, ".jpeg")) continue;
+        // Prefer PNG, then JPG, then JPEG, independent of directory iteration order.
+        if (overrides.get(face)) |previous| {
+            if (std.mem.order(u8, std.fs.path.extension(previous), ext) != .lt) continue;
+        }
+        overrides.set(face, try std.fmt.allocPrintSentinel(arena, "{s}/{s}/{s}", .{ folder, entry.path, file.name }, 0));
+    }
+    return overrides;
 }
 
 // CommonCrypto is part of macOS and uses the system's optimized SHA-1 even in debug builds.

@@ -32,8 +32,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             }
         }
 
-        function image(face, url, fallback, loaded) {
-            const key = url || fallback;
+        function image(face, url, fallback, loaded, local) {
+            const key = local || url || fallback;
             const old = face.querySelector('img');
             if (old && old.dataset.key === key) {
                 if (old.naturalWidth && loaded) loaded(old);
@@ -52,8 +52,9 @@ if (location.origin === 'https://library.zaza.invalid') {
             img.alt = '';
             img.draggable = false;
             img.decoding = 'async';
+            const alternatives = [url, fallback].filter(candidate => candidate && candidate !== key);
             img.onerror = () => {
-                if (fallback && img.src !== fallback) img.src = fallback;
+                if (alternatives.length) img.src = alternatives.shift();
                 else img.remove();
             };
             img.onload = loaded ? () => loaded(img) : null;
@@ -90,7 +91,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             pitch = value ? 0 : -6;
             if (value) {
                 get('.shell').hidden = false;
-                image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; });
+                image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
             }
             else get('.shell').hidden = false;
             pose(false);
@@ -126,16 +127,19 @@ if (location.origin === 'https://library.zaza.invalid') {
                 const aspect = img.naturalWidth / img.naturalHeight;
                 box.style.width = Math.min(1, aspect) * 100 + '%';
                 box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
-            });
+            }, data.localFront);
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
             image(get('.rear'), null);
             image(cart, null);
             preloadTimer = setTimeout(() => {
-                image(get('.rear'), data.back);
-                image(cart, data.cart, null, () => { get('.shell').hidden = true; });
+                image(get('.rear'), data.back, null, null, data.localBack);
+                image(cart, data.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
             }, 220);
-            image(get('.edge.right'), data.spine);
+            image(get('.edge.right'), data.spine, null, null, data.localRight);
+            image(get('.edge.left'), data.localLeft);
+            image(get('.flap.top'), data.localTop);
+            image(get('.flap.bottom'), data.localBottom);
             for (const [selector, step] of [['.previous', -1], ['.next', 1]]) {
                 const button = get(selector);
                 button.hidden = entries.length === 1 || (entries.length === 2 && step === -1);
@@ -144,7 +148,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 const name = neighbor.querySelector('strong').textContent;
                 button.querySelector('span').textContent = name;
                 button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
-                image(button, neighbor.dataset.front, neighbor.dataset.fallback);
+                image(button, neighbor.dataset.front, neighbor.dataset.fallback, null, neighbor.dataset.localFront);
             }
             get('#prev').disabled = get('#next').disabled = entries.length === 1;
             inspect(false);

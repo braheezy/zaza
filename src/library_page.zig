@@ -4,7 +4,7 @@ const Entry = @import("library.zig").Entry;
 const style = @embedFile("library.css");
 const preamble =
     \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
     \\<meta name=referrer content=no-referrer><style>
 ;
 
@@ -29,6 +29,12 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         inline for (.{ "front", "back", "cart", "spine" }) |face| {
             const file = @field(entry.media, face);
             if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
+        }
+        inline for (std.meta.tags(@import("library.zig").Face)) |key| {
+            if (entry.overrides.get(key) != null) {
+                const face = @tagName(key);
+                try w.print(" data-local-{s}='zaza-art://library/{d}/{s}'", .{ face, i, face });
+            }
         }
         if (entry.cover) |name| {
             try w.writeAll(" data-fallback='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");

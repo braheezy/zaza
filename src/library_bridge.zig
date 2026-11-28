@@ -9,6 +9,7 @@ const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
 pending: ?Action = null,
+entries: []const @import("library.zig").Entry = &.{},
 
 extern "objc" fn sel_registerName([*:0]const u8) *anyopaque;
 extern "objc" fn objc_lookUpClass([*:0]const u8) ?*Class;
@@ -38,11 +39,49 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     self.pending = Action.decode(bytes[0..n]);
 }
 
+// Requests address a scanned row and face. No filesystem paths come from the page.
+fn startArt(handler: *Id, _: *anyopaque, _: *Id, task: *Id) callconv(.c) void {
+    deliverArt(handler, task) catch {
+        const failure = send(class("NSError"), "errorWithDomain:code:userInfo:", *Id, .{ string("NSURLErrorDomain"), @as(isize, -1100), @as(?*Id, null) });
+        send(task, "didFailWithError:", void, .{failure});
+    };
+}
+
+fn deliverArt(handler: *Id, task: *Id) !void {
+    const context = objc_getAssociatedObject(handler, &context_key) orelse return error.NoLibrary;
+    const self = send(context, "pointerValue", *Bridge, .{});
+    const request = send(task, "request", *Id, .{});
+    const url = send(request, "URL", *Id, .{});
+    const absolute = send(url, "absoluteString", *Id, .{});
+    const address = std.mem.span(send(absolute, "UTF8String", [*:0]const u8, .{}));
+    const prefix = "zaza-art://library/";
+    if (!std.mem.startsWith(u8, address, prefix)) return error.BadAddress;
+    const route = address[prefix.len..];
+    const slash = std.mem.indexOfScalar(u8, route, '/') orelse return error.BadAddress;
+    const row = try std.fmt.parseInt(usize, route[0..slash], 10);
+    const face = std.meta.stringToEnum(@import("library.zig").Face, route[slash + 1 ..]) orelse return error.BadFace;
+    if (row >= self.entries.len) return error.BadRow;
+    const path = self.entries[row].overrides.get(face) orelse return error.MissingArt;
+    const bytes = send(class("NSData"), "dataWithContentsOfFile:options:error:", ?*Id, .{ string(path), @as(usize, 1), @as(?*Id, null) }) orelse return error.MissingArt;
+    const mime = string(if (std.mem.endsWith(u8, path, ".png")) "image/png" else "image/jpeg");
+    const length = send(bytes, "length", usize, .{});
+    const response = send(send(class("NSURLResponse"), "alloc", *Id, .{}), "initWithURL:MIMEType:expectedContentLength:textEncodingName:", *Id, .{ url, mime, length, @as(?*Id, null) });
+    defer response.release();
+    send(task, "didReceiveResponse:", void, .{response});
+    send(task, "didReceiveData:", void, .{bytes});
+    send(task, "didFinish", void, .{});
+}
+
+// Each local read completes in startArt, with no outstanding asynchronous callback.
+fn stopArt(_: *Id, _: *anyopaque, _: *Id, _: *Id) callconv(.c) void {}
+
 fn handlerClass() !*Class {
     const name = "ZazaLibraryMessageHandler";
     if (objc_lookUpClass(name)) |cls| return cls;
     const cls = objc_allocateClassPair(class("NSObject"), name, 0) orelse return error.BridgeUnavailable;
     if (!class_addMethod(cls, sel_registerName("userContentController:didReceiveScriptMessage:"), &receive, "v@:@@")) return error.BridgeUnavailable;
+    if (!class_addMethod(cls, sel_registerName("webView:startURLSchemeTask:"), &startArt, "v@:@@")) return error.BridgeUnavailable;
+    if (!class_addMethod(cls, sel_registerName("webView:stopURLSchemeTask:"), &stopArt, "v@:@@")) return error.BridgeUnavailable;
     objc_registerClassPair(cls);
     return cls;
 }
@@ -53,6 +92,7 @@ pub fn install(self: *Bridge, config: *Id) !void {
     defer handler.release();
     const context = send(class("NSValue"), "valueWithPointer:", *Id, .{self});
     objc_setAssociatedObject(handler, &context_key, context, 1); // retain nonatomic
+    send(config, "setURLSchemeHandler:forURLScheme:", void, .{ handler, string("zaza-art") });
     const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
     send(controller, "addScriptMessageHandler:contentWorld:name:", void, .{ handler, world, string("zaza") });
     // Only the injected main-frame script sees the message handler. Shelf markup needs no script permission.

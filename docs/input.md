@@ -85,6 +85,15 @@ retail box and cart images. The bundled
 hash/title index uses the 2026-11-14 No-Intro GBA catalog and the Libretro GBA hack catalog.
 [Identification data](https://github.com/libretro/libretro-database/tree/master/metadat/no-intro) · [Box and cartridge scans](https://gamesdb.launchbox-app.com/) · [Alternate front covers](https://github.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance)
 
+To use your own scans, create a sibling folder named after the full filename
+plus `.art`. For example, `My Game.gba.art/right.png` replaces the right spine
+of `My Game.gba`. Use `front`, `back`, `left`, `right`, `top`, `bottom`, or
+`cart` as the image name, with a lowercase `.png`, `.jpg`, or `.jpeg` extension.
+Orient side images vertically and flap images horizontally. Add any subset of
+faces, then choose **Rescan**. Missing or unreadable images fall back to the
+usual artwork or generated panels. A patch uses its own folder, such as
+`Translation.ips.art/`, even if its base ROM shares the same stem.
+
 Extract ROMs and IPS files from archives before scanning. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
 or asks you to select the base game. Zaza remembers a successful pairing.
