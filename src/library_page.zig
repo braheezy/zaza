@@ -23,7 +23,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     for (entries, 0..) |entry, i| {
         if (selecting) |row| {
             if (entry.kind == .patch) continue;
-            if (entries[row].format == .bps and !std.meta.eql(entries[row].source_info, entry.source_info)) continue;
+            if (entries[row].format.checksBase() and !std.meta.eql(entries[row].source_info, entry.source_info)) continue;
         }
         shown += 1;
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
@@ -56,6 +56,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.writeAll("</strong><small>");
         if (entry.kind == .patch) try w.writeAll(switch (entry.format) {
             .bps => "BPS",
+            .ups => "UPS",
             .xdelta => "xdelta",
             else => "IPS",
         });

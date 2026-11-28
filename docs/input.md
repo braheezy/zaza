@@ -15,7 +15,7 @@ opened ROMs, newest first, across launches. Opening a ROM from the command
 line also adds it to the list.
 
 With a ROM running, choose **File → Apply ROM Patch…** and select a classic
-`.ips`, `.bps`, or `.xdelta` file for that ROM revision. The game restarts and the window title shows
+`.ips`, `.ups`, `.bps`, or `.xdelta` file for that ROM revision. The game restarts and the window title shows
 the patch name. Zaza applies each patch to the current in-memory cartridge.
 Reopen the original ROM to play the unpatched game. Automatic battery saves and
 save states follow the resulting cartridge image.
@@ -103,7 +103,7 @@ For patch files named after a published hack, Zaza matches the filename against 
 
 Leave ZIP and RAR releases in the library folder. Each supported ROM or patch inside an archive gets its own entry, including files in nested directories. Zaza reads the selected member into memory. Identical archived and loose patches share their saved base and RHDN assignments. For xdelta, choose the base revision specified by the hack author. Zaza supports standard VCDIFF instruction tables and uncompressed sections, and verifies window checksums when supplied.
 
-A BPS patch pairs with a base ROM by byte length and CRC32, including when the base is in another archive. Zaza checks the patch, base and final image checksums before starting the game. A patched `.gba`
+A UPS or BPS patch pairs with a base ROM by byte length and CRC32, including when the base is in another archive. Zaza checks the patch, base and final image checksums before starting the game. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
 or asks you to select the base game. After a successful launch, Zaza remembers both files by content. Rename either file or move them into a new library folder and rescan to restore the link. If the saved base revision is missing, choose a replacement. Older path-based pairings migrate when both files are scanned at their original paths.
 Use **Change base game…** on a paired patch to change it. Launching applies the patch

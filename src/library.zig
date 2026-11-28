@@ -9,7 +9,12 @@ pub const Format = enum {
     gba,
     ips,
     bps,
+    ups,
     xdelta,
+    pub fn checksBase(format: Format) bool {
+        return format == .ups or format == .bps;
+    }
+
     fn from(name: []const u8) ?Format {
         const ext = std.fs.path.extension(name);
         if (ext.len == 0) return null;
@@ -192,8 +197,8 @@ fn entryFor(arena: std.mem.Allocator, io: std.Io, path: []const u8, format: Form
         defer alloc.free(bytes);
         const value = switch (format) {
             .gba => identifyRom(bytes, &hex),
-            .bps => valid: {
-                info = bps.source(bytes) catch break :valid "";
+            .bps, .ups => valid: {
+                info = (if (format == .ups) @import("ups.zig").source(bytes) else bps.source(bytes)) catch break :valid "";
                 break :valid fingerprint(bytes, &hex);
             },
             .ips => if (std.mem.startsWith(u8, bytes, "PATCH")) fingerprint(bytes, &hex) else "",
@@ -284,7 +289,7 @@ pub fn baseByFingerprint(entries: []const Entry, saved: []const u8) ?usize {
 pub fn pairedBase(entries: []const Entry, patch: Entry, saved: ?[]const u8) ?usize {
     for (entries, 0..) |entry, i| {
         if (entry.kind != .rom) continue;
-        if (patch.format == .bps) {
+        if (patch.format.checksBase()) {
             if (patch.source_info != null and std.meta.eql(patch.source_info, entry.source_info)) return i;
             continue;
         }

@@ -243,11 +243,11 @@ The emulator shall support cartridge peripherals including solar sensors, tilt s
 
 Supported cartridge-specific devices and behaviors shall include commercially relevant accessories and custom hardware, such as the BattleChip Gate.
 
-- [ ] **REQ-052 — ROM patching**
+- [x] **REQ-052 — ROM patching**
 
 The emulator shall support common patch formats, including IPS, UPS, and BPS, without requiring modification of the original ROM.
 
-The desktop player applies classic IPS, BPS, and standard xdelta patches in memory. UPS remains open.
+The desktop player applies classic IPS, UPS, BPS, and standard xdelta patches in memory.
 
 - [x] **REQ-053 — External BIOS and ROM ownership**
 
@@ -365,7 +365,7 @@ The application shall support light and dark themes, automatic system-theme sele
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
-The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Favorites and user-selectable sorting remain open.
+The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Favorites and user-selectable sorting remain open.
 
 - [ ] **REQ-079 — Game management**
 

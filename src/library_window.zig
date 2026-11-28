@@ -198,7 +198,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         if (action == .select_base) {
             if (selected.kind != .rom) continue;
             const hack = entries.?[selecting.?];
-            if (hack.format == .bps and !std.meta.eql(hack.source_info, selected.source_info)) continue;
+            if (hack.format.checksBase() and !std.meta.eql(hack.source_info, selected.source_info)) continue;
         }
         var base = row;
         var patch = selecting;

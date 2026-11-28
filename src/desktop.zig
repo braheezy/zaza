@@ -110,6 +110,7 @@ const Game = struct {
                 else => return err,
             };
             defer gpa.free(patch);
+            if (std.mem.startsWith(u8, patch, "UPS1")) break :patched try @import("ups.zig").apply(allocator, base.rom, patch);
             if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("bps.zig").apply(allocator, base.rom, patch);
             if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) break :patched try @import("xdelta.zig").apply(allocator, base.rom, patch);
             break :patched try @import("ips.zig").apply(allocator, base.rom, patch);

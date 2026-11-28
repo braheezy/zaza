@@ -13,15 +13,10 @@ const Reader = struct {
     }
 
     fn number(r: *Reader) !usize {
-        var value: usize = 0;
-        var shift: usize = 1;
-        while (true) {
-            const byte = (try r.take(1))[0];
-            value = try std.math.add(usize, value, try std.math.mul(usize, byte & 127, shift));
-            if (byte & 128 != 0) return value;
-            shift = try std.math.mul(usize, shift, 128);
-            value = try std.math.add(usize, value, shift);
-        }
+        return @import("patch_number.zig").read(&r.data) catch |err| switch (err) {
+            error.TruncatedNumber => error.InvalidBpsPatch,
+            error.Overflow => error.Overflow,
+        };
     }
 
     fn relative(r: *Reader, cursor: usize) !usize {
