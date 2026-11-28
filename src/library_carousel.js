@@ -106,7 +106,13 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
 
         function image(face, url, fallback, loaded, local) {
-            const key = local || url || fallback;
+            return images(face, [local, url, fallback], loaded);
+        }
+
+        function images(face, sources, loaded) {
+            const candidates = [...new Set(sources.filter(url => url && !missingScreenshots.has(url)))];
+            const key = candidates.join(' ');
+
             const old = face.querySelector('img');
             if (old && old.dataset.key === key) {
                 if (old.naturalWidth && loaded) loaded(old);
@@ -125,15 +131,22 @@ if (location.origin === 'https://library.zaza.invalid') {
             img.alt = '';
             img.draggable = false;
             img.decoding = 'async';
-            const alternatives = [url, fallback].filter(candidate => candidate && candidate !== key);
+            const [first, ...alternatives] = candidates;
             img.onerror = () => {
+                if (img.src.startsWith('https://www.romhacking.net/')) missingScreenshots.add(img.src);
                 if (alternatives.length) img.src = alternatives.shift();
                 else img.remove();
             };
             img.onload = loaded ? () => loaded(img) : null;
             face.append(img);
             if (img.naturalWidth) { if (loaded) loaded(img); }
-            else img.src = key;
+            else img.src = first;
+        }
+
+        function coverSources(data, screenshot) {
+            const included = Array.from({length: Number(data.covers || 0)}, (_, i) =>
+                'zaza-art://library/' + data.row + '/cover-' + i);
+            return [data.localFront, ...included, data.front, data.fallback, screenshot];
         }
 
         function pose(animate) {
@@ -200,27 +213,21 @@ if (location.origin === 'https://library.zaza.invalid') {
             pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
             box.style.width = box.style.height = '100%';
             box.style.removeProperty('--cover-ink');
-            image(get('.front'), data.front, data.fallback, img => {
+            const displayFront = () => images(get('.front'), coverSources(data, screenshot), img => {
                 // Reuse the decoded front artwork as a soft ink wash behind the fold labels.
                 box.style.setProperty('--cover-ink', 'url("' + img.src + '")');
                 const aspect = img.naturalWidth / img.naturalHeight;
                 box.style.width = Math.min(1, aspect) * 100 + '%';
                 box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
-            }, data.localFront);
+            });
+            if (screenshot) image(get('.front'), null);
+            else displayFront();
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
-            const preview = get('#hack-preview');
-            preview.hidden = true;
-            image(preview, null);
             image(get('.rear'), null);
             image(cart, null);
             preloadTimer = setTimeout(() => {
-                if (screenshot && !missingScreenshots.has(screenshot)) {
-                    image(preview, screenshot, null, () => { preview.hidden = false; });
-                    const img = preview.querySelector('img');
-                    img.alt = title + ' screenshot';
-                    img.onerror = () => { missingScreenshots.add(screenshot); img.remove(); };
-                }
+                if (screenshot) displayFront();
                 image(get('.rear'), data.back, null, null, data.localBack);
                 image(cart, data.cart, null, () => { get('.shell').hidden = true; }, entries[index].dataset.localCart);
             }, 220);
@@ -236,7 +243,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 const name = neighbor.querySelector('strong').textContent;
                 button.querySelector('span').textContent = name;
                 button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
-                image(button, neighbor.dataset.front, neighbor.dataset.fallback, null, neighbor.dataset.localFront);
+                images(button, coverSources(neighbor.dataset));
             }
             get('#prev').disabled = get('#next').disabled = entries.length === 1;
             inspect(false);

@@ -106,7 +106,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     send(panel, "setTitle:", void, .{string("Game Library")});
     send(panel, "center", void, .{});
     const content = send(panel, "contentView", *Id, .{});
-    var bridge: Bridge = .{};
+    var bridge: Bridge = .{ .io = io };
     const config = send(class("WKWebViewConfiguration"), "new", *Id, .{});
     defer config.release();
     try bridge.install(config);

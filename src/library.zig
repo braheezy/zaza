@@ -3,6 +3,7 @@ const std = @import("std");
 const gba = @import("libzaza");
 pub const Cache = @import("library_cache.zig");
 const Archive = @import("library_archive.zig").Archive;
+const Cover = @import("library_cover.zig");
 const bps = @import("bps.zig");
 pub const Format = enum {
     gba,
@@ -23,6 +24,7 @@ pub const Overrides = std.EnumArray(Face, ?[:0]const u8);
 
 pub const Entry = struct {
     overrides: Overrides = Overrides.initFill(null),
+    cover_images: []const Cover.Source = &.{},
     media: Media = .{},
     path: []const u8, // relative to the selected folder
     title: []const u8,
@@ -43,6 +45,8 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
     defer directory.close(io);
     var walker = try directory.walkSelectively(arena);
     defer walker.deinit();
+    const Group = struct { images: std.ArrayList(Cover.Source) = .empty, patches: usize = 0 };
+    var groups: std.StringHashMapUnmanaged(Group) = .empty;
     var art: std.StringHashMapUnmanaged(Overrides) = .empty;
     var entries: std.ArrayList(Entry) = .empty;
     while (!cancel.load(.acquire)) {
@@ -76,9 +80,16 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             const full = try std.fs.path.join(arena, &.{ folder, file.path });
             var archive = Archive.open(arena, full) catch continue;
             defer archive.close();
+            const first = entries.items.len;
+            var images: std.ArrayList(Cover.Source) = .empty;
             var seen: std.StringHashMapUnmanaged(void) = .empty;
             while (!cancel.load(.acquire)) {
                 const member = (archive.next() catch break) orelse break;
+                if (Cover.mime(member.name) != null and member.size > 0 and member.size <= Cover.max_bytes) {
+                    if (std.fs.path.basename(member.name)[0] != '.' and !std.mem.startsWith(u8, member.name, "__MACOSX/"))
+                        try images.append(arena, .{ .path = full, .member = try arena.dupe(u8, member.name) });
+                    continue;
+                }
                 const format = Format.from(member.name) orelse continue;
                 const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ file.path, member.name });
                 if ((try seen.getOrPut(arena, path)).found_existing) continue;
@@ -88,12 +99,29 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
                 archived.member = try arena.dupe(u8, member.name);
                 try entries.append(arena, archived);
             }
+            for (entries.items[first..]) |*entry| {
+                if (entry.kind == .patch) entry.cover_images = try Cover.ranked(arena, images.items, entry.member.?, false);
+            }
+        } else if (Cover.mime(file.basename) != null and stamp.size > 0 and stamp.size <= Cover.max_bytes) {
+            const dir = std.fs.path.dirname(file.path) orelse "";
+            const group = try groups.getOrPut(arena, try arena.dupe(u8, dir));
+            if (!group.found_existing) group.value_ptr.* = .{};
+            try group.value_ptr.images.append(arena, .{ .path = try std.fs.path.join(arena, &.{ folder, file.path }) });
         } else if (Format.from(file.basename)) |format| {
             if (try entryFor(arena, io, file.path, format, stamp, cache, .{ .file = .{ .dir = file.dir, .name = file.basename } })) |entry|
                 try entries.append(arena, entry);
         }
     }
+    for (entries.items) |entry| {
+        if (entry.kind == .patch and entry.member == null) {
+            if (groups.getPtr(std.fs.path.dirname(entry.path) orelse "")) |group| group.patches += 1;
+        }
+    }
     for (entries.items) |*entry| {
+        if (entry.kind == .patch and entry.member == null) {
+            if (groups.get(std.fs.path.dirname(entry.path) orelse "")) |group|
+                entry.cover_images = try Cover.ranked(arena, group.images.items, entry.path, group.patches > 1);
+        }
         if (art.get(entry.path)) |overrides| entry.overrides = overrides;
     }
     std.mem.sort(Entry, entries.items, {}, struct {

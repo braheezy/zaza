@@ -32,6 +32,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         if (entry.kind == .patch) {
             try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
         }
+        if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
         if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
         if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
         inline for (.{ "front", "back", "cart", "spine" }) |face| {

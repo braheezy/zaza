@@ -75,8 +75,6 @@ header div {min-width:0} header nav {flex-shrink:0}
 #family button+button:before {content:"";position:absolute;right:100%;width:14px;top:50%;border-top:1px solid #867886}
 #family button[aria-current=true] {background:#514653;color:#fff3d9}
 #family small {display:block;font-size:10px;color:#d7b984;margin-bottom:3px}
-#hack-preview {grid-column:1/-1;margin:3px 0;display:flex;align-items:center;gap:12px;color:#b8b0be;font-size:12px}
-#hack-preview img {order:-1;max-width:180px;max-height:120px;border-radius:4px;image-rendering:pixelated}
 #match-hack {justify-self:start;text-align:left;color:#e4c796;font-size:12px}
 #hack-picker {width:min(530px,88vw);border:1px solid #635967;border-radius:12px;padding:22px;background:#292530;color:inherit}
 #hack-picker::backdrop {background:#120e19bb}

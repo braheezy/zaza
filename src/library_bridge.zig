@@ -8,6 +8,7 @@ const string = objc.foundation.String.stringWithUTF8String;
 const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
+io: std.Io,
 pending: ?Action = null,
 entries: []@import("library.zig").Entry = &.{},
 
@@ -75,11 +76,26 @@ fn deliverArt(handler: *Id, task: *Id) !void {
     const route = address[prefix.len..];
     const slash = std.mem.indexOfScalar(u8, route, '/') orelse return error.BadAddress;
     const row = try std.fmt.parseInt(usize, route[0..slash], 10);
-    const face = std.meta.stringToEnum(@import("library.zig").Face, route[slash + 1 ..]) orelse return error.BadFace;
     if (row >= self.entries.len) return error.BadRow;
-    const path = self.entries[row].overrides.get(face) orelse return error.MissingArt;
-    const bytes = send(class("NSData"), "dataWithContentsOfFile:options:error:", ?*Id, .{ string(path), @as(usize, 1), @as(?*Id, null) }) orelse return error.MissingArt;
-    const mime = string(if (std.mem.endsWith(u8, path, ".png")) "image/png" else "image/jpeg");
+    const entry = self.entries[row];
+    const key = route[slash + 1 ..];
+    const cover = @import("library_cover.zig");
+    var bytes: *Id = undefined;
+    var mime: *objc.foundation.String = undefined;
+    if (std.mem.startsWith(u8, key, "cover-")) {
+        const i = try std.fmt.parseInt(usize, key[6..], 10);
+        if (i >= entry.cover_images.len) return error.MissingArt;
+        const src = entry.cover_images[i];
+        const data = try src.read(self.io, std.heap.page_allocator, cover.max_bytes);
+        defer std.heap.page_allocator.free(data);
+        bytes = send(class("NSData"), "dataWithBytes:length:", *Id, .{ data.ptr, data.len });
+        mime = string(cover.mime(src.name()) orelse return error.MissingArt);
+    } else {
+        const face = std.meta.stringToEnum(@import("library.zig").Face, key) orelse return error.BadFace;
+        const path = entry.overrides.get(face) orelse return error.MissingArt;
+        bytes = send(class("NSData"), "dataWithContentsOfFile:options:error:", ?*Id, .{ string(path), @as(usize, 1), @as(?*Id, null) }) orelse return error.MissingArt;
+        mime = string(cover.mime(path) orelse return error.MissingArt);
+    }
     const length = send(bytes, "length", usize, .{});
     const response = send(send(class("NSURLResponse"), "alloc", *Id, .{}), "initWithURL:MIMEType:expectedContentLength:textEncodingName:", *Id, .{ url, mime, length, @as(?*Id, null) });
     defer response.release();
