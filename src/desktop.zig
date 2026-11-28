@@ -51,7 +51,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
+    app.* = .{ .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, initial, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
@@ -59,6 +59,8 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         app.options.save = .{};
     }
     defer if (app.game) |*game| game.deinit(init.io);
+    try Menu.installFinderHandler(app, App.openFromFinder);
+    defer if (app.pending_finder_rom) |pending| init.gpa.free(pending);
     modules.get(.app).run(.main);
     if (modules.mods.app.failure) |err| return err;
 }
@@ -190,6 +192,9 @@ const App = struct {
     });
 
     menu: Menu = undefined,
+    finder_allocator: std.mem.Allocator,
+    finder_ready: bool = false,
+    pending_finder_rom: ?[]u8 = null,
     initial_rom: ?[]const u8 = null,
     config: Config,
     bindings: Keyboard.Bindings,
@@ -248,7 +253,29 @@ const App = struct {
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
+        app.finder_ready = true;
+        if (app.pending_finder_rom) |path| {
+            app.pending_finder_rom = null;
+            defer app.finder_allocator.free(path);
+            _ = app.openFromFinder(path);
+        }
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
+    }
+
+    fn openFromFinder(app: *App, path: []const u8) bool {
+        // AppKit can deliver the initial document before Mach creates the player window.
+        if (!app.finder_ready) {
+            const allocator = app.finder_allocator;
+            const owned = allocator.dupe(u8, path) catch return false;
+            if (app.pending_finder_rom) |old| allocator.free(old);
+            app.pending_finder_rom = owned;
+            return true;
+        }
+        app.openCartridge(path, .rom, null) catch |err| {
+            Menu.showError("Couldn’t open the ROM", path, err);
+            return false;
+        };
+        return true;
     }
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
@@ -288,6 +315,8 @@ const App = struct {
                 const game = if (app.game) |*current| current else return;
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
+            .default_rom_app => Menu.requestDefaultRomApp(),
+            .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => {
                 const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
                     Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);

@@ -13,6 +13,8 @@ pub const Action = enum(isize) {
     open_rom,
     library,
     configure_keyboard,
+    dock_icon,
+    default_rom_app,
     open_recent,
     apply_patch,
     save_screenshot,
@@ -39,6 +41,7 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
+icon_items: [3]*Id,
 pause_item: *Id,
 fast_forward_item: *Id,
 half_speed_item: *Id,
@@ -71,6 +74,16 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     defer bar.release();
     const application_menu = addSubmenu(bar, "Zaza");
     _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", ",");
+    const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
+    if (send(bundle, "objectForInfoDictionaryKey:", ?*Id, .{string("CFBundleDocumentTypes")}) != null) {
+        _ = addCommand(application_menu, target, action, .default_rom_app, "Set as Default for GBA ROMs…", "");
+    }
+    const icons = addSubmenu(application_menu, "Dock Icon");
+    var icon_items: [3]*Id = undefined;
+    for (&icon_items, [_][:0]const u8{ "Cobalt", "Onyx", "Platinum" }, 0..) |*item, title, i| {
+        item.* = addCommand(icons, target, action, .dock_icon, title, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
     _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
     const file_menu = addSubmenu(bar, "File");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
@@ -131,6 +144,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
+        .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
         .pause_item = pause_item,
@@ -142,8 +156,25 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .state_items = items,
         .mute_item = mute_item,
     };
+    const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
+    menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
     return menu;
+}
+
+pub fn selectIcon(menu: @This(), index: usize) void {
+    menu.applyIcon(index);
+    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intCast(index)), string("ZazaDockIcon") });
+}
+
+fn applyIcon(menu: @This(), index: usize) void {
+    const assets = [_][]const u8{ @embedFile("branding/cobalt.svg"), @embedFile("branding/onyx.svg"), @embedFile("branding/platinum.svg") };
+    const bytes = assets[index];
+    const data = send(class("NSData"), "dataWithBytes:length:", *Id, .{ bytes.ptr, bytes.len });
+    const image = send(send(class("NSImage"), "alloc", *Id, .{}), "initWithData:", ?*Id, .{data}) orelse return;
+    defer image.release();
+    send(objc.app_kit.Application.sharedApplication(), "setApplicationIconImage:", void, .{image});
+    for (menu.icon_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == index))});
 }
 
 fn recentDefaults() *Id {
@@ -296,5 +327,46 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
         },
     }) catch @errorName(err);
     send(alert, "setInformativeText:", void, .{string(detail)});
+    _ = send(alert, "runModal", isize, .{});
+}
+
+pub fn installFinderHandler(context: anytype, comptime open: fn (@TypeOf(context), []const u8) bool) !void {
+    const Handler = struct {
+        fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Id, _: *Id, file: *Id) callconv(.c) bool {
+            const path = send(file, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return false;
+            return open(block.context, std.mem.span(path));
+        }
+    };
+    var block = ns.stackBlockLiteral(Handler.invoke, context, null, null);
+    const delegate = objc.mach.AppDelegate.InternalInfo.class();
+    if (!class_addMethod(delegate, sel_registerName("application:openFile:"), imp_implementationWithBlock(block.asBlock()), "B@:@@"))
+        return error.FinderHandlerUnavailable;
+}
+
+var default_completion = ns.globalBlockLiteral(defaultAppCompleted, {});
+
+pub fn requestDefaultRomApp() void {
+    const workspace = send(class("NSWorkspace"), "sharedWorkspace", *Id, .{});
+    const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
+    const url = send(bundle, "bundleURL", *Id, .{});
+    const rom_type = send(class("UTType"), "typeWithFilenameExtension:", ?*Id, .{string("gba")}) orelse {
+        showError("Couldn’t set the default app", "GBA ROMs", error.UnknownFileType);
+        return;
+    };
+    send(workspace, "setDefaultApplicationAtURL:toOpenContentType:completionHandler:", void, .{
+        url, rom_type, default_completion.asBlock(),
+    });
+}
+
+fn defaultAppCompleted(_: *ns.BlockLiteral(void), failure: ?*Id) callconv(.c) void {
+    const err = failure orelse return;
+    _ = send(err, "retain", *Id, .{});
+    objc.system.dispatch_async_f(&objc.system._dispatch_main_q, err, showAssociationError);
+}
+
+fn showAssociationError(context: ?*anyopaque) callconv(.c) void {
+    const err: *Id = @ptrCast(@alignCast(context.?));
+    defer err.release();
+    const alert = send(class("NSAlert"), "alertWithError:", *Id, .{err});
     _ = send(alert, "runModal", isize, .{});
 }
