@@ -32,6 +32,7 @@ const vblank_start = timing.vblank_start;
 // A valid row's RGB data is already in rendered_frame. Reuse it when the live
 // inputs match or the aligned text row's background VRAM revision still matches.
 const ScanlineCache = struct {
+    effects: Display.EffectsCache = .{},
     valid: ScanlineValidRows = .initEmpty(),
     format: @import("std").meta.Tag(Display.RowSource) = .indexed,
     source_bytes: [video.bitmap_size_bytes]u8 = undefined,
@@ -489,11 +490,14 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     };
     const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
     self.scanline_cache.aligned_text[line] = text_cache.next;
+    if (source != null) self.scanline_cache.effects.valid.unset(line);
     if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
         const row = &self.rendered_frame[line];
         if (source) |plain| {
             display.renderPlainRow(row, plain);
         } else {
+            var lookup = self.scanline_cache.effects.begin(line);
+            display.effects_row = &lookup;
             display.renderLine(line, row, &self.text_bg_latch);
         }
     }
@@ -1644,6 +1648,39 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
     }
 }
 
+test "contiguous ARM register transfers match individual bus beats" {
+    const std = @import("std");
+    var rom: [0x20040]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(821);
+    random.random().bytes(&rom);
+    for ([_]u32{ Bus.ewram_base, Bus.iwram_base + 64, Bus.palette_base + 5, Bus.oam_base + 1020, Bus.vram_base + 0x17FFC, Bus.rom_base + 2, Bus.rom_base + 0x1FFFC }) |address| {
+        for ([_]bool{ false, true }) |load| {
+            var actual: Machine = undefined;
+            actual.initCartridge(&rom);
+            const bus = &actual.bus;
+            const code = Bus.iwram_base;
+            // STMIA/LDMIA r0!, {r2-r9}, as used by software block copies.
+            bus.writeData(u32, code, if (load) 0xE8B0_03FC else 0xE8A0_03FC);
+            actual.cpu.instruction_address = code;
+            actual.cpu.refillArmPipeline(bus);
+            actual.cpu.registers[0] = address;
+            for (2..10) |r| actual.cpu.registers[r] = random.random().int(u32);
+            random.random().bytes(&bus.palette);
+            random.random().bytes(&bus.oam);
+            random.random().bytes(&bus.vram);
+            bus.waitcnt = 0x45B7;
+            var reference = actual;
+            // An arbitration point beyond the end of this instruction selects per-beat accesses.
+            reference.bus.immediate_dma_at = std.math.maxInt(u64);
+            try reference.cpu.step(&reference.bus);
+            try actual.cpu.step(bus);
+            reference.bus.immediate_dma_at = null;
+            try std.testing.expectEqualDeep(reference.cpu, actual.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
+}
+
 test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries and VRAM holes" {
     const std = @import("std");
     const words = [_]u32{
@@ -2370,6 +2407,48 @@ test "Mode 0 composites sprites through window masks, alpha and affine sampling"
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[3][4]);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[4][3]);
     try std.testing.expectEqual(video.decodeColor(0x7C00), frame[4][4]);
+}
+
+test "cached Mode 0 effects match a fresh draw through layer, palette and compositor changes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0300;
+    bus.bg_enable_ready = 3;
+    bus.writeData(u16, 0x0400_0008, 0x1000);
+    bus.writeData(u16, 0x0400_000A, 0x1101);
+    bus.writeData(u32, 0x0400_0050, 0x0808_0241);
+    var random = std.Random.DefaultPrng.init(411);
+    random.random().bytes(&bus.vram);
+    random.random().bytes(&bus.palette);
+    for (0..11) |frame| {
+        switch (frame) {
+            2 => bus.writeData(u16, 0x0400_0010, 5), // New BG indices.
+            3 => random.random().bytes(&bus.palette),
+            4 => bus.writeData(u16, 0x0400_0052, 0x0402),
+            5 => bus.greenswap = 1,
+            6 => bus.greenswap = 0,
+            7 => bus.dispcnt = 0x0080, // A different path overwrites the row.
+            8 => bus.dispcnt = 0x0300,
+            9 => {
+                bus.bg_pixels_changed = true;
+                @memset(&bus.bg_pixel_mask, 1);
+            },
+            else => {},
+        }
+        var display = machine.currentDisplay();
+        // The scanline starts after both BG enable delays have elapsed.
+        bus.bg_enable_ready = @truncate(bus.dispcnt >> 8);
+        if (bus.bg_pixels_changed) display.bg_pixel_mask = &bus.bg_pixel_mask;
+        var latch = machine.text_bg_latch;
+        var expected: [video.width]video.Rgb = undefined;
+        display.renderLine(0, &expected, &latch);
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[0]);
+        try std.testing.expectEqual(latch, machine.text_bg_latch);
+        try std.testing.expectEqual(frame != 5 and frame != 7, machine.scanline_cache.effects.valid.isSet(0));
+    }
 }
 
 test "offscreen sprite columns spend the scanline budget before a sprite wraps into view" {

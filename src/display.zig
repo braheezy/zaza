@@ -37,6 +37,74 @@ pub const Display = struct {
     palette: *const [1024]u8,
     oam: *const [1024]u8,
 
+    effects_row: ?*EffectsCache.Lookup = null,
+
+    // The RGB output remains in the framebuffer. Compare the resolved inputs so
+    // writes to unrelated tiles and offscreen sprites can still reuse the row.
+    pub const EffectsCache = struct {
+        const Entry = struct {
+            backgrounds: [4][video.width]u8,
+            ranks: [4]u8,
+            objects: [video.width]PalettePixel,
+            masks: [video.width]u8,
+            effect: Effects,
+        };
+
+        valid: std.StaticBitSet(video.height) = .initEmpty(),
+        entries: [video.height]Entry = undefined,
+        palette: [1024]u8 = @splat(0),
+
+        pub const Lookup = struct {
+            cache: *EffectsCache,
+            y: usize,
+            was_valid: bool,
+
+            fn reuse(
+                lookup: Lookup,
+                palette: *const [1024]u8,
+                backgrounds: []const ?Background,
+                indices: *const [4][video.width]u8,
+                objects: *const [video.width]PalettePixel,
+                masks: *const [video.width]u8,
+                effect: Effects,
+            ) bool {
+                const cache = lookup.cache;
+                const same_palette = std.mem.eql(u8, &cache.palette, palette);
+                if (!same_palette) {
+                    cache.palette = palette.*;
+                    cache.valid = .initEmpty();
+                }
+                const entry = &cache.entries[lookup.y];
+                var ranks: [4]u8 = undefined;
+                for (backgrounds, 0..) |layer, i| ranks[i] = if (layer) |bg| bg.rank else 255;
+                cache.valid.set(lookup.y);
+                if (lookup.was_valid and same_palette and std.meta.eql(entry.effect, effect) and
+                    std.mem.eql(u8, &entry.ranks, &ranks) and std.mem.eql(u8, &entry.masks, masks) and
+                    std.mem.eql(u8, std.mem.asBytes(&entry.objects), std.mem.asBytes(objects)))
+                {
+                    for (backgrounds, 0..) |layer, i| {
+                        if (layer != null and !std.mem.eql(u8, &entry.backgrounds[i], &indices[i])) break;
+                    } else return true;
+                }
+                entry.ranks = ranks;
+                entry.effect = effect;
+                entry.masks = masks.*;
+                entry.objects = objects.*;
+                for (backgrounds, 0..) |layer, i| {
+                    if (layer != null) entry.backgrounds[i] = indices[i];
+                }
+                return false;
+            }
+        };
+
+        pub fn begin(self: *EffectsCache, y: usize) Lookup {
+            const valid = self.valid.isSet(y);
+            // A different compositor can overwrite the RGB row on this draw.
+            self.valid.unset(y);
+            return .{ .cache = self, .y = y, .was_valid = valid };
+        }
+    };
+
     pub fn renderLine(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16) void {
         if (self.control & (1 << 7) != 0) {
             row.* = @splat(video.decodeColor(0x7FFF));
@@ -390,6 +458,10 @@ pub const Display = struct {
             if (self.bg_pixel_mask) |pixels| mask.* &= 0xF0 | pixels[x];
         }
 
+        if (self.effects_row) |lookup| {
+            // Green swap runs after composition and must never be applied twice.
+            if (!self.green_swap and lookup.reuse(self.palette, backgrounds, text_pixels, objects, &masks, effect)) return;
+        }
         const empty = (@as(u16, backdrop_rank) << 11) | (backdrop_layer << 8);
         var front: [video.width / 8]Words = @splat(@splat(empty));
         var behind = front;

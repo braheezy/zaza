@@ -1322,3 +1322,28 @@ The shared IWRAM runner now handles signed-byte loads from backed ROM in the fir
 Together the changes saved 8.4% of intro CPU time and 7.2% on Mission 1 over five alternating pairs. Donkey Kong, interrupts and SM64 used 2.2%, 2.2% and 1.5% less CPU time in the same comparison. In six fresh-boot runs per binary, median throughput rose from **2,360 to 2,574 FPS** (+9.1%), against **4,696 FPS** for mGBA. The 17 serialized-state and framebuffer checkpoints matched the baseline, as did the final image and WAV from the 9,088-frame replay. [Paired timings](../.zig-cache/bench/aw2-post62/current-times.log) · [Boot timings](../.zig-cache/bench/aw2-post62/boot.json) · [Replay checks](../.zig-cache/bench/aw2-post62/verify.log)
 
 The next CPU experiment is the bundled BIOS block-copy loop at `0x448–0x454`. It copies eight words per iteration with conditional LDM/STM. The surrounding 32-byte block accounted for 4.3% of the map's Zaza samples and 1.4% of mGBA's. Count the source and destination regions before choosing a shared transfer fast path. For video, the larger opportunity is to identify which unchanged complex rows Zaza redraws and what writes invalidate them. [BIOS disassembly](../.zig-cache/bench/aw2-post62/bios.asm) · [Host samples](../.zig-cache/bench/aw2-post62/profiles.log)
+
+### Advance Wars 2 scanline reuse and BIOS block copies
+
+At `f374727`, the diagnostic build compared each complex row with the same screen position in the preceding frame. It compared the RGB output, BG and OBJ VRAM, palette, latched OAM, display registers and windows, per-pixel layer mask and incoming text-fetch latch. The two 3,000-frame windows used the existing intro and Mission 1 replays. The counters ran separately from the release benchmarks. [Counters](../.zig-cache/bench/aw2-rows-bios/counts.log) · [Input tape](replays/aw2-cleanup.input)
+
+| Complex rows | Intro | Mission 1 |
+| --- | ---: | ---: |
+| Rendered | 457,788 | 480,000 |
+| Identical RGB to previous complex row at this position | 269,653 | 383,126 |
+| All compared inputs identical | 140,291 | 81,440 |
+| BG VRAM changed | 10,605 | 136,800 |
+| OBJ VRAM changed | 4,745 | 60,320 |
+| Palette changed | 52,287 | 137,440 |
+| Latched OAM changed | 63,056 | 326,560 |
+| Registers, windows or display control changed | 246,855 | 51,840 |
+
+A row can count in several change categories. On Mission 1, software wrote OBJ VRAM between all 480,000 pairs, yet its contents matched in 419,680. The palette and latched OAM also matched after writes in 342,560 and 153,440 pairs respectively. In the intro, latched OAM matched after writes in 393,996 pairs. A cache comparing whole video memory saved 7.6% of intro CPU time but cost 3.0% on the map and 39.4% on Donkey Kong. Limiting comparisons to stable portions of tiled frames reduced that penalty but saved only 1.9% on the map. [Whole-memory trial](../.zig-cache/bench/aw2-rows-bios/rows.log) · [Stable-frame trial](../.zig-cache/bench/aw2-rows-bios/stable.log)
+
+The retained cache compares the inputs to Mode 0 text color effects after tile fetch, sprite evaluation and window masking. Unchanged visible indices, layer ranks, sprite pixels, window masks, blend settings and palette allow reuse of the framebuffer row. Other compositors invalidate that position. This keeps text-fetch latch updates in the ordinary renderer and adds about 265 KiB of transient cache per machine. The cache reused 24,107 of 110,540 eligible intro rows (22%) and 95,881 of 165,312 eligible map rows (58%). It reduced replay CPU time by 2.4% and 4.7% respectively in isolation. [Reuse counts](../.zig-cache/bench/aw2-rows-bios/reuse.log) · [Renderer timings](../.zig-cache/bench/aw2-rows-bios/pixels.log)
+
+The bundled BIOS copy loop retired 174,564 eight-word ROM-to-VRAM copies and 96,000 each from IWRAM to palette RAM and OAM on Mission 1. The intro had just 4,576 EWRAM-to-VRAM copies and 94,508 IWRAM-to-OAM copies. The shared ARM block-transfer handler now decodes the memory range and charges data beats together when the register list is contiguous and the entire access fits an ordinary mapping. Pending DMA, banked or special register lists, cartridge boundaries and peripheral accesses retain per-beat handling. The isolated transfer trial saved 1.0% in the intro and 3.5% on the map. [Region counts](../.zig-cache/bench/aw2-rows-bios/counts.log) · [Transfer timings](../.zig-cache/bench/aw2-rows-bios/bios.log)
+
+Six alternating pairs of the combined release build saved 2.7% of intro CPU time and 10.0% on Mission 1. The standard boot benchmark measured 2,448 FPS before and 2,508 FPS after, against 4,512 FPS for mGBA in the same run. State and framebuffer output matched at 17 checkpoints, and the complete 9,088-frame replay produced byte-identical audio and final video. [Paired timings](../.zig-cache/bench/aw2-rows-bios/final.log) · [Boot timings and controls](../.zig-cache/bench/aw2-rows-bios/controls.log) · [Replay verification](../.zig-cache/bench/aw2-rows-bios/verify.log)
+
+The combined build used 5.4% less CPU on LeafGreen. Donkey Kong, SM64, bgAffine and the interrupts demo stayed within 1% of baseline, including a second five-pair interrupts run. In the matched AW2 windows, mGBA used 0.645 s for the intro and 0.887 s for the map, against 1.151 s and 1.225 s for the updated Zaza. The next renderer measurement should split the 347,248 intro complex rows outside this cache by display mode and composition path, then time the largest group against mGBA. [Control and mGBA timings](../.zig-cache/bench/aw2-rows-bios/controls.log)

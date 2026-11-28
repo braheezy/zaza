@@ -308,6 +308,19 @@ fn executeArmBlockTransfer(
     const first_register: u4 = @intCast(@ctz(registers));
     _ = self.advanceArmPipeline(bus);
 
+    // A contiguous list of unbanked registers maps directly to a slice of words.
+    if (@hasDecl(@TypeOf(bus.*), "transferRegisterWords") and !special and
+        !base_in_list and base_register != program_counter and count >= 4 and registers & 0xE000 == 0 and self.mode() != .fiq and
+        (registers >> first_register) == (@as(u16, 1) << @intCast(count)) - 1)
+    {
+        const words = self.registers[first_register..][0..count];
+        if (bus.transferRegisterWords(range.address, words, load)) {
+            if (load) self.internal_cycles += 1;
+            if (writeback) self.writeGeneralRegister(base_register, updated_base);
+            return;
+        }
+    }
+
     var target: ?u32 = null;
     while (registers != 0) {
         const register: u4 = @intCast(@ctz(registers));

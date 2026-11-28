@@ -726,6 +726,50 @@ pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
     return tail[0..length];
 }
 
+// A contiguous LDM/STM can share address decoding across its data beats. Keep
+// per-beat arbitration when DMA could become ready inside this instruction.
+pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool) bool {
+    if (@import("builtin").target.cpu.arch.endian() != .little or
+        self.immediate_dma_at != null or self.dma_active) return false;
+    const count: u32 = @intCast(words.len);
+    const aligned = address & ~@as(u32, 3);
+    const region: u8 = @truncate(address >> 24);
+    const size = count * 4;
+    if (romWindow(aligned)) |window| {
+        const offset = aligned & 0x01FF_FFFF;
+        if (!load or region >= 0x0D or self.matrix != null or offset + size > self.rom.len or
+            (aligned & 0x1_FFFF) + size > 0x2_0000) return false;
+        // The first word can finish a prefetch or continue an existing ROM sequence.
+        self.chargeDataAccess(u32, aligned);
+        self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
+        self.next_rom_data_address = aligned + size;
+        @memcpy(std.mem.sliceAsBytes(words), self.rom[offset..][0..size]);
+        return true;
+    }
+    const bytes = switch (region) {
+        5, 7 => blk: {
+            const memory = if (region == 5) &self.palette else &self.oam;
+            const offset = aligned % memory.len;
+            if (offset + size > memory.len) return false;
+            break :blk memory[offset..][0..size];
+        },
+        else => self.ramWordSpan(aligned, count) orelse return false,
+    };
+    const cycles = count * timing.ramAccessCycles(u32, region);
+    if (load) {
+        @memcpy(std.mem.sliceAsBytes(words), bytes);
+    } else {
+        @memcpy(bytes, std.mem.sliceAsBytes(words));
+        if (region == 6) self.noteVramWrite(address & ~@as(u32, 3), count, 4);
+    }
+    self.next_fetch_nonsequential = true;
+    self.next_rom_data_address = null;
+    self.bus_cycles += cycles;
+    self.cartridge_prefetch.advance(cycles);
+    if (region == 3) self.iwram_data_cycles += cycles;
+    return true;
+}
+
 pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     // The CPU uses the original address to rotate or sign-extend the aligned value.
     const aligned_address = alignDataAddress(T, address);
