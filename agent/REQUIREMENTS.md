@@ -209,7 +209,7 @@ Audio shall remain synchronized with gameplay across normal speed, fast-forward,
 
 The application shall support configurable audio filtering, channel muting, and separate channel inspection without modifying the underlying emulation state.
 
-The desktop player supports independent muting for all six hardware channels. Configurable filtering and channel inspection remain open.
+The desktop player supports independent muting and live peak meters for all six hardware channels. Configurable audio filtering remains open.
 
 - [x] **REQ-044 — Audio capture**
 

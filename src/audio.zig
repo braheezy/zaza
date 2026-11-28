@@ -25,6 +25,8 @@ pub const Capture = struct {
     writer: *std.Io.Writer,
     // Playback preference: square 1, square 2, wave, noise, FIFO A, FIFO B.
     muted_channels: u6 = 0,
+    // Enabled by the desktop overlay for one presentation interval at a time.
+    peaks: ?[6]u8 = null,
     bytes: u32 = 0,
     failure: ?error{ WriteFailed, WavTooLarge } = null,
 
@@ -34,6 +36,7 @@ pub const Capture = struct {
             self.failure = error.WavTooLarge;
             return;
         }
+        if (self.peaks) |*peaks| audio.measurePeaks(peaks);
         var pcm: [4]u8 = undefined;
         std.mem.writeInt(i16, pcm[0..2], audio.mix(true, self.muted_channels), .little);
         std.mem.writeInt(i16, pcm[2..4], audio.mix(false, self.muted_channels), .little);
@@ -44,6 +47,26 @@ pub const Capture = struct {
         self.bytes += 4;
     }
 };
+
+// Peak of the louder routed side, before host muting, normalized per channel.
+fn measurePeaks(self: *const Audio, peaks: *[6]u8) void {
+    if (!self.master_enabled) return;
+    const ratio: u2 = @truncate(self.direct_control);
+    for (0..4) |i| {
+        const channel = @as(u4, 1) << @intCast(i);
+        const left = self.psg.mix(true, ratio, &self.wave_ram, channel);
+        const right = self.psg.mix(false, ratio, &self.wave_ram, channel);
+        const peak: u16 = @intCast(@max(left, right));
+        peaks[i] = @max(peaks[i], @as(u8, @intCast(peak * 255 / 120)));
+    }
+    for (self.fifos, 0..) |fifo, i| {
+        if (self.direct_control & (@as(u16, 0x300) << @intCast(4 * i)) == 0) continue;
+        const full = self.direct_control & (@as(u16, 4) << @intCast(i)) != 0;
+        const magnitude: u16 = @abs(fifo.sample);
+        const peak = magnitude * 255 / @as(u16, if (full) 128 else 256);
+        peaks[4 + i] = @max(peaks[4 + i], @as(u8, @intCast(peak)));
+    }
+}
 
 fn mix(self: *const Audio, left: bool, muted: u6) i16 {
     if (!self.master_enabled or muted == 0x3f) return 0;
@@ -361,4 +384,30 @@ test "channel muting removes only the selected contribution from captured stereo
         try std.testing.expectEqual(expected, std.mem.readInt(i16, buffer[2..4], .little));
     }
     try std.testing.expectEqualDeep(original, audio);
+}
+
+test "channel meters retain routed pre-mute peaks without changing captured audio" {
+    var audio: Audio = .{ .master_enabled = true, .direct_control = 0x2106 };
+    audio.psg.active = 15;
+    audio.psg.regs[16] = 0xf070;
+    audio.psg.square_phase = .{ 7, 7 };
+    audio.psg.volume = .{ 15, 5, 0, 10 };
+    audio.psg.regs[9] = 1 << 13;
+    audio.wave_ram[0][0] = 0x30;
+    audio.psg.lfsr = 0;
+    audio.fifos[0].sample = -128;
+    audio.fifos[1].sample = 64;
+    var buf: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    var capture: Capture = .{ .writer = &writer, .muted_channels = 63, .peaks = @splat(0) };
+    capture.sample(&audio);
+    try std.testing.expectEqual([6]u8{ 255, 85, 51, 170, 255, 63 }, capture.peaks.?);
+    audio.direct_control = 0;
+    audio.psg.regs[16] = 0;
+    capture.sample(&audio);
+    try std.testing.expectEqual([6]u8{ 255, 85, 51, 170, 255, 63 }, capture.peaks.?);
+    try std.testing.expectEqual([_]u8{0} ** 8, buf);
+    capture.peaks = @splat(0);
+    audio.measurePeaks(&capture.peaks.?);
+    try std.testing.expectEqual([_]u8{0} ** 6, capture.peaks.?);
 }

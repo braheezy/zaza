@@ -47,6 +47,10 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
             '9' => 0b111_101_111_001_111,
             'x' => 0b000_000_101_010_101,
             's' => 0b000_011_100_010_110,
+            'W' => 0b101_101_111_111_101,
+            'N' => 0b101_111_111_111_101,
+            'A' => 0b010_101_111_101_101,
+            'B' => 0b110_101_110_101_110,
             'F' => 0b111_100_110_100_100,
             'P' => 0b110_101_110_100_100,
             '.' => 0b000_000_000_000_010,
@@ -92,3 +96,25 @@ test "speed overlay draws each cycle label independently of FPS" {
         try std.testing.expectEqual(background, pixels[5][11]);
     }
 }
+
+pub const Meters = struct {
+    peaks: [6]u8,
+    muted: u6,
+
+    pub fn draw(self: Meters, pixels: *[video.height][video.width][4]u8) void {
+        const bg = [4]u8{ 18, 21, 27, 255 };
+        const top = video.height - 13;
+        for (pixels[top..][0..11]) |*row| @memset(row[2..100], bg);
+        for ([_][]const u8{ "S1", "S2", "W", "N", "A", "B" }, 0..) |label, i| {
+            const left = 4 + i * 16;
+            const muted = self.muted & (@as(u6, 1) << @intCast(i)) != 0;
+            const ink = if (muted) [4]u8{ 153, 153, 153, 255 } else [4]u8{ 98, 230, 167, 255 };
+            drawLabelAt(pixels, label, left, top, bg, ink);
+            const width = (@as(usize, self.peaks[i]) * 14 + 254) / 255;
+            for (pixels[top + 7 ..][0..2]) |*row| {
+                @memset(row[left..][0..14], .{ 53, 60, 66, 255 });
+                @memset(row[left..][0..width], ink);
+            }
+        }
+    }
+};

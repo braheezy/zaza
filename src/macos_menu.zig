@@ -11,6 +11,7 @@ const string = ns.String.stringWithUTF8String;
 pub const Action = enum(isize) {
     toggle_mute,
     toggle_channel,
+    toggle_meters,
     open_rom,
     library,
     configure_keyboard,
@@ -59,6 +60,7 @@ screenshot_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
+meters_item: *Id,
 channel_items: [6]*Id,
 recent_items: [10]*Id,
 recent_menu_item: *Id,
@@ -142,6 +144,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
+    const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");
     send(channels, "setAutoenablesItems:", void, .{false});
     var channel_items: [6]*Id = undefined;
@@ -186,6 +189,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .manage_states_item = manage_states_item,
         .state_items = items,
         .mute_item = mute_item,
+        .meters_item = meters_item,
         .channel_items = channel_items,
     };
     const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
@@ -297,7 +301,12 @@ pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
     menu.refreshRecent();
 }
 
+pub fn checkMeters(menu: @This(), enabled: bool) void {
+    send(menu.meters_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
+}
+
 pub fn updateChannels(menu: @This(), muted: ?u6) void {
+    send(menu.meters_item, "setEnabled:", void, .{muted != null});
     for (menu.channel_items, 0..) |item, i| {
         send(item, "setEnabled:", void, .{muted != null});
         const checked = (muted orelse 0) & (@as(u6, 1) << @intCast(i)) != 0;

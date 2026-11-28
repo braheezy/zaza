@@ -262,6 +262,9 @@ const App = struct {
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
+    show_meters: bool = false,
+    pending_meters: ?Fps.Meters = null,
+    display_meters: ?Fps.Meters = null,
     display_fps: bool = false,
     pending_speed_notice: ?Config.Speed = null,
     display_speed_notice: ?Config.Speed = null,
@@ -343,6 +346,12 @@ const App = struct {
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
+            .toggle_meters => {
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                app.show_meters = !app.show_meters;
+                app.menu.checkMeters(app.show_meters);
+            },
             .toggle_channel => {
                 const audio = app.audio orelse return;
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -766,6 +775,12 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        app.pending_meters = null;
+        if (app.audio) |audio| {
+            audio.capture.peaks = if (app.show_meters) @splat(0) else null;
+            if (app.show_meters and app.game != null)
+                app.pending_meters = .{ .peaks = @splat(0), .muted = audio.capture.muted_channels };
+        }
         if (app.managing_states) return;
         const game = if (app.game) |*current| current else return;
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
@@ -832,6 +847,7 @@ const App = struct {
                 core.exit();
                 return;
             }
+            if (app.pending_meters) |*meters| meters.peaks = audio.capture.peaks.?;
             audio.publish();
         }
         var next_frame: video.Frame = undefined;
@@ -843,6 +859,7 @@ const App = struct {
     }
 
     pub fn publish(app: *App) void {
+        app.display_meters = app.pending_meters;
         app.display_fps = app.config.show_fps;
         app.display_speed_notice = app.pending_speed_notice;
         if (app.pending) |next_frame| {
@@ -862,10 +879,11 @@ const App = struct {
         defer target.release();
         const new_frame = renderer.uploaded_revision != app.frame_revision;
         renderer.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, new_frame and app.frame_revision != 0);
-        if (new_frame or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
+        if (new_frame or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
             (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
-            renderer.upload(window.queue, &app.frame, app.display_fps, app.display_speed_notice);
+            renderer.upload(window.queue, &app.frame, app.display_fps, app.display_speed_notice, app.display_meters);
+            renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
             renderer.uploaded_revision = app.frame_revision;
             renderer.overlay_enabled = app.display_fps;
@@ -950,6 +968,7 @@ const Renderer = struct {
     overlay_enabled: bool = false,
     uploaded_fps: ?u16 = null,
     uploaded_revision: ?u64 = null,
+    uploaded_meters: ?Fps.Meters = null,
     uploaded_speed: ?Config.Speed = null,
 
     const size = gpu.Extent3D{ .width = video.width, .height = video.height };
@@ -995,7 +1014,7 @@ const Renderer = struct {
         return .{ .pipeline = pipeline, .bind_group = bind_group, .texture = texture };
     }
 
-    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool, speed: ?Config.Speed) void {
+    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters) void {
         var pixels: [video.height][video.width][4]u8 = undefined;
         for (&pixels, pixels_rgb) |*target_row, *source_row| {
             for (target_row, source_row) |*target, source| {
@@ -1004,6 +1023,7 @@ const Renderer = struct {
         }
         if (show_fps) self.fps.draw(&pixels);
         if (speed) |value| Fps.drawLabel(&pixels, value.label(), 3);
+        if (meters) |levels| levels.draw(&pixels);
         queue.writeTexture(&.{ .texture = self.texture }, &.{
             .bytes_per_row = video.width * 4,
             .rows_per_image = video.height,

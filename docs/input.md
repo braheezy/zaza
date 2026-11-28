@@ -431,3 +431,5 @@ A desktop recording captures the current clock, then advances it using emulated 
 ## Audio channels
 
 Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The selection carries over when switching games during the session. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
+
+Enable **Audio → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
