@@ -1,0 +1,87 @@
+const std = @import("std");
+const Entry = @import("library.zig").Entry;
+
+const style = @embedFile("library.css");
+const preamble =
+    \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta name=referrer content=no-referrer><style>
+;
+
+pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize, query: []const u8) ![:0]const u8 {
+    var output: std.Io.Writer.Allocating = .init(arena);
+    defer output.deinit();
+    const w = &output.writer;
+    try w.writeAll(preamble ++ style ++ "</style><header><div><h1>");
+    try w.writeAll(if (selecting != null) "Choose a base game" else "Game library");
+    try w.writeAll("</h1><p>");
+    try escaped(w, if (selecting) |i| entries[i].path else folder);
+    try w.writeAll("</p></div><nav>");
+    try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
+    try w.writeAll("</nav></header><main>");
+    var shown: usize = 0;
+    for (entries, 0..) |entry, i| {
+        if (selecting != null and entry.kind == .patch) continue;
+        if (std.ascii.indexOfIgnoreCase(entry.title, query) == null and std.ascii.indexOfIgnoreCase(entry.path, query) == null) continue;
+        shown += 1;
+        try w.print("<article><button class=game data-action={s} data-row='{d}'><div class=stage><div class='{s}'>", .{ if (selecting != null) "select_base" else "launch_game", i, if (entry.cover != null) "box" else "cart" });
+        try w.writeAll("<span class=label>");
+        try escaped(w, entry.title);
+        try w.writeAll("</span>");
+        if (entry.cover) |name| {
+            try w.writeAll("<img alt='' loading=lazy src='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
+            try artName(w, name);
+            try w.writeAll(".png'>");
+        }
+        try w.writeAll("</div></div><strong>");
+        try escaped(w, entry.title);
+        try w.writeAll("</strong><small>");
+        if (entry.base_title) |base| {
+            try w.writeAll("IPS hack for ");
+            try escaped(w, base);
+        } else {
+            if (entry.kind == .patch) try w.writeAll("IPS hack · ");
+            try escaped(w, entry.path);
+        }
+        try w.writeAll("</small></button>");
+        if (entry.kind == .patch) try w.print("<button class=pair data-action=choose_patch_base data-row='{d}'>{s}</button>", .{ i, if (entry.base_title != null) "Change base game…" else "Choose base game…" });
+        try w.writeAll("</article>");
+    }
+    if (shown == 0) try w.writeAll(if (query.len > 0) "<p>No matching games.</p>" else if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
+    try w.writeAll("</main>");
+    return output.toOwnedSliceSentinel(0);
+}
+
+fn escaped(w: *std.Io.Writer, value: []const u8) !void {
+    for (value) |c| switch (c) {
+        '&' => try w.writeAll("&amp;"),
+        '<' => try w.writeAll("&lt;"),
+        '>' => try w.writeAll("&gt;"),
+        else => try w.writeByte(c),
+    };
+}
+
+fn artName(w: *std.Io.Writer, name: []const u8) !void {
+    for (name) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_') {
+            try w.writeByte(c);
+        } else if (std.mem.indexOfScalar(u8, "&*/:`<>?\\|", c) != null) {
+            try w.writeByte('_');
+        } else try w.print("%{X:0>2}", .{c});
+    }
+}
+
+test "library shelf searches local names, escapes markup and chooses exact art URLs" {
+    const entries = [_]Entry{
+        .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom },
+        .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch },
+    };
+    const html = try render(std.testing.allocator, "/games", &entries, null, "");
+    defer std.testing.allocator.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "Named_Boxarts/Game%20%28USA%29.png") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
+    const filtered = try render(std.testing.allocator, "/games", &entries, null, "PATCHES");
+    defer std.testing.allocator.free(filtered);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") == null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") != null);
+}

@@ -81,13 +81,15 @@ const Game = struct {
     next_rewind_ns: ?i96 = null,
     rewind_strip: ?History.Strip = null,
 
+    const PatchBase = struct { rom: []const u8, name: []const u8 };
+
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
     fn load(
         gpa: std.mem.Allocator,
         io: std.Io,
         path: []const u8,
-        patch_base: ?*const Game,
+        patch_base: ?PatchBase,
         options: cartridge.Options,
         audio: ?*Playback,
         storage: Storage,
@@ -98,14 +100,14 @@ const Game = struct {
         errdefer arena.deinit();
         const allocator = arena.allocator();
         const filename = std.fs.path.basename(path);
-        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.rom_name else filename);
+        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.name else filename);
         const rom = if (patch_base) |base| patched: {
             const patch = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
                 error.StreamTooLong => return error.IpsPatchTooLarge,
                 else => return err,
             };
             defer gpa.free(patch);
-            break :patched try @import("ips.zig").apply(allocator, base.machine.machine.bus.rom, patch);
+            break :patched try @import("ips.zig").apply(allocator, base.rom, patch);
         } else try cartridge.loadRom(io, allocator, path);
         const title = if (patch_base != null)
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
@@ -282,13 +284,29 @@ const App = struct {
                 const game = if (app.game) |*current| current else return;
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
+            .library => {
+                var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+                defer arena.deinit();
+                const chosen = @import("library_window.zig").choose(arena.allocator(), app.core.io) catch |err| {
+                    Menu.showError("Couldn’t open the library", "Game Library", err);
+                    return;
+                };
+                if (chosen) |launch| {
+                    const path = launch.patch orelse launch.rom;
+                    app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
+                        Menu.showError("Couldn’t launch the game", path, err);
+                        return;
+                    };
+                    launch.remember();
+                }
+            },
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
-                app.openCartridge(path, .rom) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+                app.openCartridge(path, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
             },
             .apply_patch => {
                 const path = Menu.chooseFile(.patch) orelse return;
-                app.openCartridge(path, .patch) catch |err| Menu.showError("Couldn’t apply the IPS patch", path, err);
+                app.openCartridge(path, .patch, null) catch |err| Menu.showError("Couldn’t apply the IPS patch", path, err);
             },
             .save_screenshot => {
                 var frame: video.Frame = undefined;
@@ -353,13 +371,15 @@ const App = struct {
         }
     }
 
-    fn openCartridge(app: *App, path: []const u8, kind: Menu.FileKind) !void {
+    fn openCartridge(app: *App, path: []const u8, kind: Menu.FileKind, base_path: ?[]const u8) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
-        const patch_base: ?*const Game = switch (kind) {
+        const disk_base = if (base_path) |base| try cartridge.loadRom(core.io, core.allocator, base) else null;
+        defer if (disk_base) |rom| core.allocator.free(rom);
+        const patch_base: ?Game.PatchBase = switch (kind) {
             .rom => null,
-            .patch => if (app.game) |*current| current else return error.NoCartridge,
+            .patch => if (disk_base) |rom| .{ .rom = rom, .name = std.fs.path.basename(base_path.?) } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .name = current.rom_name } else return error.NoCartridge,
         };
         const previous_save = if (app.game) |*current| previous: {
             try current.flush(core.io);

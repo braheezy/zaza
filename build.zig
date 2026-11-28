@@ -90,6 +90,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
     app.linkFramework("UniformTypeIdentifiers", .{});
+    app.linkFramework("WebKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }

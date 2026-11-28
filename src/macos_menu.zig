@@ -11,6 +11,7 @@ const string = ns.String.stringWithUTF8String;
 pub const Action = enum(isize) {
     toggle_mute,
     open_rom,
+    library,
     open_recent,
     apply_patch,
     save_screenshot,
@@ -81,6 +82,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
         send(item.*, "setRepresentedObject:", void, .{index});
     }
+    _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply IPS Patch…", "");
     const screenshot_item = addCommand(
         file_menu,

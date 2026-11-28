@@ -6,6 +6,7 @@ pub const sample_rate = api.sample_rate;
 pub const SaveMemory = api.SaveMemory;
 pub const frame_period_ns = api.frame_period_ns;
 pub const Bios = api.Bios;
+pub const validateRom = api.validateRom;
 pub const max_rom_size = api.max_rom_size;
 pub const Options = api.Options;
 pub const Emulator = api.Emulator;
@@ -17,4 +18,7 @@ test {
     _ = @import("state_file.zig");
     _ = @import("rewind.zig");
     _ = @import("ips.zig");
+    _ = @import("library.zig");
+    _ = @import("library_page.zig");
+    _ = @import("library_action.zig");
 }

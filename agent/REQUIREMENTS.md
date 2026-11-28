@@ -359,6 +359,8 @@ The application shall support light and dark themes, automatic system-theme sele
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
+The optional macOS library scans a folder recursively, searches an alphabetical shelf, matches regional box art by ROM hash, and launches paired IPS hacks. Favorites and user-selectable sorting remain open.
+
 - [ ] **REQ-079 — Game management**
 
 Game-specific saves, states, settings, screenshots, recordings, and metadata shall be accessible through a unified interface.

@@ -1,0 +1,27 @@
+:root { color-scheme:dark; font:14px -apple-system,BlinkMacSystemFont,sans-serif; color:#f1eee5; background:#191b20 }
+* { box-sizing:border-box }
+body { margin:0; padding:30px clamp(20px,5vw,48px) }
+header,nav { display:flex; align-items:center; justify-content:space-between; gap:18px }
+header { border-bottom:1px solid #45464a; padding-bottom:22px; margin-bottom:22px }
+h1 { font:normal 34px/1.05 Georgia,serif; margin:0 }
+p,small { color:#bbb9b3; overflow-wrap:anywhere }
+header p { margin:8px 0 0 }
+button { font:inherit; color:inherit; background:none; border:0; padding:0; text-align:inherit; cursor:pointer }
+nav button,.pair { color:#ddd29a; white-space:nowrap }
+button:focus-visible { outline:2px solid #f6d97e; outline-offset:3px }
+main { display:grid; grid-template-columns:repeat(auto-fill,minmax(155px,1fr)); gap:24px 18px }
+main>p { grid-column:1/-1 }
+.game { display:block; width:100% }
+.stage { display:grid; place-items:center; height:150px; perspective:600px; background:radial-gradient(ellipse at 48% 84%,#393b41,#25272d 73%); border-radius:8px; margin-bottom:11px }
+.box,.cart { position:relative; display:grid; place-items:center; transform:rotateY(-15deg) rotateZ(-3deg); transition:transform .16s ease; box-shadow:7px 9px 9px #10111499 }
+.game:hover .box,.game:hover .cart,.game:focus-visible .box,.game:focus-visible .cart { transform:rotateY(-5deg) translateY(-3px) }
+.box { width:104px; height:108px; background:#41404a; border-left:5px solid #68616c; outline:1px solid #211f25 }
+.box img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:transparent }
+.cart { width:118px; height:80px; border-radius:5px 5px 8px 8px; border:2px solid #5c5c66; border-bottom:5px solid #22232c; background:repeating-linear-gradient(0deg,#383943 0 3px,#41424d 3px 5px) }
+.cart:before { content:""; position:absolute; left:6px; right:6px; top:-4px; height:7px; background:#575965; border-radius:2px }
+.label { padding:6px; font:600 10px/1.2 -apple-system,sans-serif; text-align:center; overflow:hidden; overflow-wrap:anywhere; max-height:90% }
+.cart .label { background:#d4ceb6; border-radius:3px; color:#272931; width:85%; max-height:52px }
+strong,small { display:block; line-height:1.35 }
+small,.pair { font-size:11px; margin-top:4px }
+.pair { display:inline-block }
+@media(prefers-reduced-motion:reduce) { .box,.cart { transition:none } }

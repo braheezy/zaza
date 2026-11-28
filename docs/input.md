@@ -60,6 +60,27 @@ restores the configured volume, or 30% if the player started muted.
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
+## Game library
+
+Choose **File → Game Library…** and pick a folder. Zaza remembers the folder
+across launches, scans its subfolders, and displays games alphabetically.
+Search by title, filename, or subfolder. Click a box or cartridge to play.
+Use **Rescan** after adding files or **Change folder…** to switch collections.
+
+The scanner recognizes GBA headers and common headerless homebrew entry
+branches. An exact ROM SHA-1 match supplies the catalog title, including region
+and revision. The shelf requests the corresponding cover image online. Games
+with unknown artwork use a title label and remain playable offline. The bundled
+hash/title index uses the 2026-11-14 No-Intro GBA catalog and the Libretro GBA hack catalog.
+[Identification data](https://github.com/libretro/libretro-database/tree/master/metadat/no-intro) · [Box artwork](https://github.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance)
+
+Extract ROMs and IPS files from archives before scanning. A patched `.gba`
+launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
+or asks you to select the base game. Zaza remembers a successful pairing.
+Use **Change base game…** on a paired patch to change it. Launching applies the patch
+in memory and uses the resulting cartridge's saves and states. IPS files do
+not identify their required revision, so use the one named by the hack author.
+
 ## Rewind
 
 Tap **Backspace** to step back to the previous checkpoint. Hold it to keep moving
