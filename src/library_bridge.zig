@@ -38,6 +38,25 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     if (n > 128) return;
     const bytes = send(body, "UTF8String", ?[*]const u8, .{}) orelse return;
     const action = Action.decode(bytes[0..n]) orelse return;
+    if (action == .choose_cover) {
+        const choice = action.choose_cover;
+        if (choice.row >= self.entries.len) return;
+        const entry = self.entries[choice.row];
+        if (entry.kind != .patch or choice.id > entry.cover_images.len) return;
+        var buf: [64]u8 = undefined;
+        const key = string(std.fmt.bufPrintZ(&buf, "ZazaCover:{s}", .{entry.content_hash}) catch return);
+        const prefs = send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
+        const name = if (choice.id > 0) @import("library_cover.zig").imageName(entry.cover_images[choice.id - 1]) else null;
+        if (name) |value| {
+            const owned = std.heap.page_allocator.dupeZ(u8, value) catch return;
+            defer std.heap.page_allocator.free(owned);
+            send(prefs, "setObject:forKey:", void, .{ string(owned), key });
+        } else send(prefs, "removeObjectForKey:", void, .{key});
+        for (self.entries) |*other| {
+            if (other.kind == .patch and std.mem.eql(u8, entry.content_hash, other.content_hash)) other.setCover(name);
+        }
+        return;
+    }
     if (action == .assign_rhdn) {
         const match = action.assign_rhdn;
         if (match.row >= self.entries.len) return;

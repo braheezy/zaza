@@ -24,6 +24,7 @@ pub const Overrides = std.EnumArray(Face, ?[:0]const u8);
 
 pub const Entry = struct {
     overrides: Overrides = Overrides.initFill(null),
+    chosen_cover: ?usize = null,
     cover_images: []const Cover.Source = &.{},
     media: Media = .{},
     path: []const u8, // relative to the selected folder
@@ -38,6 +39,17 @@ pub const Entry = struct {
     archive_path: ?[]const u8 = null,
     member: ?[]const u8 = null,
     base_row: ?usize = null,
+
+    pub fn setCover(entry: *Entry, name: ?[]const u8) void {
+        entry.chosen_cover = null;
+        const saved = name orelse return;
+        for (entry.cover_images, 0..) |source, i| {
+            if (std.mem.eql(u8, Cover.imageName(source), saved)) {
+                entry.chosen_cover = i;
+                return;
+            }
+        }
+    }
 };
 
 pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool), cache: ?*Cache) ![]Entry {

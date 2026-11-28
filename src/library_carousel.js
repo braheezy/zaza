@@ -79,6 +79,46 @@ if (location.origin === 'https://library.zaza.invalid') {
         get('#clear-match').onclick = () => assign(0);
         get('#use-match').onclick = () => { if (results.value) assign(Number(results.value)); };
         get('#cancel-match').onclick = () => picker.close();
+        const coverPicker = get('#cover-picker');
+        function coverNames(entry) {
+            return [...entry.querySelector('.cover-names').content.children].map(item => item.textContent);
+        }
+        function chooseCover(i) {
+            const entry = entries[index];
+            const name = coverNames(entry)[i];
+            window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({
+                action: 'choose_cover', row: Number(entry.dataset.row), id: i + 1
+            }));
+            for (const other of allEntries) {
+                if (other.dataset.hash !== entry.dataset.hash || !other.dataset.covers) continue;
+                const selected = coverNames(other).indexOf(name);
+                if (selected >= 0) other.dataset.chosen = String(selected);
+                else delete other.dataset.chosen;
+            }
+            coverPicker.close();
+            show(index);
+        }
+        get('#choose-cover').onclick = () => {
+            const entry = entries[index];
+            get('#cover-title').textContent = entry.querySelector('strong').textContent;
+            const options = get('#cover-options');
+            options.replaceChildren();
+            coverNames(entry).forEach((name, i) => {
+                const button = document.createElement('button');
+                const img = new Image();
+                img.alt = '';
+                img.loading = 'lazy';
+                img.src = coverUrl(entry.dataset, i);
+                button.append(img, document.createTextNode(name));
+                button.setAttribute('aria-pressed', String(entry.dataset.chosen === String(i)));
+                button.onclick = () => chooseCover(i);
+                options.append(button);
+            });
+            get('#automatic-cover').disabled = entry.dataset.chosen === undefined;
+            coverPicker.showModal();
+        };
+        get('#automatic-cover').onclick = () => chooseCover(-1);
+        get('#cancel-cover').onclick = () => coverPicker.close();
         const object = get('#object');
         const box = get('#box');
         const cart = get('#cart');
@@ -143,10 +183,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             else img.src = first;
         }
 
+        function coverUrl(data, i) { return 'zaza-art://library/' + data.row + '/cover-' + i; }
         function coverSources(data, screenshot) {
-            const included = Array.from({length: Number(data.covers || 0)}, (_, i) =>
-                'zaza-art://library/' + data.row + '/cover-' + i);
-            return [data.localFront, ...included, data.front, data.fallback, screenshot];
+            const included = Array.from({length: Math.min(4, Number(data.covers || 0))}, (_, i) => coverUrl(data, i));
+            return [data.chosen === undefined ? null : coverUrl(data, data.chosen), data.localFront, ...included, data.front, data.fallback, screenshot];
         }
 
         function pose(animate) {
@@ -187,6 +227,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             index = (i + entries.length) % entries.length;
             const entry = entries[index], data = entry.dataset;
             showFamily(entry);
+            get('#choose-cover').hidden = !data.covers;
             const assigned = catalogById.get(data.rhdn);
             const screenshot = assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
             const matchButton = get('#match-hack');
@@ -286,7 +327,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (picker.open || event.target === search || !entries.length) return;
+            if (coverPicker.open || picker.open || event.target === search || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();

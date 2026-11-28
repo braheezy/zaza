@@ -32,6 +32,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         if (entry.kind == .patch) {
             try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
         }
+        if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
         if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
         if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
         if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
@@ -70,6 +71,15 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
             try w.writeAll("<span hidden>");
             try escaped(w, entry.path);
             try w.writeAll("</span>");
+        }
+        if (entry.cover_images.len != 0) {
+            try w.writeAll("<template class=cover-names>");
+            for (entry.cover_images) |image| {
+                try w.writeAll("<span>");
+                try escaped(w, @import("library_cover.zig").imageName(image));
+                try w.writeAll("</span>");
+            }
+            try w.writeAll("</template>");
         }
         try w.writeAll("</article>");
     }

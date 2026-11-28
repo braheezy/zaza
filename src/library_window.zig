@@ -155,6 +155,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 var buf: [64]u8 = undefined;
                 const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{entry.content_hash});
                 entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
+                entry.setCover(pref(try std.fmt.bufPrintZ(&buf, "ZazaCover:{s}", .{entry.content_hash})));
                 const pair_key = try pairKey(temp, entry.content_hash);
                 if (pref(pair_key)) |saved| {
                     entry.base_row = index.baseByFingerprint(entries.?, saved);
@@ -180,7 +181,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const action = bridge.pending orelse continue;
         bridge.pending = null;
         const row = switch (action) {
-            .assign_rhdn => unreachable, // Handled immediately in the bridge.
+            .choose_cover, .assign_rhdn => unreachable, // Handled immediately in the bridge.
             .choose_folder => return .folder,
             .rescan => return .rescan,
             .back => {

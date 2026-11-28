@@ -75,10 +75,15 @@ header div {min-width:0} header nav {flex-shrink:0}
 #family button+button:before {content:"";position:absolute;right:100%;width:14px;top:50%;border-top:1px solid #867886}
 #family button[aria-current=true] {background:#514653;color:#fff3d9}
 #family small {display:block;font-size:10px;color:#d7b984;margin-bottom:3px}
-#match-hack {justify-self:start;text-align:left;color:#e4c796;font-size:12px}
-#hack-picker {width:min(530px,88vw);border:1px solid #635967;border-radius:12px;padding:22px;background:#292530;color:inherit}
-#hack-picker::backdrop {background:#120e19bb}
+#choose-cover,#match-hack {justify-self:start;text-align:left;color:#e4c796;font-size:12px}
+#cover-picker,#hack-picker {width:min(530px,88vw);border:1px solid #635967;border-radius:12px;padding:22px;background:#292530;color:inherit}
+#cover-picker::backdrop,#hack-picker::backdrop {background:#120e19bb}
 #hack-picker label {display:block;font-size:12px}
 #hack-query,#hack-results {display:block;margin:7px 0 14px;width:100%;color:inherit;background:#201d26;border:1px solid #625769;border-radius:5px;padding:6px;font:inherit}
 #hack-results option {padding:5px}
 #hack-picker .controls {justify-content:flex-end}
+
+#cover-options {display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;max-height:48vh;overflow:auto;padding:4px;margin-bottom:14px}
+#cover-options button {background:#35313b;border:1px solid #514a59;border-radius:7px;padding:7px;overflow-wrap:anywhere;font-size:12px}
+#cover-options button[aria-pressed=true] {border-color:#e4c796}
+#cover-options img {display:block;width:100%;height:94px;object-fit:contain;margin-bottom:6px}

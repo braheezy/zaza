@@ -23,9 +23,16 @@ fn normalized(name: []const u8, buf: *[255]u8) []const u8 {
 }
 
 pub fn ranked(arena: std.mem.Allocator, candidates: []const Source, patch: []const u8, shared: bool) ![]const Source {
-    var names: [4]Source = undefined;
-    var scores: [4]usize = undefined;
-    var count: usize = 0;
+    const Scored = struct {
+        source: Source,
+        score: usize,
+        fn less(_: void, a: @This(), b: @This()) bool {
+            if (a.score != b.score) return a.score > b.score;
+            return std.mem.lessThan(u8, imageName(a.source), imageName(b.source));
+        }
+    };
+    var scored: std.ArrayList(Scored) = .empty;
+    defer scored.deinit(arena);
     var patch_buf: [255]u8 = undefined;
     const stem = normalized(patch, &patch_buf);
     for (candidates) |candidate| {
@@ -44,19 +51,16 @@ pub fn ranked(arena: std.mem.Allocator, candidates: []const Source, patch: []con
         if (related) score += 2;
         const member = candidate.member orelse candidate.path;
         if (candidate.member != null and std.mem.eql(u8, std.fs.path.dirname(member) orelse "", std.fs.path.dirname(patch) orelse "")) score += 1;
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
-            const other = names[i].member orelse names[i].path;
-            if (score > scores[i] or (score == scores[i] and std.mem.lessThan(u8, member, other))) break;
-        }
-        if (i == names.len) continue;
-        count = @min(count + 1, names.len);
-        std.mem.copyBackwards(Source, names[i + 1 .. count], names[i .. count - 1]);
-        std.mem.copyBackwards(usize, scores[i + 1 .. count], scores[i .. count - 1]);
-        names[i] = candidate;
-        scores[i] = score;
+        try scored.append(arena, .{ .source = candidate, .score = score });
     }
-    return arena.dupe(Source, names[0..count]);
+    std.mem.sort(Scored, scored.items, {}, Scored.less);
+    const images = try arena.alloc(Source, scored.items.len);
+    for (scored.items, images) |item, *image| image.* = item.source;
+    return images;
+}
+
+pub fn imageName(source: Source) []const u8 {
+    return source.member orelse source.name();
 }
 
 test "library release covers rank front artwork ahead of screenshots and isolate loose patches" {
