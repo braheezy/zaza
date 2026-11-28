@@ -1611,3 +1611,34 @@ Ten host and guest-PC profiles per build and window attributed **32.2 → 20.8 m
 Three differential tests passed against timed single steps, covering signed reads from both work RAM regions and Game Pak ROM, register banking, writeback and device deadlines. The debug test executable needed a 64 MiB stack for its full-machine comparisons. Seven AW2 framebuffer checkpoints matched the baseline, and the complete 9,088-frame replay produced byte-identical BMP and WAV output. Fresh-start controls measured a paired CPU change of −0.52% on Donkey Kong and +0.03% on ziggba interrupts. [Replay comparisons](../.zig-cache/bench/arm-signed-byte/verify.log) · [Control timings](../.zig-cache/bench/arm-signed-byte/fps.log)
 
 In a separate six-run wall-clock comparison, intro throughput rose from **3,279 to 3,311 FPS**, against **4,578 FPS** for mGBA. Mission 1 rose from **3,053 to 3,070 FPS**, against **3,428 FPS** for mGBA. The map timings exclude the 6,088 setup frames. The larger remaining opportunity specific to the intro is its renderer. Timing both emulators across the same scene transitions would locate where its roughly 0.1 s excess concentrates. [Wall timings](../.zig-cache/bench/arm-signed-byte/final-wall.log)
+
+### Affine color effects and regular sprite tile rows
+
+At `82c1635`, frames 453–1,000 accounted for approximately **49 ms of the 103 ms rendering gap** in the 3,000-frame AW2 intro. The measurement ran the same intro with drawing enabled and disabled in each core. Six runs per configuration measured process CPU at scene boundaries and at 100-frame intervals. In Zaza, eligible Mode 1 rows still sampled affine backgrounds and ranked effect targets one pixel at a time. Regular sprites also recalculated tile addresses at each column. [Frame-window measurements](../.zig-cache/bench/affine-effects/phase.log)
+
+Modes 1 and 2 now fetch each affine background's palette indices across a clipped scanline. The shared eight-pixel compositor ranks those indices alongside the text layers and OBJ, then resolves the palette colors needed for the selected effect. The row cache can also reuse the result when those inputs match. Horizontal BG mosaic uses the scalar compositor. [Affine sampling and composition](../src/display.zig)
+
+Regular sprites now decode each tile row once. Eight adjacent pixels share the tile address, flip and palette-bank calculation. Clipping or exhaustion of the OBJ cycle budget can leave a partial tile, which draws only its visible columns. Affine sprites and horizontal OBJ mosaic retain their existing sampling paths. [Sprite drawing](../src/display.zig)
+
+Six rotating checkpoint comparisons measured the contributions on the same 3,000 emulated frames. Percentages are median paired changes in process CPU time against the baseline. [Checkpoint trials](../.zig-cache/bench/affine-effects/sprites.log)
+
+| Workload | Baseline CPU ms | Affine change only | Affine and sprite changes |
+| --- | ---: | ---: | ---: |
+| AW2 intro | 884 | 852 ms (−3.64%) | 822 ms (−7.14%) |
+| Mission 1 map pan | 971 | 975 ms (+0.33%) | 957 ms (−1.53%) |
+
+In six wall-clock runs per build, AW2's intro went from **2,950 to 3,183 FPS**, against **4,104 FPS** for mGBA `feeea8f5c`. Map panning went from **3,095 to 3,160 FPS**, against **3,458 FPS** for mGBA. The map window starts after frame 6,088. Both cores used the bundled BIOS and their usual idle-loop settings. [FPS and control timings](../.zig-cache/bench/affine-effects/final.log)
+
+An instrumented build drew a fresh reference row with the previous renderer at each supported visible HBlank and compared all 240 RGB pixels and the outgoing text fetch latch. The comparisons passed for the 9,088-frame AW2 route and 3,000 frames each of Donkey Kong, LeafGreen, bgAffine, objAffine, objDemo and mode4flip. The two release builds also produced byte-identical final BMP and WAV files on AW2. The display tests exercise Mode 1 and 2 against scalar composition and compare clipped sprite tiles with individual texels, including flips, priority ties, OBJ windows, palette banks and character-memory wrap. [Replay verification](../.zig-cache/bench/affine-effects/verify.log) · [Differential tests](../src/display.zig)
+
+A final five-rotation comparison repeated the frame windows with both Zaza release builds, the Zaza drawing-disabled control, and mGBA with its software and null renderers. Subtracting the drawing-disabled CPU medians estimates the cost of drawing. Across the intro, Zaza fell from **293 to 225 ms**, with mGBA at **186 ms**. This closed about **63% of the measured rendering gap**. Independent window medians need not sum to the full-window median. [Drawing controls by frame window](../.zig-cache/bench/affine-effects/final-phase.log)
+
+| Intro frames | Previous rendering gap | Updated rendering gap |
+| --- | ---: | ---: |
+| 1–452 | 13.1 ms | 13.4 ms |
+| 453–1,000 | 49.8 ms | 12.6 ms |
+| 1,001–1,600 | 15.1 ms | 1.3 ms |
+| 1,601–3,000 | 29.0 ms | 11.9 ms |
+| **All 3,000** | **107.6 ms** | **39.3 ms** |
+
+Of the seven control ROMs, objAffine had the largest paired CPU increase (+0.25%) and LeafGreen had the largest saving (−1.89%). The next rendering investigation is frames 1–452, where the remaining gap is 13.4 ms and the two changes saved no measurable time. [Control results](../.zig-cache/bench/affine-effects/final.log)

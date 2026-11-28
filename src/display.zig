@@ -10,6 +10,7 @@ const text_data_cutoff = 1004;
 const object_layer = 4;
 const backdrop_layer = 5;
 const backdrop_rank = 20;
+const absent_rank: u8 = 255;
 
 pub const VerticalWindows = struct {
     active: [2]bool = @splat(false),
@@ -62,7 +63,7 @@ pub const Display = struct {
             fn reuse(
                 lookup: Lookup,
                 palette: *const [1024]u8,
-                backgrounds: []const ?Background,
+                ranks: [4]u8,
                 indices: *const [4][video.width]u8,
                 objects: *const [video.width]PalettePixel,
                 masks: *const [video.width]u8,
@@ -75,23 +76,21 @@ pub const Display = struct {
                     cache.valid = .initEmpty();
                 }
                 const entry = &cache.entries[lookup.y];
-                var ranks: [4]u8 = undefined;
-                for (backgrounds, 0..) |layer, i| ranks[i] = if (layer) |bg| bg.rank else 255;
                 cache.valid.set(lookup.y);
                 if (lookup.was_valid and same_palette and std.meta.eql(entry.effect, effect) and
                     std.mem.eql(u8, &entry.ranks, &ranks) and std.mem.eql(u8, &entry.masks, masks) and
                     std.mem.eql(u8, std.mem.asBytes(&entry.objects), std.mem.asBytes(objects)))
                 {
-                    for (backgrounds, 0..) |layer, i| {
-                        if (layer != null and !std.mem.eql(u8, &entry.backgrounds[i], &indices[i])) break;
+                    for (ranks, 0..) |rank, i| {
+                        if (rank != absent_rank and !std.mem.eql(u8, &entry.backgrounds[i], &indices[i])) break;
                     } else return true;
                 }
                 entry.ranks = ranks;
                 entry.effect = effect;
                 entry.masks = masks.*;
                 entry.objects = objects.*;
-                for (backgrounds, 0..) |layer, i| {
-                    if (layer != null) entry.backgrounds[i] = indices[i];
+                for (ranks, 0..) |rank, i| {
+                    if (rank != absent_rank) entry.backgrounds[i] = indices[i];
                 }
                 return false;
             }
@@ -127,9 +126,9 @@ pub const Display = struct {
         const effect = Effects.init(self.registers);
         const front = self.frontRow(effect, y);
         const front_mask = if (front) |plan| plan.mask else null;
-        var text_pixels: [4][video.width]u8 = undefined;
+        var bg_indices: [4][video.width]u8 = undefined;
         if (text_count != 0 and self.control & 0x0F00 != 0) {
-            self.fetchTextLine(backgrounds[0..text_count], &text_pixels, latch, front_mask orelse 0x0F);
+            self.fetchTextLine(backgrounds[0..text_count], &bg_indices, latch, front_mask orelse 0x0F);
         }
         // Text fetches still drive the bus when a full fade makes every output identical.
         const brightness = if (front) |plan| plan.brightness else false;
@@ -161,7 +160,7 @@ pub const Display = struct {
             pixels = @splat(.{});
             if (front_only) {
                 for (backgrounds[0..text_count], 0..) |layer, i| {
-                    if (layer) |bg| composeTextRow(&pixels, &text_pixels[i], bg);
+                    if (layer) |bg| composeTextRow(&pixels, &bg_indices[i], bg);
                 }
             }
         }
@@ -189,7 +188,7 @@ pub const Display = struct {
                 .rank = backdrop_rank,
                 .layer = backdrop_layer,
             };
-            self.composeEffects(row, backgrounds[0..text_count], &text_pixels, affine, &pixels, backdrop, effect);
+            self.composeEffects(row, backgrounds[0..text_count], &bg_indices, affine, &pixels, backdrop, effect);
         }
         if (brightness) adjustRowBrightness(row, effect);
         if (self.green_swap) video.swapGreen(row);
@@ -422,21 +421,29 @@ pub const Display = struct {
         self: Display,
         row: *[video.width]video.Rgb,
         backgrounds: []const ?Background,
-        text_pixels: *const [4][video.width]u8,
+        bg_indices: *[4][video.width]u8,
         affine: [2]?AffineLine,
         objects: *const [video.width]PalettePixel,
         backdrop: Pixel,
         effect: Effects,
     ) void {
-        if (backgrounds.len == 4) {
-            for (backgrounds) |layer| {
+        if (self.control & 7 <= 2) indexed: {
+            var ranks: [4]u8 = @splat(absent_rank);
+            for (backgrounds, 0..) |layer, i| {
                 if (layer) |bg| {
-                    if (bg.mosaic_width != 1) break;
+                    if (bg.mosaic_width != 1) break :indexed;
+                    ranks[i] = bg.rank;
                 }
-            } else {
-                self.composeTextEffects(row, backgrounds, text_pixels, objects, effect);
-                return;
             }
+            for (affine, 2..) |layer, i| {
+                if (layer) |bg| {
+                    if (bg.mosaic_width != 1) break :indexed;
+                    bg.fetchIndices(self.vram, &bg_indices[i]);
+                    ranks[i] = bg.rank;
+                }
+            }
+            self.composeIndexedEffects(row, ranks, bg_indices, objects, effect);
+            return;
         }
         for (row, objects, 0..) |*output, object, x| {
             var mask = self.windowMask(x, object.window);
@@ -445,7 +452,7 @@ pub const Display = struct {
             for (backgrounds, 0..) |maybe_background, index| {
                 if (mask & (@as(u8, 1) << @intCast(index)) == 0) continue;
                 const bg = maybe_background orelse continue;
-                const palette_index = text_pixels[index][x - x % bg.mosaic_width];
+                const palette_index = bg_indices[index][x - x % bg.mosaic_width];
                 if (palette_index == 0) continue;
                 const color = readHalf(self.palette, @as(usize, palette_index) * 2);
                 layers.insert(.{ .color = color, .rank = bg.rank, .layer = @intCast(index) });
@@ -460,17 +467,17 @@ pub const Display = struct {
         }
     }
 
-    const TextEffectLayer = struct {
+    const IndexedEffectLayer = struct {
         indices: *const [video.width]u8,
         enabled: @Vector(8, u8),
         priority: @Vector(8, u16),
     };
 
-    noinline fn composeTextEffects(
+    noinline fn composeIndexedEffects(
         self: Display,
         row: *[video.width]video.Rgb,
-        backgrounds: []const ?Background,
-        text_pixels: *const [4][video.width]u8,
+        ranks: [4]u8,
+        bg_indices: *const [4][video.width]u8,
         objects: *const [video.width]PalettePixel,
         effect: Effects,
     ) void {
@@ -482,26 +489,26 @@ pub const Display = struct {
 
         if (self.effects_row) |lookup| {
             // Green swap runs after composition and must never be applied twice.
-            if (!self.green_swap and lookup.reuse(self.palette, backgrounds, text_pixels, objects, &masks, effect)) return;
+            if (!self.green_swap and lookup.reuse(self.palette, ranks, bg_indices, objects, &masks, effect)) return;
         }
-        var layers: [4]TextEffectLayer = undefined;
+        var layers: [4]IndexedEffectLayer = undefined;
         var count: usize = 0;
-        for (backgrounds, 0..) |layer, i| {
-            const bg = layer orelse continue;
+        for (ranks, 0..) |rank, i| {
+            if (rank == absent_rank) continue;
             layers[count] = .{
-                .indices = &text_pixels[i],
+                .indices = &bg_indices[i],
                 .enabled = @splat(@as(u8, 1) << @intCast(i)),
-                .priority = @splat(TextEffectGroup.entry(bg.rank, effect, @intCast(i))),
+                .priority = @splat(IndexedEffectGroup.entry(@intCast(rank), effect, @intCast(i))),
             };
             count += 1;
         }
         for (0..video.width / 8) |group| {
             const x = group * 8;
-            TextEffectGroup.draw(row[x..][0..8], self.palette, layers[0..count], x, objects[x..][0..8], masks[x..][0..8].*, effect);
+            IndexedEffectGroup.draw(row[x..][0..8], self.palette, layers[0..count], x, objects[x..][0..8], masks[x..][0..8].*, effect);
         }
     }
 
-    const TextEffectGroup = struct {
+    const IndexedEffectGroup = struct {
         const Bytes = @Vector(8, u8);
         const Words = @Vector(8, u16);
         const Flags = @Vector(8, bool);
@@ -521,7 +528,7 @@ pub const Display = struct {
         inline fn draw(
             row: *[8]video.Rgb,
             palette: *const [1024]u8,
-            layers: []const TextEffectLayer,
+            layers: []const IndexedEffectLayer,
             x: usize,
             objects: *const [8]PalettePixel,
             mask: Bytes,
@@ -879,6 +886,10 @@ pub const Display = struct {
     }
 
     inline fn decodeTextRow(comptime bits: usize, bytes: *const [bits]u8, entry: u16) [8]u8 {
+        return decodeTileRow(bits, bytes, entry & 0x400 != 0, @truncate((entry >> 8) & 0xF0));
+    }
+
+    inline fn decodeTileRow(comptime bits: usize, bytes: *const [bits]u8, flip: bool, bank: u8) [8]u8 {
         var indices: @Vector(8, u8) = undefined;
         if (bits == 8) {
             indices = bytes.*;
@@ -886,10 +897,9 @@ pub const Display = struct {
             const packed_bytes: @Vector(4, u8) = bytes.*;
             const repeated = @shuffle(u8, packed_bytes, undefined, [8]i32{ 0, 0, 1, 1, 2, 2, 3, 3 });
             const raw = (repeated >> @as(@Vector(8, u3), .{ 0, 4, 0, 4, 0, 4, 0, 4 })) & @as(@Vector(8, u8), @splat(15));
-            const bank: @Vector(8, u8) = @splat(@truncate(entry >> 8 & 0xF0));
-            indices = @select(u8, raw == @as(@Vector(8, u8), @splat(0)), raw, raw | bank);
+            indices = @select(u8, raw == @as(@Vector(8, u8), @splat(0)), raw, raw | @as(@Vector(8, u8), @splat(bank)));
         }
-        if (entry & 0x400 != 0) indices = @shuffle(u8, indices, undefined, [8]i32{ 7, 6, 5, 4, 3, 2, 1, 0 });
+        if (flip) indices = @shuffle(u8, indices, undefined, [8]i32{ 7, 6, 5, 4, 3, 2, 1, 0 });
         return indices;
     }
 
@@ -1070,10 +1080,16 @@ pub const Display = struct {
             else
                 .{ .first = 512 - attributes.x, .end = pixels };
             if (span.first >= span.end) return;
-            if (attributes.matrix != null) {
-                if (!span.clipAxis(line.start_x, line.dx, attributes.width)) return;
-                if (!span.clipAxis(line.start_y, line.dy, attributes.height)) return;
+            if (attributes.matrix == null) {
+                if (attributes.eight_bit) {
+                    self.drawRegularTiles(8, attributes, @intCast(line.start_y >> 8), span, row);
+                } else {
+                    self.drawRegularTiles(4, attributes, @intCast(line.start_y >> 8), span, row);
+                }
+                return;
             }
+            if (!span.clipAxis(line.start_x, line.dx, attributes.width)) return;
+            if (!span.clipAxis(line.start_y, line.dy, attributes.height)) return;
             const dest = (attributes.x + span.first) & 511;
             for (span.first..span.end, row[dest..][0 .. span.end - span.first]) |column, *pixel| {
                 const x: i32 = @intCast(column);
@@ -1091,6 +1107,44 @@ pub const Display = struct {
                     if (x < video.width) row[x].plot(attributes, index);
                 }
             }
+        }
+    }
+
+    // A regular sprite walks contiguous texels within each tile, even when flipped.
+    fn drawRegularTiles(
+        self: Display,
+        comptime bits: usize,
+        object: Object,
+        y: usize,
+        span: ScanlineSpan,
+        row: *[video.width]PalettePixel,
+    ) void {
+        const linear = self.control & (1 << 6) != 0;
+        const stride = if (linear) object.width * bits else 1024;
+        var tile: usize = object.third & 1023;
+        if (bits == 8 and !linear) tile &= ~@as(usize, 1);
+        const base = tile * 32 + (y / 8) * stride + (y & 7) * bits;
+        const flip = object.second & (1 << 12) != 0;
+        const bank: u8 = @truncate((object.third >> 8) & 0xF0);
+        var x = span.first;
+        while (x < span.end) {
+            const tile_x = if (flip) (object.width - 1 - x) / 8 else x / 8;
+            const address = (base + tile_x * 8 * bits) % object_vram_size;
+            const first = x & 7;
+            const count = @min(span.end - x, 8 - first);
+            if (self.control & 7 < 3 or address >= object_vram_size / 2) {
+                const bytes = self.vram[background_vram_size + address ..][0..bits];
+                const indices = decodeTileRow(bits, bytes, flip, bank);
+                const dest = (object.x + x) & 511;
+                if (count == 8) {
+                    PalettePixel.plotTile(row[dest..][0..8], object, indices);
+                } else {
+                    for (row[dest..][0..count], indices[first..][0..count]) |*pixel, index| {
+                        if (index != 0) pixel.plot(object, index);
+                    }
+                }
+            }
+            x += count;
         }
     }
 
@@ -1151,6 +1205,35 @@ const AffineLine = struct {
         };
     }
 
+    // Unwrapped samples outside the map leave a transparent palette index.
+    fn fetchIndices(
+        self: AffineLine,
+        vram: *const [background_vram_size + object_vram_size]u8,
+        indices: *[video.width]u8,
+    ) void {
+        const tiles = AffineTiles.init(self.control);
+        const span = self.tileSpan(tiles.size);
+        @memset(indices[0..span.first], 0);
+        @memset(indices[span.end..], 0);
+        const first: i32 = @intCast(span.first);
+        var sx = self.start_x + self.dx * first;
+        var sy = self.start_y + self.dy * first;
+        for (indices[span.first..span.end]) |*index| {
+            index.* = tiles.index(vram, sx >> 8, sy >> 8);
+            sx += self.dx;
+            sy += self.dy;
+        }
+    }
+
+    fn tileSpan(self: AffineLine, size: usize) ScanlineSpan {
+        var span: ScanlineSpan = .{ .first = 0, .end = video.width };
+        if (self.control & (1 << 13) == 0) {
+            if (!span.clipAxis(self.start_x, self.dx, size) or
+                !span.clipAxis(self.start_y, self.dy, size)) return .{ .first = 0, .end = 0 };
+        }
+        return span;
+    }
+
     fn composeTiles(
         self: AffineLine,
         vram: *const [background_vram_size + object_vram_size]u8,
@@ -1158,11 +1241,7 @@ const AffineLine = struct {
     ) void {
         std.debug.assert(self.mosaic_width == 1);
         const tiles = AffineTiles.init(self.control);
-        var span: ScanlineSpan = .{ .first = 0, .end = video.width };
-        if (self.control & (1 << 13) == 0) {
-            if (!span.clipAxis(self.start_x, self.dx, tiles.size)) return;
-            if (!span.clipAxis(self.start_y, self.dy, tiles.size)) return;
-        }
+        const span = self.tileSpan(tiles.size);
 
         // Advance in source space and keep the palette index until final composition.
         const first: i32 = @intCast(span.first);
@@ -1395,6 +1474,25 @@ const PalettePixel = packed struct(u16) {
                 .window = self.window,
             };
         }
+    }
+
+    inline fn plotTile(pixels: *[8]PalettePixel, object: Object, indices: @Vector(8, u8)) void {
+        const Words = @Vector(8, u16);
+        const previous: Words = @bitCast(pixels.*);
+        const visible = indices != @as(@Vector(8, u8), @splat(0));
+        const window: Words = @splat(@as(u16, @bitCast(PalettePixel{ .rank = 0, .window = true })));
+        if (object.mode == 2) {
+            pixels.* = @bitCast(previous | @select(u16, visible, window, @as(Words, @splat(0))));
+            return;
+        }
+        const rank_mask: Words = @splat(@as(u16, @bitCast(PalettePixel{ .rank = 31 })));
+        const attr: Words = @splat(@as(u16, @bitCast(PalettePixel{
+            .index = 0x100,
+            .rank = object.rank,
+            .semitransparent = object.mode == 1,
+        })));
+        const wins = (attr & rank_mask) < (previous & rank_mask);
+        pixels.* = @bitCast(@select(u16, visible & wins, (previous & window) | attr | @as(Words, indices), previous));
     }
 
     fn color(self: PalettePixel, palette: *const [1024]u8) u16 {
@@ -1718,7 +1816,7 @@ test "Mode 0 ranks sprites and reads blend colors through windows" {
     }
 }
 
-test "Mode 1 brightness matches per-pixel composition across fade levels and OBJ blending" {
+test "Mode 1 brightness matches the effects compositor across fade levels and OBJ blending" {
     var random = std.Random.DefaultPrng.init(192);
     var vram: [background_vram_size + object_vram_size]u8 = undefined;
     var palette: [1024]u8 = undefined;
@@ -1745,7 +1843,7 @@ test "Mode 1 brightness matches per-pixel composition across fade levels and OBJ
     };
     const all_visible: [video.width]u8 = @splat(0x0F);
     var reference = display;
-    reference.bg_pixel_mask = &all_visible; // Force the per-pixel compositor.
+    reference.bg_pixel_mask = &all_visible; // Force the effects compositor.
     for ([_]u16{ 0x00BF, 0x00FF, 0x3FBF, 0x0095 }) |control| {
         regs.write(0x0400_0050, control);
         for (0..17) |factor| {
@@ -1763,7 +1861,7 @@ test "Mode 1 brightness matches per-pixel composition across fade levels and OBJ
     }
 }
 
-test "tiled affine scanlines match per-pixel composition across clipping and wrapping" {
+test "tiled affine scanlines match the effects compositor across clipping and wrapping" {
     var random = std.Random.DefaultPrng.init(112);
     var vram: [background_vram_size + object_vram_size]u8 = undefined;
     var palette: [1024]u8 = undefined;
@@ -1801,11 +1899,102 @@ test "tiled affine scanlines match per-pixel composition across clipping and wra
                 var latch: u16 = 0xABCD;
                 display.bg_pixel_mask = null;
                 display.renderLine(65, &actual, &latch);
-                // An all-visible mask keeps the same layers in the per-pixel compositor.
+                // An all-visible mask keeps the same layers in the effects compositor.
                 display.bg_pixel_mask = &mask;
                 display.renderLine(65, &expected, &latch);
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
+            }
+        }
+    }
+}
+
+test "tiled affine effects match scalar composition across clipping and wrapping" {
+    var random = std.Random.DefaultPrng.init(631);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var palette: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&palette);
+    var regs: DisplayRegisters = .{};
+    regs.write(0x0400_004C, 3); // Only horizontal mosaic.
+    regs.write(0x0400_0052, 0x080C);
+    regs.write(0x0400_0054, 11);
+    regs.write(0x0400_000A, 0x0981);
+    regs.write(0x0400_0022, @bitCast(@as(i16, -73)));
+    regs.write(0x0400_0026, 164);
+    regs.write(0x0400_0030, 0); // Constant BG3 source across the row.
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[8 * i + 1] = 2;
+    oam[1] = 4; // Semitransparent OBJ.
+    const mask: [video.width]u8 = @splat(0x0E);
+    var display: Display = .{
+        .control = 0,
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+        .bg_pixel_mask = &mask,
+    };
+    for ([_]u16{ 0x1701, 0x1C02 }) |control| {
+        display.control = control;
+        // BG0 is masked and BG3 samples a constant coordinate. Enabling
+        // horizontal mosaic on either selects scalar composition with identical pixels.
+        const mosaic_layer: u32 = if (control & 7 == 1) 0x0400_0008 else 0x0400_000E;
+        for ([_]u16{ 0x0202, 0x2680 }) |bg2| {
+            regs.write(0x0400_000C, bg2);
+            for ([_]i16{ -353, 0, 275 }) |dx| {
+                regs.write(0x0400_0020, @bitCast(dx));
+                regs.write(0x0400_0024, 17);
+                regs.write(0x0400_0028, 88 << 8);
+                for ([_]u16{ 0x3F7F, 0x3FBF, 0x3FFF }) |effect| {
+                    regs.write(0x0400_0050, effect);
+                    var actual: [video.width]video.Rgb = undefined;
+                    var expected: @TypeOf(actual) = undefined;
+                    var latch: u16 = 0xC123;
+                    var expected_latch = latch;
+                    regs.write(mosaic_layer, 0x0180);
+                    display.renderLine(3, &actual, &latch);
+                    regs.write(mosaic_layer, 0x01C0);
+                    display.renderLine(3, &expected, &expected_latch);
+                    try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                    try std.testing.expectEqual(expected_latch, latch);
+                }
+            }
+        }
+    }
+}
+
+test "regular OBJ tiles match individual texels through clipping and priority ties" {
+    var random = std.Random.DefaultPrng.init(632);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    random.random().bytes(&vram);
+    var oam: [1024]u8 = @splat(0);
+    var display: Display = .{ .control = 0, .registers = &.{}, .vertical_windows = .{}, .green_swap = false, .vram = &vram, .oam = &oam, .palette = undefined };
+    for ([_]u16{ 0, 0x40, 4, 0x44 }) |control| {
+        display.control = control;
+        for ([_]u16{ 0, 0x2000 }) |depth| {
+            for ([_]u16{ 0, 0x1000, 0x2000, 0x3000 }) |flips| {
+                for ([_]u16{ 3, 227, 507 }) |x| {
+                    var actual: [video.width]PalettePixel = @splat(.{});
+                    var expected = actual;
+                    for ([_]u16{ 0x0800, 0x0400, 0, 0 }, [_]u16{ 0x57FF, 0x57FF, 0x23FF, 0x13F1 }) |mode, tile| {
+                        std.mem.writeInt(u16, oam[0..2], depth | mode, .little);
+                        std.mem.writeInt(u16, oam[2..4], 0x8000 | flips | x, .little);
+                        std.mem.writeInt(u16, oam[4..6], tile, .little);
+                        const obj = Object.onLine(&oam, 0, 13).?;
+                        const line = ObjectLine.init(obj, obj.line_y);
+                        // The cycle budget ends in the middle of a tile.
+                        display.drawObjectRow(obj, 0, 29, &actual);
+                        for (0..29) |col| {
+                            const dest = (x + col) & 511;
+                            if (dest >= video.width) continue;
+                            if (display.objectLinePixel(obj, line, col)) |index| expected[dest].plot(obj, index);
+                        }
+                        try std.testing.expectEqualSlices(PalettePixel, &expected, &actual);
+                    }
+                }
             }
         }
     }
