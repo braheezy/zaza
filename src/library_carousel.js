@@ -1,0 +1,141 @@
+// Presentation only. Native actions refer to the scan's original row, even after filtering.
+if (location.origin === 'https://library.zaza.invalid') {
+    document.addEventListener('DOMContentLoaded', () => {
+        const root = document.querySelector('#carousel');
+        if (!root) return;
+        const entries = [...document.querySelector('#entries').content.children];
+        const get = selector => root.querySelector(selector);
+        const object = get('#object');
+        const box = get('#box');
+        const cart = get('#cart');
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        let index = 0, cartridge = false, yaw = -16, pitch = -6;
+        let drag = null, dragged = false, animation = 0, displayedYaw = yaw;
+
+        function image(face, url, fallback, loaded) {
+            face.querySelector('img')?.remove();
+            if (!url && !fallback) return;
+            const img = new Image();
+            img.alt = '';
+            img.draggable = false;
+            img.addEventListener('error', () => {
+                if (fallback && img.src !== fallback) img.src = fallback;
+                else img.remove();
+            });
+            if (loaded) img.onload = () => { if (img.isConnected) loaded(img); };
+            face.append(img);
+            img.src = url || fallback;
+        }
+
+        function pose(animate) {
+            const model = cartridge ? cart : box;
+            cancelAnimationFrame(animation);
+            const from = displayedYaw, start = performance.now();
+            function draw(now) {
+                const t = animate && !reducedMotion.matches ? Math.min(1, (now - start) / 260) : 1;
+                displayedYaw = from + (yaw - from) * (1 - (1 - t) ** 3);
+                model.style.transform = 'rotateX(' + pitch + 'deg) rotateY(' + displayedYaw + 'deg)';
+                const front = Math.cos(displayedYaw * Math.PI / 180) >= 0;
+                get('.front').style.visibility = front ? 'visible' : 'hidden';
+                get('.rear').style.visibility = front ? 'hidden' : 'visible';
+                if (t < 1) animation = requestAnimationFrame(draw);
+            }
+            draw(start);
+        }
+
+        function inspect(value) {
+            cartridge = value;
+            box.hidden = value;
+            cart.hidden = !value;
+            const label = value ? 'View box' : 'View cartridge';
+            object.setAttribute('aria-label', label);
+            get('#inspect').textContent = label;
+            get('#flip').hidden = value;
+            yaw = value ? 0 : -16;
+            pitch = value ? 0 : -6;
+            if (value) image(cart, entries[index].dataset.cart, null, () => { get('.shell').hidden = true; });
+            else get('.shell').hidden = false;
+            pose(false);
+        }
+
+        function show(i, direction = 0) {
+            index = (i + entries.length) % entries.length;
+            const entry = entries[index], data = entry.dataset;
+            const title = entry.querySelector('strong').textContent;
+            const tags = title.match(/(?: \([^()]*\))+$/);
+            get('h2').textContent = tags ? title.slice(0, tags.index) : title;
+            const path = entry.querySelector('small').textContent;
+            const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
+            get('#description').textContent = data.patch === 'yes' || path.includes('/') ? path :
+                ['Game Boy Advance', ...metadata].join(' · ');
+            get('h2').title = path;
+            get('#counter').textContent = (index + 1) + ' / ' + entries.length;
+            get('.front b').textContent = get('.shell b').textContent = title;
+            get('#play').dataset.action = data.action;
+            get('#play').dataset.row = data.row;
+            get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';
+            const pair = get('.pair');
+            pair.hidden = data.patch !== 'yes';
+            pair.dataset.row = data.row;
+            pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
+            box.style.width = box.style.height = '100%';
+            image(get('.front'), data.front, data.fallback, img => {
+                const aspect = img.naturalWidth / img.naturalHeight;
+                box.style.width = Math.min(1, aspect) * 100 + '%';
+                box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
+            });
+            image(get('.rear'), data.back);
+            image(get('.edge.left'), data.spine);
+            image(get('.edge.right'), data.spine);
+            for (const [selector, step] of [['.previous', -1], ['.next', 1]]) {
+                const button = get(selector);
+                button.hidden = entries.length === 1 || (entries.length === 2 && step === -1);
+                if (button.hidden) continue;
+                const neighbor = entries[(index + step + entries.length) % entries.length];
+                const name = neighbor.querySelector('strong').textContent;
+                button.querySelector('span').textContent = name;
+                button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
+                image(button, neighbor.dataset.front, neighbor.dataset.fallback);
+            }
+            get('#prev').disabled = get('#next').disabled = entries.length === 1;
+            inspect(false);
+            if (direction && !reducedMotion.matches) object.animate([
+                { translate: (direction * 36) + 'px', opacity: .65 }, { translate: '0px', opacity: 1 }
+            ], { duration: 200, easing: 'ease-out' });
+        }
+
+        get('#prev').onclick = get('.previous').onclick = () => show(index - 1, -1);
+        get('#next').onclick = get('.next').onclick = () => show(index + 1, 1);
+        get('#flip').onclick = () => { yaw += 180; pose(true); };
+        get('#inspect').onclick = () => inspect(!cartridge);
+        object.onclick = event => { if (!dragged || event.detail === 0) inspect(!cartridge); dragged = false; };
+        object.onpointerdown = event => {
+            if (!event.isPrimary || event.button !== 0) return;
+            drag = { x: event.clientX, y: event.clientY, yaw, pitch };
+            dragged = false;
+            object.setPointerCapture(event.pointerId);
+        };
+        object.onpointermove = event => {
+            if (!drag || !event.isPrimary) return;
+            const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+            if (!dragged && Math.hypot(dx, dy) < 4) return;
+            dragged = true;
+            yaw = drag.yaw + dx * .9;
+            if (cartridge) yaw = Math.max(-42, Math.min(42, yaw));
+            pitch = Math.max(-65, Math.min(65, drag.pitch - dy * .6));
+            pose(false);
+        };
+        object.onlostpointercapture = () => { drag = null; };
+        document.addEventListener('keydown', event => {
+            if (event.altKey || event.metaKey || event.ctrlKey) return;
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                event.preventDefault();
+                if (entries.length > 1) {
+                    const step = event.key === 'ArrowLeft' ? -1 : 1;
+                    show(index + step, step);
+                }
+            }
+        });
+        show(0);
+    }, { once: true });
+}

@@ -4,7 +4,7 @@ const Entry = @import("library.zig").Entry;
 const style = @embedFile("library.css");
 const preamble =
     \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
     \\<meta name=referrer content=no-referrer><style>
 ;
 
@@ -18,22 +18,25 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try escaped(w, if (selecting) |i| entries[i].path else folder);
     try w.writeAll("</p></div><nav>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
-    try w.writeAll("</nav></header><main>");
+    try w.writeAll("</nav></header><main><template id=entries>");
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
         if (selecting != null and entry.kind == .patch) continue;
         if (std.ascii.indexOfIgnoreCase(entry.title, query) == null and std.ascii.indexOfIgnoreCase(entry.path, query) == null) continue;
         shown += 1;
-        try w.print("<article><button class=game data-action={s} data-row='{d}'><div class=stage><div class='{s}'>", .{ if (selecting != null) "select_base" else "launch_game", i, if (entry.cover != null) "box" else "cart" });
-        try w.writeAll("<span class=label>");
-        try escaped(w, entry.title);
-        try w.writeAll("</span>");
-        if (entry.cover) |name| {
-            try w.writeAll("<img alt='' loading=lazy src='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
-            try artName(w, name);
-            try w.writeAll(".png'>");
+        try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
+            i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_title != null) "yes" else "no",
+        });
+        inline for (.{ "front", "back", "cart", "spine" }) |face| {
+            const file = @field(entry.media, face);
+            if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
         }
-        try w.writeAll("</div></div><strong>");
+        if (entry.cover) |name| {
+            try w.writeAll(" data-fallback='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
+            try artName(w, name);
+            try w.writeAll(".png'");
+        }
+        try w.writeAll("><strong>");
         try escaped(w, entry.title);
         try w.writeAll("</strong><small>");
         if (entry.base_title) |base| {
@@ -43,11 +46,12 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
             if (entry.kind == .patch) try w.writeAll("IPS hack · ");
             try escaped(w, entry.path);
         }
-        try w.writeAll("</small></button>");
-        if (entry.kind == .patch) try w.print("<button class=pair data-action=choose_patch_base data-row='{d}'>{s}</button>", .{ i, if (entry.base_title != null) "Change base game…" else "Choose base game…" });
-        try w.writeAll("</article>");
+        try w.writeAll("</small></article>");
     }
-    if (shown == 0) try w.writeAll(if (query.len > 0) "<p>No matching games.</p>" else if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
+    try w.writeAll("</template>");
+    if (shown == 0) {
+        try w.writeAll(if (query.len > 0) "<p>No matching games.</p>" else if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing .gba ROMs or .ips patches.</p>");
+    } else try w.writeAll(@embedFile("library_carousel.html"));
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);
 }

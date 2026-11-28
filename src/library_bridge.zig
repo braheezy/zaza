@@ -67,7 +67,7 @@ pub fn install(self: *Bridge, config: *Id) !void {
         \\  });
         \\}
     ;
-    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(script), @as(isize, 0), true, world });
+    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(script ++ "\n" ++ @embedFile("library_carousel.js")), @as(isize, 0), true, world });
     defer user_script.release();
     send(controller, "addUserScript:", void, .{user_script});
 }

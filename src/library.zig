@@ -1,7 +1,10 @@
 //! Read-only library index. File paths stay local; only verified catalog titles select art.
 const std = @import("std");
 const gba = @import("libzaza");
+pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
+
 pub const Entry = struct {
+    media: Media = .{},
     path: []const u8, // relative to the selected folder
     title: []const u8,
     kind: enum { rom, patch },
@@ -17,6 +20,13 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
     var catalog: std.StringHashMapUnmanaged([]const u8) = .empty;
     var lines = std.mem.tokenizeScalar(u8, @embedFile("gba_titles.tsv"), '\n');
     while (lines.next()) |line| try catalog.put(arena, line[0..40], line[41..]);
+    var media_index: std.StringHashMapUnmanaged(Media) = .empty;
+    var media_lines = std.mem.tokenizeScalar(u8, @embedFile("gba_media.tsv"), '\n');
+    while (media_lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const hash = fields.next().?;
+        try media_index.put(arena, hash, .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? });
+    }
     var entries: std.ArrayList(Entry) = .empty;
     while (!cancel.load(.acquire)) {
         const file = (walker.next(io) catch |err| switch (err) {
@@ -35,6 +45,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
         const ext = std.fs.path.extension(file.basename);
         const is_patch = std.ascii.eqlIgnoreCase(ext, ".ips");
         if (!is_patch and !std.ascii.eqlIgnoreCase(ext, ".gba")) continue;
+        var media: Media = .{};
         var cover: ?[]const u8 = null;
         if (is_patch) {
             var header: [5]u8 = undefined;
@@ -49,13 +60,16 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             if (!hasHeader(rom) and rom[3] != 0xea) continue;
             var digest: [20]u8 = undefined;
             std.crypto.hash.Sha1.hash(rom, &digest, .{});
-            cover = catalog.get(&std.fmt.bytesToHex(digest, .lower));
+            const hash = std.fmt.bytesToHex(digest, .lower);
+            cover = catalog.get(&hash);
+            media = media_index.get(&hash) orelse .{};
         }
         const path = try arena.dupe(u8, file.path);
         try entries.append(arena, .{
             .path = path,
             .title = cover orelse std.fs.path.stem(path),
             .cover = cover,
+            .media = media,
             .kind = if (is_patch) .patch else .rom,
         });
     }

@@ -64,15 +64,22 @@ Escape closes the player by default. Losing focus releases all keys.
 
 Choose **File → Game Library…** and pick a folder. Zaza remembers the folder
 across launches, scans its subfolders, and displays games alphabetically.
-Search by title, filename, or subfolder. Click a box or cartridge to play.
+Search by title, filename, or subfolder. Browse with the arrow buttons,
+neighboring boxes, or Left and Right. Drag the center box to turn it in place,
+or use **Flip box**. Select the box or **View cartridge** to inspect the cart.
+**Play game** launches the displayed entry.
 Use **Rescan** after adding files or **Change folder…** to switch collections.
 
 The scanner recognizes GBA headers and common headerless homebrew entry
 branches. An exact ROM SHA-1 match supplies the catalog title, including region
-and revision. The shelf requests the corresponding cover image online. Games
-with unknown artwork use a title label and remain playable offline. The bundled
+and revision. The carousel requests available front, back, spine, and cartridge
+images for the matched game and region from LaunchBox. Libretro supplies an
+alternate front cover. Missing scans have labeled placeholders. Artwork loads
+independently of launching. The LaunchBox media index uses the November 27, 2026 metadata
+snapshot, matching catalog names to unique GBA titles and selecting regional
+retail box and cart images. The bundled
 hash/title index uses the 2026-11-14 No-Intro GBA catalog and the Libretro GBA hack catalog.
-[Identification data](https://github.com/libretro/libretro-database/tree/master/metadat/no-intro) · [Box artwork](https://github.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance)
+[Identification data](https://github.com/libretro/libretro-database/tree/master/metadat/no-intro) · [Box and cartridge scans](https://gamesdb.launchbox-app.com/) · [Alternate front covers](https://github.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance)
 
 Extract ROMs and IPS files from archives before scanning. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
