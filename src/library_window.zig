@@ -44,10 +44,10 @@ pub const Launch = struct {
     rom: [:0]const u8,
     patch: ?[:0]const u8 = null,
     pair_key: ?[:0]const u8 = null,
-    relative_rom: [:0]const u8,
+    pair_value: [:0]const u8,
 
     pub fn remember(launch: Launch) void {
-        if (launch.pair_key) |key| setPref(key, launch.relative_rom);
+        if (launch.pair_key) |key| setPref(key, launch.pair_value);
     }
 };
 
@@ -147,13 +147,21 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             };
             for (entries.?) |*entry| {
                 if (entry.kind != .patch) continue;
-                if (entry.patch_hash) |hash| {
-                    var buf: [64]u8 = undefined;
-                    const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{hash});
-                    entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
+                var buf: [64]u8 = undefined;
+                const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{entry.content_hash});
+                entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
+                const pair_key = try pairKey(temp, entry.content_hash);
+                if (pref(pair_key)) |saved| {
+                    entry.base_row = index.baseByFingerprint(entries.?, saved);
+                } else {
+                    const legacy = try std.fmt.allocPrintSentinel(temp, "ZazaLibraryBase:{s}/{s}", .{ folder, entry.path }, 0);
+                    const saved_path = pref(legacy);
+                    entry.base_row = index.pairedBase(entries.?, entry.*, saved_path);
+                    if (saved_path != null and entry.base_row != null) {
+                        setPref(pair_key, try pairValue(temp, entries.?[entry.base_row.?]));
+                        send(defaults(), "removeObjectForKey:", void, .{string(legacy)});
+                    }
                 }
-                const key = try pairKey(temp, folder, entry.path);
-                entry.base_row = index.pairedBase(entries.?, entry.*, pref(key));
             }
             bridge.entries = entries.?;
             setPref("ZazaLibraryFolder", folder);
@@ -186,8 +194,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         var patch = selecting;
         if (selected.kind == .patch) {
             patch = row;
-            const key = try pairKey(temp, folder, selected.path);
-            const known = index.pairedBase(entries.?, selected, pref(key));
+            const known = selected.base_row;
             if (action == .choose_patch_base or known == null) {
                 selecting = row;
                 dirty = true;
@@ -198,13 +205,17 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const relative = entries.?[base].path;
         return .{ .launch = .{
             .rom = try std.fmt.allocPrintSentinel(result, "{s}/{s}", .{ folder, relative }, 0),
-            .relative_rom = try result.dupeZ(u8, relative),
+            .pair_value = if (patch != null) try pairValue(result, entries.?[base]) else "",
             .patch = if (patch) |i| try std.fmt.allocPrintSentinel(result, "{s}/{s}", .{ folder, entries.?[i].path }, 0) else null,
-            .pair_key = if (patch) |i| try pairKey(result, folder, entries.?[i].path) else null,
+            .pair_key = if (patch) |i| try pairKey(result, entries.?[i].content_hash) else null,
         } };
     }
 }
 
-fn pairKey(arena: std.mem.Allocator, folder: []const u8, path: []const u8) ![:0]const u8 {
-    return std.fmt.allocPrintSentinel(arena, "ZazaLibraryBase:{s}/{s}", .{ folder, path }, 0);
+fn pairKey(arena: std.mem.Allocator, hash: []const u8) ![:0]const u8 {
+    return std.fmt.allocPrintSentinel(arena, "ZazaPatchBase:{s}", .{hash}, 0);
+}
+
+fn pairValue(arena: std.mem.Allocator, base: index.Entry) ![:0]const u8 {
+    return std.fmt.allocPrintSentinel(arena, "{s}\n{s}", .{ base.content_hash, base.path }, 0);
 }

@@ -14,7 +14,7 @@ pub const Entry = struct {
     title: []const u8,
     kind: enum { rom, patch },
     cover: ?[]const u8 = null,
-    patch_hash: ?[]const u8 = null,
+    content_hash: []const u8 = "",
     rhdn_id: u32 = 0,
     screenshot: ?[]const u8 = null,
     base_row: ?usize = null,
@@ -86,7 +86,7 @@ pub fn scan(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *s
             .path = path,
             .title = cover orelse std.fs.path.stem(path),
             .cover = cover,
-            .patch_hash = if (is_patch) try arena.dupe(u8, hash) else null,
+            .content_hash = try arena.dupe(u8, hash),
             .screenshot = if (is_patch) hackScreenshot(std.fs.path.stem(file.basename)) else null,
             .media = media,
             .kind = if (is_patch) .patch else .rom,
@@ -181,6 +181,19 @@ fn hasHeader(rom: []const u8) bool {
     return checksum == rom[0xbd];
 }
 
+// The path breaks ties between identical copies. A different revision at that path never matches.
+pub fn baseByFingerprint(entries: []const Entry, saved: []const u8) ?usize {
+    const split = std.mem.indexOfScalar(u8, saved, '\n') orelse return null;
+    if (split != 40) return null;
+    var first: ?usize = null;
+    for (entries, 0..) |entry, i| {
+        if (entry.kind != .rom or !std.mem.eql(u8, entry.content_hash, saved[0..split])) continue;
+        if (std.mem.eql(u8, entry.path, saved[split + 1 ..])) return i;
+        if (first == null) first = i;
+    }
+    return first;
+}
+
 pub fn pairedBase(entries: []const Entry, patch: Entry, saved: ?[]const u8) ?usize {
     for (entries, 0..) |entry, i| {
         if (entry.kind != .rom) continue;
@@ -254,4 +267,16 @@ test "library disk cache reuses unchanged ROMs and reconciles modified, added an
 test "library matches archived hack screenshots by exact normalized release title" {
     try std.testing.expectEqualStrings("1086screenshot1.png", hackScreenshot("Final Fantasy VI Advance - Font Facelift v0.5").?);
     try std.testing.expectEqual(null, hackScreenshot("Final Fantasy VI"));
+}
+
+test "library preserves the chosen base revision after moving and prefers the selected identical copy" {
+    const hash = "0123456789abcdef0123456789abcdef01234567";
+    const entries = [_]Entry{
+        .{ .path = "old.gba", .title = "Other revision", .kind = .rom, .content_hash = "f" ** 40 },
+        .{ .path = "moved/game.gba", .title = "Base", .kind = .rom, .content_hash = hash },
+        .{ .path = "copy.gba", .title = "Base", .kind = .rom, .content_hash = hash },
+    };
+    try std.testing.expectEqual(@as(?usize, 1), baseByFingerprint(&entries, hash ++ "\nold.gba"));
+    try std.testing.expectEqual(@as(?usize, 2), baseByFingerprint(&entries, hash ++ "\ncopy.gba"));
+    try std.testing.expectEqual(null, baseByFingerprint(entries[0..1], hash ++ "\nold.gba"));
 }

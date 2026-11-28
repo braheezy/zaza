@@ -40,15 +40,15 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     if (action == .assign_rhdn) {
         const match = action.assign_rhdn;
         if (match.row >= self.entries.len) return;
-        const hash = self.entries[match.row].patch_hash orelse return;
+        const patch = self.entries[match.row];
+        if (patch.kind != .patch) return;
+        const hash = patch.content_hash;
         const prefs = send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
         var buf: [64]u8 = undefined;
         const key = string(std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{hash}) catch return);
         if (match.id == 0) send(prefs, "removeObjectForKey:", void, .{key}) else send(prefs, "setInteger:forKey:", void, .{ @as(isize, match.id), key });
         for (self.entries) |*entry| {
-            if (entry.patch_hash) |other| {
-                if (std.mem.eql(u8, other, hash)) entry.rhdn_id = match.id;
-            }
+            if (entry.kind == .patch and std.mem.eql(u8, entry.content_hash, hash)) entry.rhdn_id = match.id;
         }
         return;
     }

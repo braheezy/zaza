@@ -102,7 +102,7 @@ For IPS files named after a published hack, Zaza matches the filename against an
 
 Extract ROMs and IPS files from archives before scanning. A patched `.gba`
 launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
-or asks you to select the base game. Zaza remembers a successful pairing.
+or asks you to select the base game. After a successful launch, Zaza remembers both files by content. Rename either file or move them into a new library folder and rescan to restore the link. If the saved base revision is missing, choose a replacement. Older path-based pairings migrate when both files are scanned at their original paths.
 Use **Change base game…** on a paired patch to change it. Launching applies the patch
 in memory and uses the resulting cartridge's saves and states. IPS files do
 not identify their required revision, so use the one named by the hack author.
