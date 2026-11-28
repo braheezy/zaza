@@ -61,6 +61,8 @@ audio: Audio = .{},
 sound_dma_requests: u2 = 0,
 pressed_buttons: u10 = 0,
 keypad_control: u16 = 0,
+// Aligned register word where an active cartridge profile inspects the next PC.
+observed_read: ?u32 = null,
 display_registers: DisplayRegisters = .{},
 bios: ?*const [bios_size_bytes]u8 = null,
 executing_bios: bool = false,
@@ -848,6 +850,21 @@ pub fn stableSaveByte(self: *const Bus, address: u32) ?u8 {
     return self.save.readParallel(address);
 }
 
+pub inline fn readEndsBatch(self: *const Bus, address: u32) bool {
+    return self.observed_read == address & ~@as(u32, 3);
+}
+
+/// These registers change on a write or frontend input. Reading them has no
+/// side effect and does not require advancing any device to the data beat.
+pub inline fn readPassiveIo(self: *const Bus, comptime T: type, aligned: u32) ?T {
+    const word: u32 = switch (aligned & ~@as(u32, 3)) {
+        keyinput_address => @as(u10, ~self.pressed_buttons) | (@as(u32, self.keypad_control) << 16),
+        dispcnt_address => @as(u32, self.dispcnt) | (@as(u32, self.greenswap) << 16),
+        else => return null,
+    };
+    return wordLane(T, word, aligned);
+}
+
 pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     // The CPU uses the original address to rotate or sign-extend the aligned value.
     const aligned_address = alignDataAddress(T, address);
@@ -864,6 +881,10 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         return wordLane(T, word, aligned_address);
     }
     self.chargeDataAccess(T, aligned_address);
+    if (self.readPassiveIo(T, aligned_address)) |value| {
+        if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address);
+        return value;
+    }
     self.syncPeripheralAccess(aligned_address);
     if (self.debug_port.read(T, aligned_address)) |value| return value;
     // The no$gba identification probe sees open bus on a GBA without that extension.
@@ -896,12 +917,6 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         }
         return self.dma.read(T, aligned_address);
     }
-    if (aligned_address >= keyinput_address and aligned_address < keyinput_address + 4) {
-        const input: u16 = @as(u10, ~self.pressed_buttons);
-        const registers = @as(u32, input) | (@as(u32, self.keypad_control) << 16);
-        const shift: u5 = @intCast((aligned_address - keyinput_address) * 8);
-        return @truncate(registers >> shift);
-    }
     if (Serial.contains(aligned_address)) return self.serial.read(T, aligned_address);
     if (paletteOffset(aligned_address)) |offset| {
         return std.mem.readInt(T, self.palette[offset..][0..@sizeOf(T)], .little);
@@ -910,15 +925,12 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     if (oamOffset(aligned_address)) |offset| {
         return std.mem.readInt(T, self.oam[offset..][0..@sizeOf(T)], .little);
     }
-    if (aligned_address >= dispcnt_address and aligned_address < dispcnt_address + 8) {
-        const word = if (aligned_address < dispstat_address)
-            @as(u32, self.dispcnt) | (@as(u32, self.greenswap) << 16)
-        else if (self.instruction_bus_origin) |origin|
+    if (aligned_address & ~@as(u32, 3) == dispstat_address) {
+        const word = if (self.instruction_bus_origin) |origin|
             self.displayStatusAt((self.display_phase + (self.bus_cycles - origin)) % timing.cycles_per_frame)
         else
             @as(u32, self.dispstat) | (@as(u32, self.vcount) << 16);
-        const shift: u5 = @intCast((aligned_address & 3) * 8);
-        return @truncate(word >> shift);
+        return wordLane(T, word, aligned_address);
     }
     if (DisplayRegisters.contains(aligned_address)) {
         const word_address = aligned_address & ~@as(u32, 3);

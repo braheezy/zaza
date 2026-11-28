@@ -1,4 +1,4 @@
-// Completed tiled rows share one reference image of VRAM, palette and latched OAM.
+// Completed composited rows share one reference image of VRAM, palette and latched OAM.
 const std = @import("std");
 const video = @import("video.zig");
 const Display = @import("display.zig").Display;
@@ -88,9 +88,14 @@ fn begin(self: *Rows, bus: *const Bus, display: Display) void {
                 Display.objectPaletteBanks(display.oam, &self.object_palette_banks);
             }
         }
-        if (bg != 0 or pal != 0) {
+        if (bg != 0 or pal != 0 or obj != 0 or moved) {
             var it = self.valid.iterator(.{});
             while (it.next()) |line| {
+                // Bitmap pixels can occupy both BG and OBJ VRAM pages.
+                if (self.keys[line].control & 7 >= 3) {
+                    self.valid.unset(line);
+                    continue;
+                }
                 self.keys[line].changed_bg |= bg;
                 self.keys[line].changed_palette |= pal;
             }
@@ -107,6 +112,7 @@ fn registersMatch(key: *const Key, display: Display) bool {
     // BGnCNT occupies 0..4, scroll pairs 4..12, and the two affine
     // transforms 12..28. Games can update inactive layers between frames.
     const mode = display.control & 7;
+    if (mode >= 3) return false;
     for (0..4) |i| {
         if (display.control & (@as(u16, 0x100) << @intCast(i)) == 0) continue;
         const text = mode == 0 or (mode == 1 and i < 2);
@@ -123,7 +129,7 @@ fn registersMatch(key: *const Key, display: Display) bool {
 }
 
 pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u16) bool {
-    if (display.control & 7 > 2 or display.control & 0x80 != 0 or display.bg_pixel_mask != null) {
+    if (display.control & 7 > 5 or display.control & 0x80 != 0 or display.bg_pixel_mask != null) {
         self.valid.unset(y);
         return false;
     }

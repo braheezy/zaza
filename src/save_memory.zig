@@ -11,18 +11,29 @@ pub const Kind = enum {
     eeprom8k,
 
     pub fn detect(rom: []const u8) Kind {
-        const signatures = .{
-            .{ "FLASH1M_V", .flash128 },
-            .{ "FLASH512_V", .flash64 },
-            .{ "FLASH_V", .flash64 },
-            .{ "EEPROM_V", .eeprom },
-            .{ "SRAM_F_V", .sram },
-            .{ "SRAM_V", .sram },
+        const signatures = [_]struct { text: []const u8, kind: Kind }{
+            .{ .text = "FLASH1M_V", .kind = .flash128 },
+            .{ .text = "FLASH512_V", .kind = .flash64 },
+            .{ .text = "FLASH_V", .kind = .flash64 },
+            .{ .text = "EEPROM_V", .kind = .eeprom },
+            .{ .text = "SRAM_F_V", .kind = .sram },
+            .{ .text = "SRAM_V", .kind = .sram },
         };
-        inline for (signatures) |entry| {
-            if (std.mem.find(u8, rom, entry[0]) != null) return entry[1];
+        // All SDK identifiers end in "_V". Visit each suffix once and retain
+        // the strongest match even when a ROM contains several identifiers.
+        var best: usize = signatures.len;
+        var pos: usize = 0;
+        while (std.mem.findScalarPos(u8, rom, pos, 'V')) |end| {
+            pos = end + 1;
+            if (end == 0 or rom[end - 1] != '_') continue;
+            inline for (signatures, 0..) |entry, rank| {
+                if (rank < best and std.mem.endsWith(u8, rom[0..pos], entry.text)) {
+                    if (rank == 0) return entry.kind;
+                    best = rank;
+                }
+            }
         }
-        return .none;
+        return if (best < signatures.len) signatures[best].kind else .none;
     }
 
     pub fn size(self: Kind) usize {
@@ -199,6 +210,17 @@ fn writeFlash(self: *SaveMemory, offset: u16, value: u8) void {
             }
         },
     }
+}
+
+test "save detection preserves signature priority across an entire cartridge" {
+    try std.testing.expectEqual(Kind.none, Kind.detect(""));
+    try std.testing.expectEqual(Kind.none, Kind.detect("V__VSRAM_"));
+    try std.testing.expectEqual(Kind.sram, Kind.detect("VSRAM_F_V"));
+    try std.testing.expectEqual(Kind.sram, Kind.detect("SRAM_V"));
+    try std.testing.expectEqual(Kind.eeprom, Kind.detect("SRAM_V110EEPROM_V"));
+    try std.testing.expectEqual(Kind.flash64, Kind.detect("EEPROM_VxxFLASH512_V"));
+    try std.testing.expectEqual(Kind.flash64, Kind.detect("FLASH_VxxEEPROM_V"));
+    try std.testing.expectEqual(Kind.flash128, Kind.detect("SRAM_VxxFLASH1M_VxxFLASH_V"));
 }
 
 test "Flash chip IDs and programming honor the unlock sequence" {

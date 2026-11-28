@@ -325,6 +325,10 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
                     break :blk run.instructions;
                 }
             }
+            if (profile.observedRead()) |address| bus.observed_read = address;
+            defer if (profile.observedRead() != null) {
+                bus.observed_read = null;
+            };
             break :blk self.runThumbBatch(limit, interval, &cache.thumb);
         },
     };
@@ -760,6 +764,48 @@ test "BIOS span leaves a store queued at a device edge and hands MMIO to the tim
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+}
+
+test "mapped keypad and display control reads stay in the batch up to a device edge" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const words = [_]u32{
+        0xe590_2001, // LDR r2, [r0, #1] (rotate KEYINPUT and KEYCNT)
+        0xe1d0_30d0, // LDRSB r3, [r0]
+        0xe1d0_40b2, // LDRH r4, [r0, #2]
+        0xe591_5000, // LDR r5, [r1] (DISPCNT and GREENSWAP)
+        0xe1d1_60b4, // LDRH r6, [r1, #4] (timed DISPSTAT)
+    };
+    for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.ewram_base + @as(u32, @intCast(4 * i)), word);
+    machine.cpu.registers[0] = Bus.keyinput_address;
+    machine.cpu.registers[1] = Bus.dispcnt_address;
+    machine.bus.writeData(u16, Bus.keycnt_address, 0x4001);
+    machine.bus.writeData(u32, Bus.dispcnt_address, 0x0001_0403);
+    for ([_]u10{ 0, 1 }) |buttons| {
+        machine.bus.setPressedButtons(buttons);
+        machine.cpu.instruction_address = Bus.ewram_base;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        var reference = machine;
+        try std.testing.expectEqual(@as(usize, 4), try machine.stepBatch(4));
+        for (0..4) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expectEqual(@as(u32, 0xffff_ffff) - buttons, machine.cpu.registers[3]);
+        try std.testing.expectEqual(@as(u32, 0x4001), machine.cpu.registers[4]);
+        try std.testing.expectEqual(@as(u32, 0x0001_0403), machine.cpu.registers[5]);
+
+        // Read status as the LCD enters HBlank. Both executions must see the new flag.
+        const to_edge = timing.hblank_start + timing.cycles_per_line - machine.elapsed_cycles % timing.cycles_per_line;
+        machine.advanceClock(to_edge - 1);
+        reference.advanceClock(to_edge - 1);
+        _ = try machine.stepBatch(1);
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expect(machine.cpu.registers[6] & 2 != 0);
+    }
 }
 
 test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
@@ -1455,6 +1501,22 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
     initial.bus.waitcnt = 0x45B7;
     initial.bus.prefetch_word = 0x1C10_1C10;
     initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2 };
+
+    // Enter through the keypad load. The normal Thumb runner must expose the
+    // profile entry even when the load can complete inside a device interval.
+    {
+        var before = initial;
+        before.cpu.instruction_address -= 2;
+        before.cpu.pipeline = .{ 0x8801, 0x4A0B };
+        before.cpu.registers[1] = 0;
+        var reference = before;
+        try std.testing.expectEqual(@as(usize, 1), try before.stepBatch(12));
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, before.cpu);
+        try std.testing.expectEqualDeep(reference.bus, before.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, before.elapsed_cycles);
+        try std.testing.expectEqual(initial.cpu.instruction_address, before.cpu.instruction_address);
+    }
 
     for ([_]u32{ 0x0803_68E9, 0x0803_69BD }, [_]usize{ 29, 31 }, [_]usize{ 143, 156 }) |callback, steps, cycles| {
         std.mem.writeInt(u32, initial.bus.iwram[0x40EC..][0..4], callback, .little);
@@ -3294,6 +3356,46 @@ test "plain row reuse checks latched OAM for vertically wrapped sprites" {
     machine.renderAtHBlank(2 * timing.cycles_per_frame + timing.hblank_start);
     try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
     try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+}
+
+test "composited bitmap rows track pixels in upper VRAM, affine origins and palette" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    for ([_]u16{ 3, 4, 5 }) |mode| {
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        bus.dispcnt = 0x0400 | mode | (if (mode == 3) @as(u16, 0) else 0x10);
+        bus.bg_enable_ready = 4;
+        bus.bg_enable_previous = 4;
+        bus.greenswap = 1; // Exercise the composited row path.
+        const y: u16 = if (mode == 3) 140 else 120;
+        bus.display_registers.write(0x0400_002c, y << 8);
+        const stride: u32 = switch (mode) {
+            3 => 480,
+            4 => 240,
+            else => 320,
+        };
+        const page: u32 = if (mode == 3) 0 else 0xa000;
+        const address = Bus.vram_base + page + y * stride;
+        try std.testing.expect(address >= Bus.vram_base + 0x10000);
+        bus.writeData(u16, Bus.palette_base + 2, 0x001f);
+        bus.writeData(u16, Bus.palette_base + 4, 0x7c00);
+        for (0..5) |frame| {
+            if (frame == 0 or frame == 2) {
+                const pixel: u16 = if (mode == 4)
+                    (if (frame == 0) @as(u16, 0x0101) else 0x0202)
+                else if (frame == 0) 0x001f else 0x7c00;
+                bus.writeData(u16, address, pixel);
+                bus.writeData(u16, address + 2, pixel);
+            }
+            if (frame == 3 and mode == 4) bus.writeData(u16, Bus.palette_base + 4, 0x001f);
+            if (frame == 4) bus.display_registers.write(0x0400_0028, 4 << 8);
+            machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+            try std.testing.expect(machine.scanline_cache.tiled.valid.isSet(0));
+            const expected: u16 = if (frame == 4) 0 else if (frame < 2 or (frame == 3 and mode == 4)) 0x001f else 0x7c00;
+            try std.testing.expectEqual(video.decodeColor(expected), machine.rendered_frame[0][0]);
+        }
+    }
 }
 
 test "timed bitmap rows use live data across page flips and format changes" {

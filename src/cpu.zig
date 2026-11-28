@@ -559,17 +559,23 @@ const InstructionRun = struct { steps: usize = 0, cycles: u64 = 0 };
 const ArmAlu = struct {
     const Handler = *const fn (*Cpu, u32) void;
     const table = blk: {
-        var entries: [64]Handler = undefined;
-        for (&entries, 0..) |*slot, key| slot.* = handler(@intCast(key));
+        @setEvalBranchQuota(5000);
+        // Bits 6:4 select the register shifter. Immediate literals share one handler.
+        var entries: [512]Handler = undefined;
+        for (&entries, 0..) |*slot, index| {
+            const key: u6 = @intCast(index >> 3);
+            slot.* = handler(key, if (key & 0x20 != 0) 0 else @truncate(index));
+        }
         break :blk entries;
     };
 
-    fn handler(comptime key: u6) Handler {
+    fn handler(comptime key: u6, comptime shift_form: u3) Handler {
         return &struct {
             fn execute(cpu: *Cpu, word: u32) void {
                 var decoded: ArmDataProcessing = @bitCast(word);
                 decoded.immediate = key & 0x20 != 0;
                 decoded.operation = @enumFromInt(@as(u4, @truncate(key >> 1)));
+                if (key & 0x20 == 0) decoded.operand = (decoded.operand & ~@as(u12, 0x70)) | (@as(u12, shift_form) << 4);
                 decoded.set_flags = key & 1 != 0;
                 _ = cpu.executeArmAlu(decoded, .unbanked);
             }
@@ -643,7 +649,7 @@ pub fn runMappedArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budge
                 const extra: u64 = @intFromBool(decoded.registerShift());
                 if (budget - run.cycles - fetch_cycles < extra) break;
                 if (unbanked) {
-                    const key: u6 = @truncate(word >> 20);
+                    const key = ((word >> 17) & 0x1f8) | ((word >> 4) & 7);
                     ArmAlu.table[key](self, word);
                 } else _ = self.executeArmDataProcessing(decoded);
                 run.cycles += extra;
@@ -938,6 +944,15 @@ inline fn accessRam(
     const aligned = address & ~@as(u32, @sizeOf(T) - 1);
     const region: u8 = @truncate(address >> 24);
     const bytes = bus.workRamBytes(T, aligned) orelse blk: {
+        if (load and region == 4) {
+            const value = bus.readPassiveIo(T, aligned) orelse return null;
+            if (bus.readEndsBatch(aligned)) return null;
+            const cost = timing.ramAccessCycles(T, 4) + 1;
+            if (cost > budget) return null;
+            self.writeGeneralRegister(register, op.loadValue(value, address));
+            self.internal_cycles += 1;
+            return cost;
+        }
         // A byte store to VRAM has mode-dependent duplication and OBJ rules.
         if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load))) return null;
         break :blk bus.videoRamBytes(T, aligned) orelse return null;

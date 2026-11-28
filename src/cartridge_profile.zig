@@ -9,6 +9,14 @@ pub const Profile = enum {
     standard,
     advance_wars_2_usa,
 
+    // This read ends an ordinary batch so the scheduler can inspect the next guest PC.
+    pub fn observedRead(profile: Profile) ?u32 {
+        return switch (profile) {
+            .standard => null,
+            .advance_wars_2_usa => Bus.keyinput_address,
+        };
+    }
+
     pub fn detect(rom: []const u8) Profile {
         for (revisions) |revision| {
             if (rom.len != revision.size or !std.mem.eql(u8, rom[0xAC..0xB0], revision.code))

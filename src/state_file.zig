@@ -103,6 +103,9 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) value.scanline_cache = .{};
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "cartridge_profile")) {
                 // The destination already has the profile for this immutable cartridge.
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "observed_read")) {
+                // The scheduler installs this observation for one batch.
+                if (reading) value.observed_read = null;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
                 // Recalculate this deadline when an ARM batch starts.
                 if (reading) value.irq_access_deadline = 0;
@@ -166,6 +169,7 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     emulator.machine.bus.bg_vram_revision = 42;
     emulator.machine.bus.obj_vram_revision = 43;
     emulator.machine.bus.irq_access_deadline = 100;
+    emulator.machine.bus.observed_read = Bus.keyinput_address;
     var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer cached.deinit();
     try transfer(&cached.writer, &emulator.machine);
@@ -179,6 +183,7 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
+    try std.testing.expectEqual(null, emulator.machine.bus.observed_read);
 }
 
 test "Matrix states restore ROM mappings and pending register writes" {
