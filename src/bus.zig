@@ -118,6 +118,10 @@ next_fetch_nonsequential: bool = false,
 prefetch_word: u32 = 0,
 // The first instruction after DMA can sample the final transfer on open bus.
 dma_bus_word: ?u32 = null,
+obj_vram_revision: u64 = 0,
+// Track OAM writes while the frame runner owns the bus. Between public
+// calls the caller can also change the backing bytes directly.
+oam_latch: enum { untracked, dirty, clean } = .untracked,
 
 /// Sample BG enables for this scanline, then advance their two-line startup delay.
 pub fn scanlineDisplayControl(self: *Bus) u16 {
@@ -760,6 +764,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         @memcpy(std.mem.sliceAsBytes(words), bytes);
     } else {
         @memcpy(bytes, std.mem.sliceAsBytes(words));
+        if (region == 7 and self.oam_latch == .clean) self.oam_latch = .dirty;
         if (region == 6) self.noteVramWrite(address & ~@as(u32, 3), count, 4);
     }
     self.next_fetch_nonsequential = true;
@@ -1064,11 +1069,13 @@ inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
 
 pub inline fn noteVramWrite(self: *Bus, address: u32, count: u32, comptime bytes_per_write: u32) void {
     const offset = address & 0x1FFFF;
-    // Mirrors only reach OBJ VRAM. Count each backed BG write, including
-    // each word of a block transfer, so batched and individual writes agree.
+    // The upper mirror maps to OBJ. Batched and individual writes must advance
+    // both revisions equally, including a block spanning the BG/OBJ boundary.
     if (offset < 0x10000) {
-        self.bg_vram_revision +%= @min(count, (0x10000 - offset) / bytes_per_write);
-    }
+        const bg_count = @min(count, (0x10000 - offset) / bytes_per_write);
+        self.bg_vram_revision +%= bg_count;
+        if (bg_count != count) self.obj_vram_revision +%= count - bg_count;
+    } else self.obj_vram_revision +%= count;
 }
 
 fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
@@ -1121,7 +1128,10 @@ fn paletteOffset(address: u32) ?u32 {
 pub inline fn tryWriteOam(self: *Bus, comptime T: type, address: u32, value: T) bool {
     const offset = oamOffset(alignDataAddress(T, address)) orelse return false;
     // Byte stores are ignored throughout the OAM mirrors.
-    if (T != u8) std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+    if (T != u8) {
+        std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
+        if (self.oam_latch == .clean) self.oam_latch = .dirty;
+    }
     return true;
 }
 

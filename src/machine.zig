@@ -38,6 +38,7 @@ const ScanlineCache = struct {
     source_bytes: [video.bitmap_size_bytes]u8 = undefined,
     palette: [512]u8 = @splat(0),
     aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
+    tiled: @import("tiled_rows.zig") = .{},
 
     fn reuse(
         self: *ScanlineCache,
@@ -236,6 +237,8 @@ pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
 
 /// Stop on the first timed step boundary at or after the next VBlank edge.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
+    self.bus.oam_latch = .dirty;
+    defer self.bus.oam_latch = .untracked;
     return switch (self.cartridge_profile) {
         inline else => |profile| self.runProfiledToVBlank(instruction_budget, profile),
     };
@@ -465,15 +468,25 @@ fn renderVisibleLines(self: *Machine, end: u64) u64 {
     return @min(line_start, edge);
 }
 
+inline fn latchOam(self: *Machine) void {
+    if (self.bus.oam_latch == .clean) return;
+    self.line_oam = self.bus.oam;
+    if (self.bus.oam_latch == .dirty) self.bus.oam_latch = .clean;
+}
+
 fn renderAtHBlank(self: *Machine, edge: u64) void {
     const line: usize = @intCast((edge % timing.cycles_per_frame) / timing.cycles_per_line);
     const control = self.bus.scanlineDisplayControl();
     defer self.bus.bg_pixels_changed = false;
     // OBJ evaluation for the next line precedes OAM writes during HBlank.
-    if (line == timing.lines_per_frame - 1) self.line_oam = self.bus.oam;
+    if (line == timing.lines_per_frame - 1) self.latchOam();
     if (line >= video.height) return;
-    defer self.line_oam = self.bus.oam;
-    if (line == 0) self.rendered_lines = 0;
+    defer self.latchOam();
+    if (line == 0) {
+        self.rendered_lines = 0;
+        self.scanline_cache.tiled.startFrame(&self.bus);
+    }
+    defer if (line == video.height - 1) self.scanline_cache.tiled.finishFrame(&self.bus);
     if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
 
     // Sample the visible line before the bus applies HBlank DMA writes.
@@ -490,15 +503,22 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     };
     const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
     self.scanline_cache.aligned_text[line] = text_cache.next;
-    if (source != null) self.scanline_cache.effects.valid.unset(line);
+    if (source != null) {
+        self.scanline_cache.effects.valid.unset(line);
+        self.scanline_cache.tiled.valid.unset(line);
+    }
     if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
         const row = &self.rendered_frame[line];
         if (source) |plain| {
             display.renderPlainRow(row, plain);
         } else {
-            var lookup = self.scanline_cache.effects.begin(line);
-            display.effects_row = &lookup;
-            display.renderLine(line, row, &self.text_bg_latch);
+            const tiled = &self.scanline_cache.tiled;
+            if (tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
+                var lookup = self.scanline_cache.effects.begin(line);
+                display.effects_row = &lookup;
+                display.renderLine(line, row, &self.text_bg_latch);
+                if (!tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
+            }
         }
     }
     self.rendered_lines += 1;
@@ -2589,6 +2609,111 @@ test "HBlank VRAM DMA invalidates a cached text row before the next line" {
     try machine.runFrame(0);
     try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
     try std.testing.expectEqual(green, machine.rendered_frame[1][0]);
+}
+
+test "a tile fetched beyond the last pixel can change only the cached row's bus latch" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0300;
+    bus.bg_enable_ready = 3;
+    bus.bg_enable_previous = 3;
+    bus.writeData(u16, 0x0400_0008, 30 << 8);
+    bus.writeData(u16, 0x0400_000a, 31 << 8);
+    // Both layers draw transparent tile 0. Only BG1's fetch past pixel 239
+    // sees tile 64, on a separate character page.
+    const final_entry = Bus.vram_base + 31 * 2048 + 30 * 2;
+    bus.writeData(u16, final_entry, 64);
+    bus.writeData(u16, Bus.vram_base + 64 * 32 + 2, 0x9876);
+    bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x1234);
+    for (0..6) |frame| {
+        switch (frame) {
+            2 => bus.writeData(u16, Bus.vram_base + 0x4000, 1), // Unused page.
+            3 => bus.writeData(u16, final_entry, 128),
+            5 => bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x4321),
+            else => {},
+        }
+        machine.text_bg_latch = 0;
+        machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
+        const expected: u16 = if (frame < 3) 0x9876 else if (frame < 5) 0x1234 else 0x4321;
+        try std.testing.expectEqual(expected, machine.text_bg_latch);
+        for (machine.rendered_frame[0]) |pixel| try std.testing.expectEqual(video.decodeColor(0), pixel);
+    }
+}
+
+test "tiled rows follow wrapped OBJ tiles, palette banks, movement and HBlank DMA" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA });
+    const bus = &machine.bus;
+    // BG0 behind an 8bpp OBJ. With 1D mapping the bottom half of tile 1023
+    // wraps through the OBJ VRAM mirror to tile 0.
+    bus.writeData(u16, Bus.dispcnt_address, 0x1140);
+    bus.writeData(u16, 0x0400_0008, 31 << 8);
+    for (0..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i)) * 8, 0x0200);
+    bus.writeData(u16, Bus.oam_base, 0x2000);
+    bus.writeData(u16, Bus.oam_base + 4, 1023);
+    bus.writeData(u32, Bus.vram_base + 0x18008, 0x1111_1111);
+    bus.writeData(u16, Bus.palette_base + 0x222, 0x001F);
+    bus.writeData(u16, Bus.palette_base + 0x244, 0x03E0);
+    for (0..3) |_| try machine.runFrame(0);
+    const red = video.decodeColor(0x001F);
+    const green = video.decodeColor(0x03E0);
+    try std.testing.expect(machine.scanline_cache.tiled.valid.isSet(5));
+    try std.testing.expectEqual(red, machine.rendered_frame[5][0]);
+
+    bus.writeData(u32, Bus.vram_base + 0x18008, 0x2222_2222);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(green, machine.rendered_frame[5][0]);
+    bus.writeData(u16, Bus.palette_base + 0x244, 0x001F);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[5][0]);
+
+    // Move the same OBJ to Y=255 so its canvas crosses line 0.
+    bus.writeData(u16, Bus.oam_base, 0x20ff);
+    bus.writeData(u16, Bus.oam_base + 2, 8);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[5][0]);
+    try std.testing.expectEqual(red, machine.rendered_frame[4][8]);
+
+    bus.writeData(u32, Bus.iwram_base, 0x1111_1111);
+    bus.writeData(u16, Bus.palette_base + 0x222, 0x03E0);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.vram_base + 0x18008);
+    bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(green, machine.rendered_frame[4][8]);
+}
+
+test "HBlank DMA changes latched OAM on the following evaluation" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea });
+    const bus = &machine.bus;
+    bus.writeData(u16, Bus.dispcnt_address, 0x1000);
+    for (0..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i)) * 8, 0x0200);
+    bus.writeData(u16, Bus.oam_base, 0);
+    @memset(bus.vram[0x10000..0x10020], 0x11);
+    bus.writeData(u16, Bus.palette_base + 0x202, 0x001f);
+    try machine.runFrame(0);
+    try machine.runFrame(0);
+
+    // DMA moves sprite 0 to X=8 at HBlank 0, after line 1 has latched OAM.
+    bus.writeData(u16, Bus.iwram_base, 8);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.oam_base + 2);
+    bus.writeData(u32, 0x0400_00DC, 0xA000_0001);
+    try machine.runFrame(0);
+    const red = video.decodeColor(0x001f);
+    try std.testing.expectEqual(red, machine.rendered_frame[1][0]);
+    try std.testing.expectEqual(video.decodeColor(0), machine.rendered_frame[2][0]);
+    try std.testing.expectEqual(red, machine.rendered_frame[2][8]);
+
+    // A host can also edit the backing memory between frame calls.
+    bus.oam[2] = 16;
+    try machine.runFrame(0);
+    try std.testing.expectEqual(red, machine.rendered_frame[2][16]);
 }
 
 test "machine clock routes timer overflow IRQs while delivery is masked" {

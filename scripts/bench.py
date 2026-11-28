@@ -15,10 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".zig-cache" / "bench"
 
 
-def build(baseline):
-    subprocess.run(["zig", "build", "cli", "-Doptimize=ReleaseFast", "-p", CACHE / "zaza"],
-                   cwd=ROOT, check=True)
-    zaza = CACHE / "zaza/bin/zaza-cli"
+def build(baseline, zaza=None):
+    if zaza is None:
+        subprocess.run(["zig", "build", "cli", "-Doptimize=ReleaseFast", "-p", CACHE / "zaza"],
+                       cwd=ROOT, check=True)
+        zaza = CACHE / "zaza/bin/zaza-cli"
+    else:
+        zaza = zaza.expanduser().resolve(strict=True)
     if baseline:
         return {"Zaza": zaza, "baseline": baseline.resolve(strict=True)}
     mgba = CACHE / "mgba"
@@ -88,6 +91,7 @@ def main():
     parser.add_argument("--frames", type=int, default=3000,
                         help="display frames per run (default: 3000)")
     parser.add_argument("--baseline", type=Path, help="compare against an existing zaza-cli build")
+    parser.add_argument("--zaza", type=Path, help="measure this zaza-cli executable")
     parser.add_argument("--bios", type=Path, help="use the same BIOS image in both emulators")
     args = parser.parse_args()
     frames = args.frames
@@ -110,7 +114,7 @@ def main():
     if missing:
         parser.error("missing ROMs:\n  " + "\n  ".join(missing))
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None
-    binaries = build(args.baseline)
+    binaries = build(args.baseline, args.zaza)
     if bios is None:
         bundled = list((ROOT / "zig-pkg").glob("emibios_artifacts-*/gba_bios.bin"))
         if len(bundled) != 1:

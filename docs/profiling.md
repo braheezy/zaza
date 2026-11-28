@@ -61,6 +61,8 @@ a native C toolchain, and a sibling `../mgba` checkout. It builds Zaza
 directory. mGBA uses idle-loop detection. Use `--baseline /path/to/zaza-cli`
 to compare against an earlier Zaza build.
 
+Pass `--zaza /path/to/zaza-cli` to benchmark an existing candidate executable against mGBA or the selected baseline.
+
 ## Cartridge execution profiles
 
 The shared core identifies the cartridge at initialization and dispatches to its runner once per frame. Each entry identifies a measured ROM revision by size, header code and full SHA-256. Unrecognized images use the standard runners. A save state uses the profile selected for its loaded cartridge.

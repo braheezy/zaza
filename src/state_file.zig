@@ -106,8 +106,12 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
                 // Recalculate this deadline when an ARM batch starts.
                 if (reading) value.irq_access_deadline = 0;
-            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "bg_vram_revision")) {
-                if (reading) value.bg_vram_revision = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "oam_latch")) {
+                if (reading) value.oam_latch = .untracked;
+            } else if (comptime T == Bus and (std.mem.eql(u8, f.name, "bg_vram_revision") or
+                std.mem.eql(u8, f.name, "obj_vram_revision")))
+            {
+                if (reading) @field(value.*, f.name) = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
                     std.mem.eql(u8, f.name, "matrix"))) and
@@ -160,6 +164,7 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     emulator.machine.cartridge_profile = .advance_wars_2_usa;
     emulator.machine.scanline_cache.valid.set(0);
     emulator.machine.bus.bg_vram_revision = 42;
+    emulator.machine.bus.obj_vram_revision = 43;
     emulator.machine.bus.irq_access_deadline = 100;
     var cached: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer cached.deinit();
@@ -172,6 +177,7 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(.advance_wars_2_usa, emulator.machine.cartridge_profile);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
+    try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
 }
 

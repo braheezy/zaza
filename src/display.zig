@@ -864,6 +864,86 @@ pub const Display = struct {
         return @truncate(if (self.control & 0x8000 != 0 and object_window) outside >> 8 else outside);
     }
 
+    pub const RowDependencies = struct {
+        bg: u32 = 0,
+        palette: u16 = 1, // backdrop
+    };
+
+    // Screen entries themselves are dependencies, including the final bus
+    // fetch beyond pixel 239. Each aligned tile fits within a 2 KiB page.
+    pub fn rowDependencies(self: Display, y: usize) RowDependencies {
+        const mode = self.control & 7;
+        if ((mode == 1 and self.control & 0x0400 != 0) or (mode == 2 and self.control & 0x0c00 != 0))
+            return .{ .bg = 0xffffffff, .palette = 0xffff };
+        var deps: RowDependencies = .{};
+        const count: usize = if (mode == 0) 4 else if (mode == 1) 2 else 0;
+        const mosaic = self.registers.stored(0x0400_004c);
+        for (0..count) |layer| {
+            if (self.control & (@as(u16, 0x100) << @intCast(layer)) == 0) continue;
+            const bg = self.backgroundForLine(layer, y, mosaic);
+            const sy = bg.sample_y & bg.yMask();
+            const map = bg.screen_base + (sy >> 8) * @as(usize, if (bg.wide) 4096 else 2048) + ((sy >> 3) & 31) * 64;
+            for (0..32) |i| {
+                const tile_x = (bg.scroll_x >> 3) + i;
+                const addr = map + (if (bg.wide) ((tile_x >> 5) & 1) * 2048 else 0) + (tile_x & 31) * 2;
+                if (addr >= background_vram_size) return .{ .bg = 0xffffffff, .palette = 0xffff };
+                deps.bg |= @as(u32, 1) << @intCast(addr / 2048);
+                const entry = readHalf(self.vram, addr);
+                const tile = bg.character_base + @as(usize, entry & 1023) * @as(usize, if (bg.eight_bit) 64 else 32);
+                if (tile < background_vram_size) deps.bg |= @as(u32, 1) << @intCast(tile / 2048);
+                deps.palette |= if (bg.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(entry >> 12);
+            }
+        }
+        return deps;
+    }
+
+    pub fn objectPaletteBanks(oam: *const [1024]u8, banks: *[video.height]u16) void {
+        banks.* = @splat(0);
+        for (0..128) |i| {
+            const y: u8 = @truncate(readHalf(oam, i * 8));
+            const obj = Object.onLine(oam, i, y) orelse continue;
+            const mask = if (obj.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(obj.third >> 12);
+            for (0..obj.canvas_height) |dy| {
+                const line = (@as(usize, y) + dy) & 255;
+                if (line < video.height) banks[line] |= mask;
+            }
+        }
+    }
+
+    // Changing a descriptor can reveal sprites later in the same line's cycle
+    // budget. Invalidate every row covered by either its old or new canvas.
+    pub fn invalidateObjectRows(valid: *std.StaticBitSet(video.height), old: *const [1024]u8, new: *const [1024]u8, pages: u32) void {
+        var matrices: u32 = 0;
+        for (0..128) |i| {
+            if (readHalf(old, i * 8 + 6) != readHalf(new, i * 8 + 6)) matrices |= @as(u32, 1) << @intCast(i / 4);
+        }
+        for (0..128) |i| {
+            const changed = !std.mem.eql(u8, old[i * 8 ..][0..6], new[i * 8 ..][0..6]);
+            const y: u8 = @truncate(readHalf(old, i * 8));
+            if (Object.onLine(old, i, y)) |obj| {
+                const matrix = @as(u32, 1) << @intCast((obj.second >> 9) & 31);
+                // Cover both tile mappings with the larger 2D stride and 8bpp
+                // width. OBJ addresses wrap after the last 1 KiB page.
+                const tile: u32 = obj.third & 1023;
+                const start = (tile & ~@as(u32, 1)) / 32;
+                const last = (tile + @as(u32, @intCast(obj.height / 8 - 1)) * 32 + @as(u32, @intCast(obj.width / 8 * 2)) - 1) / 32;
+                const relevant = std.math.rotl(u32, (@as(u32, 1) << @intCast(last - start + 1)) - 1, start);
+                if (changed or (obj.matrix != null and matrix & matrices != 0) or pages & relevant != 0)
+                    invalidateCanvas(valid, y, obj.canvas_height);
+            }
+            if (changed) {
+                const next_y: u8 = @truncate(readHalf(new, i * 8));
+                if (Object.onLine(new, i, next_y)) |obj| invalidateCanvas(valid, next_y, obj.canvas_height);
+            }
+        }
+    }
+
+    fn invalidateCanvas(valid: *std.StaticBitSet(video.height), y: usize, height: usize) void {
+        const end = y + height;
+        if (y < video.height) valid.setRangeValue(.{ .start = y, .end = @min(end, video.height) }, false);
+        if (end > 256) valid.setRangeValue(.{ .start = 0, .end = end - 256 }, false);
+    }
+
     fn drawObjects(self: Display, y: usize, mosaic: u16, row: *[video.width]PalettePixel) void {
         var cycles: usize = if (self.control & (1 << 5) != 0) 954 else 1210;
         for (0..16) |group| {

@@ -1347,3 +1347,91 @@ The bundled BIOS copy loop retired 174,564 eight-word ROM-to-VRAM copies and 96,
 Six alternating pairs of the combined release build saved 2.7% of intro CPU time and 10.0% on Mission 1. The standard boot benchmark measured 2,448 FPS before and 2,508 FPS after, against 4,512 FPS for mGBA in the same run. State and framebuffer output matched at 17 checkpoints, and the complete 9,088-frame replay produced byte-identical audio and final video. [Paired timings](../.zig-cache/bench/aw2-rows-bios/final.log) · [Boot timings and controls](../.zig-cache/bench/aw2-rows-bios/controls.log) · [Replay verification](../.zig-cache/bench/aw2-rows-bios/verify.log)
 
 The combined build used 5.4% less CPU on LeafGreen. Donkey Kong, SM64, bgAffine and the interrupts demo stayed within 1% of baseline, including a second five-pair interrupts run. In the matched AW2 windows, mGBA used 0.645 s for the intro and 0.887 s for the map, against 1.151 s and 1.225 s for the updated Zaza. The next renderer measurement should split the 347,248 intro complex rows outside this cache by display mode and composition path, then time the largest group against mGBA. [Control and mGBA timings](../.zig-cache/bench/aw2-rows-bios/controls.log)
+
+### Executing hot IWRAM blocks as native code
+
+At `a26b55f`, the architectural question was whether to keep tuning ARM instruction handlers or change the unit of execution. Two experiments used the same 3,000-frame AW2 intro and Mission 1 input windows as the preceding study. All timing runs used release binaries without counters.
+
+First, disabling pixel output separately in each core left **0.267 CPU seconds of excess Zaza time in the intro and 0.247 s on Mission 1**. In the intro the full gap was 0.515 s, so rendering accounted for roughly 0.248 s (48%). On Mission 1 the full gap was 0.340 s, of which rendering accounted for roughly 0.093 s (27%). This subtraction includes CPU and device work in the remaining gap. The Zaza control retained display edges, interrupts and OAM latching. [Six-run video controls](../.zig-cache/bench/aw2-architecture/video.log)
+
+Next, an instrumented build counted instruction addresses in the shared IWRAM runner during 3,000 boot frames each of AW2, Donkey Kong and SM64. An offline generator selected 142 hot, contiguous sequences across those three traces and compiled them into **one binary**. It used the existing Zig ALU, multiply and load semantics with constant instruction words, allowing the host compiler to optimize across guest instruction boundaries. Selection used execution frequency and supported instructions. Dispatch indexed the live IWRAM address and checked the queued words, remaining code bytes, register bank, instruction budget and device deadline before entering a block. Code writes, unsupported instructions and short intervals could fall back to the ordinary runner. Mission 1 supplied no training data. [Generator](../.zig-cache/bench/aw2-architecture/blocks.py) · [Local native-block CLI](../.zig-cache/bench/aw2-architecture/blocks/bin/zaza-cli)
+
+| Rendered 3,000-frame window | Stock CPU seconds | Native blocks | Median paired CPU reduction | Share of IWRAM runner instructions executed in native blocks |
+| --- | ---: | ---: | ---: | ---: |
+| AW2 intro | 1.129 | 0.968 | 14.2% | 84.7% |
+| AW2 Mission 1 | 1.249 | 1.069 | 14.4% | 85.0% |
+| Donkey Kong | 1.959 | 1.545 | 20.6% | 58.8% |
+| SM64 benchmark | 1.557 | 1.371 | 11.8% | 39.3% |
+
+Six order-rotated runs per build measured host CPU time with setup excluded. A second experiment gave an interpreter the same block selection, guards and predecoded operations, then dispatched each operation at runtime. It used **4.8% more CPU in the AW2 intro and 3.5% more on Mission 1** than stock. In those same four runs the native blocks used 14.8% and 13.6% less. This supports testing native execution across instruction boundaries. Caching decoded words by itself failed to reproduce the gain. The prototype binary grew by 285 KiB and paid compilation costs offline. [Six-run timings](../.zig-cache/bench/aw2-architecture/factor.log) · [Matched dispatch controls](../.zig-cache/bench/aw2-architecture/control.log) · [Instruction coverage](../.zig-cache/bench/aw2-architecture/coverage.log)
+
+In the standard fresh-boot AW2 benchmark, six runs per binary measured **2,602 FPS for stock, 3,033 FPS with native blocks (+16.6%), and 4,615 FPS for mGBA**. On untrained LeafGreen the same executable consumed 1.5% more CPU, reproduced in a second seven-pair run. Untrained interrupts and memory were within about 1% of stock. A runtime implementation needs a cheap miss path as well as a fast hit path. [Boot samples](../.zig-cache/bench/aw2-architecture/boot.json) · [Untrained controls](../.zig-cache/bench/aw2-architecture/holdout.log) · [LeafGreen repeat](../.zig-cache/bench/aw2-architecture/leaf-factor.json) · [Local rerun instructions](../.zig-cache/bench/aw2-architecture/README.md)
+
+A separate diagnostic measured the opportunity in skipping unchanged rows before any fetch or composition work. A prior run recorded whether each RGB row matched the existing framebuffer and what the text-fetch latch became. Replaying that information skipped 280,960 of 480,000 rows in the intro and 383,126 on Mission 1. It saved 16.0% and 20.0% of total CPU on its own. With native blocks the savings reached **30.2% and 34.8%**. This is an optimistic estimate for exact unchanged-row reuse on this input tape. A live renderer must discover those dependencies and maintain its latch. [Row counts](../.zig-cache/bench/aw2-architecture/oracle-counts.log) · [Four-way comparison](../.zig-cache/bench/aw2-architecture/factor.log)
+
+The native build matched stock framebuffer and serialized state at 25 checkpoints across AW2, the reset chord, Donkey Kong and SM64. The combined diagnostic matched all 15 checkpoints on its recorded route. Both also matched the final framebuffer and the full 9,088-frame WAV. The first milestone for an on-demand native backend is to reach similar IWRAM coverage on an untrained ROM, charging block discovery, compilation and invalidation to the benchmark. Keep the first backend limited to the instructions exercised here and use the existing interpreter at device boundaries. [Replay verification](../.zig-cache/bench/aw2-architecture/verify.log)
+
+### On-demand IWRAM translation
+
+A local Apple Silicon CLI prototype discovered blocks during execution. The source patch and timings are archived with the experiment. After eight visits to an IWRAM address, it examines up to 20 ARM instructions and caches a sequence if it can retire at least two together. It emits AArch64 code for supported register operations and multiplies. A block can also start with a checked load and end with a shared ALU handler and direct branch. The load runs first so an unsupported address or short device budget can return to the interpreter before any register changes. Selection uses the current instruction stream across cartridges. [Archived prototype](../.zig-cache/bench/iwram-runtime/parked/iwram-native.patch) · [Fresh-start benchmark](profiling.md#repeat-the-fresh-start-comparison)
+
+Every hit checks both prefetched instructions and the remaining live code bytes. A mismatch discards that entry. The 512 KiB code arena is recycled by clearing its lookup table before reuse. Executable mappings belong to the host session and are excluded from guest state. The emitter uses Darwin's JIT mapping, thread write protection and instruction-cache synchronization. [Apple Silicon JIT guidance](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
+
+All FPS measurements below cover 3,000 rendered frames from a fresh process with an empty cache. Six runs per binary used the same ROM, bundled BIOS and existing headless benchmark settings. The coverage column counts guest instructions retired by a block, including its shared load, ALU and branch handlers. Coverage counters ran in a separate executable.
+
+| ROM | Interpreter FPS | On-demand FPS | IWRAM runner instructions in blocks |
+| --- | ---: | ---: | ---: |
+| Advance Wars 2 | 2,607 | 2,913 | 87.8% |
+| Pokémon LeafGreen | 2,551 | 2,824 | 88.0% |
+| SM64 benchmark | 1,951 | 2,102 | 71.6% |
+| Donkey Kong | 1,591 | 1,621 | 59.9% |
+| Crash Bandicoot | 4,320 | 4,372 | 77.9% |
+| ziggba memory | 66,499 | 66,098 | 49.4% |
+| ziggba interrupts | 3,473 | 3,448 | No IWRAM runner instructions retired |
+
+mGBA measured **4,619 FPS** on AW2 in the same boot comparison. For Mission 1, six pairs started fresh, played the 6,088-frame setup and measured the following 3,000 gameplay frames. Median map CPU time fell from **1.205 to 1.073 s**, a 10.9% paired reduction. Across the entire 9,088-frame route, including setup and compilation, the two processes used 3.773 and 3.413 CPU seconds through the last frame, a 9.5% paired reduction. [Final timings](../.zig-cache/bench/iwram-runtime/final.log) · [AW2 and DK repeat](../.zig-cache/bench/iwram-runtime/repeat.log) · [Map replay](../.zig-cache/bench/iwram-runtime/final-map.json)
+
+An earlier register-only variant saved 2.3% of AW2 CPU time but cost 16.4% on DK. The wider variant also improved the lookup path for rejected blocks. AW2 compiled 68 blocks into 4,040 bytes and retired an average of 4.62 guest instructions per successful dispatch. LeafGreen, absent from the earlier offline training set, compiled 111 blocks and averaged 4.53 instructions. DK averaged 2.66 instructions and gained much less. These cold starts recorded zero positive-entry invalidations. The self-modification test exercises invalidation explicitly. [Register-only control](../.zig-cache/bench/iwram-runtime/compare.log) · [Block counts](../.zig-cache/bench/iwram-runtime/final-coverage.log)
+
+The opt-in backend matched 33 serialized-machine and framebuffer checkpoints across AW2, the reset chord, DK, SM64, LeafGreen and Crash. Restoring an SM64 checkpoint taken before IWRAM upload also reproduced frame 3,000 with the populated host cache. The 9,088-frame AW2 replay produced byte-identical BMP and WAV files. Differential tests compared 1,024 generated instruction sequences and checked multiply timing, instruction and device budgets, a write to an already-prefetched instruction, and DMA replacing code through an IWRAM mirror. [Replay checks](../.zig-cache/bench/iwram-runtime/final-verify.log) · [Checkpoint restore](../.zig-cache/bench/iwram-runtime/restore.log) · [Archived differential tests](../.zig-cache/bench/iwram-runtime/parked/native_iwram_tests.zig)
+
+The earlier replay estimated a 16–20% saving from reusing unchanged scanlines. The live experiment below includes the cost of detecting changes and checking the outgoing fetch latch. [Live scanline reuse](#reusing-tiled-scanlines-before-drawing)
+
+### Why the interpreters differ on Advance Wars 2
+
+These measurements compare stock Zaza at `a26b55f` and mGBA at `feeea8f5c` on the same BIOS, empty save and input tape. The six-run pixel-output controls split elapsed host CPU time as follows. The remaining column includes CPU emulation, memory accesses and device service. [Raw video controls](../.zig-cache/bench/aw2-architecture/video.log)
+
+| 3,000 frames | Zaza / mGBA CPU time | Excess Zaza time | From pixel output | Remaining with pixels disabled |
+| --- | --- | ---: | ---: | ---: |
+| Intro | 1.142 / 0.627 s | 515 ms | 248 ms | 267 ms |
+| Mission 1 | 1.215 / 0.875 s | 340 ms | 93 ms | 247 ms |
+
+mGBA's dirty-line test returned before drawing on 169,648 of the intro's 480,000 visible lines. Forcing it to draw every line increased the median from 0.622 to 0.708 s across five runs. Zaza's Mode 0 effects cache checks for reuse after fetching background indices, evaluating sprites and preparing window masks. Rows that need composition also go through layer ranking, palette lookup and color effects. The redraw control accounts for 86 ms of mGBA's advantage on this scene. The cost difference between the two rendering pipelines extends beyond early row reuse. [Redraw and polling controls](../.zig-cache/bench/aw2-interpreter-gap/control.log) · [mGBA line counts](../.zig-cache/bench/aw2-interpreter-gap/intro-Mcache.lines) · [Zaza effects compositor](../src/display.zig)
+
+A separate pair of counter builds counted exactly **4,950,617 guest ARM instructions** inside the bundled BIOS decompression range `0x640–0x73F` on each emulator in the intro. Of these, 1,703,101 were `MOV r0,r0` padding instructions. Neither emulator executed this range in the measured Mission 1 window. Host samples attributed about **72 ms on Zaza and 15 ms on mGBA** to that same intro work. Zaza routes BIOS execution through its generic timed step. The step, bus fetch, pipeline advance and IRQ checks all appear in the samples. mGBA fetches directly from the active region and dispatches to a precompiled instruction handler until its event deadline. [Exact guest counts](../.zig-cache/bench/aw2-interpreter-gap/counts.log) · [Host sample breakdown](../.zig-cache/bench/aw2-interpreter-gap/leaves.log)
+
+The IWRAM mixer at `0x03001180–0x0300132F` accounted for about **251 ms on Zaza and 178 ms on mGBA** in the intro. Zaza's sampled work includes instruction classification, transfer decoding and shifter handling. mGBA dispatches directly to handlers specialized for forms such as ADD with ROR and ADD with ASR. These are observations about the execution paths. The samples do not isolate the cost of any one dispatch decision. Estimates weight each sampling run equally and scale by the uninstrumented CPU medians. The Zaza intro sampler replayed the boot checkpoint after acquiring the guest PC pointer. [Zaza and mGBA intro profiles](../.zig-cache/bench/aw2-interpreter-gap/intro-warm.log) · [Cost calculation](../.zig-cache/bench/aw2-interpreter-gap/costs.py)
+
+A temporary Zaza control entered HALT after a verified busy polling span when no enabled interrupt was pending. It saved about **50 ms in the intro and 46 ms on the map** versus stock. This control changes how CPU state advances through the wait. Its timings measure sensitivity to that shortcut, and overlap with the CPU samples. The earlier 159-million versus 19-million Thumb instruction comparison measured two configurations of mGBA. Zaza's current polling path already batches partial iterations across device events. [Five-run control](../.zig-cache/bench/aw2-interpreter-gap/control.log) · [Zaza keypad counts](../.zig-cache/bench/aw2-phase/final-counts.log)
+
+### Reusing tiled scanlines before drawing
+
+The shared software renderer can keep a completed scanline in tiled modes 0–2. On a hit it keeps the framebuffer pixels and restores the text fetch latch, skipping tile reads, sprite evaluation, layer ranking and color effects. All cartridges use the same checks. The first eligible row takes a snapshot of video memory. On subsequent frames the renderer compares changed BG and OBJ VRAM regions in 2 KiB and 1 KiB pages and compares the palette in 16-color banks. A text row depends on its screen entries, tile pages and palette banks, including the tile fetched past the right edge. Affine backgrounds conservatively depend on all BG pages and banks. Moving a sprite invalidates its old and new scanlines. [Row validation](../src/tiled_rows.zig) · [Background and sprite dependencies](../src/display.zig)
+
+The frame runner also copies the 1 KiB sprite attribute table at its hardware latch only when OAM has changed since the preceding latch. CPU and DMA writes mark the table dirty. The first latch in each frame run reads it afresh so edits to the backing memory between host calls are visible. The single-step entry point samples it at each latch.
+
+An HBlank write to VRAM makes subsequent tiled rows fall back to drawing for that frame. If this happens repeatedly, Zaza checks for a stable frame before it tries the cache again. The fallback matters on Donkey Kong, which reused zero complex rows in the boot benchmark. An instrumented build redrew every hit independently and compared all 240 pixels and the outgoing bus latch. The AW2 intro reused 169,625 of 457,788 complex rows (37.1%). The Mission 1 replay reused 306,190 of 480,000 (63.8%). All 33 framebuffer and serialized-machine checkpoints matched stock across the AW2 route and reset, Donkey Kong, SM64, LeafGreen and Crash. The full 9,088-frame AW2 replay also matched the stock BMP and WAV byte for byte. [Hit counts](../.zig-cache/bench/aw2-render-live/oam-coverage.log) · [Replay checks](../.zig-cache/bench/aw2-render-live/oam-verify.log)
+
+Each fresh process ran 3,000 frames against the same BIOS and an empty save. The table reports median wall-clock FPS and the median paired change in CPU time over six runs per build. Stock is `a26b55f`. mGBA measured **4,680 FPS** on the AW2 intro in the same rotation. [Fresh-start benchmark](profiling.md#repeat-the-fresh-start-comparison) · [Measurements](../.zig-cache/bench/aw2-render-live/retained.log)
+
+| ROM | Stock FPS | Early reuse FPS | CPU time change |
+| --- | ---: | ---: | ---: |
+| Advance Wars 2 intro | 2,646 | 2,811 | -6.0% |
+| Donkey Kong | 1,621 | 1,590 | +1.9% |
+| Pokémon LeafGreen | 2,593 | 2,743 | -5.4% |
+| SM64 benchmark | 2,027 | 2,018 | +0.4% |
+| ziggba bgAffine | 11,888 | 27,074 | -56.4% |
+| ziggba objDemo | 8,469 | 15,862 | -46.9% |
+| ziggba mode4flip | 52,621 | 53,563 | -1.9% |
+
+On Mission 1, six alternating pairs measured the same 3,000 frames of map panning after the 6,088-frame setup. Median CPU time fell from **1.180 s to 1.048 s**, or **11.3%** by paired change. [Input tape](replays/aw2-cleanup.input) · [Mission 1 measurements](../.zig-cache/bench/aw2-render-live/retained-map.log)
