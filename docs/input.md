@@ -407,3 +407,7 @@ build-mode diagnostics are visible. Embedders retain their own root
 ## Display profiles
 
 Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. The Mac remembers the selected profile across launches. Native screenshots and replay hashes use the original framebuffer.
+
+### Window scaling
+
+Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). The Mac remembers the choice.

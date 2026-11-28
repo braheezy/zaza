@@ -169,6 +169,8 @@ The renderer shall support enhanced internal resolutions for eligible graphics, 
 
 Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered scaling shall be supported.
 
+The macOS player supports integer and fractional scaling with nearest-neighbor sampling. High-quality filtered scaling remains open.
+
 - [ ] **REQ-035 — Shader effects**
 
 The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.

@@ -195,6 +195,7 @@ const App = struct {
     });
 
     menu: Menu = undefined,
+    fractional_scaling: std.atomic.Value(bool) = .init(false),
     display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
     finder_ready: bool = false,
@@ -253,6 +254,7 @@ const App = struct {
         app.window_id = window_id;
         lockWindowSize(window);
         app.menu = try Menu.install(app, performCommand);
+        app.fractional_scaling.store(Menu.savedFractionalScaling(), .monotonic);
         const profile = Menu.savedProfile();
         app.menu.checkProfile(profile);
         app.display_profile.store(profile, .monotonic);
@@ -324,6 +326,11 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
+            .toggle_fractional_scaling => {
+                const enabled = !app.fractional_scaling.load(.monotonic);
+                app.menu.selectFractionalScaling(enabled);
+                app.fractional_scaling.store(enabled, .monotonic);
+            },
             .display_profile => {
                 const profile: u32 = @intCast(slot);
                 app.menu.selectProfile(profile);
@@ -747,15 +754,18 @@ const App = struct {
             }},
         }));
         defer pass.release();
-        const scale = @min(window.framebuffer_width / video.width, window.framebuffer_height / video.height);
-        if (scale != 0) {
-            const width = scale * video.width;
-            const height = scale * video.height;
+        const bounds_w: f32 = @floatFromInt(window.framebuffer_width);
+        const bounds_h: f32 = @floatFromInt(window.framebuffer_height);
+        const fit = @min(bounds_w / video.width, bounds_h / video.height);
+        const scale = if (app.fractional_scaling.load(.monotonic)) fit else @floor(fit);
+        if (scale > 0) {
+            const width = @min(bounds_w, scale * video.width);
+            const height = @min(bounds_h, scale * video.height);
             pass.setViewport(
-                @floatFromInt((window.framebuffer_width - width) / 2),
-                @floatFromInt((window.framebuffer_height - height) / 2),
-                @floatFromInt(width),
-                @floatFromInt(height),
+                @floor((bounds_w - width) / 2),
+                @floor((bounds_h - height) / 2),
+                width,
+                height,
                 0,
                 1,
             );
