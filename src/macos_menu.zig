@@ -230,10 +230,10 @@ pub fn updateStates(menu: *const @This(), occupied: ?[slots]bool) void {
         send(items.load, "setEnabled:", void, .{exists});
         if (items.delete) |item| {
             send(item, "setEnabled:", void, .{exists});
-            const submenu = send(item, "menu", *Id, .{});
+            const slot_item = send(item, "parentItem", *Id, .{});
             var buf: [48]u8 = undefined;
             const title = std.fmt.bufPrintZ(&buf, "Slot {d} — {s}", .{ i, if (exists) "Saved" else "Empty" }) catch unreachable;
-            send(submenu, "setTitle:", void, .{string(title)});
+            send(slot_item, "setTitle:", void, .{string(title)});
         }
     }
 }
@@ -264,6 +264,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
 fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
     const item = send(class("NSMenuItem"), "new", *Id, .{});
     defer item.release();
+    send(item, "setTitle:", void, .{string(title)});
     send(bar, "addItem:", void, .{item});
     const menu = send(send(class("NSMenu"), "alloc", *Id, .{}), "initWithTitle:", *Id, .{string(title)});
     defer menu.release();
