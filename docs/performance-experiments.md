@@ -1261,3 +1261,43 @@ The same intro then sent 178,860 scanlines through the effects compositor, a 51.
 Each workload used four alternating release-build pairs from the same checkpoint. In the separate fresh-boot AW2 comparison, six runs per binary measured 1,730 FPS for the baseline, **1,882 FPS** for the updated renderer and 4,584 FPS for mGBA. [Paired timings](../.zig-cache/bench/shared-effects/timing.log) · [Boot timings](../.zig-cache/bench/shared-effects/line-fps.json)
 
 LeafGreen still sent 227,901 scanlines through the effects compositor with only 192,645 changed pixels across the entire intro. Profile partial-width windows in that replay to locate the remaining per-pixel work. [LeafGreen counts](../.zig-cache/bench/shared-effects/leaf.counts)
+
+### Why Advance Wars 2 still trails mGBA
+
+At Zaza `81ca02e` and mGBA `feeea8f5c`, both cores used the US ROM, bundled BIOS, empty save and software rendering. The intro timer covered frames 1–3,000. The Mission 1 timer covered frames 6,089–9,088 of the same input tape. CPU seconds below are medians of four runs per configuration with setup excluded. The off controls selected Zaza's standard runner for the same ROM and set mGBA's idle mode to `ignore`. [Input tape](replays/aw2-cleanup.input) · [Timing runs](../.zig-cache/bench/aw2-gap-81ca02e/times.log)
+
+| 3,000-frame window | Zaza | mGBA | Gap | Zaza idle shortcut off | mGBA idle shortcut off | Gap with both off |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intro | 1.566 s | 0.622 s | 0.944 s | 2.060 s | 1.244 s | 0.816 s |
+| Mission 1 map | 1.704 s | 0.875 s | 0.829 s | 2.112 s | 1.408 s | 0.705 s |
+
+The shortcuts do different amounts of work. Zaza batches complete, verified iterations before the next device deadline. mGBA halts on repeated visits to its configured loop address. The diagnostic builds counted the following events separately from timings. Turning off mGBA's shortcut raised intro Thumb instructions from 19.30 million to 159.44 million while its ARM instruction count stayed at 73.36 million. [Counters](../.zig-cache/bench/aw2-gap-81ca02e/counts.log) · [mGBA idle handling](https://github.com/mgba-emu/mgba/blob/feeea8f5c2f53f3fc10e534b54c1b4f7366a42f2/src/gba/memory.c#L252-L259)
+
+| Count with default behavior | Intro | Mission 1 map |
+| --- | ---: | ---: |
+| Zaza polling iterations handled in batches | 3,053,893 | 2,351,791 |
+| Zaza explicit keypad reads | 1,433,093 | 1,243,161 |
+| mGBA explicit keypad reads | 8,870 | 9,000 |
+| Zaza executions of the mixer multiply at `0x030012AC` | 2,158,232 | 2,266,563 |
+| mGBA executions of the same multiply | 2,153,304 | 2,266,563 |
+
+At the recognized keypad instruction in the intro, 1,012,703 batch attempts succeeded. Another 1,425,566 reached a known busy callback with too few cycles left for one complete pass. The limiting event was a display edge in 980,870 cases and a timer overflow in 444,696. Short intervals account for over 99% of all declined attempts at that instruction. Start with the partial iteration at a display edge when improving the existing wait path. [Deadline counters](../.zig-cache/bench/aw2-gap-81ca02e/deadlines.log)
+
+Five host profiles per core and scene used separate runs and five sampling intervals. Scaling each core's mean sample shares by its uninstrumented CPU median gives an estimated **0.62 s of intro gap in CPU and bus execution, 0.29 s in LCD rendering and 0.03 s in device service**. Within CPU and bus execution, samples with a known guest PC attributed about 0.26 s of excess host time to the polling code and 0.12 s to the IWRAM mixer region at `0x03001180–0x0300132F`. Some guest PCs were unavailable, so those figures are approximate. Forcing mGBA's software renderer to redraw clean scanlines cost it 0.087 s in the intro and 0.051 s on the map. Row reuse explains part of its renderer advantage. [Host profiles](../.zig-cache/bench/aw2-gap-81ca02e/profiles.log) · [Timing controls](../.zig-cache/bench/aw2-gap-81ca02e/study.py)
+
+A diagnostic Zaza build entered HALT after an already verified idle batch if no enabled interrupt was pending. This saved another 0.348 s in the intro and 0.317 s on the map. Its framebuffer matched at 17 checkpoints and the 9,088-frame replay WAV matched byte for byte. However, the guest PC, registers and IWRAM contents differed from stock at 13 of 15 architectural checkpoints. At frame 500 stock reached VBlank at PC `0x08036E18`, four cycles later than the experiment at `0x08036E1E`. This experiment was discarded. To recover that time faithfully, a wait optimization must reproduce where the CPU is inside the loop when an interrupt or DMA can observe it. [Replay comparison](../.zig-cache/bench/aw2-gap-81ca02e/diag-verify.log) · [Architectural comparison](../.zig-cache/bench/aw2-gap-81ca02e/states.log)
+
+### Advance Wars 2 idle loop at device boundaries
+
+Starting from `81ca02e`, the AW2 runner records one busy pass with the timed Thumb interpreter, including the CPU registers, active stack words, instruction queue, cartridge prefetch and cycle counters after every instruction. It uses those instruction boundaries to service display and timer events at the same point in a partial iteration as the interpreter. The data lives in the frame runner's cache. A changed callback, keys, stack pointer, saved register or flag invalidates the recorded inputs.
+
+| Explicit keypad reads over 3,000 frames | Baseline Zaza | Partial iterations | With DMA resumption | mGBA default |
+| --- | ---: | ---: | ---: | ---: |
+| AW2 intro | 1,433,093 | 45,345 | 15,962 | 8,870 |
+| Mission 1 cursor replay | 1,243,161 | 41,640 | 16,152 | 9,000 |
+
+The first version dropped out of the idle loop at 30,970 DMA stalls in the intro. The retained version checks the loop's RAM inputs, keys, wait states and stack after DMA. It executes ordinary instructions until the fetch state matches the recorded instruction boundary again. [Initial counters](../.zig-cache/bench/aw2-phase/reasons.log) · [Final counters](../.zig-cache/bench/aw2-phase/final-counts.log)
+
+In the standard 3,000-frame boot benchmark, median Zaza throughput rose from 1,838 to 2,283 FPS (+24.2%). mGBA reached 4,511 FPS on the same ROM. An earlier six-run comparison measured 1,868, 2,240 and 4,392 FPS respectively (+19.9% for Zaza). Five alternating pairs of replay runs reduced host CPU time by a median of 18.8% in the intro and 15.7% on the Mission 1 map. The same comparison on Donkey Kong and the interrupts demo stayed within 0.4% of baseline. Most of the speedup came from handling partial iterations. Resuming after DMA cut the remaining explicit reads by over 60%, with mixed timing results across three pairs (0.5% faster in the intro, 1.0% slower on the map). [Boot benchmark](../.zig-cache/bench/aw2-phase/native-fps.log) · [Earlier run](../.zig-cache/bench/aw2-phase/final-fps.log) · [Replay timings](../.zig-cache/bench/aw2-phase/final-timings.log) · [DMA comparison](../.zig-cache/bench/aw2-phase/dma-pairs.log)
+
+The differential test places HBlank DMA at every cycle of both callback paths. DMA reads the live stack word and either overwrites the busy flag or writes unrelated RAM. The test compares CPU, bus and elapsed cycles against single stepping. The two release builds with state-dump instrumentation also matched at all 17 framebuffer and serialized-state checkpoints, including the reset-key chord. The production builds produced byte-identical audio and final frames across the full 9,088-frame replay. [State and output comparisons](../.zig-cache/bench/aw2-phase/final-states.log)

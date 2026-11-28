@@ -247,10 +247,10 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
         timing.vblank_start,
         timing.cycles_per_frame,
     );
-    var cache: Cpu.PollCache = .{};
+    var cache: BatchCache(profile) = .{};
     var remaining = instruction_budget;
     while (remaining != 0) {
-        remaining -= try self.stepBatchCached(remaining, &cache, profile);
+        remaining -= try self.stepBatchCached(remaining, profile, &cache);
         if (self.elapsed_cycles >= target) return;
     }
     return error.InstructionBudgetExceeded;
@@ -258,18 +258,38 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
 
 // Defer device updates only while every elapsed cycle precedes the first event.
 fn stepBatch(self: *Machine, limit: usize) !usize {
-    var cache: Cpu.PollCache = .{};
     return switch (self.cartridge_profile) {
-        inline else => |profile| self.stepBatchCached(limit, &cache, profile),
+        inline else => |profile| blk: {
+            var cache: BatchCache(profile) = .{};
+            break :blk self.stepBatchCached(limit, profile, &cache);
+        },
     };
 }
 
-fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache, comptime profile: CartridgeProfile) !usize {
+fn BatchCache(comptime profile: CartridgeProfile) type {
+    return struct {
+        thumb: Cpu.PollCache = .{},
+        trace: switch (profile) {
+            .standard => struct {},
+            .advance_wars_2_usa => @import("cartridge_profile.zig").Aw2PollTrace,
+        } = .{},
+    };
+}
+
+fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProfile, cache: *BatchCache(profile)) !usize {
+    // Ordinary CPU execution breaks trace continuity. DMA rechecks the live inputs.
+    const trace = &cache.trace;
+    const next = if (profile != .standard) trace.next else null;
+    if (profile != .standard) trace.next = null;
     const bus = &self.bus;
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.halted or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
+        const dma_stall = self.dma_cycles_pending != 0;
         try self.stepTimed();
+        if (profile != .standard and dma_stall) {
+            if (next) |phase| trace.afterDma(bus, phase);
+        }
         return 1;
     }
     var interval = @min(self.next_display_edge - self.elapsed_cycles, bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
@@ -293,12 +313,13 @@ fn stepBatchCached(self: *Machine, limit: usize, cache: *Cpu.PollCache, comptime
     }
     if (!self.cpu.inArmState() and cartridge and !bus.irqLine()) {
         if (profile != .standard) {
-            if (profile.repeatThumbPoll(&self.cpu, bus, limit, interval)) |run| {
-                self.advanceClock(run.cycles);
+            if (try trace.run(self, next, limit, interval)) |run| {
+                if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
+                if (run.edge_cycles != 0) self.advanceClock(run.edge_cycles);
                 return run.instructions;
             }
         }
-        return self.runThumbBatch(limit, interval, cache);
+        return self.runThumbBatch(limit, interval, &cache.thumb);
     }
     return self.runBatch(limit, .generic);
 }
@@ -702,11 +723,11 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             batched.cpu.cpsr |= 1 << 5;
             batched.cpu.instruction_address = pc;
             batched.cpu.pipeline = .{ bus.fetch16(pc, .nonsequential), bus.fetch16(pc + 2, .sequential) };
-            var cache: Cpu.PollCache = .{};
+            var cache: BatchCache(.standard) = .{};
             var reference = batched;
             for (0..64) |i| {
                 const limit = [_]usize{ 1, 4, 17, 200 };
-                const count = try batched.stepBatchCached(limit[i % limit.len], &cache, .standard);
+                const count = try batched.stepBatchCached(limit[i % limit.len], .standard, &cache);
                 try std.testing.expect(count > 0 and count <= limit[i % limit.len]);
                 for (0..count) |_| try reference.stepTimed();
                 try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -716,7 +737,7 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
                 if (batched.cpu.registers[4] == 42) break;
             } else return error.DmaNotObserved;
             if (flag_address >> 24 == 3) {
-                for (cache.entries) |entry| {
+                for (cache.thumb.entries) |entry| {
                     if (entry.pc != 0 and entry.address == flag_address) break;
                 } else return error.PollLoopNotCached;
             }
@@ -747,11 +768,11 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
             bus.fetch16(Bus.rom_base + 2, .sequential),
         };
         var reference = batched;
-        var cache: Cpu.PollCache = .{};
+        var cache: BatchCache(.standard) = .{};
         const limits = [_]usize{ 32, 1, 17, 256 };
         for (0..16) |i| {
             const limit = limits[i % limits.len];
-            const count = try batched.stepBatchCached(limit, &cache, .standard);
+            const count = try batched.stepBatchCached(limit, .standard, &cache);
             try std.testing.expect(count > 0 and count <= limit);
             for (0..count) |_| try reference.stepTimed();
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -760,8 +781,8 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
             try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
             if (batched.cpu.instruction_address == 0x18) break;
         } else return error.HBlankIrqNotObserved;
-        try std.testing.expectEqual(Bus.rom_base, cache.entries[0].pc);
-        try std.testing.expectEqual(@as(u32, 0), cache.entries[0].address);
+        try std.testing.expectEqual(Bus.rom_base, cache.thumb.entries[0].pc);
+        try std.testing.expectEqual(@as(u32, 0), cache.thumb.entries[0].address);
         try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
     }
 }
@@ -1227,18 +1248,56 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
     initial.bus.prefetch_word = 0x1C10_1C10;
     initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2 };
 
-    for ([_]u32{ 0x0803_68E9, 0x0803_69BD }, [_]usize{ 29, 31 }, [_]u64{ 143, 156 }) |callback, steps, cycles| {
+    for ([_]u32{ 0x0803_68E9, 0x0803_69BD }, [_]usize{ 29, 31 }, [_]usize{ 143, 156 }) |callback, steps, cycles| {
         std.mem.writeInt(u32, initial.bus.iwram[0x40EC..][0..4], callback, .little);
-        for ([_]u64{ cycles - 1, cycles, cycles + 1, 3 * cycles + 1 }, [_]usize{ 3 * steps, 3 * steps, 3 * steps, 2 * steps + 1 }) |edge, limit| {
+        var cache: BatchCache(.advance_wars_2_usa) = .{};
+        var warm = initial;
+        try std.testing.expectEqual(steps, try warm.stepBatchCached(steps, .advance_wars_2_usa, &cache));
+        // Ring the timer across several complete iterations, then let IRQ
+        // synchronization force a handoff from the middle of the recorded loop.
+        var timed = initial;
+        timed.bus.timers.write(u32, 0x0400_0100, 0x00C0_FDFF);
+        timed.bus.irq_enable = 8;
+        var reference = timed;
+        cache.trace.next = null;
+        for ([_]usize{ 3 * steps + 2, @as(usize, std.math.maxInt(usize)), 1, 4 }) |limit| {
+            const done = try timed.stepBatchCached(limit, .advance_wars_2_usa, &cache);
+            for (0..done) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, timed.cpu);
+            try std.testing.expectEqualDeep(reference.bus, timed.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, timed.elapsed_cycles);
+        }
+
+        // Place HBlank at every cycle in the loop. DMA observes the live stack
+        // even inside PUSH or LDRH. Alternate between invalidating the callback
+        // flag and an unrelated write that only disturbs the fetch stream.
+        for (1..cycles + 1) |edge| {
             var batched = initial;
+            const sp = batched.cpu.registers[13];
+            batched.bus.dma.channels[0] = .{ .control = 0xA400, .latched_count = 1, .next_source = sp, .next_destination = 0x0200_0000 };
+            const changes_flag = edge % 2 == 0;
+            batched.bus.dma.channels[1] = .{ .control = 0xA400, .latched_count = 1, .next_source = 0x0200_0004, .next_destination = if (changes_flag) 0x0300_4094 else 0x0200_0008 };
             batched.advanceClock(batched.next_display_edge - edge);
             var scalar = batched;
-            const done = try batched.stepBatch(limit);
-            if (edge > cycles) try std.testing.expectEqual(@min((edge - 1) / cycles, limit / steps) * steps, done);
-            for (0..done) |_| try scalar.stepTimed();
-            try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
-            try std.testing.expectEqualDeep(scalar.bus, batched.bus);
-            try std.testing.expectEqual(scalar.elapsed_cycles, batched.elapsed_cycles);
+            cache.trace.next = null;
+            for ([_]usize{ 1, 5, 3 * steps, steps, 2, 5, steps, 2 * steps }) |limit| {
+                const done = try batched.stepBatchCached(limit, .advance_wars_2_usa, &cache);
+                try std.testing.expect(done > 0 and done <= limit);
+                for (0..done) |_| try scalar.stepTimed();
+                try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+                try std.testing.expectEqual(scalar.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(scalar.dma_cycles_pending, batched.dma_cycles_pending);
+                // The sparse fixture covers only the busy branch, so finish after
+                // DMA invalidation, before the callback enters its work branch.
+                if (batched.bus.iwram[0x4094] == 0) {
+                    _ = try batched.stepBatchCached(1, .advance_wars_2_usa, &cache);
+                    try scalar.stepTimed();
+                    try std.testing.expectEqual(null, cache.trace.next);
+                    try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+                    break;
+                }
+            }
         }
     }
 
@@ -1258,7 +1317,7 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
             else => unreachable,
         }
         const expected = declined;
-        try std.testing.expect(CartridgeProfile.advance_wars_2_usa.repeatThumbPoll(&declined.cpu, &declined.bus, 100, 1000) == null);
+        try std.testing.expect(@import("cartridge_profile.zig").aw2Loop(&declined.cpu, &declined.bus) == null);
         try std.testing.expectEqualDeep(expected.cpu, declined.cpu);
         try std.testing.expectEqualDeep(expected.bus, declined.bus);
     }
