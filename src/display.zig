@@ -40,6 +40,30 @@ pub const Display = struct {
 
     effects_row: ?*EffectsCache.Lookup = null,
 
+    const FadedPalette = struct {
+        source: [1024]u8 = undefined,
+        colors: [512]video.Rgb = undefined,
+        fade: ?i8 = null,
+        ready: bool = false,
+
+        fn lookup(cache: *FadedPalette, palette: *const [1024]u8, fade: i8) ?*const [512]video.Rgb {
+            if (cache.fade != fade or !std.mem.eql(u8, &cache.source, palette)) {
+                // A raster effect can change the palette or fade on every line.
+                // Expand all 512 entries only once a second row can use them.
+                cache.source = palette.*;
+                cache.fade = fade;
+                cache.ready = false;
+                return null;
+            }
+            if (!cache.ready) {
+                for (&cache.colors, 0..) |*rgb, i| rgb.* = video.decodeColor(readHalf(palette, i * 2));
+                adjustBrightness(&cache.colors, fade);
+                cache.ready = true;
+            }
+            return &cache.colors;
+        }
+    };
+
     // The RGB output remains in the framebuffer. Compare the resolved inputs so
     // writes to unrelated tiles and offscreen sprites can still reuse the row.
     pub const EffectsCache = struct {
@@ -54,6 +78,8 @@ pub const Display = struct {
         valid: std.StaticBitSet(video.height) = .initEmpty(),
         entries: [video.height]Entry = undefined,
         palette: [1024]u8 = @splat(0),
+
+        faded_palette: FadedPalette = .{},
 
         pub const Lookup = struct {
             cache: *EffectsCache,
@@ -167,6 +193,8 @@ pub const Display = struct {
         if (self.control & (1 << 12) != 0 and (front_mask orelse 0x1F) & 0x10 != 0) self.drawObjects(y, mosaic, &pixels);
 
         if (front_only) {
+            const level: i8 = if (brightness) @intCast(effect.brightness) else 0;
+            const fade = if (effect.control & 0x40 != 0) -level else level;
             const tiled_affine_row = (mode == 1 or mode == 2) and
                 (affine[0] == null or affine[0].?.mosaic_width == 1) and
                 (affine[1] == null or affine[1].?.mosaic_width == 1);
@@ -176,11 +204,10 @@ pub const Display = struct {
                 }
             }
             if (tiled_affine_row or bitmap_row or (affine[0] == null and affine[1] == null)) {
-                for (row, pixels) |*output, pixel| {
-                    output.* = video.decodeColor(pixel.color(self.palette));
-                }
+                self.drawIndexedRow(row, &pixels, fade);
             } else {
                 self.composeAffineRow(row, &pixels, affine);
+                if (fade != 0) adjustBrightness(row, fade);
             }
         } else {
             const backdrop: Pixel = .{
@@ -190,18 +217,30 @@ pub const Display = struct {
             };
             self.composeEffects(row, backgrounds[0..text_count], &bg_indices, affine, &pixels, backdrop, effect);
         }
-        if (brightness) adjustRowBrightness(row, effect);
         if (self.green_swap) video.swapGreen(row);
     }
 
+    fn drawIndexedRow(self: Display, row: *[video.width]video.Rgb, pixels: *const [video.width]PalettePixel, fade: i8) void {
+        const faded_row = if (fade != 0) self.effects_row else null;
+        if (faded_row) |lookup| {
+            if (lookup.cache.faded_palette.lookup(self.palette, fade)) |colors| {
+                for (row, pixels) |*output, pixel| output.* = colors[pixel.index];
+                return;
+            }
+        }
+        for (row, pixels) |*output, pixel| output.* = video.decodeColor(pixel.color(self.palette));
+        if (fade != 0) adjustBrightness(row, fade);
+    }
+
     // RGB expansion preserves the original five bits in the high bits of each channel.
-    noinline fn adjustRowBrightness(row: *[video.width]video.Rgb, effect: Effects) void {
-        for (std.mem.asBytes(row)) |*component| {
+    noinline fn adjustBrightness(colors: []video.Rgb, fade: i8) void {
+        const factor: u16 = @abs(fade);
+        for (std.mem.sliceAsBytes(colors)) |*component| {
             const channel: u16 = component.* >> 3;
-            const adjusted = if (effect.control & 0x40 == 0)
-                channel + (((31 - channel) * effect.brightness) >> 4)
+            const adjusted = if (fade > 0)
+                channel + (((31 - channel) * factor) >> 4)
             else
-                channel - ((channel * effect.brightness) >> 4);
+                channel - ((channel * factor) >> 4);
             component.* = video.expandChannel(@intCast(adjusted));
         }
     }
@@ -1857,6 +1896,51 @@ test "Mode 1 brightness matches the effects compositor across fade levels and OB
             try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
             try std.testing.expectEqual(expected_latch, latch);
             if (control == 0x3FBF) try std.testing.expectEqual(video.decodeColor(0x03E0), actual[0]);
+        }
+    }
+}
+
+test "indexed scanlines pick up live BG and OBJ palette writes and fade changes" {
+    var regs: DisplayRegisters = .{};
+    var vram: [background_vram_size + object_vram_size]u8 = @splat(0);
+    @memset(vram[background_vram_size..][0..32], 0x11);
+    var oam: [1024]u8 = @splat(0);
+    for (1..128) |i| oam[i * 8 + 1] = 2;
+    var palette: [1024]u8 = @splat(0);
+    var cache: Display.EffectsCache = .{};
+    var lookup = cache.begin(0);
+    const display: Display = .{
+        .control = 0x1001, // Mode 1 with a regular OBJ over the backdrop.
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+        .effects_row = &lookup,
+    };
+    const all_visible: [video.width]u8 = @splat(0x0F);
+    var reference = display;
+    reference.effects_row = null;
+    reference.bg_pixel_mask = &all_visible;
+    for ([_]u16{ 0, 0x00BF, 0x00FF }) |control| {
+        regs.write(0x0400_0050, control);
+        for ([_]u16{ 4, 11 }) |level| {
+            regs.write(0x0400_0054, level);
+            // Change each bank independently after the cached palette has been used.
+            for ([_]?usize{ null, 0, 0x202 }) |write_offset| {
+                if (write_offset) |offset| palette[offset] ^= 0xE3;
+                for (0..3) |line| {
+                    var actual: [video.width]video.Rgb = undefined;
+                    var expected: @TypeOf(actual) = undefined;
+                    var latch: u16 = 0;
+                    var expected_latch = latch;
+                    display.renderLine(line, &actual, &latch);
+                    reference.renderLine(line, &expected, &expected_latch);
+                    try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                    try std.testing.expectEqual(expected_latch, latch);
+                }
+            }
         }
     }
 }

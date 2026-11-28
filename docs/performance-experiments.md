@@ -1642,3 +1642,27 @@ A final five-rotation comparison repeated the frame windows with both Zaza relea
 | **All 3,000** | **107.6 ms** | **39.3 ms** |
 
 Of the seven control ROMs, objAffine had the largest paired CPU increase (+0.25%) and LeafGreen had the largest saving (−1.89%). The next rendering investigation is frames 1–452, where the remaining gap is 13.4 ms and the two changes saved no measurable time. [Control results](../.zig-cache/bench/affine-effects/final.log)
+
+### Reuse palette colors across uniformly faded scanlines
+
+At `df42c70`, AW2's first 452 frames spent about 8.4 ms looking up and expanding indexed colors to RGB. On 14,560 scanlines the renderer then spent another 6.8 ms adjusting the three color channels of 3.49 million output pixels. The same palette and brightness setting applied to many consecutive rows. Four instrumented runs timed the stages separately at scene boundaries. [Stage timings and row counts](../.zig-cache/bench/aw2-early/stages.log)
+
+The shared renderer now applies uniform brightness to the 512 background and OBJ palette entries and looks up the resulting RGB value for each winning pixel. The first eligible row after a palette or fade change draws directly. A second eligible row with identical palette bytes and fade builds the table, so games that change colors on every scanline avoid rebuilding it. The existing compositor resolves per-pixel effects and sprite blending. [Renderer](../src/display.zig)
+
+In a 12-rotation checkpoint trial, fusing RGB conversion and brightness in one pass saved 4.1% of total CPU time. Caching both faded and ordinary palette colors saved 6.4%. A follow-up found that including ordinary colors slowed bgAffine by 3.8%. Restricting the lookup to uniformly faded rows retained most of the AW2 gain and recovered bgAffine's performance. [Prototype trials](../.zig-cache/bench/aw2-early/experiments.log) · [Scope comparison](../.zig-cache/bench/aw2-early/check-narrow.log)
+
+Ten rotating runs measured release-build process CPU from boot through frame 452. Subtracting each emulator's drawing-disabled median estimates rendering cost. Both Zaza builds share the same drawing-disabled control. [Frame-window measurements](../.zig-cache/bench/aw2-early/phase.log)
+
+| Frames 1–452 | Zaza before | Zaza after | mGBA |
+| --- | ---: | ---: | ---: |
+| Total CPU | 127.52 ms | 120.78 ms | 84.13 ms |
+| Drawing disabled | 93.63 ms | 93.63 ms | 62.04 ms |
+| Estimated drawing cost | 33.89 ms | 27.15 ms | 22.09 ms |
+
+This closed 6.74 ms (57%) of the 11.80 ms rendering gap. Frames 251–281 went from 4.04 to 1.75 ms of drawing time (mGBA 1.69 ms). Frames 359–452 went from 10.78 to 6.12 ms (mGBA 6.87 ms). The remaining renderer target is frames 1–250, at 14.30 ms against mGBA's 8.74 ms. Across all 452 frames the larger end-to-end difference, 31.59 ms, is already visible with drawing disabled.
+
+The standard fresh-process wall-clock benchmark measured **3,198 → 3,357 FPS** for Zaza, with mGBA at **4,143 FPS**, over six runs per build. This includes process startup and shutdown. [FPS measurements](../.zig-cache/bench/aw2-early/fps.log)
+
+All 12 display and dependency tests passed. A differential test exercises consecutive indexed rows, independent writes to the backdrop and OBJ palettes, changes of fade direction and level, and green swap. Every supported visible scanline and outgoing text-fetch latch matched the baseline across the 9,088-frame AW2 replay and 3,000 frames apiece of Donkey Kong, LeafGreen, bgAffine, objAffine, objDemo and mode4flip. AW2's final BMP and WAV were byte-identical. [Replay checks](../.zig-cache/bench/aw2-early/verify.log)
+
+Six paired 3,000-frame checkpoint runs measured 1.11% less CPU for the full AW2 intro and 0.02% less on the Mission 1 map pan. In six fresh-process pairs per control, CPU changed by −0.04% on bgAffine, −0.32% on objDemo, −1.48% on mode4flip, +0.33% on LeafGreen and +0.19% on Donkey Kong. [AW2 checkpoints](../.zig-cache/bench/aw2-early/long.log) · [Control results](../.zig-cache/bench/aw2-early/controls.log)
