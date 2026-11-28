@@ -35,15 +35,20 @@ pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Em
 }
 
 pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
+    const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
+    defer dir.close(io);
+    try self.writeState(dir, names[slot], gpa, io, machine);
+    self.occupied[slot] = true;
+}
+
+pub fn writeState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
     var data: std.Io.Writer.Allocating = .init(gpa);
     defer data.deinit();
     try transferMachine(&data.writer, &machine.machine);
     if (machine.machine.bus.rtc) |*rtc| try transfer(&data.writer, rtc);
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
-    const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
-    defer dir.close(io);
-    var file = try dir.createFileAtomic(io, names[slot], .{ .replace = true });
+    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
     const version: u8 = if (machine.machine.bus.rtc != null) 3 else if (machine.machine.bus.power_mode == .stop) 2 else 1;
     for ([_][]const u8{ magic, &.{version}, &self.identity, &digest, data.written() }) |part| {
@@ -51,13 +56,16 @@ pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
     }
     try file.file.sync(io);
     try file.replace(io);
-    self.occupied[slot] = true;
 }
 
 pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, self.directory, .{});
     defer dir.close(io);
-    const data = try dir.readFileAlloc(io, names[slot], gpa, .limited(2 * 1024 * 1024));
+    try self.readState(dir, names[slot], gpa, io, machine);
+}
+
+pub fn readState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
+    const data = try dir.readFileAlloc(io, name, gpa, .limited(2 * 1024 * 1024));
     defer gpa.free(data);
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;

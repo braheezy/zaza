@@ -92,7 +92,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     return output.toOwnedSliceSentinel(0);
 }
 
-fn escaped(w: *std.Io.Writer, value: []const u8) !void {
+pub fn escaped(w: *std.Io.Writer, value: []const u8) !void {
     for (value) |c| switch (c) {
         '&' => try w.writeAll("&amp;"),
         '<' => try w.writeAll("&lt;"),

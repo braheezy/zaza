@@ -71,37 +71,10 @@ pub fn edit(current: Bindings, config: *const Config) !?Bindings {
         if (config.action(key, .{}) != null) try html.writer.print("'{s}',", .{@tagName(key)});
     }
     try html.writer.writeAll("]);\n" ++ @embedFile("keyboard.js") ++ "</script>\x00");
-    const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 660, .height = 370 } };
-    const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ frame, @as(usize, 3), @as(usize, 2), false });
-    defer panel.release();
-    send(panel, "setReleasedWhenClosed:", void, .{false});
-    send(panel, "setTitle:", void, .{string("Configure Keyboard")});
-    send(panel, "center", void, .{});
-    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame});
-    defer web.release();
-    send(panel, "setContentView:", void, .{web});
-    _ = send(panel, "makeFirstResponder:", bool, .{web});
-    _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(@ptrCast(html.written().ptr)), @as(?*Id, null) });
-    const app = objc.app_kit.Application.sharedApplication();
-    const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});
-    defer {
-        send(app, "endModalSession:", void, .{session});
-        send(panel, "orderOut:", void, .{@as(?*Id, null)});
-    }
-    while (true) {
-        const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
-        defer send(pool, "drain", void, .{});
-        if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) return null;
-        const until = send(class("NSDate"), "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, 0.05)});
-        send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
-        const title = send(web, "title", ?*Id, .{}) orelse continue;
-        const command = std.mem.span(send(title, "UTF8String", [*:0]const u8, .{}));
-        if (std.mem.eql(u8, command, "cancel")) return null;
-        if (std.mem.startsWith(u8, command, "save:")) {
-            const value = command["save:".len..];
-            const result = try Bindings.decode(value);
-            send(defaults(), "setObject:forKey:", void, .{ string(value), string(preference) });
-            return result;
-        }
-    }
+    const allocator = std.heap.page_allocator;
+    const value = try @import("web_dialog.zig").run(allocator, "Configure Keyboard", .{ .width = 660, .height = 370 }, @ptrCast(html.written().ptr), "save:") orelse return null;
+    defer allocator.free(value);
+    const result = try Bindings.decode(value);
+    send(defaults(), "setObject:forKey:", void, .{ string(value), string(preference) });
+    return result;
 }

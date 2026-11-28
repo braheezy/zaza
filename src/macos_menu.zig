@@ -26,6 +26,7 @@ pub const Action = enum(isize) {
     toggle_half_speed,
     advance_frame,
     quit,
+    manage_states,
     save_state,
     load_state,
     delete_state,
@@ -54,6 +55,7 @@ half_speed_item: *Id,
 advance_frame_item: *Id,
 patch_item: *Id,
 screenshot_item: *Id,
+manage_states_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
 recent_items: [10]*Id,
@@ -139,6 +141,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(audio, "setAutoenablesItems:", void, .{false});
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const states = addSubmenu(bar, "States");
+    const manage_states_item = addCommand(states, target, action, .manage_states, "Manage Save States…", "");
     send(states, "setAutoenablesItems:", void, .{false});
     var items: [slots]SlotItems = undefined;
     items[0] = .{
@@ -171,6 +174,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
         .screenshot_item = screenshot_item,
+        .manage_states_item = manage_states_item,
         .state_items = items,
         .mute_item = mute_item,
     };
@@ -289,6 +293,7 @@ pub fn updateMute(menu: @This(), muted: ?bool) void {
 }
 
 pub fn updateStates(menu: *const @This(), occupied: ?[slots]bool) void {
+    send(menu.manage_states_item, "setEnabled:", void, .{occupied != null});
     for (menu.state_items, 0..) |items, i| {
         const exists = if (occupied) |used| used[i] else false;
         send(items.save, "setEnabled:", void, .{occupied != null});

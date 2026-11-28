@@ -17,6 +17,7 @@ test {
     _ = @import("machine_tests.zig");
     _ = @import("desktop_config.zig");
     _ = @import("state_file.zig");
+    _ = @import("named_states.zig");
     _ = @import("rewind.zig");
     _ = @import("ips.zig");
     _ = @import("xdelta.zig");

@@ -133,6 +133,13 @@ opening a different ROM starts a fresh history.
 
 ## Save states
 
+Choose **States → Manage Save States…** with a game open. Gameplay waits while
+the manager is open. **New state…** saves the current moment under a name you
+choose. The newest states appear first, each with its capture time and a
+thumbnail. You can load, rename, or delete a state from its row. Names may
+repeat, and renaming keeps the original timestamp. Named states use the same
+cartridge, BIOS, and save-hardware identity as the quick and numbered slots.
+
 Press **⌘S** before a difficult section and **⌘L** to retry from that frame.
 Quick Save replaces the quick slot immediately. The window title confirms each
 operation. Loading while paused shows the restored frame and keeps the game paused.

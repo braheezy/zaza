@@ -258,6 +258,7 @@ const App = struct {
     options: cartridge.Options,
     game: ?Game = null,
     // AppKit replaces the cartridge on the main thread, between emulation frames.
+    managing_states: bool = false,
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
@@ -347,6 +348,7 @@ const App = struct {
                 audio.muted.store(muted, .monotonic);
                 app.menu.updateMute(muted);
             },
+            .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
             .save_state, .load_state, .delete_state => {
                 const game = if (app.game) |*current| current else return;
                 if (action == .delete_state and !Menu.confirmChange("Delete", slot)) return;
@@ -450,6 +452,66 @@ const App = struct {
         try game.machine.snapshotFrame(frame);
     }
 
+    fn stopStateRecording(app: *App, game: *Game) !void {
+        const core = app.core;
+        if (game.recording != null) {
+            try game.stopRecording(core.io);
+            core.windows.lock();
+            defer core.windows.unlock();
+            try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
+        }
+    }
+
+    fn didLoadState(app: *App, game: *Game) void {
+        game.history.clear();
+        game.rewind_strip = null;
+        game.next_rewind_ns = null;
+        game.frames_to_advance = 0;
+        if (app.audio) |audio| audio.discardQueued();
+        game.refresh_frame = true;
+    }
+
+    fn manageStates(app: *App) !void {
+        const Named = @import("named_states.zig");
+        const core = app.core;
+        const identity = blk: {
+            app.game_mutex.lockUncancelable(core.io);
+            defer app.game_mutex.unlock(core.io);
+            if (app.managing_states or app.game == null) return;
+            app.managing_states = true;
+            break :blk app.game.?.states.identity;
+        };
+        defer {
+            app.game_mutex.lockUncancelable(core.io);
+            app.managing_states = false;
+            app.game_mutex.unlock(core.io);
+        }
+        while (true) {
+            var arena = std.heap.ArenaAllocator.init(core.allocator);
+            defer arena.deinit();
+            const allocator = arena.allocator();
+            const game = if (app.game) |*current| current else return;
+            if (!std.mem.eql(u8, &identity, &game.states.identity)) return;
+            const entries = try Named.list(allocator, core.io, game.states);
+            const choice = try @import("state_manager.zig").choose(allocator, core.io, game.states, game.title, entries) orelse return;
+            app.game_mutex.lockUncancelable(core.io);
+            defer app.game_mutex.unlock(core.io);
+            if (app.game == null or !std.mem.eql(u8, &identity, &app.game.?.states.identity)) return;
+            if (choice.action != .create and choice.row >= entries.len) return error.InvalidStateSelection;
+            switch (choice.action) {
+                .create => try Named.create(allocator, core.io, game.states, game.machine, choice.name),
+                .rename => try Named.rename(allocator, core.io, game.states, entries[choice.row], choice.name),
+                .delete => try Named.remove(allocator, core.io, game.states, entries[choice.row]),
+                .load => {
+                    try app.stopStateRecording(game);
+                    try Named.load(allocator, core.io, game.states, entries[choice.row], game.machine);
+                    app.didLoadState(game);
+                    return;
+                },
+            }
+        }
+    }
+
     fn stateCommand(app: *App, action: Menu.Action, slot: usize) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
@@ -458,19 +520,9 @@ const App = struct {
         switch (action) {
             .save_state => try game.states.save(core.allocator, core.io, slot, game.machine),
             .load_state => {
-                if (game.recording != null) {
-                    try game.stopRecording(core.io);
-                    core.windows.lock();
-                    defer core.windows.unlock();
-                    try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
-                }
+                try app.stopStateRecording(game);
                 try game.states.load(core.allocator, core.io, slot, game.machine);
-                game.history.clear();
-                game.rewind_strip = null;
-                game.next_rewind_ns = null;
-                game.frames_to_advance = 0;
-                if (app.audio) |audio| audio.discardQueued();
-                game.refresh_frame = true;
+                app.didLoadState(game);
             },
             .delete_state => try game.states.remove(core.io, slot),
             else => unreachable,
@@ -705,6 +757,7 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        if (app.managing_states) return;
         const game = if (app.game) |*current| current else return;
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
         const speed = game.speed.effective(app.fast_forward_key != null, game.paused);

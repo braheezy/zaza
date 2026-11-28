@@ -257,7 +257,7 @@ The application shall not redistribute proprietary BIOS images, commercial ROMs,
 
 ## 7. Gameplay and Emulator Features
 
-- [ ] **REQ-054 — Save states**
+- [x] **REQ-054 — Save states**
 
 Users shall be able to create, name, organize, load, and delete arbitrary emulator save states.
 
