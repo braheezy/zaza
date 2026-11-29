@@ -2006,3 +2006,52 @@ The first implementation put detailed masks in each row key and slowed the stati
 Ten additional Mission 1 pairs measured a 0.7% increase in CPU time, with medians of 945.3 and 948.8 ms. [First trial](../.zig-cache/bench/renderer-headroom/fine.log) · [Final paired runs](../.zig-cache/bench/renderer-headroom/outlined-harvest-timings.json) · [Mission 1 repeat](../.zig-cache/bench/renderer-headroom/outlined-aw2-timings.json)
 
 An audit independently redrew 1,469,192 cache hits across the two replays and three synthetic modes. Every row's pixels and outgoing text-fetch latch matched. The one-tile mode reused 456,000 rows over 3,000 frames, or 152 out of 160 per frame. Both complete gameplay tapes matched stock in the final BMP and full WAV capture. The Debug suite passed all 194 tests with a temporary 64 MiB test stack, including the right-edge latch and HBlank DMA tests. [Row audit](../.zig-cache/bench/renderer-headroom/audit-fine.log) · [Replay captures](../.zig-cache/bench/renderer-headroom/outlined-captures.log)
+
+#### Wider corpus after fine VRAM validation
+
+At `6a04582`, both ReleaseFast builds came from the same source snapshot. The baseline reversed only the renderer changes from `af7801b`. The sweep used the same bundled BIOS and three alternating pairs of 3,000-frame runs from fresh processes with no input. All 49 ROMs completed. Median paired CPU time per ROM fell 0.26% for the 32 ziggba demos, 0.49% for the 15 top-level library ROMs, and 0.40% for the two project ROMs, SM64 and Bad Apple. Across all ROMs it fell 0.33%. The sum of per-ROM median CPU times was 19.586 s before and 19.581 s after. [All FPS and CPU results](../.zig-cache/bench/fine-rows-wide/wide.csv)
+
+The three initial slowdowns above 2% and 1 ms qualified for ten additional alternating pairs. All three final framebuffer captures matched on recheck. The initial `mode3draw` result was +2.18%, or 0.61 ms, over the entire run. [Recheck results](../.zig-cache/bench/fine-rows-wide/repeat.csv)
+
+| ROM | Initial CPU change | Recheck CPU change | Recheck FPS, before → after |
+| --- | ---: | ---: | ---: |
+| mode4flip | +3.98% | −0.13% | 66,145 → 67,019 |
+| Donkey Kong | +2.44% | +0.46% | 1,529 → 1,522 |
+| Zeleste | +4.67% | +0.44% | 16,230 → 16,049 |
+
+The farmhouse gameplay replay on these same binaries used 931.5 ms before and 814.3 ms after in six checkpoint pairs, a 12.65% median paired reduction. Eight sampled screenshots matched. The separate no-input opening sequence used 0.86% more CPU. [Farmhouse checkpoint timings](../.zig-cache/bench/renderer-headroom/wide-current-harvest-timings.json)
+
+### Minish Cap festival
+
+The [USA cartridge replay](../test/replays/minish-cap-festival.zaza-session) starts from an empty save, leaves Link's house and reaches the festival in Hyrule Town. The timed 3,000-frame window starts at frame 15,104, then walks along the bridge and around the booths. The verifier reached frame 18,104 and matched the recorded framebuffer digest.
+
+```sh
+zig build cli -Doptimize=ReleaseFast
+rom="$HOME/Games/gba/Legend of Zelda, The - The Minish Cap (USA).gba"
+python3 scripts/bench_replay.py "$rom" test/replays/minish-cap-festival.zaza-session \
+  --start-frame 15104
+```
+
+At `6a04582`, the standard sweep measured 7,239 FPS from boot. Seven restores of the festival checkpoint measured 2,135 FPS walking. In a separate alternating comparison from the same checkpoint, eight pairs measured 1.359 s host CPU while walking and 0.920 s while standing still, equivalent to wall throughput of 2,207 and 3,258 FPS. Checkpoint restore and setup were outside the timed interval. [Standard replay results](../.zig-cache/bench/minish-cap/festival-bench.log) · [Matched route timings](../.zig-cache/bench/minish-cap/timings.json)
+
+Separate host profiles collected 11,747 walking samples and 7,918 idle samples at three sampling intervals. CPU and bus work accounted for 78% of walking samples and 87% of idle samples. The renderer accounted for 15% and 6%. Scaling by the uninstrumented timings attributes about 257 ms of the 438 ms walking increase to CPU and bus work and about 149 ms to rendering. Mapped ARM and cartridge Thumb accounted for 4,308 and 2,342 walking samples, respectively. [Host-stack counts](../.zig-cache/bench/minish-cap/profile.json)
+
+The mapped ARM census counted 88.36 million general-loop dispatch attempts walking and 71.88 million standing still, all in IWRAM. An attempt includes entries that handed off to the timed path. Of the 16.48 million extra attempts, 6.23 million were in the 256-byte block at `0x03006600`. The loop checks signed coordinates against 240×160 bounds and packs fields into an eight-byte output record, consistent with preparing guest sprites. The separate multiply tail at `0x030042E8` retired 20.50 million instructions in both windows, consistent with the audio mixer running throughout. The guest sprite preparation loop is the better lead for the walking increase. Its signed coordinate loads frequently resolve to backed Game Pak bytes, and the following unsigned byte reads currently fall back from the mapped ARM RAM transfer handler. Measure the handoff cost at those reads before changing shared dispatch. [Walking census](../.zig-cache/bench/minish-cap/walk-census.log) · [Idle census](../.zig-cache/bench/minish-cap/idle-census.log) · [IWRAM disassembly](../.zig-cache/bench/minish-cap/iwram.txt)
+
+#### Unsigned Game Pak byte loads from IWRAM
+
+Stock `6a04582` handed off 402,426 immediate pre-indexed `LDRB` reads of backed first-window Game Pak bytes to timed stepping with enough cycles remaining for the read. Another 5,217 encountered a short budget. Three sites in the sprite preparation loop accounted for 317,966 of the eligible handoffs. The eligible reads were 0.46% of all general mapped ARM dispatch attempts in the festival window. [Handoff census](../.zig-cache/bench/minish-cap/unsigned-count.log)
+
+The retained path tries a backed ROM byte read after the ordinary RAM transfer handler declines an immediate pre-indexed `LDRB`. It is limited to IWRAM execution and shares the existing signed-byte ROM checks and cycle accounting. The opcode fetch charges the IWRAM cycle and ends the previous Game Pak sequence. The data read charges the first-window nonsequential access and the internal load cycle. Unsupported areas, GPIO, bank-switched cartridges and short device budgets use the timed path.
+
+| Workload, 3,000 frames | Pairs | Median paired CPU change |
+| --- | ---: | ---: |
+| Minish Cap festival walk | 10 | −0.71% |
+| Minish Cap festival walk, repeat | 10 | −1.29% |
+| Minish Cap festival idle | 6 | +0.24% |
+| Advance Wars 2 | 6 | −0.68% |
+| Donkey Kong | 6 | −0.34% |
+| ziggba interrupts | 6 | +0.04% |
+| Famicom Mini Zelda | 6 | −1.25% |
+
+A second trial recognized both immediate directions in the RAM transfer decoder too. It reduced festival CPU time by 1.32%, but increased Donkey Kong CPU time by 0.79% and retired host instructions by 1.58%. That decoder specialization was dropped. The extended timed stepping test compares signed and unsigned loads, conditions, banked destinations, pipeline and bus state, and display deadlines under two wait-state settings. All 227 tests passed on the retained path, and both trials reproduced the transcript's frame 18,104 framebuffer digest. The retained build also matched stock's final BMP and full WAV byte for byte. [First trial](../.zig-cache/bench/minish-cap/unsigned-fallback.log) · [Repeat and Zelda control](../.zig-cache/bench/minish-cap/unsigned-fallback-repeat.log) · [Decoder trial](../.zig-cache/bench/minish-cap/unsigned-direct.log) · [Capture verification](../.zig-cache/bench/minish-cap/unsigned-fallback-verify.log)

@@ -763,7 +763,13 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 const cycles = @call(.always_inline, runArmRamTransfer, .{
                     self, bus, word, false, data_budget,
                 });
-                run.cycles += cycles orelse break;
+                run.cycles += cycles orelse rom: {
+                    if (region != .iwram) break;
+                    const read = self.loadMappedUnsignedByte(bus, word, data_budget) orelse break;
+                    rom_step = run.steps + 1;
+                    next_rom_address = read.next_address;
+                    break :rom read.cycles;
+                };
             }
         } else if (decodeArmDataProcessing(word) catch break) |decoded| {
             if (execute) {
@@ -911,27 +917,52 @@ noinline fn runIwramProducts(
     return .{ .steps = steps, .cycles = cycles };
 }
 
-// Decode LDRSB once for both sample ROM and work RAM. Only a ROM read
-// leaves a Game Pak data sequence open until the next IWRAM fetch.
+const MappedRomByte = struct { cycles: u8, next_address: u32 };
+
+inline fn loadMappedRomByte(
+    self: *Cpu,
+    bus: anytype,
+    address: u32,
+    register: u4,
+    comptime signed: bool,
+    budget: u64,
+) ?MappedRomByte {
+    const offset = address -% @TypeOf(bus.*).rom_base;
+    if (offset >= 0x0200_0000 or offset >= bus.rom.len or bus.matrix != null) return null;
+    const cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
+    if (cycles > budget or bus.gpioRegister(address)) return null;
+    const byte = bus.rom[offset];
+    self.writeGeneralRegister(register, if (signed) signExtendByte(byte) else byte);
+    self.internal_cycles += 1;
+    return .{ .cycles = cycles, .next_address = (address & ~@as(u32, 1)) + 2 };
+}
+
+// The IWRAM opcode fetch ends any previous cartridge data sequence.
+noinline fn loadMappedUnsignedByte(
+    self: *Cpu,
+    bus: anytype,
+    word: u32,
+    budget: u64,
+) ?MappedRomByte {
+    if (word & 0x0F70_0000 != 0x0550_0000) return null;
+    const register: u4 = @truncate(word >> 12);
+    if (register == program_counter) return null;
+    const base = self.readRegister(@truncate(word >> 16));
+    const offset = word & 0xFFF;
+    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
+    return self.loadMappedRomByte(bus, address, register, false, budget);
+}
+
+// Decode LDRSB once for both sample ROM and work RAM.
 fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
-    const address = transfer.address;
-    const offset = address -% @TypeOf(bus.*).rom_base;
-    var next_address: ?u32 = null;
-    const cycles = if (offset < 0x0200_0000 and offset < bus.rom.len and bus.matrix == null) rom: {
-        const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
-        if (cost > budget) return null;
-        if (bus.gpioRegister(address)) return null;
-        self.writeGeneralRegister(transfer.data_register, signExtendByte(bus.rom[offset]));
-        self.internal_cycles += 1;
-        next_address = (address & ~@as(u32, 1)) + 2;
-        break :rom cost;
-    } else self.accessRam(bus, .work, .signed_byte, address, transfer.data_register, true, budget) orelse return null;
+    const rom = self.loadMappedRomByte(bus, transfer.address, transfer.data_register, true, budget);
+    const cycles = if (rom) |read| read.cycles else self.accessRam(bus, .work, .signed_byte, transfer.address, transfer.data_register, true, budget) orelse return null;
     if (transfer.writeback and transfer.base_register != transfer.data_register)
         self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
-    return .{ .cycles = cycles, .next_address = next_address };
+    return .{ .cycles = cycles, .next_address = if (rom) |read| read.next_address else null };
 }
 
 // Continue on the destination mapping up to the next event or unsupported

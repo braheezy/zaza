@@ -1903,10 +1903,13 @@ test "IWRAM indexed byte transfers use the active registers and respect the RAM 
     try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(7));
 }
 
-test "IWRAM signed Game Pak reads preserve writeback, timing and the last data access" {
+test "IWRAM Game Pak byte reads preserve writeback, timing and the last data access" {
     const std = @import("std");
     const rom = [_]u8{ 0, 0x80, 0x7F, 0xFE };
     const words = [_]u32{
+        0xE555_A001, // LDRB r10, [r5, #-1]
+        0xE5D5_B001, // LDRB r11, [r5, #1]
+        0x0555_C001, // LDRBEQ r12, [r5, #-1] (condition fails)
         0xE1F3_80D1, // LDRSB r8, [r3, #1]!
         0xE193_90D4, // LDRSB r9, [r3, r4]
         0xE0D3_30D1, // LDRSB r3, [r3], #1 (loaded value wins)
@@ -1919,6 +1922,7 @@ test "IWRAM signed Game Pak reads preserve writeback, timing and the last data a
         machine.cpu.cpsr = 0x11; // FIQ banks the destinations of the first two reads.
         machine.cpu.registers[3] = Bus.rom_base;
         machine.cpu.registers[4] = 1;
+        machine.cpu.registers[5] = Bus.rom_base + 2;
         for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.iwram_base + @as(u32, @intCast(i * 4)), word);
         machine.cpu.instruction_address = Bus.iwram_base;
         machine.cpu.refillArmPipeline(&machine.bus);
