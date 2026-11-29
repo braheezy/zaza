@@ -572,19 +572,128 @@ const ArmAlu = struct {
     fn handler(comptime key: u6, comptime shift_form: u3) Handler {
         return &struct {
             fn execute(cpu: *Cpu, word: u32) void {
-                var decoded: ArmDataProcessing = @bitCast(word);
-                decoded.immediate = key & 0x20 != 0;
-                decoded.operation = @enumFromInt(@as(u4, @truncate(key >> 1)));
-                if (key & 0x20 == 0) decoded.operand = (decoded.operand & ~@as(u12, 0x70)) | (@as(u12, shift_form) << 4);
-                decoded.set_flags = key & 1 != 0;
-                _ = cpu.executeArmAlu(decoded, .unbanked);
+                executeClass(cpu, word, key, shift_form);
             }
         }.execute;
+    }
+
+    inline fn executeClass(cpu: *Cpu, word: u32, comptime key: u6, comptime shift_form: u3) void {
+        var decoded: ArmDataProcessing = @bitCast(word);
+        decoded.immediate = key & 0x20 != 0;
+        decoded.operation = @enumFromInt(@as(u4, @truncate(key >> 1)));
+        if (key & 0x20 == 0) decoded.operand = (decoded.operand & ~@as(u12, 0x70)) | (@as(u12, shift_form) << 4);
+        decoded.set_flags = key & 1 != 0;
+        _ = cpu.executeArmAlu(decoded, .unbanked);
+    }
+};
+
+// The slowest direct data access here is a 32-bit EWRAM load plus its internal cycle.
+const max_sequential_data_cycles = timing.ramAccessCycles(u32, 0x02) + 1;
+
+// Interpret sequential ARM words from the live pipeline. Each entry either
+// retires one instruction or leaves it queued for the general handler.
+fn ArmSequential(comptime BusPtr: type) type {
+    return struct {
+        const Handler = *const fn (*Cpu, BusPtr, u32) ?u8;
+        const table = blk: {
+            @setEvalBranchQuota(200000);
+            var entries: [4096]?Handler = @splat(null);
+            // Bits 27:20 and 7:4 select the family, ALU operation or addressing mode.
+            for (&entries, 0..) |*slot, key| {
+                const word = @as(u32, @intCast(key >> 4)) << 20 | @as(u32, @intCast(key & 15)) << 4;
+                if (decodeArmDataProcessing(word) catch unreachable) |decoded| {
+                    slot.* = alu(@truncate(word >> 20), if (decoded.immediate) 0 else @truncate(word >> 4));
+                } else if (word & 0x0f20_0000 == 0x0500_0000) {
+                    // Immediate word or byte offset, pre-indexed without writeback.
+                    slot.* = transfer(if (word & (1 << 22) == 0) .word else .byte, word & (1 << 20) != 0, word & (1 << 23) != 0, false);
+                } else if (word & 0x0f60_00f0 == 0x0140_00b0) {
+                    // The same addressing mode with a split halfword offset.
+                    slot.* = transfer(.halfword, word & (1 << 20) != 0, word & (1 << 23) != 0, true);
+                }
+            }
+            break :blk entries;
+        };
+        fn alu(comptime key: u6, comptime shift: u3) Handler {
+            const operation: @FieldType(ArmDataProcessing, "operation") = @enumFromInt(@as(u4, @truncate(key >> 1)));
+            return &struct {
+                fn run(cpu: *Cpu, _: BusPtr, word: u32) ?u8 {
+                    const decoded: ArmDataProcessing = @bitCast(word);
+                    if (decoded.destination == program_counter) return null;
+                    if ((operation == .mov or operation == .mvn) and decoded.source != 0) return null;
+                    ArmAlu.executeClass(cpu, word, key, shift);
+                    return @intFromBool(key & 32 == 0 and shift & 1 != 0);
+                }
+            }.run;
+        }
+        fn transfer(comptime op: ArmTransfer.Operation, comptime load: bool, comptime up: bool, comptime split: bool) Handler {
+            return &struct {
+                fn run(cpu: *Cpu, bus: BusPtr, word: u32) ?u8 {
+                    const reg: u4 = @truncate(word >> 12);
+                    if (reg == program_counter) return null;
+                    const base = cpu.aluRegister(.unbanked, @truncate(word >> 16), false);
+                    const offset = if (split) (word >> 4 & 0xf0) | (word & 15) else word & 0xfff;
+                    return cpu.accessRam(bus, .work_and_video, op, if (up) base +% offset else base -% offset, reg, load, max_sequential_data_cycles);
+                }
+            }.run;
+        }
+    };
+}
+
+noinline fn runArmSequential(self: *Cpu, bus: anytype, code: anytype, queue: *[2]u32, limit: usize, budget: u64) InstructionRun {
+    const fetch_cycles = @TypeOf(code).fetchCycles(u32);
+    const start = self.instruction_address;
+    const fetch = start + 8;
+    if (!code.contains(fetch)) return .{};
+    const lookahead = code.bytes[@TypeOf(code).offset(fetch)..];
+    const count = @min(limit, lookahead.len / 4);
+    var run: InstructionRun = .{};
+    var pair = queue.*;
+    while (run.steps < count and budget - run.cycles >= fetch_cycles + max_sequential_data_cycles) {
+        const word = pair[0];
+        const condition: u4 = @truncate(word >> 28);
+        if (condition != 14 and (condition == 15 or !conditionPassed(condition, self.readFlags()))) break;
+        const key = (word >> 16 & 0xff0) | (word >> 4 & 15);
+        const handler = ArmSequential(@TypeOf(bus)).table[key] orelse break;
+        // Latch before the data beat in case this instruction overwrites its own lookahead.
+        const next = std.mem.readInt(u32, lookahead[4 * run.steps ..][0..4], .little);
+        const data = handler(self, bus, word) orelse break;
+        pair = .{ pair[1], next };
+        run.steps += 1;
+        self.instruction_address = start + @as(u32, @intCast(run.steps * 4));
+        run.cycles += fetch_cycles + data;
+    }
+    queue.* = pair;
+    return run;
+}
+
+/// Short or branch-heavy sequences favor the general handler. Sample a few
+/// stretches per frame and PC bucket. A collision changes only dispatch cost.
+pub const ArmDispatchHint = struct {
+    const sample_size = 16;
+    const min_mean_steps = 6;
+    observations: u8 = 0,
+    instructions: u16 = 0,
+
+    fn record(self: *ArmDispatchHint, length: usize) void {
+        if (self.observations == sample_size) return;
+        self.observations += 1;
+        self.instructions += @intCast(@min(length, 32));
     }
 };
 
 /// Stream ARM from a fixed-latency mapping until the instruction or event budget ends.
 pub fn runMappedArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
+    return self.runMappedArmLoop(bus, code, limit, budget, indexed_jumps, !indexed_jumps, null);
+}
+
+pub fn runMappedArmAdaptive(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, hint: *ArmDispatchHint) InstructionRun {
+    const learning = hint.observations < ArmDispatchHint.sample_size;
+    if (learning or hint.instructions >= ArmDispatchHint.sample_size * ArmDispatchHint.min_mean_steps)
+        return self.runMappedArmLoop(bus, code, limit, budget, false, true, if (learning) hint else null);
+    return self.runMappedArmLoop(bus, code, limit, budget, false, false, null);
+}
+
+noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool, comptime sequential: bool, hint: ?*ArmDispatchHint) InstructionRun {
     const region = @TypeOf(code).region;
     const fetch_cycles = @TypeOf(code).fetchCycles(u32);
     var queue = self.pipeline orelse return .{};
@@ -596,6 +705,16 @@ pub fn runMappedArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budge
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        // The indexed-jump runner handles short, frequently redirected sequences itself.
+        if (sequential and unbanked) {
+            const straight = self.runArmSequential(bus, code, &queue, limit - run.steps, budget - run.cycles);
+            // Very short remaining budgets give little information about the code.
+            if (hint != null and budget - run.cycles >= 10 * fetch_cycles + max_sequential_data_cycles and limit - run.steps >= 10)
+                hint.?.record(straight.steps);
+            run.steps += straight.steps;
+            run.cycles += straight.cycles;
+            if (run.steps == limit or budget - run.cycles < fetch_cycles) break;
+        }
         const pc = self.instruction_address;
         const fetch = pc +% 8;
         if (!code.contains(fetch)) break;

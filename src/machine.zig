@@ -272,6 +272,7 @@ fn stepBatch(self: *Machine, limit: usize) !usize {
 
 fn BatchCache(comptime profile: CartridgeProfile) type {
     return struct {
+        arm: [8]Cpu.ArmDispatchHint = @splat(.{}),
         thumb: Cpu.PollCache = .{},
         trace: switch (profile) {
             .standard => struct {},
@@ -311,10 +312,11 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         return self.runBatch(limit, .generic);
     }
     return switch (region) {
-        inline .ewram, .iwram, .vram => |ram| if (arm)
-            self.runBatch(limit, .{ .ram_arm = ram })
-        else
-            self.runBatch(limit, .{ .ram_thumb = ram }),
+        inline .ewram, .iwram, .vram => |ram| blk: {
+            if (!arm) break :blk self.runBatch(limit, .{ .ram_thumb = ram });
+            const page = (self.cpu.instruction_address >> 8) ^ @intFromEnum(ram);
+            break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, &cache.arm[page % cache.arm.len]);
+        },
         .bios => if (arm) self.runBatch(limit, .bios) else self.runBatch(limit, .generic),
         .rom => blk: {
             if (arm) break :blk self.runBatch(limit, .rom);
@@ -396,7 +398,11 @@ const BatchMode = union(enum) {
     iwram_jumps,
 };
 
-fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
+inline fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
+    return self.runBatchWithHint(limit, mode, null);
+}
+
+fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint: ?*Cpu.ArmDispatchHint) !usize {
     const bus = &self.bus;
     const ram: ?Bus.CodeRegion = switch (mode) {
         .ram_arm, .ram_thumb => |region| region,
@@ -429,6 +435,8 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
                 self.cpu.runBiosArm(bus, code, limit - index, budget)
             else if (thumb)
                 self.cpu.runMappedThumb(bus, code, limit - index, budget)
+            else if (mode == .ram_arm)
+                self.cpu.runMappedArmAdaptive(bus, code, limit - index, budget, hint.?)
             else if (ram != null)
                 self.cpu.runMappedArm(bus, code, limit - index, budget, mode == .iwram_jumps)
             else
@@ -448,7 +456,7 @@ fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
                 if (mode == .ram_arm) {
                     const done = index + 1;
                     if (done == limit) return done;
-                    return done + try @call(.never_inline, runBatch, .{ self, limit - done, .iwram_jumps });
+                    return done + try @call(.never_inline, runBatchWithHint, .{ self, limit - done, .iwram_jumps, null });
                 }
                 continue;
             }
@@ -1679,6 +1687,48 @@ test "IWRAM post-indexed byte loads respect deadlines, register aliases and cond
     try std.testing.expectEqual(@as(u32, 0xA5), machine.cpu.readRegister(0));
     try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(2));
     try std.testing.expectEqual(data + 1, machine.cpu.readRegister(13));
+}
+
+test "sequential ARM dispatch preserves writable lookahead, PC operands and device deadlines" {
+    const std = @import("std");
+    for ([_]u32{ Bus.ewram_base + 0x3fff0, Bus.iwram_base + 0x7ff0, Bus.vram_base }) |start| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        machine.cpu.cpsr = 0x1f;
+        const words = [_]u32{
+            0xe580_7008, // STR r7, [r0, #8] overwrites the opcode fetched during this store.
+            0xe151_21b2, // LDRH r2, [r1, #-0x12] uses both halves of the split offset.
+            0xe284_4001, // ADD r4, r4, #1 stays queued on the first pass.
+            0xe1a0_561f, // MOV r5, pc, LSL r6 reads PC one cycle later.
+            0xe1a0_800f, // MOV r8, pc
+            0xe283_3001, // ADD r3, r3, #1
+            0xe353_0002, // CMP r3, #2
+            0x1aff_fff7, // BNE to the store, refilling from the modified code.
+        };
+        for (words, 0..) |word, i| machine.bus.writeData(u32, start + @as(u32, @intCast(4 * i)), word);
+        machine.cpu.registers[0] = start;
+        machine.cpu.registers[1] = Bus.ewram_base + 0x1012;
+        machine.cpu.registers[6] = 1;
+        machine.cpu.registers[7] = 0xe284_4005; // ADD r4, r4, #5
+        machine.bus.writeData(u16, Bus.ewram_base + 0x1000, 0xcafe);
+        machine.cpu.instruction_address = start;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        machine.advanceClock(timing.hblank_start - 25);
+        var reference = machine;
+        var steps: usize = 0;
+        while (steps < 2 * words.len) {
+            const count = try machine.stepBatch(2 * words.len - steps);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            steps += count;
+        }
+        try std.testing.expectEqual(@as(u32, 6), machine.cpu.registers[4]);
+        try std.testing.expectEqual(@as(u32, 0xcafe), machine.cpu.registers[2]);
+        try std.testing.expectEqual((start + 24) << 1, machine.cpu.registers[5]);
+        try std.testing.expectEqual(start + 24, machine.cpu.registers[8]);
+    }
 }
 
 test "mixed ARM work RAM runs preserve stores to code, load timing and branch refills" {
