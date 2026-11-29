@@ -706,7 +706,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
-    const alu_table = if (unbanked) ArmAlu.table(.unbanked) else ArmAlu.table(.current);
+    const alu_table = if (unbanked) ArmAlu.table(.unbanked) else if (self.mode() == .irq) ArmAlu.table(.irq) else ArmAlu.table(.current);
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         // The indexed-jump runner handles short, frequently redirected sequences itself.
         if (sequential and unbanked) {
@@ -2521,7 +2521,7 @@ inline fn executeArmDataProcessing(self: *Cpu, decoded: ArmDataProcessing) ?u32 
     return self.executeArmAlu(decoded, .current);
 }
 
-const ArmAluBank = enum { current, unbanked };
+const ArmAluBank = enum { current, unbanked, irq };
 
 inline fn executeArmAlu(self: *Cpu, decoded: ArmDataProcessing, comptime bank: ArmAluBank) ?u32 {
     const old_flags = self.readFlags();
@@ -2739,11 +2739,20 @@ fn activeBank(self: *Cpu) ?[]u32 {
 }
 
 inline fn writeAluRegister(self: *Cpu, comptime bank: ArmAluBank, index: u4, value: u32) void {
-    if (bank == .unbanked) self.registers[index] = value else self.writeGeneralRegister(index, value);
+    switch (bank) {
+        .current => self.writeGeneralRegister(index, value),
+        .unbanked => self.registers[index] = value,
+        .irq => if (index >= 13) {
+            self.banked.irq[index - 13] = value;
+        } else {
+            self.registers[index] = value;
+        },
+    }
 }
 
 inline fn aluRegister(self: *Cpu, comptime bank: ArmAluBank, index: u4, register_shift: bool) u32 {
-    if (bank == .unbanked) {
+    if (bank != .current) {
+        if (bank == .irq and (index == 13 or index == 14)) return self.banked.irq[index - 13];
         if (index != program_counter) return self.registers[index];
         return self.instruction_address +% @as(u32, if (register_shift) 12 else 8);
     }
