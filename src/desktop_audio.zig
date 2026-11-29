@@ -18,15 +18,16 @@ published: Cursor = Cursor.init(0),
 consumed: Cursor = Cursor.init(0),
 // Only the audio callback advances consumed. It applies this cutoff after a restore.
 discard_before: std.atomic.Value(u64) = .init(no_cutoff),
+source_rate: std.atomic.Value(u32) = .init(zaza.sample_rate),
 fraction: u32 = 0,
 primed: bool = false,
 rate: u32,
 channels: usize,
-volume: u8,
+volume: std.atomic.Value(u8),
 muted: std.atomic.Value(bool),
 
 // The callback retains this address until player.deinit stops the stream.
-pub fn init(self: *Playback, allocator: std.mem.Allocator, volume: u8) !void {
+pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig")) !void {
     var context = try sysaudio.Context.init(null, allocator, .{ .app_name = "Zaza" });
     errdefer context.deinit();
     try context.refresh();
@@ -42,11 +43,11 @@ pub fn init(self: *Playback, allocator: std.mem.Allocator, volume: u8) !void {
         .context = context,
         .player = player,
         .pcm = .init(allocator),
-        .capture = .{ .writer = &self.pcm.writer },
+        .capture = .{ .writer = &self.pcm.writer, .muted_channels = settings.muted_channels },
         .rate = player.sampleRate(),
         .channels = player.channels().len,
-        .volume = if (volume == 0) 30 else volume,
-        .muted = .init(volume == 0),
+        .volume = .init(settings.volume),
+        .muted = .init(settings.muted),
     };
     try self.player.start();
 }
@@ -73,6 +74,12 @@ pub fn publish(self: *Playback) void {
     self.capture.bytes = 0;
 }
 
+pub fn setSourceRate(self: *Playback, rate: u32) void {
+    if (self.source_rate.load(.monotonic) == rate) return;
+    self.discardQueued();
+    self.source_rate.store(rate, .release);
+}
+
 pub fn discardQueued(self: *Playback) void {
     self.discard_before.store(self.published.load(.acquire), .release);
 }
@@ -91,15 +98,17 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
         self.primed = false;
         self.fraction = 0;
     }
+    const source_rate = self.source_rate.load(.acquire);
+    if (source_rate == 0) return;
     const head = self.published.load(.acquire);
     // Accumulate two video frames of source audio after startup or an underrun.
-    if (!self.primed and head -% tail < 1100) return;
+    if (!self.primed and head -% tail < (if (source_rate > zaza.sample_rate) @as(u32, 2200) else 1100)) return;
     self.primed = true;
     // Consume muted audio on schedule so unmuting picks up at the current frame.
-    const volume = if (self.muted.load(.monotonic)) 0 else self.volume;
+    const volume = if (self.muted.load(.monotonic)) 0 else self.volume.load(.monotonic);
     const frame_size = self.channels * 2;
     for (0..output.len / frame_size) |i| {
-        const advance = (self.fraction + zaza.sample_rate) / self.rate;
+        const advance = (self.fraction + source_rate) / self.rate;
         if (head -% tail < @max(2, advance)) {
             self.primed = false;
             break;
@@ -121,7 +130,7 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
             std.mem.writeInt(i16, output[offset + 2 ..][0..2], pair[1], .little);
         }
         tail +%= advance;
-        self.fraction = (self.fraction + zaza.sample_rate) % self.rate;
+        self.fraction = (self.fraction + source_rate) % self.rate;
     }
     self.consumed.store(tail, .release);
 }

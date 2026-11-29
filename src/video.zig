@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub const width: usize = 240;
 pub const height: usize = 160;
-pub const Rgb = struct { red: u8, green: u8, blue: u8 };
+pub const Rgb = extern struct { red: u8, green: u8, blue: u8 };
 pub const Frame = [height][width]Rgb;
 pub const bitmap_size_bytes = width * height * @sizeOf(u16);
 // Decode the raw bitmap, not the timed or composited LCD output.

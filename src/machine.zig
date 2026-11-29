@@ -143,9 +143,9 @@ pub fn step(self: *Machine) !void {
 }
 
 fn stepCpu(self: *Machine) !u64 {
-    if (self.bus.halted) {
-        if (!self.bus.hasEnabledInterrupt()) return 0;
-        self.bus.halted = false;
+    if (self.bus.power_mode != .running) {
+        if (!self.bus.hasEnabledInterrupt() or self.bus.waitingInStop()) return 0;
+        self.bus.power_mode = .running;
     }
     // Sample IRQ before executing the next queued instruction.
     if (self.bus.irqLine() and !self.cpu.irqMasked()) {
@@ -167,6 +167,10 @@ fn stepCpu(self: *Machine) !u64 {
 /// Advance the clock for one CPU instruction, IRQ entry, or halted interval.
 /// Bus and internal cycles advance the shared device clock.
 pub fn stepTimed(self: *Machine) !void {
+    if (self.bus.power_mode == .stop) {
+        if (self.bus.waitingInStop()) return;
+        self.bus.power_mode = .running;
+    }
     if (self.dma_cycles_pending != 0) {
         // A display-triggered DMA owns the bus before the CPU can step again.
         const cycles = self.dma_cycles_pending;
@@ -174,7 +178,7 @@ pub fn stepTimed(self: *Machine) !void {
         self.advanceClock(cycles);
         return;
     }
-    if (self.bus.halted) {
+    if (self.bus.power_mode == .halt) {
         if (self.bus.immediate_dma_at) |ready| {
             const remaining = ready -| (self.bus.bus_cycles + self.bus.cpu_internal_cycles);
             if (remaining != 0) {
@@ -191,7 +195,7 @@ pub fn stepTimed(self: *Machine) !void {
         }
         if (self.bus.hasEnabledInterrupt()) {
             // Synchronization and CPU restart both leave the instruction pipeline idle.
-            if (self.bus.haltWakeLine()) self.bus.halted = false;
+            if (self.bus.haltWakeLine()) self.bus.power_mode = .running;
             self.advanceClock(1);
             return;
         }
@@ -231,11 +235,10 @@ inline fn finishInternalCycles(self: *Machine, cycles: u64) void {
 /// Apply a full keypad snapshot and run to the next VBlank for frontends and replay.
 pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
     self.bus.setPressedButtons(buttons);
-    // Every timed step advances at least one cycle.
     try self.runToVBlank(timing.cycles_per_frame);
 }
 
-/// Stop on the first timed step boundary at or after the next VBlank edge.
+/// Return at the next VBlank or yield for external input when STOP suspends the LCD clock.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
     self.bus.oam_latch = .dirty;
     defer self.bus.oam_latch = .untracked;
@@ -255,7 +258,7 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
     var remaining = instruction_budget;
     while (remaining != 0) {
         remaining -= try self.stepBatchCached(remaining, profile, &cache);
-        if (self.elapsed_cycles >= target) return;
+        if (self.elapsed_cycles >= target or self.bus.waitingInStop()) return;
     }
     return error.InstructionBudgetExceeded;
 }
@@ -289,7 +292,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
     const next = if (profile != .standard) trace.next else null;
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
-    if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.halted or bus.immediate_dma_at != null or
+    if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
         const dma_stall = self.dma_cycles_pending != 0;
@@ -2584,10 +2587,10 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     machine.cpu.registers[1] = Bus.haltcnt_address;
 
     try machine.stepTimed();
-    try std.testing.expect(!machine.bus.halted);
+    try std.testing.expectEqual(.running, machine.bus.power_mode);
     try machine.stepTimed();
     try machine.stepTimed();
-    try std.testing.expect(machine.bus.halted);
+    try std.testing.expectEqual(.halt, machine.bus.power_mode);
 
     machine.bus.writeData(u16, Bus.ie_address, 1 << 4);
     machine.bus.requestInterrupt(1); // A pending VBlank cannot wake without IE.
@@ -2609,10 +2612,10 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
 
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u64, 130), machine.elapsed_cycles);
-    try std.testing.expect(machine.bus.halted);
+    try std.testing.expectEqual(.halt, machine.bus.power_mode);
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u64, 131), machine.elapsed_cycles);
-    try std.testing.expect(!machine.bus.halted);
+    try std.testing.expectEqual(.running, machine.bus.power_mode);
     try std.testing.expectEqual(bus_cycles, machine.bus.bus_cycles);
     try std.testing.expectEqual(@as(u32, 12), machine.cpu.instruction_address);
     try machine.stepTimed();
@@ -2777,6 +2780,11 @@ fn supportsDisplayMode(self: *const Machine) bool {
 
 /// Return the completed scanlines when called at the end of runFrame.
 pub fn snapshotFrame(self: *const Machine, frame: *video.Frame) error{UnsupportedDisplayMode}!void {
+    // STOP can suspend scanout before the first blanked scanline reaches HBlank.
+    if (self.bus.power_mode == .stop and self.bus.dispcnt & (1 << 7) != 0) {
+        frame.* = @splat(@splat(video.decodeColor(0x7FFF)));
+        return;
+    }
     if (self.rendered_frame_number == self.elapsed_cycles / timing.cycles_per_frame) {
         frame.* = self.rendered_frame;
         return;

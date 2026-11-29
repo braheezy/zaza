@@ -23,6 +23,10 @@ pub const sample_rate = (1 << 24) / sample_period;
 
 pub const Capture = struct {
     writer: *std.Io.Writer,
+    // Playback preference: square 1, square 2, wave, noise, FIFO A, FIFO B.
+    muted_channels: u6 = 0,
+    // Enabled by the desktop overlay for one presentation interval at a time.
+    peaks: ?[6]u8 = null,
     bytes: u32 = 0,
     failure: ?error{ WriteFailed, WavTooLarge } = null,
 
@@ -32,9 +36,10 @@ pub const Capture = struct {
             self.failure = error.WavTooLarge;
             return;
         }
+        if (self.peaks) |*peaks| audio.measurePeaks(peaks);
         var pcm: [4]u8 = undefined;
-        std.mem.writeInt(i16, pcm[0..2], audio.mix(true), .little);
-        std.mem.writeInt(i16, pcm[2..4], audio.mix(false), .little);
+        std.mem.writeInt(i16, pcm[0..2], audio.mix(true, self.muted_channels), .little);
+        std.mem.writeInt(i16, pcm[2..4], audio.mix(false, self.muted_channels), .little);
         self.writer.writeAll(&pcm) catch {
             self.failure = error.WriteFailed;
             return;
@@ -43,11 +48,32 @@ pub const Capture = struct {
     }
 };
 
-fn mix(self: *const Audio, left: bool) i16 {
-    if (!self.master_enabled) return 0;
-    var level: i16 = @intCast(self.bias & 0x3FF);
-    level += self.psg.mix(left, @truncate(self.direct_control), &self.wave_ram);
+// Peak of the louder routed side, before host muting, normalized per channel.
+fn measurePeaks(self: *const Audio, peaks: *[6]u8) void {
+    if (!self.master_enabled) return;
+    const ratio: u2 = @truncate(self.direct_control);
+    for (0..4) |i| {
+        const channel = @as(u4, 1) << @intCast(i);
+        const left = self.psg.mix(true, ratio, &self.wave_ram, channel);
+        const right = self.psg.mix(false, ratio, &self.wave_ram, channel);
+        const peak: u16 = @intCast(@max(left, right));
+        peaks[i] = @max(peaks[i], @as(u8, @intCast(peak * 255 / 120)));
+    }
     for (self.fifos, 0..) |fifo, i| {
+        if (self.direct_control & (@as(u16, 0x300) << @intCast(4 * i)) == 0) continue;
+        const full = self.direct_control & (@as(u16, 4) << @intCast(i)) != 0;
+        const magnitude: u16 = @abs(fifo.sample);
+        const peak = magnitude * 255 / @as(u16, if (full) 128 else 256);
+        peaks[4 + i] = @max(peaks[4 + i], @as(u8, @intCast(peak)));
+    }
+}
+
+fn mix(self: *const Audio, left: bool, muted: u6) i16 {
+    if (!self.master_enabled or muted == 0x3f) return 0;
+    var level: i16 = @intCast(self.bias & 0x3FF);
+    level += self.psg.mix(left, @truncate(self.direct_control), &self.wave_ram, @truncate(~muted));
+    for (self.fifos, 0..) |fifo, i| {
+        if (muted & (@as(u6, 16) << @intCast(i)) != 0) continue;
         const route: u16 = if (left) 0x0200 else 0x0100;
         if (self.direct_control & (route << @intCast(4 * i)) == 0) continue;
         const full = self.direct_control & (@as(u16, 4) << @intCast(i)) != 0;
@@ -233,8 +259,8 @@ test "square duty cycles and PSG stereo gains are independent" {
         var left_high: u8 = 0;
         var right_high: u8 = 0;
         for (0..8) |_| {
-            const left = audio.mix(true);
-            const right = audio.mix(false);
+            const left = audio.mix(true, 0);
+            const right = audio.mix(false, 0);
             try std.testing.expect(left == 0 or left == 15 * 8 * 64);
             try std.testing.expect(right == 0 or right == 7 * 4 * 64);
             left_high += @intFromBool(left != 0);
@@ -281,16 +307,16 @@ test "wave RAM plays high nibble first and exchanges CPU and playback banks in 6
     audio.write(u16, base + 0x14, 0x87FF);
     audio.write(u16, base + 0x20, 0x4000);
     audio.write(u8, base + 0x22, 2);
-    try std.testing.expectEqual(@as(i16, 12 * 64), audio.mix(true));
+    try std.testing.expectEqual(@as(i16, 12 * 64), audio.mix(true, 0));
     audio.psg.advance(8);
-    try std.testing.expectEqual(@as(i16, 4 * 64), audio.mix(true));
+    try std.testing.expectEqual(@as(i16, 4 * 64), audio.mix(true, 0));
     audio.psg.advance(31 * 8);
     try std.testing.expectEqual(@as(u8, 0xC4), audio.read(u8, base + 0x30));
-    try std.testing.expectEqual(@as(i16, 6 * 64), audio.mix(true));
+    try std.testing.expectEqual(@as(i16, 6 * 64), audio.mix(true, 0));
     audio.write(u8, base + 0x13, 0x80); // Forced 75% volume.
-    try std.testing.expectEqual(@as(i16, 4 * 64), audio.mix(true));
+    try std.testing.expectEqual(@as(i16, 4 * 64), audio.mix(true, 0));
     audio.write(u8, base + 0x10, 0);
-    try std.testing.expectEqual(@as(i16, 0), audio.mix(true));
+    try std.testing.expectEqual(@as(i16, 0), audio.mix(true, 0));
 }
 
 test "noise feedback repeats at 127 or 32767 clocks and retrigger reseeds it" {
@@ -352,4 +378,57 @@ test "Direct Sound requests DMA before fetching the next output word" {
         }
         try std.testing.expectEqual(@as(i8, @intCast(tick)), audio.fifos[0].sample);
     }
+}
+
+test "channel muting removes only the selected contribution from captured stereo PCM" {
+    var audio: Audio = .{ .master_enabled = true, .direct_control = 0x3302 };
+    audio.psg.active = 15;
+    audio.psg.regs[16] = 0xff00;
+    audio.psg.square_phase = .{ 7, 7 };
+    audio.psg.volume = .{ 1, 2, 0, 4 };
+    audio.psg.regs[9] = 1 << 13;
+    audio.wave_ram[0][0] = 0x30;
+    audio.psg.lfsr = 0;
+    audio.fifos[0].sample = 5;
+    audio.fifos[1].sample = -6;
+    const original = audio;
+    var buffer: [4]u8 = undefined;
+    for (0..64) |mask| {
+        var writer = std.Io.Writer.fixed(&buffer);
+        var capture: Capture = .{ .writer = &writer, .muted_channels = @intCast(mask) };
+        capture.sample(&audio);
+        var expected: i16 = 0;
+        for ([_]i16{ 1, 2, 3, 4, 5, -6 }, 0..) |level, i| {
+            if (mask & (@as(usize, 1) << @intCast(i)) == 0) expected += level * 64;
+        }
+        try std.testing.expectEqual(expected, std.mem.readInt(i16, buffer[0..2], .little));
+        try std.testing.expectEqual(expected, std.mem.readInt(i16, buffer[2..4], .little));
+    }
+    try std.testing.expectEqualDeep(original, audio);
+}
+
+test "channel meters retain routed pre-mute peaks without changing captured audio" {
+    var audio: Audio = .{ .master_enabled = true, .direct_control = 0x2106 };
+    audio.psg.active = 15;
+    audio.psg.regs[16] = 0xf070;
+    audio.psg.square_phase = .{ 7, 7 };
+    audio.psg.volume = .{ 15, 5, 0, 10 };
+    audio.psg.regs[9] = 1 << 13;
+    audio.wave_ram[0][0] = 0x30;
+    audio.psg.lfsr = 0;
+    audio.fifos[0].sample = -128;
+    audio.fifos[1].sample = 64;
+    var buf: [8]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    var capture: Capture = .{ .writer = &writer, .muted_channels = 63, .peaks = @splat(0) };
+    capture.sample(&audio);
+    try std.testing.expectEqual([6]u8{ 255, 85, 51, 170, 255, 63 }, capture.peaks.?);
+    audio.direct_control = 0;
+    audio.psg.regs[16] = 0;
+    capture.sample(&audio);
+    try std.testing.expectEqual([6]u8{ 255, 85, 51, 170, 255, 63 }, capture.peaks.?);
+    try std.testing.expectEqual([_]u8{0} ** 8, buf);
+    capture.peaks = @splat(0);
+    audio.measurePeaks(&capture.peaks.?);
+    try std.testing.expectEqual([_]u8{0} ** 6, capture.peaks.?);
 }

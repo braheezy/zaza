@@ -24,8 +24,15 @@ pub fn tick(self: *Counter, now_ns: i96, new_frame: bool) void {
 pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
     var buf: [16]u8 = undefined;
     const label = if (self.tenths) |n| std.fmt.bufPrint(&buf, "{d}.{d} FPS", .{ n / 10, n % 10 }) catch unreachable else "--.- FPS";
-    const left = video.width - 3 - label.len * 4;
-    for (pixels[2..9]) |*row| @memset(row[left - 1 .. video.width - 3], .{ 0, 0, 0, 255 });
+    drawLabel(pixels, label, video.width - 3 - label.len * 4);
+}
+
+pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, left: usize) void {
+    drawLabelAt(pixels, label, left, 2, .{ 0, 0, 0, 255 }, .{ 255, 255, 255, 255 });
+}
+
+pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, background: @TypeOf(pixels[0][0]), ink: @TypeOf(pixels[0][0])) void {
+    for (pixels[top..][0..7]) |*row| @memset(row[left - 1 .. left + label.len * 4], background);
     for (label, 0..) |c, i| {
         const glyph: u15 = switch (c) {
             '0' => 0b111_101_101_101_111,
@@ -38,6 +45,12 @@ pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
             '7' => 0b111_001_010_010_010,
             '8' => 0b111_101_111_101_111,
             '9' => 0b111_101_111_001_111,
+            'x' => 0b000_000_101_010_101,
+            's' => 0b000_011_100_010_110,
+            'W' => 0b101_101_111_111_101,
+            'N' => 0b101_111_111_111_101,
+            'A' => 0b010_101_111_101_101,
+            'B' => 0b110_101_110_101_110,
             'F' => 0b111_100_110_100_100,
             'P' => 0b110_101_110_100_100,
             '.' => 0b000_000_000_000_010,
@@ -46,7 +59,7 @@ pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
         };
         for (0..15) |bit| {
             if (glyph & (@as(u15, 1) << @intCast(14 - bit)) != 0)
-                pixels[3 + bit / 3][left + i * 4 + bit % 3] = .{ 255, 255, 255, 255 };
+                pixels[top + 1 + bit / 3][left + i * 4 + bit % 3] = ink;
         }
     }
 }
@@ -70,3 +83,38 @@ test "overlay draws the label in the top right of the presentation buffer" {
     try std.testing.expectEqual(color, pixels[9][left]);
     try std.testing.expectEqual(color, pixels[2][0]);
 }
+
+test "speed overlay draws each cycle label independently of FPS" {
+    const Speed = @import("desktop_config.zig").Speed;
+    const background = [4]u8{ 10, 20, 30, 255 };
+    const white = [4]u8{ 255, 255, 255, 255 };
+    for ([_]Speed{ .double, .fast, .normal }, [_][]const u8{ "2x", "4x", "1x" }) |speed, expected| {
+        var pixels: [video.height][video.width][4]u8 = @splat(@splat(background));
+        try std.testing.expectEqualStrings(expected, speed.label());
+        drawLabel(&pixels, speed.label(), 3);
+        try std.testing.expectEqual(white, pixels[5][7]); // Left stroke of the x.
+        try std.testing.expectEqual(background, pixels[5][11]);
+    }
+}
+
+pub const Meters = struct {
+    peaks: [6]u8,
+    muted: u6,
+
+    pub fn draw(self: Meters, pixels: *[video.height][video.width][4]u8) void {
+        const bg = [4]u8{ 18, 21, 27, 255 };
+        const top = video.height - 13;
+        for (pixels[top..][0..11]) |*row| @memset(row[2..100], bg);
+        for ([_][]const u8{ "S1", "S2", "W", "N", "A", "B" }, 0..) |label, i| {
+            const left = 4 + i * 16;
+            const muted = self.muted & (@as(u6, 1) << @intCast(i)) != 0;
+            const ink = if (muted) [4]u8{ 153, 153, 153, 255 } else [4]u8{ 98, 230, 167, 255 };
+            drawLabelAt(pixels, label, left, top, bg, ink);
+            const width = (@as(usize, self.peaks[i]) * 14 + 254) / 255;
+            for (pixels[top + 7 ..][0..2]) |*row| {
+                @memset(row[left..][0..14], .{ 53, 60, 66, 255 });
+                @memset(row[left..][0..width], ink);
+            }
+        }
+    }
+};

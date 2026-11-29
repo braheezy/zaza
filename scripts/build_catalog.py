@@ -1,0 +1,74 @@
+"""Build Zaza's offline catalog from checked-in sources using Python's SQLite."""
+import json
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "src/catalog.sqlite"
+
+
+def build(output):
+    source = json.loads((ROOT / "assets/catalog/cheats.json").read_text())
+    with sqlite3.connect(output) as db:
+        db.executescript("""
+            PRAGMA application_id = 1514232385;
+            PRAGMA user_version = 2;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE release(revision INTEGER PRIMARY KEY CHECK(revision > 0));
+            CREATE TABLE rom(
+                sha1 TEXT PRIMARY KEY, title TEXT NOT NULL,
+                front TEXT NOT NULL DEFAULT '', back TEXT NOT NULL DEFAULT '',
+                cart TEXT NOT NULL DEFAULT '', spine TEXT NOT NULL DEFAULT ''
+            ) WITHOUT ROWID;
+            CREATE TABLE hack(
+                id INTEGER PRIMARY KEY, title TEXT NOT NULL, base_title TEXT NOT NULL,
+                screenshot TEXT NOT NULL UNIQUE, display_order INTEGER NOT NULL UNIQUE
+            );
+            CREATE TABLE hack_alias(
+                name TEXT PRIMARY KEY, hack_id INTEGER NOT NULL REFERENCES hack(id)
+            ) WITHOUT ROWID;
+            CREATE TABLE cheat(
+                id TEXT PRIMARY KEY, rom_sha1 TEXT NOT NULL REFERENCES rom,
+                name TEXT NOT NULL, format TEXT NOT NULL CHECK(format='codebreaker'),
+                master TEXT NOT NULL, code TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE INDEX cheat_by_rom ON cheat(rom_sha1);
+        """)
+        db.execute("INSERT INTO release VALUES (?)", (source["revision"],))
+        for line in (ROOT / "src/gba_titles.tsv").read_text().splitlines():
+            sha1, title = line.split("\t", 1)
+            if not re.fullmatch(r"[0-9a-f]{40}", sha1) or not title:
+                raise ValueError(line)
+            db.execute("INSERT INTO rom(sha1,title) VALUES (?,?)", (sha1, title))
+        for line in (ROOT / "src/gba_media.tsv").read_text().splitlines():
+            sha1, front, back, cart, spine = line.split("\t")
+            updated = db.execute("UPDATE rom SET front=?,back=?,cart=?,spine=? WHERE sha1=?",
+                                 (front, back, cart, spine, sha1))
+            if updated.rowcount != 1:
+                raise ValueError(f"Artwork has no matching ROM: {sha1}")
+        hacks = json.loads((ROOT / "src/gba_hack_catalog.json").read_text())
+        ids_by_image = {}
+        for order, (hack_id, title, base, screenshot) in enumerate(hacks):
+            db.execute("INSERT INTO hack VALUES (?,?,?,?,?)", (hack_id, title, base, screenshot, order))
+            ids_by_image[screenshot] = hack_id
+        for line in (ROOT / "src/gba_hack_screens.tsv").read_text().splitlines():
+            name, screenshot = line.split("\t")
+            db.execute("INSERT INTO hack_alias VALUES (?,?)", (name, ids_by_image[screenshot]))
+        for item in source["cheats"]:
+            master = item.get("master", [])
+            if not item["code"] or not all(re.fullmatch(r"[0-9A-Fa-f]{8} [0-9A-Fa-f]{4}", s)
+                                           for s in master + item["code"]):
+                raise ValueError(item["id"])
+            db.execute("INSERT INTO cheat VALUES (?,?,?,?,?,?)",
+                       (item["id"], item["sha1"], item["name"], "codebreaker",
+                        "\n".join(master), "\n".join(item["code"])))
+    db.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as tmp:
+        generated = Path(tmp) / OUTPUT.name
+        build(generated)
+        generated.replace(OUTPUT)

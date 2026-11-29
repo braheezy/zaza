@@ -923,6 +923,7 @@ fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struc
     const cycles = if (offset < 0x0200_0000 and offset < bus.rom.len and bus.matrix == null) rom: {
         const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
         if (cost > budget) return null;
+        if (bus.gpioRegister(address)) return null;
         self.writeGeneralRegister(transfer.data_register, signExtendByte(bus.rom[offset]));
         self.internal_cycles += 1;
         next_address = (address & ~@as(u32, 1)) + 2;
@@ -1239,7 +1240,7 @@ fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u
         self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
     else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
         const offset = address & 0x01ff_ffff;
-        if (bus.matrix != null or offset >= bus.rom.len) return null;
+        if (bus.matrix != null or offset >= bus.rom.len or bus.gpioRegister(address)) return null;
         // The intervening BIOS instruction fetch ends any Game Pak sequence.
         const window: u2 = @truncate(address >> 25);
         const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, window) + 1;
@@ -1541,6 +1542,7 @@ inline fn loadCartridge(
     // Use the fetch window's wait states and leave EEPROM and unbacked reads to the bus.
     if ((address ^ self.instruction_address) >> 25 != 0 or
         address >= 0x0D00_0000 or offset + @sizeOf(T) > bus.rom.len) return .{ .flow = .handoff };
+    if (bus.gpioRegister(aligned)) return .{ .flow = .handoff };
     const value = std.mem.readInt(T, bus.rom[offset..][0..@sizeOf(T)], .little);
     self.finishThumbLoad(destination, op.loadValue(value, address));
     bus.next_rom_data_address = (aligned & ~@as(u32, 1)) + @max(2, @sizeOf(T));

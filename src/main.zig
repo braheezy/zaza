@@ -16,7 +16,7 @@ const usage =
     "       zaza-cli [options] snapshot <game.gba> <steps> <image>\n" ++
     "       zaza-cli demo <image>\n" ++
     "Image output: use a .png extension for PNG. The default is BMP.\n" ++
-    "Options: --bios <file>, --boot, --save <file>, --save-type <type>\n";
+    "Options: --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
 
 pub fn main(init: std.process.Init) !void {
     try @import("logging.zig").load(init.io, init.arena.allocator());

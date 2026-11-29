@@ -50,7 +50,7 @@ pub fn build(b: *Build) void {
     const desktop = b.step("desktop", "Install the macOS desktop player");
     if (desktop_supported) {
         desktop.dependOn(notices);
-        addDesktop(b, target, optimize, imports, check, desktop);
+        addDesktop(b, target, optimize, imports, check, desktop, parser);
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
@@ -77,7 +77,7 @@ fn installFrontend(b: *Build, step: *Build.Step, name: []const u8, module: *Modu
     return exe;
 }
 
-fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step) void {
+fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
         .optimize = optimize,
@@ -89,8 +89,20 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
+    app.linkSystemLibrary("archive", .{});
+    app.linkSystemLibrary("sqlite3", .{});
     app.linkFramework("UniformTypeIdentifiers", .{});
+    app.linkFramework("AVFoundation", .{});
+    app.linkFramework("CoreMedia", .{});
+    app.linkFramework("WebKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
+    const bundle = "Zaza.app/Contents/";
+    desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);
+    inline for (.{ "Info.plist", "Resources/Zaza.icns" }, .{ "Info.plist", "Zaza.icns" }) |dest, source| {
+        desktop.dependOn(&b.addInstallFile(b.path("src/branding/" ++ source), bundle ++ dest).step);
+    }
+    desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
+    desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
@@ -100,6 +112,8 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    module.linkSystemLibrary("sqlite3", .{});
+    if (target.result.os.tag == .macos) module.linkSystemLibrary("archive", .{});
     module.addImport("libzaza", module);
     module.addImport("ini", ini);
     module.addAnonymousImport("direct_sound_rom", .{ .root_source_file = rom });
@@ -109,7 +123,10 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     options.addOption(bool, "external_checkpoint", checkpoint != null);
     module.addOptions("test_options", options);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });
-    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    const unit_tests = b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} });
+    // Debug differential tests hold several complete machines and compare their buses.
+    unit_tests.stack_size = 32 * 1024 * 1024;
+    b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(unit_tests).step);
 }
 
 fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {

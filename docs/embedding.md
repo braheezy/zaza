@@ -27,7 +27,9 @@ try emu.snapshotFrame(&pixels);
 ```
 
 Pass the complete held-button mask each frame, or zero to release all buttons.
-One call advances to the next VBlank. The host controls pacing
+One call advances to the next VBlank or returns when the ROM enters STOP.
+Keep supplying input at the usual cadence during STOP. The CPU, display and
+audio clocks stay frozen until an enabled wake interrupt arrives. The host controls pacing
 (`gba.frame_period_ns`) and serializes calls for each instance. A terminal host
 can combine two rows of the 240 × 160 frame per row of half-block characters.
 To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
@@ -105,3 +107,18 @@ then keeps the candidate that brings the sign closest to the interaction
 tile. It checks the pixels of the resulting dialogue before writing the PNG.
 This greedy search works while at least one move reduces the distance. A map
 that requires a detour can return `NoImprovingMove`. The save is read-only.
+
+### Cartridge time
+
+`Options.rtc_enabled` defaults to cartridge detection and accepts an explicit boolean override. `Options.rtc_start` sets the initial Unix timestamp (UTC), defaulting to 946684800. The core advances the clock once per 16,777,216 emulated cycles. Its checkpoints include clock adjustments, subsecond phase, and partially transferred GPIO commands. Independent emulator instances can use different seeds.
+
+## Local link cable
+
+Initialize two independent emulators, then connect them with
+`var cable = try gba.LinkCable.connect(first, second);` and
+`defer cable.disconnect();`. Advance both through
+`try cable.runFrame(.{ first_buttons, second_buttons });`. Read each screen
+and attach audio capture through the corresponding emulator. Keep both
+emulators alive and at stable addresses for the session. The cable owns their
+stepping while connected. A single-machine checkpoint omits the paired
+timeline and in-flight transmission.

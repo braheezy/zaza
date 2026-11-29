@@ -1,0 +1,50 @@
+<section id="carousel" aria-label="Game carousel">
+  <div class="showcase">
+    <button class="neighbor previous" aria-label="Previous game"><span></span></button>
+    <button class="neighbor next" aria-label="Next game"><span></span></button>
+    <button id="object" aria-label="View cartridge">
+      <span id="box">
+        <span class="face front"><b></b></span>
+        <span class="face rear"><b>Back scan unavailable</b></span>
+        <span class="edge left"></span><span class="edge right"><b></b></span>
+        <span class="flap top"><b></b></span><span class="flap bottom"></span>
+      </span>
+      <span id="cart" hidden>
+        <span class="cart-body">
+          <span class="cart-front"><span class="shell"><b></b></span><span class="cart-art"></span></span>
+          <span class="cart-back"><i class="cart-screw"></i></span>
+          <span class="cart-side port"></span><span class="cart-side starboard"></span>
+          <span class="cart-end connector"></span>
+        </span>
+        <span class="cart-lip">
+          <span class="cart-front"></span><span class="cart-back"></span>
+          <span class="cart-side port"></span><span class="cart-side starboard"></span>
+          <span class="cart-end cap"></span><span class="cart-end underside"></span>
+        </span>
+      </span>
+    </button>
+    <div class="position"><button id="prev" aria-label="Previous game">‹</button><output id="counter"></output><button id="next" aria-label="Next game">›</button></div>
+  </div>
+  <div class="details">
+    <div class="identity" aria-live="polite"><h2></h2><p id="description"></p></div>
+    <div class="controls"><button id="flip">Flip box</button><button id="inspect">View cartridge</button><button class="game" id="play">Play game</button></div>
+    <nav id="family" aria-label="Base game and ROM hacks" hidden></nav>
+    <button id="choose-cover" hidden>Choose cover…</button>
+    <dialog id="cover-picker" aria-labelledby="cover-heading">
+      <h2 id="cover-heading">Choose cover</h2>
+      <p id="cover-title"></p>
+      <div id="cover-options"></div>
+      <div class="controls"><button id="automatic-cover">Use automatic cover</button><button id="cancel-cover">Cancel</button></div>
+    </dialog>
+    <button id="match-hack" hidden></button>
+    <dialog id="hack-picker" aria-labelledby="picker-title">
+      <h2 id="picker-title">Match RHDN entry</h2>
+      <p id="picker-patch"></p>
+      <label>Search by hack title, base game, or RHDN ID<input id="hack-query" type="search" autofocus></label>
+      <select id="hack-results" size="7" aria-label="Matching entries"></select>
+      <p id="hack-empty" hidden>No matching entries in the local catalog.</p>
+      <div class="controls"><button id="clear-match">Clear assignment</button><button id="cancel-match">Cancel</button><button class="game" id="use-match">Use entry</button></div>
+    </dialog>
+    <button class="pair" hidden data-action="choose_patch_base"></button>
+  </div>
+</section>

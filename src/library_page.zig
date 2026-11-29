@@ -1,0 +1,128 @@
+const std = @import("std");
+const Entry = @import("library.zig").Entry;
+
+const style = @embedFile("library.css");
+const preamble =
+    \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://www.romhacking.net/hacks/gba/images/ zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta name=referrer content=no-referrer><style>
+;
+
+pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize) ![:0]const u8 {
+    var output: std.Io.Writer.Allocating = .init(arena);
+    defer output.deinit();
+    const w = &output.writer;
+    try w.writeAll(preamble ++ style ++ "</style><header><div><h1>");
+    try w.writeAll(if (selecting != null) "Choose a base game" else "Game library");
+    try w.writeAll("</h1><p>");
+    try escaped(w, if (selecting) |i| entries[i].path else folder);
+    try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search games and ROM hacks'><nav>");
+    try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
+    try w.writeAll("</nav></header><main><template id=entries>");
+    var shown: usize = 0;
+    for (entries, 0..) |entry, i| {
+        if (selecting) |row| {
+            if (entry.kind == .patch) continue;
+            if (entries[row].format.checksBase() and !std.meta.eql(entries[row].source_info, entry.source_info)) continue;
+        }
+        shown += 1;
+        try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
+            i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
+        });
+        if (entry.kind == .patch) {
+            try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
+        }
+        if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
+        if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
+        if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
+        if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
+        inline for (.{ "front", "back", "cart", "spine" }) |face| {
+            const file = @field(entry.media, face);
+            if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
+        }
+        inline for (std.meta.tags(@import("library.zig").Face)) |key| {
+            if (entry.overrides.get(key) != null) {
+                const face = @tagName(key);
+                try w.print(" data-local-{s}='zaza-art://library/{d}/{s}'", .{ face, i, face });
+            }
+        }
+        if (entry.cover) |name| {
+            try w.writeAll(" data-fallback='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
+            try artName(w, name);
+            try w.writeAll(".png'");
+        }
+        try w.writeAll("><strong>");
+        try escaped(w, entry.title);
+        try w.writeAll("</strong><small>");
+        if (entry.kind == .patch) try w.writeAll(switch (entry.format) {
+            .bps => "BPS",
+            .ups => "UPS",
+            .xdelta => "xdelta",
+            else => "IPS",
+        });
+        if (entry.base_row) |base| {
+            try w.writeAll(" hack for ");
+            try escaped(w, entries[base].title);
+        } else {
+            if (entry.kind == .patch) try w.writeAll(" hack · ");
+            try escaped(w, entry.path);
+        }
+        try w.writeAll("</small>");
+        if (entry.base_row != null) {
+            try w.writeAll("<span hidden>");
+            try escaped(w, entry.path);
+            try w.writeAll("</span>");
+        }
+        if (entry.cover_images.len != 0) {
+            try w.writeAll("<template class=cover-names>");
+            for (entry.cover_images) |image| {
+                try w.writeAll("<span>");
+                try escaped(w, @import("library_cover.zig").imageName(image));
+                try w.writeAll("</span>");
+            }
+            try w.writeAll("</template>");
+        }
+        try w.writeAll("</article>");
+    }
+    try w.writeAll("</template>");
+    if (shown == 0) {
+        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives.</p>");
+    } else try w.writeAll("<p id=no-matches hidden>No matching games.</p>" ++ @embedFile("library_carousel.html"));
+    try w.writeAll("</main>");
+    return output.toOwnedSliceSentinel(0);
+}
+
+pub fn escaped(w: *std.Io.Writer, value: []const u8) !void {
+    for (value) |c| switch (c) {
+        '&' => try w.writeAll("&amp;"),
+        '<' => try w.writeAll("&lt;"),
+        '>' => try w.writeAll("&gt;"),
+        else => try w.writeByte(c),
+    };
+}
+
+fn artName(w: *std.Io.Writer, name: []const u8) !void {
+    for (name) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_') {
+            try w.writeByte(c);
+        } else if (std.mem.indexOfScalar(u8, "&*/:`<>?\\|", c) != null) {
+            try w.writeByte('_');
+        } else try w.print("%{X:0>2}", .{c});
+    }
+}
+
+test "library page preserves scan rows for search and restricts the base picker to games" {
+    const entries = [_]Entry{
+        .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom },
+        .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch, .base_row = 0 },
+    };
+    const html = try render(std.testing.allocator, "/games", &entries, null);
+    defer std.testing.allocator.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "Named_Boxarts/Game%20%28USA%29.png") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "data-base='0'") != null);
+    const filtered = try render(std.testing.allocator, "/games", &entries, 1);
+    defer std.testing.allocator.free(filtered);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") == null);
+}

@@ -1,27 +1,40 @@
-//! Encode the native GBA framebuffer as an 8-bit RGB PNG.
+//! Encode RGB scanlines as an 8-bit RGB PNG.
 const std = @import("std");
 const video = @import("libzaza").video;
 const flate = std.compress.flate;
 const Writer = std.Io.Writer;
 
 pub fn write(writer: *Writer, allocator: std.mem.Allocator, frame: *const video.Frame) !void {
+    try writeRows(writer, allocator, Native{ .frame = frame });
+}
+
+const Native = struct {
+    frame: *const video.Frame,
+    width: u32 = video.width,
+    height: u32 = video.height,
+
+    pub fn row(self: Native, y: usize, out: []video.Rgb) void {
+        @memcpy(out, &self.frame[y]);
+    }
+};
+
+pub fn writeRows(writer: *Writer, allocator: std.mem.Allocator, image: anytype) !void {
     var compressed = try Writer.Allocating.initCapacity(allocator, 4096);
     defer compressed.deinit();
     var window: [flate.max_window_len]u8 = undefined;
     var compressor = try flate.Compress.init(&compressed.writer, &window, .zlib, .fastest);
-    var row: [1 + video.width * 3]u8 = undefined;
-    row[0] = 0; // Each scanline uses PNG's None filter.
-    for (frame) |*pixels| {
-        for (pixels, 0..) |pixel, x| {
-            row[1 + x * 3 ..][0..3].* = .{ pixel.red, pixel.green, pixel.blue };
-        }
-        try compressor.writer.writeAll(&row);
+    const pixels = try allocator.alloc(video.Rgb, image.width);
+    defer allocator.free(pixels);
+    for (0..image.height) |y| {
+        image.row(y, pixels);
+        try compressor.writer.writeByte(0); // PNG None filter.
+        try compressor.writer.writeAll(std.mem.sliceAsBytes(pixels));
     }
     try compressor.finish();
 
     var header: [13]u8 = @splat(0);
-    std.mem.writeInt(u32, header[0..4], video.width, .big);
-    std.mem.writeInt(u32, header[4..8], video.height, .big);
+    std.mem.writeInt(u32, header[0..4], image.width, .big);
+    std.mem.writeInt(u32, header[4..8], image.height, .big);
     header[8] = 8; // Bits per channel.
     header[9] = 2; // RGB without alpha.
     try writer.writeAll("\x89PNG\r\n\x1a\n");

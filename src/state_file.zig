@@ -1,4 +1,4 @@
-//! Desktop save states. See docs/input.md for the version 1 format.
+//! Desktop save states. See docs/input.md for the disk format.
 const std = @import("std");
 const Emulator = @import("libzaza").Emulator;
 const Machine = @TypeOf(@as(Emulator, undefined).machine);
@@ -6,7 +6,7 @@ const Bus = @TypeOf(@as(Machine, undefined).bus);
 const Audio = @TypeOf(@as(Bus, undefined).audio);
 const Store = @This();
 const Hash = std.crypto.hash.Blake3;
-const magic = "ZAZAST\x00\x01";
+const magic = "ZAZAST\x00";
 pub const slots = 4; // Quick plus three numbered slots.
 const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.state" };
 
@@ -35,30 +35,42 @@ pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Em
 }
 
 pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
+    const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
+    defer dir.close(io);
+    try self.writeState(dir, names[slot], gpa, io, machine);
+    self.occupied[slot] = true;
+}
+
+pub fn writeState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
     var data: std.Io.Writer.Allocating = .init(gpa);
     defer data.deinit();
     try transferMachine(&data.writer, &machine.machine);
+    if (machine.machine.bus.rtc) |*rtc| try transfer(&data.writer, rtc);
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
-    const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
-    defer dir.close(io);
-    var file = try dir.createFileAtomic(io, names[slot], .{ .replace = true });
+    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
-    for ([_][]const u8{ magic, &self.identity, &digest, data.written() }) |part| {
+    const version: u8 = if (machine.machine.bus.rtc != null) 3 else if (machine.machine.bus.power_mode == .stop) 2 else 1;
+    for ([_][]const u8{ magic, &.{version}, &self.identity, &digest, data.written() }) |part| {
         try file.file.writeStreamingAll(io, part);
     }
     try file.file.sync(io);
     try file.replace(io);
-    self.occupied[slot] = true;
 }
 
 pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, self.directory, .{});
     defer dir.close(io);
-    const data = try dir.readFileAlloc(io, names[slot], gpa, .limited(2 * 1024 * 1024));
+    try self.readState(dir, names[slot], gpa, io, machine);
+}
+
+pub fn readState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
+    const data = try dir.readFileAlloc(io, name, gpa, .limited(2 * 1024 * 1024));
     defer gpa.free(data);
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
+    const version = try reader.takeByte();
+    if (version < 1 or version > 3) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &self.identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -68,6 +80,23 @@ pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
     defer gpa.destroy(next);
     next.* = machine.*; // Preserve this process's ROM, BIOS and audio sink.
     try transferMachine(&reader, &next.machine);
+    if (version == 3) {
+        next.machine.bus.rtc = .{ .host_driven = if (machine.machine.bus.rtc) |rtc| rtc.host_driven else false };
+        const rtc = &next.machine.bus.rtc.?;
+        try transfer(&reader, rtc);
+        if (rtc.index >= 7 or rtc.battery.weekday_adjust >= 7) return error.InvalidState;
+        const len: u3 = switch (rtc.command & 0xfe) {
+            0x62 => 1,
+            0x64 => 7,
+            0x66 => 3,
+            else => 0,
+        };
+        if ((rtc.mode == .read or rtc.mode == .write) and rtc.index >= len) return error.InvalidState;
+    } else if (next.machine.bus.rtc) |*rtc| {
+        // Older states predate GPIO. Keep the cartridge battery, reset the serial bus.
+        rtc.* = .{ .seconds = rtc.seconds, .battery = rtc.battery, .host_driven = rtc.host_driven };
+    }
+    if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
     const restored = next.saveMemory();
@@ -98,7 +127,11 @@ fn transfer(stream: anytype, value: anytype) !void {
     const reading = @TypeOf(stream) == *std.Io.Reader;
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
-            if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
+            if (comptime T == @FieldType(Bus, "serial") and std.mem.eql(u8, f.name, "link")) {
+                if (reading) value.link = null;
+            } else if (comptime T == @import("libzaza").Rtc and std.mem.eql(u8, f.name, "host_driven")) {
+                // A headless replay always advances the restored clock from emulated cycles.
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
                 if (reading) value.scanline_cache = .{};
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "cartridge_profile")) {
@@ -117,7 +150,7 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) @field(value.*, f.name) = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
-                    std.mem.eql(u8, f.name, "matrix"))) and
+                    std.mem.eql(u8, f.name, "matrix") or std.mem.eql(u8, f.name, "rtc"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
             {
                 try transfer(stream, &@field(value.*, f.name));
@@ -229,4 +262,122 @@ test "Matrix states restore ROM mappings and pending register writes" {
     try std.testing.expectEqual(@as(u32, 0x8877_6655), bus.readData(u32, mapped_address));
     bus.writeData(u32, registers, 1);
     try std.testing.expectEqual(@as(u32, 0x4433_2211), bus.readData(u32, mapped_address));
+}
+
+test "STOP preserves suspended clocks across input and a disk round trip" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var temp = std.testing.tmpDir(.{});
+    defer temp.cleanup();
+    const root = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{temp.sub_path});
+    defer gpa.free(root);
+    const emu = try gpa.create(Emulator);
+    defer gpa.destroy(emu);
+    // ARM SWI 3, MOV r4, #42, B . (the marker executes after the BIOS returns).
+    const rom = [_]u8{ 0, 0, 3, 0xEF, 42, 0x40, 0xA0, 0xE3, 0xFE, 0xFF, 0xFF, 0xEA };
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    const keypad = 1 << 12;
+    const shoulders = (1 << 8) | (1 << 9);
+    const chord = shoulders | (1 << 2);
+    bus.writeData(u16, Bus.keycnt_address, 0xC000 | chord);
+    bus.writeData(u16, Bus.ie_address, keypad | 1);
+    bus.writeData(u32, 0x0400_0100, 0x0080_0000); // Free-running timer.
+    bus.requestInterrupt(1); // Pending, enabled VBlank cannot wake STOP.
+    try emu.runFrame(0);
+    try std.testing.expectEqual(.stop, bus.power_mode);
+    const cycle = emu.machine.elapsed_cycles;
+    const timer = bus.readData(u16, 0x0400_0100);
+    const phase = bus.audio.sample_phase;
+    const pc = emu.instructionAddress();
+
+    var store = try Store.init(gpa, io, root, emu, .none);
+    defer gpa.free(store.directory);
+    try store.save(gpa, io, 0, emu);
+    for (0..2) |_| {
+        try emu.runFrame(shoulders);
+        try emu.stepTimed();
+        try std.testing.expectEqual(cycle, emu.machine.elapsed_cycles);
+        try std.testing.expectEqual(timer, bus.readData(u16, 0x0400_0100));
+        try std.testing.expectEqual(phase, bus.audio.sample_phase);
+        try std.testing.expectEqual(pc, emu.instructionAddress());
+
+        try emu.runFrame(chord);
+        try std.testing.expectEqual(.running, bus.power_mode);
+        try std.testing.expectEqual(@as(u32, 42), emu.machine.cpu.registers[4]);
+        try std.testing.expect(bus.irq_flags & keypad != 0); // IME is off, so IF remains visible.
+        try store.load(gpa, io, 0, emu);
+        try std.testing.expectEqual(.stop, bus.power_mode);
+    }
+    bus.writeData(u16, Bus.ie_address, 1);
+    try emu.runFrame(chord);
+    try std.testing.expectEqual(cycle, emu.machine.elapsed_cycles);
+    try std.testing.expectEqual(.stop, bus.power_mode);
+}
+
+test "RTC cartridge serial calendar, minute IRQ and mid-command state round trip" {
+    const Driver = struct {
+        const data = Bus.rom_base + 0xc4;
+        fn send(bus: *Bus, byte: u8) void {
+            for (0..8) |n| {
+                const pins: u16 = 4 | ((byte >> @intCast(n)) & 1) << 1;
+                bus.writeData(u16, data, pins);
+                bus.writeData(u16, data, pins | 1);
+            }
+        }
+        fn command(bus: *Bus, byte: u8) void {
+            bus.writeData(u16, data, 1);
+            bus.writeData(u16, data + 2, 7);
+            bus.writeData(u16, data, 5);
+            send(bus, byte);
+        }
+        fn receive(bus: *Bus) u8 {
+            bus.writeData(u16, data + 2, 5);
+            var result: u8 = 0;
+            for (0..8) |n| {
+                bus.writeData(u16, data, 4);
+                bus.writeData(u16, data, 5);
+                const bit: u8 = @truncate((bus.readData(u16, data) >> 1) & 1);
+                result |= bit << @intCast(n);
+            }
+            return result;
+        }
+    };
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const allocator = std.testing.allocator;
+    const path = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer allocator.free(path);
+    var emulator: Emulator = undefined;
+    try emulator.init("SIIRTC_V001", .{});
+    const bus = &emulator.machine.bus;
+    bus.writeData(u16, Driver.data + 4, 1);
+    Driver.command(bus, 0x62);
+    Driver.send(bus, 0x48);
+    Driver.command(bus, @bitReverse(@as(u8, 0x64)));
+    for ([_]u8{ 0x24, 2, 0x28, 3, 0x23, 0x59, 0x59 }) |byte| Driver.send(bus, byte);
+    bus.advanceWithinDisplayInterval(1 << 24);
+    try std.testing.expect(bus.irq_flags & (1 << 13) != 0);
+    Driver.command(bus, 0x65);
+    try std.testing.expectEqual(@as(u8, 0x24), Driver.receive(bus));
+    var store = try Store.init(allocator, io, path, &emulator, .none);
+    defer allocator.free(store.directory);
+    try store.save(allocator, io, 0, &emulator);
+    Driver.command(bus, 0x60);
+    try store.load(allocator, io, 0, &emulator);
+    for ([_]u8{ 2, 0x29, 4, 0, 0, 0 }) |byte| try std.testing.expectEqual(byte, Driver.receive(bus));
+    Driver.command(bus, 0x62);
+    Driver.send(bus, 0);
+    Driver.command(bus, 0x66);
+    for ([_]u8{ 0x81, 0x12, 0x34 }) |byte| Driver.send(bus, byte);
+    Driver.command(bus, 0x67);
+    try std.testing.expectEqual(@as(u8, 0x81), Driver.receive(bus));
+    Driver.command(bus, 0x62);
+    Driver.send(bus, 0x40);
+    Driver.command(bus, 0x67);
+    try std.testing.expectEqual(@as(u8, 0x93), Driver.receive(bus));
+    bus.irq_flags = 0;
+    Driver.command(bus, 0x6c);
+    try std.testing.expect(bus.irq_flags & (1 << 13) != 0);
 }

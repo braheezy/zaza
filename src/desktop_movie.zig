@@ -1,0 +1,115 @@
+//! One producer submits native frames. The worker owns media packaging and file I/O.
+const std = @import("std");
+const zaza = @import("libzaza");
+const Movie = @This();
+const Writer = @import("macos_movie.zig");
+const clock = 1 << 24;
+const cycles = zaza.cycles_per_frame;
+const Packet = struct {
+    frame: zaza.video.Frame,
+    pcm: [4096]u8,
+    len: usize,
+};
+
+io: std.Io,
+allocator: std.mem.Allocator,
+destination: []const u8,
+temporary: [:0]const u8,
+writer: Writer,
+thread: std.Thread = undefined,
+mutex: std.Io.Mutex = .init,
+ready: std.Io.Condition = .init,
+packets: [16]Packet = undefined,
+head: u64 = 0,
+tail: u64 = 0,
+closing: bool = false,
+failure: ?anyerror = null,
+
+pub fn start(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !*Movie {
+    const self = try allocator.create(Movie);
+    errdefer allocator.destroy(self);
+    const dest = try allocator.dupe(u8, path);
+    errdefer allocator.free(dest);
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    const temp = try std.fmt.allocPrintSentinel(allocator, "{s}/.zaza-{x}.mov", .{ std.fs.path.dirname(path) orelse ".", &nonce }, 0);
+    errdefer allocator.free(temp);
+    errdefer std.Io.Dir.cwd().deleteFile(io, temp) catch {};
+    self.* = .{ .io = io, .allocator = allocator, .destination = dest, .temporary = temp, .writer = try Writer.open(temp, zaza.video.width, zaza.video.height, zaza.sample_rate, clock / std.math.gcd(clock, cycles)) };
+    errdefer self.writer.deinit();
+    self.thread = try std.Thread.spawn(.{}, run, .{self});
+    return self;
+}
+
+pub fn submit(self: *Movie, frame: *const zaza.video.Frame, pcm: []const u8) !void {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    if (self.failure) |err| return err;
+    const packet = &self.packets[self.head % self.packets.len];
+    if (self.head - self.tail == self.packets.len or pcm.len > packet.pcm.len) {
+        self.failure = error.MovieQueueFull;
+        self.closing = true;
+        self.ready.signal(self.io);
+        return error.MovieQueueFull;
+    }
+    packet.frame = frame.*;
+    @memcpy(packet.pcm[0..pcm.len], pcm);
+    packet.len = pcm.len;
+    self.head += 1;
+    self.ready.signal(self.io);
+}
+
+fn run(self: *Movie) void {
+    const pool = Writer.pool();
+    defer pool.release();
+    self.drain() catch |err| {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.failure = err;
+    };
+    self.writer.deinit();
+    std.Io.Dir.cwd().deleteFile(self.io, self.temporary) catch {};
+}
+
+fn drain(self: *Movie) !void {
+    var samples: i64 = 0;
+    while (true) {
+        self.mutex.lockUncancelable(self.io);
+        while (self.tail == self.head and !self.closing) self.ready.waitUncancelable(self.io, &self.mutex);
+        const index = self.tail;
+        const empty = index == self.head;
+        self.mutex.unlock(self.io);
+        if (empty) break;
+        const frame_pool = Writer.pool();
+        defer frame_pool.release();
+        const packet = &self.packets[index % self.packets.len];
+        try self.writer.video(std.mem.asBytes(&packet.frame), .{ .value = @intCast(index * cycles), .scale = clock }, .{ .value = cycles, .scale = clock });
+        // A partial startup frame or STOP can advance the display with little or no PCM.
+        const expected: i64 = @intCast((index + 1) * cycles / (clock / zaza.sample_rate));
+        const available: i64 = @intCast(packet.len / 4);
+        const count: usize = @intCast(if (expected - samples > available + 1) expected - samples else available);
+        @memset(packet.pcm[packet.len .. count * 4], 0);
+        try self.writer.audio(packet.pcm[0 .. count * 4], samples);
+        samples += @intCast(count);
+        self.mutex.lockUncancelable(self.io);
+        self.tail += 1;
+        self.mutex.unlock(self.io);
+    }
+    if (self.tail == 0) return error.MovieHasNoFrames;
+    try self.writer.finish();
+    try std.Io.Dir.renameAbsolute(self.temporary, self.destination, self.io);
+}
+
+pub fn stop(self: *Movie) !void {
+    self.mutex.lockUncancelable(self.io);
+    self.closing = true;
+    self.ready.signal(self.io);
+    self.mutex.unlock(self.io);
+    self.thread.join();
+    const failure = self.failure;
+    const allocator = self.allocator;
+    allocator.free(self.destination);
+    allocator.free(self.temporary);
+    allocator.destroy(self);
+    if (failure) |err| return err;
+}

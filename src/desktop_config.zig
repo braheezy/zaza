@@ -2,7 +2,7 @@ const std = @import("std");
 const ini = @import("ini");
 const Config = @This();
 
-pub const Action = enum { showFps, quit };
+pub const Action = enum { showFps, quit, recordSession, fastForward, rewind };
 const Section = enum { other, settings, shortcuts };
 /// Physical key names accepted in zaza.ini.
 pub const Key = enum {
@@ -180,8 +180,12 @@ const Shortcut = struct {
 };
 
 show_fps: bool = false,
+rewind_seconds: u8 = 10,
 shortcuts: std.EnumArray(Action, ?Shortcut) = .init(.{
+    .rewind = .{ .key = .backspace },
+    .fastForward = .{ .key = .tab },
     .showFps = .{ .key = .f3 },
+    .recordSession = .{ .key = .grave },
     .quit = .{ .key = .escape },
 }),
 
@@ -215,6 +219,9 @@ fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
         .property => |kv| switch (section) {
             .settings => if (std.mem.eql(u8, kv.key, "showFps")) {
                 config.show_fps = if (std.mem.eql(u8, kv.value, "1")) true else if (std.mem.eql(u8, kv.value, "0")) false else return error.InvalidShowFps;
+            } else if (std.mem.eql(u8, kv.key, "rewindSeconds")) {
+                config.rewind_seconds = try std.fmt.parseInt(u8, kv.value, 10);
+                if (config.rewind_seconds > 60) return error.InvalidRewindDuration;
             },
             .shortcuts => if (std.meta.stringToEnum(Action, kv.key)) |tag| {
                 config.shortcuts.set(tag, try Shortcut.parse(kv.value));
@@ -223,9 +230,13 @@ fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
         },
         .enumeration => {},
     };
-    if (config.shortcuts.get(.showFps)) |fps| {
-        if (config.shortcuts.get(.quit)) |quit| {
-            if (std.meta.eql(fps, quit)) return error.DuplicateShortcut;
+    const tags = std.meta.tags(Action);
+    for (tags, 0..) |tag, index| {
+        const binding = config.shortcuts.get(tag) orelse continue;
+        for (tags[index + 1 ..]) |other| {
+            if (config.shortcuts.get(other)) |candidate| {
+                if (std.meta.eql(binding, candidate)) return error.DuplicateShortcut;
+            }
         }
     }
     return config;
@@ -245,4 +256,95 @@ test "mGBA-style project settings match exact shortcuts and allow unbinding" {
 
 test {
     _ = @import("fps.zig");
+}
+
+test "recording shortcut defaults, remapping, unbinding and conflicts" {
+    const defaults: Config = .{};
+    try std.testing.expectEqual(Action.recordSession, defaults.action(.grave, .{}).?);
+    try std.testing.expectEqual(null, defaults.action(.grave, .{ .shift = true }));
+    var reader = std.Io.Reader.fixed("[shortcutKey]\nrecordSession=Ctrl+R\n");
+    const custom = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(null, custom.action(.grave, .{}));
+    try std.testing.expectEqual(Action.recordSession, custom.action(.r, .{ .ctrl = true }).?);
+    reader = .fixed("[shortcutKey]\nrecordSession=\n");
+    const disabled = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(null, disabled.action(.grave, .{}));
+    reader = .fixed("[shortcutKey]\nrecordSession=F3\n");
+    try std.testing.expectError(error.DuplicateShortcut, parse(std.testing.allocator, &reader));
+}
+
+pub const Speed = enum {
+    normal,
+    half,
+    double,
+    fast,
+
+    pub fn effective(selected: Speed, fast_held: bool, paused: bool) Speed {
+        if (paused) return .normal;
+        return if (fast_held) .fast else selected;
+    }
+
+    pub fn cycleFastForward(selected: Speed) Speed {
+        return switch (selected) {
+            .normal, .half => .double,
+            .double => .fast,
+            .fast => .normal,
+        };
+    }
+
+    pub fn label(speed: Speed) []const u8 {
+        return switch (speed) {
+            .normal => "1x",
+            .half => "0.5x",
+            .double => "2x",
+            .fast => "4x",
+        };
+    }
+
+    pub fn framesPerTick(speed: Speed) usize {
+        return switch (speed) {
+            .normal, .half => 1,
+            .double => 2,
+            .fast => 4,
+        };
+    }
+
+    pub fn audioRate(speed: Speed) u32 {
+        const rate = @import("libzaza").sample_rate;
+        return switch (speed) {
+            .normal => rate,
+            .half => rate / 2,
+            .double => rate * 2,
+            .fast => 0,
+        };
+    }
+};
+
+test "desktop speed selection, hold override and paused stepping" {
+    const config: Config = .{};
+    try std.testing.expectEqual(Action.fastForward, config.action(.tab, .{}).?);
+    for (std.enums.values(Speed)) |selected| {
+        try std.testing.expectEqual(selected, selected.effective(false, false));
+        try std.testing.expectEqual(.fast, selected.effective(true, false));
+        try std.testing.expectEqual(.normal, selected.effective(true, true));
+        try std.testing.expectEqual(.normal, selected.effective(false, true));
+    }
+    var selected: Speed = .normal;
+    for ([_]Speed{ .double, .fast, .normal }, [_]usize{ 2, 4, 1 }, [_]u32{ 65536, 0, 32768 }) |next, frames, rate| {
+        selected = selected.cycleFastForward();
+        try std.testing.expectEqual(next, selected);
+        try std.testing.expectEqual(frames, selected.framesPerTick());
+        try std.testing.expectEqual(rate, selected.audioRate());
+    }
+    try std.testing.expectEqual(.double, Speed.half.cycleFastForward());
+}
+
+test "rewind buffer and shortcut can be configured or disabled" {
+    var reader = std.Io.Reader.fixed("[ports.qt]\nrewindSeconds=0\n[shortcutKey]\nrewind=F8\n");
+    const config = try parse(std.testing.allocator, &reader);
+    try std.testing.expectEqual(@as(u8, 0), config.rewind_seconds);
+    try std.testing.expectEqual(Action.rewind, config.action(.f8, .{}).?);
+    try std.testing.expectEqual(null, config.action(.backspace, .{}));
+    reader = .fixed("[ports.qt]\nrewindSeconds=61\n");
+    try std.testing.expectError(error.InvalidRewindDuration, parse(std.testing.allocator, &reader));
 }

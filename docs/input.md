@@ -10,11 +10,30 @@ zig build desktop -Doptimize=ReleaseFast
 Choose **File → Open ROM…** or press **⌘O** to pick a `.gba` file. You can
 also pass a ROM path at launch. Opening another ROM starts it in the same
 window. Canceling the picker or selecting a file that fails to load keeps the
-current cartridge running.
+current cartridge running. **File → Open Recent** lists the last ten successfully
+opened ROMs, newest first, across launches. Opening a ROM from the command
+line also adds it to the list.
+
+With a ROM running, choose **File → Apply ROM Patch…** and select a classic
+`.ips`, `.ups`, `.bps`, or `.xdelta` file for that ROM revision. The game restarts and the window title shows
+the patch name. Zaza applies each patch to the current in-memory cartridge.
+Reopen the original ROM to play the unpatched game. Automatic battery saves and
+save states follow the resulting cartridge image.
 
 Choose **Emulation → Pause** or press **⌘P** to freeze the game. Choose
 **Resume** or press **⌘P** again to continue from the same frame. Opening a
 new cartridge starts it running.
+
+Press **⌘F** or choose **Emulation → Cycle Fast Forward** to cycle through
+**2× → 4× → 1×**. The selected speed appears briefly in the upper-left corner.
+At 2×, audio plays at double speed and pitch. At 4×, playback is silent.
+Hold **Tab** for temporary 4× speed and release it to resume the selected
+speed. Recordings keep every emulated frame. Remap the hold key with
+`fastForward` in `[shortcutKey]`.
+
+Toggle **Emulation → Half Speed** with **⌘J** to run at ½× with lower-pitched
+audio. Press ⌘J again for normal speed. Holding Tab temporarily overrides half
+speed. Releasing Tab restores it. Selecting Fast Forward replaces Half Speed.
 
 While paused, choose **Emulation → Advance One Frame** or press **⌘]**.
 Each command advances one frame, samples the game controls, and leaves the
@@ -24,12 +43,19 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 240×160 PNG. Zaza captures the frame before opening the save dialog. The image
 contains the game pixels without the FPS overlay or window scaling.
 
+Choose **File → Save Processed Screenshot…** to export the game at its current
+viewport size in backing pixels, including the active display profile and
+nearest-neighbor or bicubic filtering. Letterboxing and player overlays are
+excluded. Both screenshot commands capture the frame before the save dialog opens.
+
+Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Stop Gameplay Recording** finishes it. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
+
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode plays through the default audio device at 30% volume. Put
+Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
 muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
-restores the configured volume, or 30% if the player started muted.
+restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.
 
 | GBA button | Keyboard |
 | --- | --- |
@@ -38,10 +64,94 @@ restores the configured volume, or 30% if the player started muted.
 | L, R | A, S |
 | Start, Select | Enter, left Shift |
 
+In **Zaza → Settings… → Input**, choose **Defaults for all games** to edit the shared keyboard layout. For the loaded ROM, choose **This game → Customize for this game** to start with a copy of the default layout. **Use default layout** restores inheritance, including future changes to the default.
+
+Choose **Configure Keyboard…** to see the current keys on a GBA diagram. Click a button, or use Tab and Return, then press its new key. If another button uses the key, choose **Swap keys** or press Escape. **Restore Defaults** puts the factory keys shown above back on the diagram. **Done** returns to Settings with the draft intact. Choose **Save Changes** to apply it, or **Cancel** to discard it. The direct **Zaza → Configure Keyboard…** command saves immediately to the active override, or to the shared layout when the game inherits it.
+
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
+## Game library
+
+Choose **File → Game Library…** and pick a folder. Zaza remembers the folder
+across launches, scans its subfolders, and displays games alphabetically.
+Search by title, filename, or subfolder. Browse with the arrow buttons,
+neighboring boxes, or Left and Right. Drag the center box to turn it in place,
+or use **Flip box**. Select the box or **View cartridge** to inspect the cart.
+**Play game** launches the displayed entry.
+Opening the library or choosing **Rescan** checks for added, changed, and removed
+files on a background thread. Zaza caches fingerprints in
+`~/Library/Caches/Zaza/Library/` so unchanged ROMs can be identified without
+reading them again. Search filters the open carousel as you type.
+Use **Change folder…** to switch collections.
+
+The scanner recognizes GBA headers and common headerless homebrew entry
+branches. An exact ROM SHA-1 match supplies the catalog title, including region
+and revision. The carousel requests available front, back, spine, and cartridge
+images for the matched game and region from LaunchBox. Libretro supplies an
+alternate front cover. Missing scans have labeled placeholders. Artwork loads
+independently of launching. The LaunchBox media index uses the November 27, 2026 metadata
+snapshot, matching catalog names to unique GBA titles and selecting regional
+retail box and cart images. The bundled
+hash/title index uses the 2026-11-14 No-Intro GBA catalog and the Libretro GBA hack catalog.
+[Identification data](https://github.com/libretro/libretro-database/tree/master/metadat/no-intro) · [Box and cartridge scans](https://gamesdb.launchbox-app.com/) · [Alternate front covers](https://github.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance)
+
+To use your own scans, create a sibling folder named after the full filename
+plus `.art`. For example, `My Game.gba.art/right.png` replaces the right spine
+of `My Game.gba`. Use `front`, `back`, `left`, `right`, `top`, `bottom`, `cart`, or `label` as the image name, with a lowercase `.png`, `.jpg`, or `.jpeg` extension.
+Use `label.png` for a tightly cropped sticker on the 3D cartridge shell, or `cart.png` for a full front scan. A readable label takes priority. Drag the cartridge to rotate it or use **Flip cartridge** to inspect the back.
+
+Orient side images vertically and flap images horizontally. Add any subset of
+faces, then choose **Rescan**. Missing or unreadable images fall back to the
+usual artwork or generated panels. A patch uses its own folder, such as
+`Translation.ips.art/`, even if its base ROM shares the same stem.
+
+Select a base game or a paired patch to see its related local releases. Select any title in that strip to inspect it. If a related title falls outside the active search, selecting it clears the search.
+
+For patch files named after a published hack, Zaza matches the filename against an offline GBA title index from the [August 2024 RHDN website backup](https://archive.org/details/romhackingbackup08102024). Matching ignores case, spaces and punctuation and accepts the archived version suffix. Choose **Choose cover…** on a patch to preview its included images. Select a thumbnail to use it immediately. Zaza remembers the image name for that patch across rescans and launches. **Use automatic cover** restores the usual priority. In automatic mode, an explicit `front` override wins. Next, Zaza tries images included in the ZIP/RAR or beside an extracted patch. Names such as `Box Art.png` and `Front Cover.jpg` take priority over title screens and screenshots. In loose folders containing multiple patches, image names must identify the patch. If local artwork is missing or unreadable, pausing on a matched hack loads its Romhacking.net screenshot as the cover. Otherwise the box displays the patch title. The patch and its filename stay on your machine. For a patch with a generic filename, choose **Match RHDN entry…**, search the offline catalog by title, base game, or RHDN number, and choose **Use entry**. Zaza remembers the assignment by patch fingerprint across renames and moves. **Clear assignment** restores automatic filename matching.
+
+Leave ZIP and RAR releases in the library folder. Each supported ROM or patch inside an archive gets its own entry, including files in nested directories. Zaza reads the selected member into memory. Identical archived and loose patches share their saved base and RHDN assignments. For xdelta, choose the base revision specified by the hack author. Zaza supports standard VCDIFF instruction tables and uncompressed sections, and verifies window checksums when supplied.
+
+A UPS or BPS patch pairs with a base ROM by byte length and CRC32, including when the base is in another archive. Zaza checks the patch, base and final image checksums before starting the game. A patched `.gba`
+launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
+or asks you to select the base game. After a successful launch, Zaza remembers both files by content. Rename either file or move them into a new library folder and rescan to restore the link. If the saved base revision is missing, choose a replacement. Older path-based pairings migrate when both files are scanned at their original paths.
+Use **Change base game…** on a paired patch to change it. Launching applies the patch
+in memory and uses the resulting cartridge's saves and states. IPS files do
+not identify their required revision, so use the one named by the hack author.
+
+## Rewind
+
+Tap **Backspace** to step back to the previous checkpoint. Hold it to keep moving
+backward. Checkpoints are spaced 30 emulated frames apart, about half a second
+at normal speed. The window title shows the selected position in the history.
+
+While holding Backspace, use **Left** or **Right**, or **click a thumbnail** to
+choose a checkpoint. Either action stops automatic scrolling. The strip shows
+up to five nearby frames, oldest on the left, with the selection outlined in
+gold. The label above the selected thumbnail shows how many seconds of game time
+you have stepped back. The newest point reads `0.00s`, where you started rewinding.
+Release Backspace to play from the selected position. If you started paused,
+the game stays paused. Choosing an earlier point discards its later history.
+Rewinding also restores the cartridge’s battery memory and ends any active
+input recording before moving the game.
+
+Zaza keeps about 10 seconds of history by default. In `zaza.ini`, set
+`rewindSeconds` in `[ports.qt]` to a value from 0 to 60 (0 disables rewind).
+Set `rewind` in `[shortcutKey]` to remap Backspace. Loading a disk state or
+opening a different ROM starts a fresh history.
+
 ## Save states
+
+With the matching ROM open, choose **States → Import mGBA State…** and select the mGBA slot file (for example, `.ss1`). Zaza detects raw and PNG-wrapped mGBA 0.10.x GBA states automatically. After import, the usual Zaza save-state commands are available. An embedded battery save becomes the current cartridge save, just as with a native restore. When the state omits battery data, Zaza keeps the current save.
+
+Import is experimental. CPU and memory, timer counters, display timing, armed DMA channels, and Direct Sound FIFOs are translated. Active PSG voices restart from their registers. A state paused inside BIOS code requires a matching BIOS. States involving cartridge RTC or other GPIO devices, active serial transfers, and some in-flight hardware events are currently rejected. Imported states resume with Zaza’s active cheats and input bindings.
+
+Choose **States → Manage Save States…** with a game open. Gameplay waits while
+the manager is open. **New state…** saves the current moment under a name you
+choose. The newest states appear first, each with its capture time and a
+thumbnail. You can load, rename, or delete a state from its row. Names may
+repeat, and renaming keeps the original timestamp. Named states use the same
+cartridge, BIOS, and save-hardware identity as the quick and numbered slots.
 
 Press **⌘S** before a difficult section and **⌘L** to retry from that frame.
 Quick Save replaces the quick slot immediately. The window title confirms each
@@ -59,7 +169,7 @@ restored changes to that memory are written on the usual cartridge-save flush.
 
 ### Disk format
 
-Version 1 begins with the six ASCII bytes `ZAZAST`, a zero byte, and a version
+Each state begins with the six ASCII bytes `ZAZAST`, a zero byte, and a version
 byte. Next come two 32-byte BLAKE3 digests. The first identifies the BIOS
 bytes, initial save-hardware kind byte, and ROM bytes concatenated in that order.
 The second covers the remaining machine-state payload. Files are replaced atomically.
@@ -71,7 +181,8 @@ to whole bytes, and signed values use two’s complement. Booleans use one byte
 (0 or 1). Optionals use a boolean followed by the value when present. Matrix
 Memory cartridges append their mapper registers and sector offsets after the
 common machine state. A change to field order, width, or meaning requires a
-format revision.
+format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
+A cartridge with an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
 ## FPS and emulator hotkeys
 
@@ -98,6 +209,43 @@ Shortcuts use physical key names such as `F3`, `X`, and `Left`, with optional
 disables that action’s binding. A matching emulator shortcut takes precedence
 over a GBA button on the same key. Toggling affects the current session.
 
+## Recording desktop sessions for bug reports
+
+Press **backtick (`)**, the unshifted tilde key on a US keyboard, to start or
+stop recording the current game. The window title shows **Recording session**
+while active and **Recording saved** when stopped. No cartridge means no recording.
+To change or disable the binding, set `recordSession=Ctrl+R` or `recordSession=`
+in the `[shortcutKey]` section of `zaza.ini`. Key repeat does not toggle recording.
+
+Each recording gets its own timestamp-named folder under
+`~/Library/Application Support/Zaza/Recordings/`. It contains a starting machine
+state (including battery save memory) and `recording.zaza-session`, which records
+the buttons sampled for each emulated frame. This is a reproducible input recording,
+not a video. Pauses add no frames; advancing one frame records that frame normally.
+Stopping, closing the player, successfully switching ROMs, or requesting a state
+load finishes the recording. State loads end the recording before restoring;
+press backtick again to record from the restored state.
+
+Replay with the same ROM, BIOS, and a compatible Zaza build:
+
+```sh
+zig-out/bin/zaza-cli replay-session game.gba "/path/to/recording/recording.zaza-session" final.png
+```
+
+For a custom BIOS, put `--bios /path/to/bios.bin` before `replay-session`.
+The starting state supplies save memory and boot progress, so `--save`,
+`--save-type`, and `--boot` are unnecessary for desktop recordings.
+For a bug report, attach the **whole recording folder**, the Zaza commit/build,
+the game identification, and a short description of the expected and observed
+behavior. ROM and BIOS bytes are not bundled. The state does include your game
+progress. Replay verifies the final frame number and image digest; an interrupted
+recording without its final marker is rejected as incomplete.
+
+Desktop transcripts use `zaza-session 2`, then `save-type <kind>`, followed by
+`step` commands and the same `end` marker as version 1. The starting state file
+lives at `<cartridge-identity>/Quick.state` beside the transcript. Keep the
+folder structure intact when moving or sharing the bundle.
+
 ## Operating a game from an agent
 
 Start `zaza-cli session game.gba` as a subprocess and keep its stdin and stdout
@@ -117,6 +265,10 @@ Step, screen, checkpoint, and restore reply on stdout with `ok <current frame>`.
 Restoring before the first checkpoint returns `error NoCheckpoint` and leaves the game running.
 Invalid commands and capture errors reply with `error <reason>`; the session
 stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
+
+A session step counts input samples during cartridge sleep (STOP). The hardware
+clock stays frozen and the CLI keeps accepting buttons, so a recorded wake
+combination replays at the same input sample.
 
 ### Recording and replaying a session
 
@@ -270,3 +422,59 @@ scopes, including `mach`, `sysaudio`, and `default` for unscoped messages.
 With no settings, guest messages at every level and the host's normal
 build-mode diagnostics are visible. Embedders retain their own root
 `std_options` and logging policy.
+
+## Local link cable
+
+Choose **File → New Link Cable Session…**, then choose the Player 1 and Player 2 ROMs. You can choose the same cartridge twice. The window shows Player 1 on the left and Player 2 on the right, and plays Player 1’s audio. Use each game’s own multiplayer menu to connect. Closing the link window saves both cartridges and resumes the original player.
+
+| Control | Player 1 | Player 2 |
+| --- | --- | --- |
+| Up / Left / Down / Right | Arrow keys | T / F / G / H |
+| A / B | Z / X | J / K |
+| L / R | A / S | P / O |
+| Start / Select | Return / Delete | I / U |
+
+Each player has a battery save per ROM in Zaza’s usual Saves folder, named with the ROM hash and the suffix `.link1.sav` or `.link2.sav`. On first use each slot starts from the ordinary battery save on disk if one exists. Later link sessions resume those separate slots.
+
+The local cable supports normal 8-bit and 32-bit transfers and two-player 16-bit multiplayer transfers. In multiplayer mode Player 1 is the cable parent. Four-player sessions, wireless adapters, and multiboot remain open.
+
+## Display profiles
+
+Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.
+
+Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. Profiles normally change the global default. To give one game its own profile, choose **Remember for This Game** first, then choose a profile. Zaza remembers the choice across launches and matches the loaded ROM by content, including the result of any patch. **Use Global Default** clears the override and immediately applies the current default. Native screenshots and replay hashes use the original framebuffer.
+
+### Window scaling
+
+Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). The Mac remembers the choice.
+
+Enable **Display → Bicubic Filtering** for smoother edges when resizing. It works with either scaling mode and all display profiles. Turn it off to restore nearest-neighbor sampling. The preference persists across launches.
+
+## Cartridge clock
+
+Zaza detects clock-equipped cartridges such as Pokémon Ruby, Sapphire and Emerald. The desktop player initializes a new clock to local time. Its battery-backed calendar then follows elapsed wall time across pauses, fast-forward, and time spent with Zaza closed. Game-written date, weekday, hour mode and time adjustments persist when you quit or switch cartridges. The player stores them beside the battery save in a `.sav.rtc` file (or `clock.json` in the cartridge’s state directory for a cartridge without save memory). Back up that file along with the save.
+
+For a repeatable clock, pass `--rtc-start <Unix seconds>` before the ROM or CLI command. The timestamp represents UTC and advances with emulated cycles. For example, `zaza --rtc-start 1709164800 game.gba` starts at midnight on February 29, 2024. Fixed-time runs leave the desktop battery-clock settings alone. Headless sessions default to midnight on January 1, 2000. Use `--rtc on` for a homebrew or patched ROM without a recognized clock signature, or `--rtc off` to emulate a cartridge without clock hardware.
+
+A desktop recording captures the current clock, then advances it using emulated time for the duration of the recording. Headless session transcripts carry the starting clock seed. Replays and rewind checkpoints restore the serial transaction as well as the calendar.
+
+## Audio channels
+
+Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The quick menu edits this game’s mix when it has a mix override and the global mix otherwise. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
+
+Enable **Audio → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
+
+## Cheats
+
+Open **Emulation → Cheats…** while a game is loaded. **Available cheats** lists offline presets for an exact ROM revision. Check a preset and save to enable it. A patched ROM is matched by its resulting bytes. The first catalog includes Pokémon Emerald (USA, Europe).
+
+Under **Custom cheats**, add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
+
+Paste codes in their published order, one <code>XXXXXXXX YYYY</code> per line. Zaza supports byte and halfword writes, bitwise AND and OR, addition, slide writes, literal blocks (super codes), memory comparisons and button conditions. A condition controls the next complete command in its group, including every value of a slide or block. For example, the following group writes 99 to the first EWRAM byte while A and B are held. The address is illustrative and depends on the game.
+
+```text
+D0000020 0003
+32000000 0063
+```
+
+For encrypted lists, put the type 9 seed before its encrypted lines. The seed applies to subsequent groups in list order, even when its group is unchecked. Game ID codes with a checksum must match the loaded ROM. An enabled type 1 master hook runs the cheats whenever the game reaches that instruction. Without a hook, enabled cheats run before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.

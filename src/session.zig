@@ -1,11 +1,13 @@
 const std = @import("std");
 const cartridge = @import("cartridge.zig");
 const zaza = @import("libzaza");
+const Operation = @import("cheats.zig").Operation;
 const input = zaza.input;
 const video = zaza.video;
 const screenshot = @import("screenshot.zig");
 
 const transcript_version = "zaza-session 1";
+const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
 const Digest = [32]u8;
 const Blake3 = std.crypto.hash.Blake3;
 
@@ -92,29 +94,89 @@ pub fn replayTranscript(
     init: std.process.Init,
     options: cartridge.Options,
     rom_path: []const u8,
-    paths: struct { transcript: []const u8, image: ?[]const u8 },
+    paths: ReplayPaths,
 ) !void {
+    const frame = try verifyTranscript(init, options, rom_path, paths);
+    var buffer: [256]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(init.io, &buffer);
+    try stdout.interface.print("ok {d}\n", .{frame});
+    try stdout.interface.flush();
+}
+
+pub fn verifyTranscript(
+    init: std.process.Init,
+    options: cartridge.Options,
+    rom_path: []const u8,
+    paths: ReplayPaths,
+) !u64 {
     const file = try std.Io.Dir.cwd().openFile(init.io, paths.transcript, .{});
     defer file.close(init.io);
     var buffer: [4096]u8 = undefined;
     var file_reader = file.reader(init.io, &buffer);
     const reader = &file_reader.interface;
     const version = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
-    if (!std.mem.eql(u8, version, transcript_version)) return error.UnsupportedTranscriptVersion;
+    const desktop_recording = std.mem.eql(u8, version, "zaza-session 2");
+    if (!desktop_recording and !std.mem.eql(u8, version, transcript_version))
+        return error.UnsupportedTranscriptVersion;
 
     const arena = init.arena.allocator();
     const rom = try cartridge.loadRom(init.io, arena, rom_path);
-    const emulator_options = try options.emulatorOptions(init.io, arena);
+    var emulator_options = try options.emulatorOptions(init.io, arena);
+    const start_header = if (!desktop_recording)
+        try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript
+    else
+        null;
+    if (start_header) |header| {
+        if (std.mem.indexOf(u8, header, " rtc=")) |index| {
+            const seed = std.fmt.parseInt(i64, header[index + 5 ..], 10) catch return error.InvalidTranscriptCommand;
+            if (options.rtc_enabled == false or (options.rtc_start != null and options.rtc_start.? != seed))
+                return error.TranscriptStartMismatch;
+            emulator_options.rtc_enabled = true;
+            emulator_options.rtc_start = seed;
+        } else if (options.rtc_enabled == null) emulator_options.rtc_enabled = false;
+    }
     const machine = try arena.create(zaza.Emulator);
     try machine.init(rom, emulator_options);
-    try options.save.loadInitial(init.io, arena, machine.saveMemory());
-    var header_buffer: [256]u8 = undefined;
-    const expected_header = try transcriptHeader(&header_buffer, rom, emulator_options, machine);
-    const header = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
-    if (!std.mem.eql(u8, header, expected_header)) return error.TranscriptStartMismatch;
+    if (!desktop_recording) try options.save.loadInitial(init.io, arena, machine.saveMemory());
+    if (desktop_recording) {
+        const kind_line = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
+        const prefix = "save-type ";
+        if (!std.mem.startsWith(u8, kind_line, prefix)) return error.InvalidTranscriptCommand;
+        machine.saveMemory().kind = std.meta.stringToEnum(zaza.SaveMemory.Kind, kind_line[prefix.len..]) orelse return error.InvalidTranscriptCommand;
+        const Store = @import("state_file.zig");
+        var store = try Store.init(arena, init.io, std.fs.path.dirname(paths.transcript) orelse ".", machine, machine.saveMemory().kind);
+        try store.load(init.gpa, init.io, 0, machine);
+    } else {
+        var header_buffer: [256]u8 = undefined;
+        const expected_header = try transcriptHeader(&header_buffer, rom, emulator_options, machine);
+        if (!std.mem.eql(u8, start_header.?, expected_header)) return error.TranscriptStartMismatch;
+    }
 
+    var freezes: std.ArrayList(Operation) = .empty;
     var state: State = .{ .machine = machine };
     while (try reader.takeDelimiter('\n')) |line| {
+        if (desktop_recording and std.mem.eql(u8, line, "freeze-clear")) {
+            freezes.clearRetainingCapacity();
+            state.cheats = freezes.items;
+            continue;
+        }
+        if (desktop_recording and std.mem.startsWith(u8, line, "cheat-op ")) {
+            const op = try std.json.parseFromSliceLeaky(Operation, arena, line[9..], .{});
+            try op.validate();
+            try freezes.append(arena, op);
+            state.cheats = freezes.items;
+            continue;
+        }
+        if (desktop_recording and std.mem.startsWith(u8, line, "freeze ")) {
+            var fields = std.mem.tokenizeScalar(u8, line[7..], ' ');
+            const width = std.meta.stringToEnum(Operation.Width, fields.next() orelse return error.InvalidTranscriptCommand) orelse return error.InvalidTranscriptCommand;
+            const address = try std.fmt.parseInt(u32, fields.next() orelse return error.InvalidTranscriptCommand, 16);
+            const value = try std.fmt.parseInt(u16, fields.next() orelse return error.InvalidTranscriptCommand, 16);
+            if (fields.next() != null) return error.InvalidTranscriptCommand;
+            try freezes.append(arena, try Operation.init(width, address, value));
+            state.cheats = freezes.items;
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "end ")) {
             var pixels: video.Frame = undefined;
             const digest = frameDigest(machine, &pixels);
@@ -126,10 +188,7 @@ pub fn replayTranscript(
                 if (digest == null) return error.UnsupportedDisplayMode;
                 try screenshot.write(init.io, init.gpa, output, &pixels, .exclusive);
             }
-            var stdout_buffer: [256]u8 = undefined;
-            var stdout = std.Io.File.stdout().writer(init.io, &stdout_buffer);
-            try stdout.interface.print("ok {d}\n", .{state.frame});
-            return stdout.interface.flush();
+            return state.frame;
         }
         switch (parse(line) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
@@ -141,6 +200,7 @@ pub fn replayTranscript(
 
 const State = struct {
     machine: *zaza.Emulator,
+    cheats: []const Operation = &.{},
     frame: u64 = 0,
     checkpoint: ?*Slot = null,
 
@@ -160,7 +220,7 @@ const State = struct {
                 self.frame = slot.frame;
             },
             .step => |step| for (0..step.frames) |_| {
-                try self.machine.runFrame(step.buttons);
+                try Operation.runFrame(self.cheats, self.machine, step.buttons);
                 self.frame += 1;
             },
         }
@@ -197,16 +257,21 @@ fn transcriptHeader(
     machine: *zaza.Emulator,
 ) ![]const u8 {
     const save = machine.saveMemory();
-    return std.fmt.bufPrint(buffer, "start {s} {s} {s} {s} {s}", .{
+    const header = try std.fmt.bufPrint(buffer, "start {s} {s} {s} {s} {s}", .{
         @tagName(options.boot),
         &std.fmt.bytesToHex(hash(rom), .lower),
         &std.fmt.bytesToHex(hash(options.bios), .lower),
         @tagName(save.kind),
         &std.fmt.bytesToHex(hash(save.bytes()), .lower),
     });
+    if (machine.machine.bus.rtc != null) {
+        const suffix = try std.fmt.bufPrint(buffer[header.len..], " rtc={d}", .{options.rtc_start});
+        return buffer[0 .. header.len + suffix.len];
+    }
+    return header;
 }
 
-fn transcriptFooter(buffer: []u8, frame: u64, digest: ?Digest) ![]const u8 {
+pub fn transcriptFooter(buffer: []u8, frame: u64, digest: ?Digest) ![]const u8 {
     if (digest) |value| {
         return std.fmt.bufPrint(buffer, "end {d} {s}", .{
             frame, &std.fmt.bytesToHex(value, .lower),
@@ -215,7 +280,7 @@ fn transcriptFooter(buffer: []u8, frame: u64, digest: ?Digest) ![]const u8 {
     return std.fmt.bufPrint(buffer, "end {d} unavailable", .{frame});
 }
 
-fn frameDigest(machine: *const zaza.Emulator, pixels: *video.Frame) ?Digest {
+pub fn frameDigest(machine: *const zaza.Emulator, pixels: *video.Frame) ?Digest {
     machine.snapshotFrame(pixels) catch return null;
     var hasher = Blake3.init(.{});
     for (pixels) |*row| {
