@@ -92,6 +92,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.linkSystemLibrary("archive", .{});
     app.linkSystemLibrary("sqlite3", .{});
     app.linkFramework("UniformTypeIdentifiers", .{});
+    app.linkFramework("AVFoundation", .{});
+    app.linkFramework("CoreMedia", .{});
     app.linkFramework("WebKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
     const bundle = "Zaza.app/Contents/";

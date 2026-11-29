@@ -18,6 +18,7 @@ const SaveFile = @import("save_file.zig");
 const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
 const History = @import("rewind.zig");
+const Movie = @import("desktop_movie.zig");
 const Recording = @import("desktop_recording.zig");
 const screenshot = @import("screenshot.zig");
 
@@ -92,6 +93,8 @@ const Game = struct {
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
+    movie: ?*Movie = null,
+    movie_interrupted: bool = false,
     recording: ?Recording = null,
     history: History,
     next_rewind_ns: ?i96 = null,
@@ -247,6 +250,7 @@ const Game = struct {
 
     fn deinit(self: *Game, io: std.Io) void {
         if (self.recording) |*recording| recording.close(io);
+        if (self.movie) |movie| movie.stop() catch |err| std.log.err("finishing movie: {s}", .{@errorName(err)});
         if (self.save) |session| session.close(io);
         self.cheats.deinit();
         self.arena.deinit();
@@ -507,17 +511,43 @@ const App = struct {
                 const path = Menu.chooseFile(.patch) orelse return;
                 app.openCartridge(.{ .path = path }, .patch, null) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
             },
+            .toggle_movie => app.toggleMovie() catch |err| Menu.showError("Gameplay recording", "Gameplay movie", err),
             .save_screenshot => {
                 var frame: video.Frame = undefined;
                 app.captureScreenshot(&frame) catch |err| {
                     Menu.showError("Couldn’t capture the screenshot", "Screenshot.png", err);
                     return;
                 };
-                const path = Menu.chooseScreenshotPath() orelse return;
+                const path = Menu.chooseCapturePath(false) orelse return;
                 screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err|
                     Menu.showError("Couldn’t save the screenshot", path, err);
             },
         }
+    }
+
+    fn toggleMovie(app: *App) !void {
+        const io = app.core.io;
+        app.game_mutex.lockUncancelable(io);
+        const rom = app.settingsRom() orelse {
+            app.game_mutex.unlock(io);
+            return;
+        };
+        if (app.game.?.movie) |movie| {
+            const game = &app.game.?;
+            game.movie = null;
+            game.movie_interrupted = false;
+            app.menu.movieActive(false);
+            app.game_mutex.unlock(io);
+            return movie.stop();
+        }
+        app.game_mutex.unlock(io);
+        const path = Menu.chooseCapturePath(true) orelse return;
+        app.game_mutex.lockUncancelable(io);
+        defer app.game_mutex.unlock(io);
+        const game = if (app.game) |*g| g else return;
+        if (game.movie != null or !std.mem.eql(u8, &game.rom_hash, &rom)) return;
+        game.movie = try Movie.start(io, app.core.allocator, path);
+        app.menu.movieActive(true);
     }
 
     fn captureScreenshot(app: *App, frame: *video.Frame) !void {
@@ -669,7 +699,15 @@ const App = struct {
             defer core.windows.unlock();
             try core.fmtTitle(app.window_id, "{s}", .{next.title});
         }
-        if (app.game) |*current| try current.stopRecording(core.io);
+        if (app.game) |*current| {
+            try current.stopRecording(core.io);
+            if (current.movie) |movie| {
+                current.movie = null;
+                current.movie_interrupted = false;
+                app.menu.movieActive(false);
+                movie.stop() catch |err| Menu.showError("Previous gameplay recording", current.rom_name, err);
+            }
+        }
         if (loaded.reused_save) |session| {
             // The active cartridge owns the lock until the replacement is ready.
             app.game.?.save = null;
@@ -677,6 +715,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        app.menu.movieActive(false);
         app.syncSettingsLocked();
         if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
         app.menu.updateStates(next.states.occupied);
@@ -899,9 +938,19 @@ const App = struct {
         if (game.clock_path != null and game.recording == null) Game.syncWallClock(machine, io);
         const frames = speed.framesPerTick();
         if (app.audio) |audio| audio.setSourceRate(speed.audioRate());
-        if (speed == .fast) machine.setAudioCapture(null);
-        defer if (app.audio) |audio| machine.setAudioCapture(&audio.capture);
-        for (0..frames) |_| {
+
+        defer machine.setAudioCapture(if (app.audio) |audio| &audio.capture else null);
+        var next_frame: video.Frame = undefined;
+        for (0..frames) |index| {
+            var pcm_storage: [4096]u8 = undefined;
+            var pcm: std.Io.Writer = .fixed(&pcm_storage);
+            var capture: @import("libzaza").AudioCapture = .{
+                .writer = &pcm,
+                .muted_channels = if (app.audio) |audio| audio.capture.muted_channels else 0,
+            };
+            const live = if (speed != .fast) app.audio else null;
+            const offset = if (live) |audio| audio.pcm.written().len else 0;
+            if (live == null) machine.setAudioCapture(if (game.movie != null and !game.movie_interrupted) &capture else null);
             game.history.beforeFrame(machine);
             const buttons = app.keys.sample();
             Cheats.Operation.runFrame(game.cheats.active, machine, buttons) catch |err| {
@@ -910,6 +959,20 @@ const App = struct {
                 core.exit();
                 return;
             };
+            const capture_movie = game.movie != null and !game.movie_interrupted;
+            if (capture_movie or index + 1 == frames) {
+                machine.snapshotFrame(&next_frame) catch {
+                    next_frame = @splat(@splat(black));
+                };
+            }
+            if (capture_movie) {
+                game.movie.?.submit(&next_frame, if (live) |audio| audio.pcm.written()[offset..] else pcm.buffered()) catch |err| {
+                    game.movie_interrupted = true;
+                    core.windows.lock();
+                    defer core.windows.unlock();
+                    core.fmtTitle(app.window_id, "{s} · Recording stopped ({s})", .{ game.title, @errorName(err) }) catch {};
+                };
+            }
             if (game.recording) |*recording| {
                 recording.frame(io, buttons, game.cheats.active) catch |err| {
                     std.log.err("recording input failed: {s}", .{@errorName(err)});
@@ -930,11 +993,6 @@ const App = struct {
             if (app.pending_meters) |*meters| meters.peaks = audio.capture.peaks.?;
             audio.publish();
         }
-        var next_frame: video.Frame = undefined;
-        machine.snapshotFrame(&next_frame) catch {
-            // Startup may run for several VBlanks before selecting a bitmap mode.
-            next_frame = @splat(@splat(black));
-        };
         app.pending = next_frame;
     }
 
@@ -1001,9 +1059,11 @@ const App = struct {
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|
                 std.log.err("finishing session recording failed: {s}", .{@errorName(err)});
+            defer {
+                game.deinit(io);
+                app.game = null;
+            }
             try game.flush(io);
-            game.deinit(io);
-            app.game = null;
         }
         if (app.renderer) |renderer| {
             renderer.bind_group.release();

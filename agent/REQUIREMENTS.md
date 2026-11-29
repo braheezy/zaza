@@ -299,6 +299,8 @@ The emulator shall support deterministic input recording and playback, including
 
 Users shall be able to capture native-resolution screenshots, processed screenshots, and lossless gameplay recordings.
 
+The macOS player saves native PNG screenshots and lossless QuickTime gameplay movies with stereo audio. Processed screenshot export remains open. [Player controls](../docs/input.md)
+
 - [ ] **REQ-063 — Cheats**
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.

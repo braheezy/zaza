@@ -26,6 +26,7 @@ pub const Action = enum(isize) {
     open_recent,
     apply_patch,
     save_screenshot,
+    toggle_movie,
     cheats,
     toggle_pause,
     toggle_fast_forward,
@@ -64,6 +65,7 @@ half_speed_item: *Id,
 advance_frame_item: *Id,
 patch_item: *Id,
 screenshot_item: *Id,
+movie_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
@@ -201,6 +203,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .half_speed_item = half_speed_item,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
+        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
         .screenshot_item = screenshot_item,
         .manage_states_item = manage_states_item,
         .state_items = items,
@@ -341,6 +344,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.pause_item, "setTitle:", void, .{string(if (paused) "Resume" else "Pause")});
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
     send(menu.patch_item, "setEnabled:", void, .{loaded});
+    send(menu.movie_item, "setEnabled:", void, .{loaded});
     send(menu.screenshot_item, "setEnabled:", void, .{loaded});
 }
 
@@ -383,14 +387,17 @@ pub fn chooseFile(kind: FileKind) ?[]const u8 {
     return std.mem.span(url.fileSystemRepresentation());
 }
 
-/// The save panel confirms replacements and restricts the destination to PNG.
-pub fn chooseScreenshotPath() ?[]const u8 {
+pub fn movieActive(menu: @This(), active: bool) void {
+    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
+}
+
+pub fn chooseCapturePath(movie: bool) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
-    send(panel, "setTitle:", void, .{string("Save Screenshot")});
-    send(panel, "setNameFieldStringValue:", void, .{string("Screenshot.png")});
+    send(panel, "setTitle:", void, .{string(if (movie) "Record Gameplay" else "Save Screenshot")});
+    send(panel, "setNameFieldStringValue:", void, .{string(if (movie) "Gameplay.mov" else "Screenshot.png")});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const png = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("png")});
-    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{png});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (movie) "mov" else "png")});
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
@@ -405,6 +412,9 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.MovieHasNoFrames => "Resume or advance a frame while recording to capture gameplay.",
+            error.MovieQueueFull => "The writer fell behind. The movie ends at the last queued frame.",
+            error.MovieWriterStalled, error.MovieWriteFailed, error.MovieFinishFailed => "macOS could not finish writing the movie. Check available storage and try again.",
             error.DamagedBpsPatch => "The BPS checksum failed. Check the patch download.",
             error.InvalidUpsPatch => "The UPS patch is incomplete or malformed.",
             error.DamagedUpsPatch => "The UPS checksum failed. Check the patch download.",

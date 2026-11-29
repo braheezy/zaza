@@ -43,6 +43,8 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 240×160 PNG. Zaza captures the frame before opening the save dialog. The image
 contains the game pixels without the FPS overlay or window scaling.
 
+Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Stop Gameplay Recording** finishes it. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
+
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
 Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
