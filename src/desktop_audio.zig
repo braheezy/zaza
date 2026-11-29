@@ -23,11 +23,11 @@ fraction: u32 = 0,
 primed: bool = false,
 rate: u32,
 channels: usize,
-volume: u8,
+volume: std.atomic.Value(u8),
 muted: std.atomic.Value(bool),
 
 // The callback retains this address until player.deinit stops the stream.
-pub fn init(self: *Playback, allocator: std.mem.Allocator, volume: u8) !void {
+pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig")) !void {
     var context = try sysaudio.Context.init(null, allocator, .{ .app_name = "Zaza" });
     errdefer context.deinit();
     try context.refresh();
@@ -43,11 +43,11 @@ pub fn init(self: *Playback, allocator: std.mem.Allocator, volume: u8) !void {
         .context = context,
         .player = player,
         .pcm = .init(allocator),
-        .capture = .{ .writer = &self.pcm.writer },
+        .capture = .{ .writer = &self.pcm.writer, .muted_channels = settings.muted_channels },
         .rate = player.sampleRate(),
         .channels = player.channels().len,
-        .volume = if (volume == 0) 30 else volume,
-        .muted = .init(volume == 0),
+        .volume = .init(settings.volume),
+        .muted = .init(settings.muted),
     };
     try self.player.start();
 }
@@ -105,7 +105,7 @@ fn render(user_data: ?*anyopaque, output: []u8) void {
     if (!self.primed and head -% tail < (if (source_rate > zaza.sample_rate) @as(u32, 2200) else 1100)) return;
     self.primed = true;
     // Consume muted audio on schedule so unmuting picks up at the current frame.
-    const volume = if (self.muted.load(.monotonic)) 0 else self.volume;
+    const volume = if (self.muted.load(.monotonic)) 0 else self.volume.load(.monotonic);
     const frame_size = self.channels * 2;
     for (0..output.len / frame_size) |i| {
         const advance = (self.fraction + source_rate) / self.rate;

@@ -45,10 +45,10 @@ contains the game pixels without the FPS overlay or window scaling.
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode plays through the default audio device at 30% volume. Put
+Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. **Save Changes** remembers these settings for all games. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
 muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
-restores the configured volume, or 30% if the player started muted.
+restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.
 
 | GBA button | Keyboard |
 | --- | --- |
@@ -432,7 +432,7 @@ A desktop recording captures the current clock, then advances it using emulated 
 
 ## Audio channels
 
-Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The selection carries over when switching games during the session. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
+Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The menu and Audio settings share the same channel selections across games and launches. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
 
 Enable **Audio → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
 

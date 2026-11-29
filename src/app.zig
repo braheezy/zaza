@@ -6,7 +6,7 @@ pub fn main(init: std.process.Init) !void {
     try @import("logging.zig").load(init.io, init.arena.allocator());
     var args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     var options: cartridge.Options = .{};
-    var volume: u8 = 30;
+    var volume: ?u8 = null;
     while (args.len != 0) {
         if (try options.take(&args)) continue;
         if (std.mem.eql(u8, args[0], "--mute")) {
@@ -14,7 +14,7 @@ pub fn main(init: std.process.Init) !void {
             args = args[1..];
         } else if (std.mem.eql(u8, args[0], "--volume") and args.len >= 2) {
             volume = try std.fmt.parseInt(u8, args[1], 10);
-            if (volume > 100) return error.InvalidVolume;
+            if (volume.? > 100) return error.InvalidVolume;
             args = args[2..];
         } else break;
     }

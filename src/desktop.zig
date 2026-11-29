@@ -10,6 +10,7 @@ const Source = @import("library_archive.zig").Source;
 const Config = @import("desktop_config.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Store = @import("state_file.zig");
+const AudioSettings = @import("audio_settings.zig");
 const Display = @import("display_settings.zig");
 const Menu = @import("macos_menu.zig");
 const Rtc = @import("libzaza").Rtc;
@@ -30,7 +31,7 @@ const Modules = mach.Modules(.{ mach.Core, App });
 const Cheats = @import("cheats.zig");
 const Storage = struct { cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: u8) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8) !void {
     const arena = init.arena.allocator();
     const config = Config.load(init.io, arena) catch |err| {
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
@@ -39,7 +40,8 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     var playback: Playback = undefined;
     var live_audio: ?*Playback = null;
     defer if (live_audio) |audio| audio.deinit();
-    if (playback.init(init.gpa, volume)) {
+    const audio_settings = AudioSettings.load(volume);
+    if (playback.init(init.gpa, audio_settings)) {
         live_audio = &playback;
     } else |err| std.log.warn("audio output unavailable ({s}), continuing muted", .{@errorName(err)});
 
@@ -55,7 +57,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
+    app.* = .{ .audio_settings = audio_settings, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
@@ -286,6 +288,7 @@ const App = struct {
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
+    audio_settings: AudioSettings = .{},
     show_meters: bool = false,
     pending_meters: ?Fps.Meters = null,
     display_meters: ?Fps.Meters = null,
@@ -389,6 +392,23 @@ const App = struct {
         }
     }
 
+    fn applyAudio(app: *App, next: AudioSettings) void {
+        const audio = app.audio orelse return;
+        const before = app.audio_settings;
+        audio.volume.store(next.volume, .monotonic);
+        audio.muted.store(next.muted, .monotonic);
+        if (before.muted_channels != next.muted_channels) {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            audio.capture.muted_channels = next.muted_channels;
+            audio.discardQueued();
+        }
+        app.audio_settings = next;
+        AudioSettings.persistChanges(before, next);
+        app.menu.updateChannels(next.muted_channels);
+        app.menu.updateMute(next.muted);
+    }
+
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
             .toggle_meters => {
@@ -397,19 +417,10 @@ const App = struct {
                 app.show_meters = !app.show_meters;
                 app.menu.checkMeters(app.show_meters);
             },
-            .toggle_channel => {
-                const audio = app.audio orelse return;
-                app.game_mutex.lockUncancelable(app.core.io);
-                defer app.game_mutex.unlock(app.core.io);
-                audio.capture.muted_channels ^= @as(u6, 1) << @intCast(slot);
-                audio.discardQueued();
-                app.menu.updateChannels(audio.capture.muted_channels);
-            },
-            .toggle_mute => {
-                const audio = app.audio orelse return;
-                const muted = !audio.muted.load(.monotonic);
-                audio.muted.store(muted, .monotonic);
-                app.menu.updateMute(muted);
+            .toggle_channel, .toggle_mute => {
+                var next = app.audio_settings;
+                if (action == .toggle_mute) next.muted = !next.muted else next.muted_channels ^= @as(u6, 1) << @intCast(slot);
+                app.applyAudio(next);
             },
             .cheats => app.editCheats() catch |err| Menu.showError("Couldn’t save cheats", "Cheats", err),
             .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
@@ -444,7 +455,11 @@ const App = struct {
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings => {
-                Display.edit(app.core.allocator, app.displayRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app, configureKeyboard) catch |err| Menu.showError("Couldn’t save display settings", "Settings", err);
+                const audio_draft = Display.edit(app.core.allocator, app.displayRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, if (app.audio != null) app.audio_settings else null, app, configureKeyboard) catch |err| {
+                    Menu.showError("Couldn’t save settings", "Settings", err);
+                    return;
+                };
+                if (audio_draft) |next| app.applyAudio(next);
                 app.syncDisplay();
             },
             .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {

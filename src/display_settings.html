@@ -7,12 +7,16 @@ main{margin:20px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent
 .row{padding:15px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
 footer{justify-content:flex-end}button{padding:3px 14px}
 [hidden]{display:none!important}fieldset{border:0;margin:0 0 20px;padding:0;display:flex;gap:4px}
-fieldset label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
-fieldset label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
-fieldset label:focus-within{outline:2px solid Highlight}fieldset input{position:absolute;opacity:0}
+fieldset[aria-label="Settings pane"] label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
+fieldset[aria-label="Settings pane"] label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
+fieldset[aria-label="Settings pane"] label:focus-within{outline:2px solid Highlight}fieldset[aria-label="Settings pane"] input{position:absolute;opacity:0}
 .input-card{margin:20px 0;border-radius:10px}.input-card button{flex-shrink:0}#input p{margin:4px 0 0;color:color-mix(in srgb,CanvasText 70%,Canvas);font-size:13px}
+#audio-controls{margin:12px 0}#audio-controls .row{padding:10px 12px}
+#volume{flex:1;max-width:220px}#level{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right}
+#channels{margin:14px 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#channels legend{font-weight:600;margin-bottom:6px}
 </style>
-<fieldset aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label></fieldset>
+<fieldset aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label></fieldset>
 <section id="display">
 <header><h1>Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select></header>
 <main>
@@ -21,4 +25,11 @@ fieldset label:focus-within{outline:2px solid Highlight}fieldset input{position:
 <label class="row">Filtering<select></select></label>
 </main></section>
 <section id="input" hidden><h1>Input</h1><div class="input-card row"><div><strong>Keyboard</strong><p>Bindings apply to all games and save in the editor.</p></div><button id="keyboard">Configure Keyboard…</button></div></section>
+<section id="audio" hidden><h1>Audio</h1>
+<p id="no-audio" hidden>Audio playback is unavailable.</p>
+<div id="audio-controls">
+<label class="row">Volume<input id="volume" type="range" min="0" max="100"><output id="level" for="volume"></output></label>
+<label class="row">Mute audio<input id="mute" type="checkbox"></label>
+<fieldset id="channels"><legend>Mute channels</legend></fieldset>
+</div></section>
 <footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>
