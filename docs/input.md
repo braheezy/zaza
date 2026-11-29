@@ -45,7 +45,7 @@ contains the game pixels without the FPS overlay or window scaling.
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. **Save Changes** remembers these settings for all games. Put
+Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
 muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
 restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.
@@ -412,7 +412,7 @@ build-mode diagnostics are visible. Embedders retain their own root
 
 ## Display profiles
 
-Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. The Display menu changes the game override for a setting that has one, or the global default otherwise.
+Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display and Audio share the scope selector. The quick menus change the game override for a setting that has one, or the global default otherwise.
 
 Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. Profiles normally change the global default. To give one game its own profile, choose **Remember for This Game** first, then choose a profile. Zaza remembers the choice across launches and matches the loaded ROM by content, including the result of any patch. **Use Global Default** clears the override and immediately applies the current default. Native screenshots and replay hashes use the original framebuffer.
 
@@ -432,7 +432,7 @@ A desktop recording captures the current clock, then advances it using emulated 
 
 ## Audio channels
 
-Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The menu and Audio settings share the same channel selections across games and launches. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
+Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The quick menu edits this game’s mix when it has a mix override and the global mix otherwise. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
 
 Enable **Audio → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
 

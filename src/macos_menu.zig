@@ -214,9 +214,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     return menu;
 }
 
-pub fn checkDisplay(menu: @This(), settings: @import("display_settings.zig"), loaded: bool) void {
+pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
     const profile = settings.effective(.profile);
-    const local = settings.overrides[0] != null;
+    const local = settings.overrides.profile != null;
     for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
     send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});

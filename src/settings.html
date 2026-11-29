@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<style>
+*{box-sizing:border-box}body{margin:24px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
+header,footer,.row,.control{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:23px;margin:0}select,button{font:inherit}header select{max-width:68%}
+.card{margin:18px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;overflow:hidden}
+.row{padding:12px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
+footer{justify-content:flex-end}button{padding:3px 14px}
+[hidden]{display:none!important}fieldset{border:0;margin:0;padding:0}
+nav{display:flex;gap:4px;margin-bottom:20px}nav label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
+nav label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
+nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;opacity:0}
+#input p,#launch{font-size:13px;color:color-mix(in srgb,CanvasText 74%,Canvas)}
+.stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
+#channels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+</style>
+<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label></nav>
+<header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select></header>
+<section id="display" class="card">
+<label class="row">Display profile<select data-field="profile"></select></label>
+<label class="row">Scaling<select data-field="scaling"></select></label>
+<label class="row">Filtering<select data-field="filtering"></select></label></section>
+<section id="input" class="card" hidden><div class="row"><div><strong>Keyboard</strong><p>Bindings apply to all games and save in the editor.</p></div><button id="keyboard">Configure Keyboard…</button></div></section>
+<section id="audio" hidden><p id="no-audio" hidden>Audio playback is unavailable.</p>
+<p id="launch" hidden></p><div id="audio-controls" class="card">
+<div class="row stacked"><div class="row-head"><label for="volume">Volume</label> <select data-mode="volume" aria-label="Volume inheritance"></select></div><div class="control"><input id="volume" type="range" min="0" max="100"><output id="level" for="volume"></output></div></div>
+<label class="row">Mute audio<select data-field="muted"></select></label>
+<div class="row stacked"><span id="mix-label">Mute channels</span> <select data-mode="muted_channels" aria-label="Channel mix inheritance"></select><fieldset id="channels" aria-labelledby="mix-label"></fieldset></div>
+</div></section>
+<footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>
