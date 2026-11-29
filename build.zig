@@ -99,7 +99,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     const bundle = "Zaza.app/Contents/";
     desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);
     inline for (.{ "Info.plist", "Resources/Zaza.icns" }, .{ "Info.plist", "Zaza.icns" }) |dest, source| {
-        desktop.dependOn(&b.addInstallFile(b.path("src/branding/" ++ source), bundle ++ dest).step);
+        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/" ++ source), bundle ++ dest).step);
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
@@ -142,7 +142,7 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
     const vectors = b.lazyDependency("arm7tdmi_vectors", .{}) orelse return;
     const styling = b.lazyDependency("chameleon", .{ .target = b.graph.host, .optimize = optimize }) orelse return;
     const module = b.createModule(.{ .root_source_file = b.path("test/cputest.zig"), .target = b.graph.host, .optimize = optimize });
-    module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/cpu.zig") }));
+    module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/core/cpu.zig") }));
     module.addImport("chameleon", styling.module("chameleon"));
     const exe = b.addExecutable(.{ .name = "cputest", .root_module = module });
     const run = b.addRunArtifact(exe);

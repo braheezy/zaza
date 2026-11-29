@@ -1,0 +1,546 @@
+//! AppKit owns menu tracking, key equivalents and the file chooser on the main thread.
+const std = @import("std");
+const objc = @import("objc");
+const ns = objc.foundation;
+const Id = objc.objc.Id;
+const Class = objc.objc.Class;
+const Selector = *opaque {};
+const send = objc.objc.msgSend;
+const string = ns.String.stringWithUTF8String;
+
+pub const Action = enum(isize) {
+    toggle_mute,
+    toggle_channel,
+    toggle_meters,
+    open_rom,
+    link_session,
+    library,
+    settings,
+    configure_keyboard,
+    dock_icon,
+    display_profile,
+    remember_game_profile,
+    use_global_profile,
+    toggle_fractional_scaling,
+    toggle_bicubic,
+    default_rom_app,
+    open_recent,
+    apply_patch,
+    save_screenshot,
+    save_processed_screenshot,
+    toggle_movie,
+    cheats,
+    toggle_pause,
+    toggle_fast_forward,
+    toggle_half_speed,
+    advance_frame,
+    quit,
+    manage_states,
+    import_mgba,
+    save_state,
+    load_state,
+    delete_state,
+};
+
+extern "objc" fn sel_registerName(name: [*:0]const u8) Selector;
+extern "objc" fn objc_allocateClassPair(super: *Class, name: [*:0]const u8, extra: usize) ?*Class;
+extern "objc" fn objc_registerClassPair(cls: *Class) void;
+extern "objc" fn object_getClass(cls: *Class) *Class;
+extern "objc" fn class_addMethod(cls: *Class, sel: Selector, imp: *const anyopaque, types: [*:0]const u8) bool;
+extern "objc" fn imp_implementationWithBlock(block: *const anyopaque) *const anyopaque;
+
+fn class(comptime name: []const u8) *Class {
+    return objc.objc.ExternClass(name, Id, ns.ObjectInterface, &.{}).class();
+}
+
+const slots = @import("../state/state_file.zig").slots;
+const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
+fractional_scaling_item: *Id,
+bicubic_item: *Id,
+profile_items: [3]*Id,
+remember_profile_item: *Id,
+use_global_profile_item: *Id,
+icon_items: [3]*Id,
+cheats_item: *Id,
+pause_item: *Id,
+fast_forward_item: *Id,
+half_speed_item: *Id,
+advance_frame_item: *Id,
+patch_item: *Id,
+screenshot_item: *Id,
+processed_screenshot_item: *Id,
+movie_item: *Id,
+import_mgba_item: *Id,
+manage_states_item: *Id,
+state_items: [slots]SlotItems,
+mute_item: *Id,
+meters_item: *Id,
+channel_items: [6]*Id,
+recent_items: [10]*Id,
+recent_menu_item: *Id,
+
+pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void) !@This() {
+    // Register one target for the application's lifetime. Each item's tag selects its action.
+    const Target = struct {
+        fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
+            const number = send(item, "representedObject", ?*Id, .{});
+            const slot = if (number) |n| send(n, "unsignedIntegerValue", usize, .{}) else 0;
+            perform(block.context, @enumFromInt(send(item, "tag", isize, .{})), slot);
+        }
+    };
+    const target = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaMenuCommands", 0) orelse
+        return error.MenuTargetUnavailable;
+    const action = sel_registerName("performZazaCommand:");
+    var block = ns.stackBlockLiteral(Target.invoke, context, null, null);
+    const imp = imp_implementationWithBlock(block.asBlock());
+    if (!class_addMethod(object_getClass(target), action, imp, "v@:@")) return error.MenuActionUnavailable;
+    objc_registerClassPair(target);
+
+    const bar = send(class("NSMenu"), "new", *Id, .{});
+    defer bar.release();
+    const application_menu = addSubmenu(bar, "Zaza");
+    _ = addCommand(application_menu, target, action, .settings, "Settings…", ",");
+    _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", "");
+    const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
+    if (send(bundle, "objectForInfoDictionaryKey:", ?*Id, .{string("CFBundleDocumentTypes")}) != null) {
+        _ = addCommand(application_menu, target, action, .default_rom_app, "Set as Default for GBA ROMs…", "");
+    }
+    const icons = addSubmenu(application_menu, "Dock Icon");
+    var icon_items: [3]*Id = undefined;
+    for (&icon_items, [_][:0]const u8{ "Cobalt", "Onyx", "Platinum" }, 0..) |*item, title, i| {
+        item.* = addCommand(icons, target, action, .dock_icon, title, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
+    const file_menu = addSubmenu(bar, "File");
+    _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
+    send(file_menu, "setAutoenablesItems:", void, .{false});
+    const recent = addSubmenu(file_menu, "Open Recent");
+    const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
+    send(recent, "setAutoenablesItems:", void, .{false});
+    var recent_items: [10]*Id = undefined;
+    for (&recent_items, 0..) |*item, i| {
+        item.* = addCommand(recent, target, action, .open_recent, "", "");
+        const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
+        send(item.*, "setRepresentedObject:", void, .{index});
+    }
+    _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
+    _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
+    const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
+    const screenshot_item = addCommand(
+        file_menu,
+        target,
+        action,
+        .save_screenshot,
+        "Save Screenshot…",
+        "",
+    );
+    const processed_screenshot_item = addCommand(file_menu, target, action, .save_processed_screenshot, "Save Processed Screenshot…", "");
+    const emulation = addSubmenu(bar, "Emulation");
+    send(emulation, "setAutoenablesItems:", void, .{false});
+    const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
+    const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
+    const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
+    const half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
+    const advance_frame_item = addCommand(
+        emulation,
+        target,
+        action,
+        .advance_frame,
+        "Advance One Frame",
+        "]",
+    );
+    const display_menu = addSubmenu(bar, "Display");
+    const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
+    const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
+    const profiles = addSubmenu(display_menu, "Display Profile");
+    send(profiles, "setAutoenablesItems:", void, .{false});
+    var profile_items: [3]*Id = undefined;
+    for (&profile_items, [_][:0]const u8{ "Raw", "Original GBA", "GBA SP (AGS-101)" }, 0..) |*item, title, i| {
+        item.* = addCommand(profiles, target, action, .display_profile, title, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    send(profiles, "addItem:", void, .{send(class("NSMenuItem"), "separatorItem", *Id, .{})});
+    const remember_profile_item = addCommand(profiles, target, action, .remember_game_profile, "Remember for This Game", "");
+    const use_global_profile_item = addCommand(profiles, target, action, .use_global_profile, "Use Global Default", "");
+    const audio = addSubmenu(bar, "Audio");
+    send(audio, "setAutoenablesItems:", void, .{false});
+    const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
+    const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
+    const channels = addSubmenu(audio, "Mute Channels");
+    send(channels, "setAutoenablesItems:", void, .{false});
+    var channel_items: [6]*Id = undefined;
+    for (&channel_items, [_][:0]const u8{ "Square 1", "Square 2", "Wave", "Noise", "Direct Sound A", "Direct Sound B" }, 0..) |*item, label, i| {
+        item.* = addCommand(channels, target, action, .toggle_channel, label, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    const states = addSubmenu(bar, "States");
+    const manage_states_item = addCommand(states, target, action, .manage_states, "Manage Save States…", "");
+    send(states, "setAutoenablesItems:", void, .{false});
+    var items: [slots]SlotItems = undefined;
+    items[0] = .{
+        .save = addCommand(states, target, action, .save_state, "Quick Save", "s"),
+        .load = addCommand(states, target, action, .load_state, "Quick Load", "l"),
+    };
+    inline for (1..slots) |i| {
+        const submenu = addSubmenu(states, std.fmt.comptimePrint("Slot {d}", .{i}));
+        send(submenu, "setAutoenablesItems:", void, .{false});
+        items[i] = .{
+            .save = addCommand(submenu, target, action, .save_state, "Save Here", ""),
+            .load = addCommand(submenu, target, action, .load_state, "Load", ""),
+            .delete = addCommand(submenu, target, action, .delete_state, "Delete…", ""),
+        };
+        const number = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{@as(usize, i)});
+        for ([_]*Id{ items[i].save, items[i].load, items[i].delete.? }) |item|
+            send(item, "setRepresentedObject:", void, .{number});
+    }
+    send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
+    const menu: @This() = .{
+        .fractional_scaling_item = fractional_scaling_item,
+        .bicubic_item = bicubic_item,
+        .profile_items = profile_items,
+        .remember_profile_item = remember_profile_item,
+        .use_global_profile_item = use_global_profile_item,
+        .icon_items = icon_items,
+        .recent_items = recent_items,
+        .recent_menu_item = recent_menu_item,
+        .cheats_item = cheats_item,
+        .pause_item = pause_item,
+        .fast_forward_item = fast_forward_item,
+        .half_speed_item = half_speed_item,
+        .advance_frame_item = advance_frame_item,
+        .patch_item = patch_item,
+        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
+        .processed_screenshot_item = processed_screenshot_item,
+        .screenshot_item = screenshot_item,
+        .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
+        .manage_states_item = manage_states_item,
+        .state_items = items,
+        .mute_item = mute_item,
+        .meters_item = meters_item,
+        .channel_items = channel_items,
+    };
+    const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
+    menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
+    menu.refreshRecent();
+    return menu;
+}
+
+pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
+    const profile = settings.effective(.profile);
+    const local = settings.overrides.profile != null;
+    for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
+    send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
+    send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
+    send(menu.use_global_profile_item, "setEnabled:", void, .{local});
+    send(menu.fractional_scaling_item, "setState:", void, .{@as(isize, settings.effective(.scaling))});
+    send(menu.bicubic_item, "setState:", void, .{@as(isize, settings.effective(.filtering))});
+}
+
+pub fn selectIcon(menu: @This(), index: usize) void {
+    menu.applyIcon(index);
+    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intCast(index)), string("ZazaDockIcon") });
+}
+
+fn applyIcon(menu: @This(), index: usize) void {
+    const assets = [_][]const u8{ @embedFile("branding/cobalt.svg"), @embedFile("branding/onyx.svg"), @embedFile("branding/platinum.svg") };
+    const bytes = assets[index];
+    const data = send(class("NSData"), "dataWithBytes:length:", *Id, .{ bytes.ptr, bytes.len });
+    const image = send(send(class("NSImage"), "alloc", *Id, .{}), "initWithData:", ?*Id, .{data}) orelse return;
+    defer image.release();
+    send(objc.app_kit.Application.sharedApplication(), "setApplicationIconImage:", void, .{image});
+    for (menu.icon_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == index))});
+}
+
+pub fn localClockOffset() i64 {
+    const zone = send(class("NSTimeZone"), "localTimeZone", *Id, .{});
+    return send(zone, "secondsFromGMT", isize, .{});
+}
+
+fn recentDefaults() *Id {
+    return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
+}
+
+fn refreshRecent(menu: @This()) void {
+    const paths = send(recentDefaults(), "stringArrayForKey:", ?*Id, .{string("ZazaRecentROMPaths")});
+    const count = if (paths) |array| send(array, "count", usize, .{}) else 0;
+    send(menu.recent_menu_item, "setEnabled:", void, .{count > 0});
+    for (menu.recent_items, 0..) |item, i| {
+        send(item, "setHidden:", void, .{i >= count});
+        if (i >= count) continue;
+        const path = send(paths.?, "objectAtIndex:", *Id, .{i});
+        send(item, "setTitle:", void, .{send(path, "stringByAbbreviatingWithTildeInPath", *Id, .{})});
+        send(item, "setIdentifier:", void, .{path});
+    }
+}
+
+pub fn recentPath(menu: @This(), index: usize) []const u8 {
+    const path = send(menu.recent_items[index], "identifier", *Id, .{});
+    return std.mem.span(send(path, "fileSystemRepresentation", [*:0]const u8, .{}));
+}
+
+pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
+    var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const len = std.Io.Dir.cwd().realPathFile(io, path, buf[0 .. buf.len - 1]) catch return;
+    buf[len] = 0;
+    const file_manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
+    const absolute = send(file_manager, "stringWithFileSystemRepresentation:length:", ?*Id, .{ buf[0..len :0].ptr, len }) orelse return;
+    const defaults = recentDefaults();
+    const key = string("ZazaRecentROMPaths");
+    const paths = send(class("NSMutableArray"), "array", *Id, .{});
+    if (send(defaults, "stringArrayForKey:", ?*Id, .{key})) |saved|
+        send(paths, "addObjectsFromArray:", void, .{saved});
+    send(paths, "removeObject:", void, .{absolute});
+    send(paths, "insertObject:atIndex:", void, .{ absolute, @as(usize, 0) });
+    while (send(paths, "count", usize, .{}) > menu.recent_items.len)
+        send(paths, "removeLastObject", void, .{});
+    send(defaults, "setObject:forKey:", void, .{ paths, key });
+    menu.refreshRecent();
+}
+
+pub fn checkMeters(menu: @This(), enabled: bool) void {
+    send(menu.meters_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
+}
+
+pub fn updateChannels(menu: @This(), muted: ?u6) void {
+    send(menu.meters_item, "setEnabled:", void, .{muted != null});
+    for (menu.channel_items, 0..) |item, i| {
+        send(item, "setEnabled:", void, .{muted != null});
+        const checked = (muted orelse 0) & (@as(u6, 1) << @intCast(i)) != 0;
+        send(item, "setState:", void, .{@as(isize, @intFromBool(checked))});
+    }
+}
+
+pub fn updateMute(menu: @This(), muted: ?bool) void {
+    send(menu.mute_item, "setEnabled:", void, .{muted != null});
+    send(menu.mute_item, "setState:", void, .{@as(isize, @intFromBool(muted orelse false))});
+}
+
+pub fn updateStates(menu: *const @This(), occupied: ?[slots]bool) void {
+    send(menu.import_mgba_item, "setEnabled:", void, .{occupied != null});
+    send(menu.manage_states_item, "setEnabled:", void, .{occupied != null});
+    for (menu.state_items, 0..) |items, i| {
+        const exists = if (occupied) |used| used[i] else false;
+        send(items.save, "setEnabled:", void, .{occupied != null});
+        send(items.load, "setEnabled:", void, .{exists});
+        if (items.delete) |item| {
+            send(item, "setEnabled:", void, .{exists});
+            const slot_item = send(item, "parentItem", *Id, .{});
+            var buf: [48]u8 = undefined;
+            const title = std.fmt.bufPrintZ(&buf, "Slot {d} — {s}", .{ i, if (exists) "Saved" else "Empty" }) catch unreachable;
+            send(slot_item, "setTitle:", void, .{string(title)});
+        }
+    }
+}
+
+pub fn confirmChange(comptime verb: [:0]const u8, slot: usize) bool {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    var buf: [64]u8 = undefined;
+    const title = std.fmt.bufPrintZ(&buf, verb ++ " the state in Slot {d}?", .{slot}) catch unreachable;
+    send(alert, "setMessageText:", void, .{string(title)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string(verb)});
+    return send(alert, "runModal", isize, .{}) == 1001;
+}
+
+pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @import("desktop_config.zig").Speed) void {
+    send(menu.cheats_item, "setEnabled:", void, .{loaded});
+    send(menu.half_speed_item, "setEnabled:", void, .{loaded});
+    send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
+    send(menu.fast_forward_item, "setEnabled:", void, .{loaded});
+    send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .double or speed == .fast))});
+    send(menu.pause_item, "setEnabled:", void, .{loaded});
+    send(menu.pause_item, "setTitle:", void, .{string(if (paused) "Resume" else "Pause")});
+    send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
+    send(menu.patch_item, "setEnabled:", void, .{loaded});
+    send(menu.movie_item, "setEnabled:", void, .{loaded});
+    send(menu.processed_screenshot_item, "setEnabled:", void, .{loaded});
+    send(menu.screenshot_item, "setEnabled:", void, .{loaded});
+}
+
+fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
+    const item = send(class("NSMenuItem"), "new", *Id, .{});
+    defer item.release();
+    send(item, "setTitle:", void, .{string(title)});
+    send(bar, "addItem:", void, .{item});
+    const menu = send(send(class("NSMenu"), "alloc", *Id, .{}), "initWithTitle:", *Id, .{string(title)});
+    defer menu.release();
+    send(item, "setSubmenu:", void, .{menu});
+    return menu;
+}
+
+fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8, key: [:0]const u8) *Id {
+    const item = send(menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
+        string(title), selector, string(key),
+    });
+    send(item, "setTarget:", void, .{target});
+    send(item, "setTag:", void, .{@intFromEnum(action)});
+    return item;
+}
+
+pub const FileKind = enum { rom, patch };
+
+/// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }) ?[]const u8 {
+    const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
+    send(panel, "setTitle:", void, .{string(switch (kind) {
+        .rom => "Open ROM",
+        .patch => "Apply ROM Patch",
+        .mgba_state => "Import mGBA State",
+        .link_parent => "Choose Player 1 ROM",
+        .link_child => "Choose Player 2 ROM",
+    })});
+    if (kind == .patch) {
+        send(panel, "setPrompt:", void, .{string("Apply and Restart")});
+        send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
+    }
+    if (kind == .mgba_state) {
+        if (send(panel, "runModal", isize, .{}) != 1) return null;
+        return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
+    }
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else "gba")});
+    const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
+    if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
+    send(panel, "setAllowedContentTypes:", void, .{types});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *ns.URL, .{});
+    return std.mem.span(url.fileSystemRepresentation());
+}
+
+pub fn movieActive(menu: @This(), active: bool) void {
+    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
+}
+
+pub fn chooseCapturePath(kind: enum { native, processed, movie }) ?[]const u8 {
+    const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
+    send(panel, "setTitle:", void, .{string(switch (kind) {
+        .movie => "Record Gameplay",
+        .native => "Save Screenshot",
+        .processed => "Save Processed Screenshot",
+    })});
+    send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
+        .movie => "Gameplay.mov",
+        .native => "Screenshot.png",
+        .processed => "Processed Screenshot.png",
+    })});
+    send(panel, "setAllowsOtherFileTypes:", void, .{false});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else "png")});
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
+    send(panel, "setAllowedContentTypes:", void, .{types});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *ns.URL, .{});
+    return std.mem.span(url.fileSystemRepresentation());
+}
+
+pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(message)});
+    var buffer: [1024]u8 = undefined;
+    const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
+        std.Io.Dir.path.basename(path),
+        switch (err) {
+            error.DifferentCartridge => "Open the exact ROM revision used to create this state.",
+            error.DifferentSaveHardware => "The cartridge save type differs from the one in this state.",
+            error.UnsupportedMgbaVersion => "This mGBA state uses an unsupported format.",
+            error.UnsupportedMgbaDevice, error.UnsupportedMgbaTimer => "The state contains hardware activity Zaza cannot restore yet.",
+            error.MissingMgbaState => "This image does not contain an mGBA save state.",
+            error.DifferentBios => "This state was paused inside a different BIOS. Load the matching BIOS first.",
+            error.MovieHasNoFrames => "Resume or advance a frame while recording to capture gameplay.",
+            error.MovieQueueFull => "The writer fell behind. The movie ends at the last queued frame.",
+            error.MovieWriterStalled, error.MovieWriteFailed, error.MovieFinishFailed => "macOS could not finish writing the movie. Check available storage and try again.",
+            error.DamagedBpsPatch => "The BPS checksum failed. Check the patch download.",
+            error.InvalidUpsPatch => "The UPS patch is incomplete or malformed.",
+            error.DamagedUpsPatch => "The UPS checksum failed. Check the patch download.",
+            error.WrongBaseRom => "This patch requires a different base ROM or revision.",
+            error.XdeltaChecksumMismatch, error.InvalidXdeltaSource => "Check the base ROM revision and patch download. The xdelta window did not match.",
+            error.InvalidXdelta => "The xdelta patch is incomplete or malformed.",
+            error.UnsupportedXdeltaCompression => "This xdelta patch uses secondary compression.",
+            error.UnsupportedXdeltaCodeTable => "This xdelta patch uses a custom instruction table.",
+            error.PatchTooLarge => "Choose a patch file of 64 MiB or smaller.",
+            error.InvalidIpsHeader => "Choose a classic IPS file with a PATCH header.",
+            error.IncompleteIpsPatch, error.InvalidIpsTrailer, error.EmptyIpsRun => "This IPS file is incomplete or damaged.",
+            error.RomTooShort => "The resulting cartridge image is too short to play.",
+            else => @errorName(err),
+        },
+    }) catch @errorName(err);
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    _ = send(alert, "runModal", isize, .{});
+}
+
+// Finder supplies one public.file-url pasteboard item per dragged file.
+fn droppedRom(sender: *Id) ?[]const u8 {
+    const source_mask = send(sender, "draggingSourceOperationMask", usize, .{});
+    if (source_mask & 1 == 0) return null; // NSDragOperationCopy
+    const board = send(sender, "draggingPasteboard", *Id, .{});
+    const items = send(board, "pasteboardItems", ?*Id, .{}) orelse return null;
+    if (send(items, "count", usize, .{}) != 1) return null;
+    const item = send(items, "firstObject", *Id, .{});
+    const raw = send(item, "stringForType:", ?*Id, .{string("public.file-url")}) orelse return null;
+    const url = send(class("NSURL"), "URLWithString:", ?*Id, .{raw}) orelse return null;
+    if (!send(url, "isFileURL", bool, .{}) or send(url, "hasDirectoryPath", bool, .{})) return null;
+    const path = std.mem.span(send(url, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return null);
+    return if (std.ascii.endsWithIgnoreCase(path, ".gba")) path else null;
+}
+
+fn draggingEntered(_: *Id, _: Selector, sender: *Id) callconv(.c) usize {
+    return @intFromBool(droppedRom(sender) != null);
+}
+
+pub fn installRomDrop(window: *objc.app_kit.Window, context: anytype, comptime open: fn (@TypeOf(context), []const u8) bool) !void {
+    const Handler = struct {
+        fn perform(block: *ns.BlockLiteral(@TypeOf(context)), _: *Id, sender: *Id) callconv(.c) bool {
+            return open(block.context, droppedRom(sender) orelse return false);
+        }
+    };
+    const view = send(window, "contentView", *Id, .{});
+    const view_class = objc.mach.View.InternalInfo.class();
+    var block = ns.stackBlockLiteral(Handler.perform, context, null, null);
+    if (!class_addMethod(view_class, sel_registerName("draggingEntered:"), &draggingEntered, "Q@:@") or
+        !class_addMethod(view_class, sel_registerName("performDragOperation:"), imp_implementationWithBlock(block.asBlock()), "B@:@"))
+        return error.RomDropUnavailable;
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{string("public.file-url")});
+    send(view, "registerForDraggedTypes:", void, .{types});
+}
+
+pub fn installFinderHandler(context: anytype, comptime open: fn (@TypeOf(context), []const u8) bool) !void {
+    const Handler = struct {
+        fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Id, _: *Id, file: *Id) callconv(.c) bool {
+            const path = send(file, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return false;
+            return open(block.context, std.mem.span(path));
+        }
+    };
+    var block = ns.stackBlockLiteral(Handler.invoke, context, null, null);
+    const delegate = objc.mach.AppDelegate.InternalInfo.class();
+    if (!class_addMethod(delegate, sel_registerName("application:openFile:"), imp_implementationWithBlock(block.asBlock()), "B@:@@"))
+        return error.FinderHandlerUnavailable;
+}
+
+var default_completion = ns.globalBlockLiteral(defaultAppCompleted, {});
+
+pub fn requestDefaultRomApp() void {
+    const workspace = send(class("NSWorkspace"), "sharedWorkspace", *Id, .{});
+    const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
+    const url = send(bundle, "bundleURL", *Id, .{});
+    const rom_type = send(class("UTType"), "typeWithFilenameExtension:", ?*Id, .{string("gba")}) orelse {
+        showError("Couldn’t set the default app", "GBA ROMs", error.UnknownFileType);
+        return;
+    };
+    send(workspace, "setDefaultApplicationAtURL:toOpenContentType:completionHandler:", void, .{
+        url, rom_type, default_completion.asBlock(),
+    });
+}
+
+fn defaultAppCompleted(_: *ns.BlockLiteral(void), failure: ?*Id) callconv(.c) void {
+    const err = failure orelse return;
+    _ = send(err, "retain", *Id, .{});
+    objc.system.dispatch_async_f(&objc.system._dispatch_main_q, err, showAssociationError);
+}
+
+fn showAssociationError(context: ?*anyopaque) callconv(.c) void {
+    const err: *Id = @ptrCast(@alignCast(context.?));
+    defer err.release();
+    const alert = send(class("NSAlert"), "alertWithError:", *Id, .{err});
+    _ = send(alert, "runModal", isize, .{});
+}

@@ -1,9 +1,9 @@
 const std = @import("std");
-const cartridge = @import("cartridge.zig");
-pub const std_options = @import("logging.zig").options;
+const cartridge = @import("cartridge/cartridge.zig");
+pub const std_options = @import("cli/logging.zig").options;
 
 pub fn main(init: std.process.Init) !void {
-    try @import("logging.zig").load(init.io, init.arena.allocator());
+    try @import("cli/logging.zig").load(init.io, init.arena.allocator());
     var args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     var options: cartridge.Options = .{};
     var volume: ?u8 = null;
@@ -23,5 +23,5 @@ pub fn main(init: std.process.Init) !void {
         if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
         return error.InvalidArguments;
     }
-    try @import("desktop.zig").play(init, options, if (args.len == 1) args[0] else null, volume);
+    try @import("desktop/desktop.zig").play(init, options, if (args.len == 1) args[0] else null, volume);
 }

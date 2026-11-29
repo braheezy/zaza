@@ -18,8 +18,8 @@ open box can mean partial support or an unverified acceptance criterion.
 - The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](../docs/input.md#save-states) · [Cross-build check](../docs/performance-experiments.md)
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](../docs/input.md#operating-a-game-from-an-agent)
 - Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](../docs/profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
-- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/machine.zig) · [Timer implementation and tests](../src/timers.zig) · [Outstanding hardware checks](../docs/hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display.zig) · [Audio capture](../docs/input.md#silent-audio-testing)
+- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](../docs/hardware-verification.md)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](../docs/input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -321,7 +321,7 @@ Desktop Settings supports independent per-ROM overrides for display profile, sca
 
 The application shall identify games using cartridge metadata and hashes, preserving compatibility across alternate regions and revisions.
 
-The library checks the cartridge header or boot branch, then looks up the full ROM SHA-1 in its [regional and revision title catalog](../src/gba_titles.tsv). A saved patch pairing follows the exact base ROM when moved and distinguishes other revisions. [Implementation and pairing tests](../src/library.zig)
+The library checks the cartridge header or boot branch, then looks up the full ROM SHA-1 in its [regional and revision title catalog](../src/library/gba_titles.tsv). A saved patch pairing follows the exact base ROM when moved and distinguishes other revisions. [Implementation and pairing tests](../src/library/library.zig)
 
 - [ ] **REQ-066 — Error recovery**
 
@@ -407,7 +407,7 @@ The application shall support keyboard navigation, appropriate contrast, adjusta
 
 The application shall support native file dialogs, drag-and-drop ROM loading, file associations, system menus, and platform-appropriate application behavior.
 
-The macOS app declares the GBA document type in its [bundle manifest](../src/branding/Info.plist) and provides [AppKit menus and native file dialogs](../src/macos_menu.zig). The player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
+The macOS app declares the GBA document type in its [bundle manifest](../src/desktop/branding/Info.plist) and provides [AppKit menus and native file dialogs](../src/desktop/macos_menu.zig). The player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
 
 - [ ] **REQ-085 — Configuration persistence**
 

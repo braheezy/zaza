@@ -1,13 +1,13 @@
-pub const std_options = @import("logging.zig").options;
+pub const std_options = @import("cli/logging.zig").options;
 const std = @import("std");
-const replay = @import("replay.zig");
+const replay = @import("cli/replay.zig");
 const Machine = @import("libzaza").Emulator;
 const video = @import("libzaza").video;
-const cartridge = @import("cartridge.zig");
-const session_cli = @import("session.zig");
-const screenshot = @import("screenshot.zig");
+const cartridge = @import("cartridge/cartridge.zig");
+const session_cli = @import("cli/session.zig");
+const screenshot = @import("media/screenshot.zig");
 
-const demo = @import("mode3_demo.zig");
+const demo = @import("examples/mode3_demo.zig");
 
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--record <transcript>]\n" ++
@@ -19,7 +19,7 @@ const usage =
     "Options: --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
 
 pub fn main(init: std.process.Init) !void {
-    try @import("logging.zig").load(init.io, init.arena.allocator());
+    try @import("cli/logging.zig").load(init.io, init.arena.allocator());
     const arena = init.arena.allocator();
     var args = (try init.minimal.args.toSlice(arena))[1..];
     var options: cartridge.Options = .{};

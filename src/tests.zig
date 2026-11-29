@@ -15,18 +15,18 @@ pub const Emulator = api.Emulator;
 pub const bundled_bios = api.bundled_bios;
 
 test {
-    _ = @import("machine_tests.zig");
-    _ = @import("link_cable.zig");
-    _ = @import("desktop_config.zig");
-    _ = @import("state_file.zig");
-    _ = @import("mgba_state.zig");
-    _ = @import("named_states.zig");
-    _ = @import("cheats.zig");
-    _ = @import("desktop_recording.zig");
-    _ = @import("rewind.zig");
-    _ = @import("ips.zig");
-    _ = @import("xdelta.zig");
-    _ = @import("library.zig");
-    _ = @import("library_page.zig");
-    _ = @import("library_action.zig");
+    _ = @import("tests/machine_tests.zig");
+    _ = @import("core/link_cable.zig");
+    _ = @import("desktop/desktop_config.zig");
+    _ = @import("state/state_file.zig");
+    _ = @import("state/mgba_state.zig");
+    _ = @import("state/named_states.zig");
+    _ = @import("cheats/cheats.zig");
+    _ = @import("desktop/desktop_recording.zig");
+    _ = @import("state/rewind.zig");
+    _ = @import("patches/ips.zig");
+    _ = @import("patches/xdelta.zig");
+    _ = @import("library/library.zig");
+    _ = @import("library/library_page.zig");
+    _ = @import("library/library_action.zig");
 }
