@@ -306,7 +306,7 @@ image. ROM, BIOS, and save contents stay outside the transcript.
 
 The same executable can run a complete experiment in one command. Use
 `zaza-cli snapshot game.gba 10000 frame.bmp` for an instruction-count snapshot,
-`zaza-cli demo frame.bmp` for the built-in cartridge, or `zaza-cli replay` for
+or `zaza-cli replay` for
 frame-indexed input and optional WAV capture. These commands and `session`
 work without opening a window or an audio device. Build with
 `zig build cli` to omit Mach and retain the same CLI.
@@ -328,7 +328,7 @@ Names are case-insensitive. Frame numbers must increase, and all rows must
 fall within the requested frame count. Blank lines and `#` comments are allowed.
 
 The runner writes a native-resolution image after the requested number of frames.
-For `replay`, `replay-session`, `snapshot`, and `demo`, use a `.png` output path
+For `replay`, `replay-session`, and `snapshot`, use a `.png` output path
 for PNG. Other extensions keep the default BMP format.
 Modes 0 through 5 capture each visible scanline before HBlank DMA. The instruction-count
 viewer instead renders the current register and memory values as one image.

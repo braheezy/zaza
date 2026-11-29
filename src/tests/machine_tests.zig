@@ -7,7 +7,6 @@ const video = @import("../display/video.zig");
 const bmp = @import("../media/bmp.zig");
 const input = @import("../core/input.zig");
 const bundled_bios = @import("libzaza").bundled_bios;
-const demo = @import("../examples/mode3_demo.zig");
 
 test {
     _ = @import("../media/wav.zig");
@@ -86,15 +85,13 @@ test "ARM program writes the memory-mapped display control register" {
     try std.testing.expectEqual(@as(u16, 3), machine.bus.readData(u16, Bus.dispcnt_address));
 }
 
-test "ARM program selects Mode 3 and writes a red row" {
+test "Mode 3 snapshot decodes the first framebuffer row" {
     var machine: Machine = undefined;
-    machine.initCartridge(&demo.rom);
+    machine.initCartridge(&.{});
     var frame: video.Frame = undefined;
     try std.testing.expectError(error.NotMode3, machine.snapshotMode3(&frame));
-    for (0..demo.steps) |_| try machine.step();
-
-    try std.testing.expectEqualSlices(u8, &.{ 0x1F, 0x00 }, machine.bus.vram[0..2]);
-    try std.testing.expectEqual(@as(u16, 0x001F), machine.bus.readData(u16, Bus.vram_base));
+    machine.bus.writeData(u16, Bus.dispcnt_address, 0x0403);
+    for (0..video.width) |x| machine.bus.writeData(u16, Bus.vram_base + @as(u32, @intCast(x * 2)), 0x001F);
     try machine.snapshotMode3(&frame);
     for (frame[0]) |pixel| {
         try std.testing.expectEqual(video.Rgb{ .red = 255, .green = 0, .blue = 0 }, pixel);

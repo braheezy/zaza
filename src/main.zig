@@ -7,14 +7,11 @@ const cartridge = @import("cartridge/cartridge.zig");
 const session_cli = @import("cli/session.zig");
 const screenshot = @import("media/screenshot.zig");
 
-const demo = @import("examples/mode3_demo.zig");
-
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--record <transcript>]\n" ++
     "       zaza-cli [options] replay-session <game.gba> <transcript> [<image>]\n" ++
     "       zaza-cli [options] replay <game.gba> <frames> <image> [--input <script> | --input-file <path>] [--wav <output.wav>]\n" ++
     "       zaza-cli [options] snapshot <game.gba> <steps> <image>\n" ++
-    "       zaza-cli demo <image>\n" ++
     "Image output: use a .png extension for PNG. The default is BMP.\n" ++
     "Options: --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
 
@@ -48,10 +45,6 @@ pub fn main(init: std.process.Init) !void {
             const steps = try std.fmt.parseInt(usize, args[2], 10);
             if (steps == 0) return error.InvalidStepCount;
             return snapshot(init, options, try cartridge.loadRom(init.io, arena, args[1]), steps, args[3]);
-        }
-        if (std.mem.eql(u8, command, "demo") and args.len == 2) {
-            if (options.boot) return error.BootNeedsCartridge;
-            return snapshot(init, options, &demo.rom, demo.steps, args[1]);
         }
     }
     std.debug.print(usage, .{});
