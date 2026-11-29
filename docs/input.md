@@ -142,6 +142,10 @@ opening a different ROM starts a fresh history.
 
 ## Save states
 
+With the matching ROM open, choose **States → Import mGBA State…** and select the mGBA slot file (for example, `.ss1`). Zaza detects raw and PNG-wrapped mGBA 0.10.x GBA states automatically. After import, the usual Zaza save-state commands are available. An embedded battery save becomes the current cartridge save, just as with a native restore. When the state omits battery data, Zaza keeps the current save.
+
+Import is experimental. CPU and memory, timer counters, display timing, armed DMA channels, and Direct Sound FIFOs are translated. Active PSG voices restart from their registers. A state paused inside BIOS code requires a matching BIOS. States involving cartridge RTC or other GPIO devices, active serial transfers, and some in-flight hardware events are currently rejected. Imported states resume with Zaza’s active cheats and input bindings.
+
 Choose **States → Manage Save States…** with a game open. Gameplay waits while
 the manager is open. **New state…** saves the current moment under a name you
 choose. The newest states appear first, each with its capture time and a

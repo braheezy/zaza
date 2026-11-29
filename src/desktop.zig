@@ -426,6 +426,7 @@ const App = struct {
                 app.menu.checkMeters(app.show_meters);
             },
             .cheats => app.editCheats() catch |err| Menu.showError("Couldn’t save cheats", "Cheats", err),
+            .import_mgba => app.importMgba() catch |err| Menu.showError("Couldn’t import the mGBA state", "Save state", err),
             .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
             .save_state, .load_state, .delete_state => {
                 const game = if (app.game) |*current| current else return;
@@ -684,6 +685,22 @@ const App = struct {
                 },
             }
         }
+    }
+
+    fn importMgba(app: *App) !void {
+        const core = app.core;
+        const mgba = @import("mgba_state.zig");
+        const path = Menu.chooseFile(.mgba_state) orelse return;
+        const data = try std.Io.Dir.cwd().readFileAlloc(core.io, path, core.allocator, .limited(mgba.max_file_size));
+        defer core.allocator.free(data);
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        const game = if (app.game) |*g| g else return error.NoCartridge;
+        const next = try mgba.decode(core.allocator, game.machine, data);
+        defer core.allocator.destroy(next);
+        try app.stopStateRecording(game);
+        game.machine.* = next.*;
+        app.didLoadState(game);
     }
 
     fn stateCommand(app: *App, action: Menu.Action, slot: usize) !void {

@@ -4,6 +4,7 @@ pub const input = api.input;
 pub const AudioCapture = api.AudioCapture;
 pub const sample_rate = api.sample_rate;
 pub const SaveMemory = api.SaveMemory;
+pub const cycles_per_frame = api.cycles_per_frame;
 pub const frame_period_ns = api.frame_period_ns;
 pub const Bios = api.Bios;
 pub const validateRom = api.validateRom;
@@ -18,6 +19,7 @@ test {
     _ = @import("link_cable.zig");
     _ = @import("desktop_config.zig");
     _ = @import("state_file.zig");
+    _ = @import("mgba_state.zig");
     _ = @import("named_states.zig");
     _ = @import("cheats.zig");
     _ = @import("desktop_recording.zig");

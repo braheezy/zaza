@@ -36,6 +36,7 @@ pub const Action = enum(isize) {
     advance_frame,
     quit,
     manage_states,
+    import_mgba,
     save_state,
     load_state,
     delete_state,
@@ -69,6 +70,7 @@ patch_item: *Id,
 screenshot_item: *Id,
 processed_screenshot_item: *Id,
 movie_item: *Id,
+import_mgba_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
 mute_item: *Id,
@@ -211,6 +213,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
         .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
+        .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
         .manage_states_item = manage_states_item,
         .state_items = items,
         .mute_item = mute_item,
@@ -314,6 +317,7 @@ pub fn updateMute(menu: @This(), muted: ?bool) void {
 }
 
 pub fn updateStates(menu: *const @This(), occupied: ?[slots]bool) void {
+    send(menu.import_mgba_item, "setEnabled:", void, .{occupied != null});
     send(menu.manage_states_item, "setEnabled:", void, .{occupied != null});
     for (menu.state_items, 0..) |items, i| {
         const exists = if (occupied) |used| used[i] else false;
@@ -378,17 +382,22 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .rom => "Open ROM",
         .patch => "Apply ROM Patch",
+        .mgba_state => "Import mGBA State",
         .link_parent => "Choose Player 1 ROM",
         .link_child => "Choose Player 2 ROM",
     })});
     if (kind == .patch) {
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
         send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
+    }
+    if (kind == .mgba_state) {
+        if (send(panel, "runModal", isize, .{}) != 1) return null;
+        return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
     const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
@@ -432,6 +441,12 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.DifferentCartridge => "Open the exact ROM revision used to create this state.",
+            error.DifferentSaveHardware => "The cartridge save type differs from the one in this state.",
+            error.UnsupportedMgbaVersion => "This mGBA state uses an unsupported format.",
+            error.UnsupportedMgbaDevice, error.UnsupportedMgbaTimer => "The state contains hardware activity Zaza cannot restore yet.",
+            error.MissingMgbaState => "This image does not contain an mGBA save state.",
+            error.DifferentBios => "This state was paused inside a different BIOS. Load the matching BIOS first.",
             error.MovieHasNoFrames => "Resume or advance a frame while recording to capture gameplay.",
             error.MovieQueueFull => "The writer fell behind. The movie ends at the last queued frame.",
             error.MovieWriterStalled, error.MovieWriteFailed, error.MovieFinishFailed => "macOS could not finish writing the movie. Check available storage and try again.",

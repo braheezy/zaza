@@ -74,7 +74,7 @@ pub fn cyclesUntilOverflow(self: *const Timers) u64 {
 }
 
 // Cascade timers only tick when a clock-driven timer overflows.
-fn nextOverflow(self: *const Timers) u64 {
+pub fn nextOverflow(self: *const Timers) u64 {
     var earliest: u64 = std.math.maxInt(u64);
     for (self.channels) |timer| {
         if (timer.control & 0x80 == 0 or timer.control & 4 != 0) continue;
