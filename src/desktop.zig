@@ -512,13 +512,15 @@ const App = struct {
                 app.openCartridge(.{ .path = path }, .patch, null) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
             },
             .toggle_movie => app.toggleMovie() catch |err| Menu.showError("Gameplay recording", "Gameplay movie", err),
+            .save_processed_screenshot => app.saveProcessedScreenshot() catch |err|
+                Menu.showError("Couldn’t save the processed screenshot", "Processed Screenshot.png", err),
             .save_screenshot => {
                 var frame: video.Frame = undefined;
                 app.captureScreenshot(&frame) catch |err| {
                     Menu.showError("Couldn’t capture the screenshot", "Screenshot.png", err);
                     return;
                 };
-                const path = Menu.chooseCapturePath(false) orelse return;
+                const path = Menu.chooseCapturePath(.native) orelse return;
                 screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err|
                     Menu.showError("Couldn’t save the screenshot", path, err);
             },
@@ -541,13 +543,43 @@ const App = struct {
             return movie.stop();
         }
         app.game_mutex.unlock(io);
-        const path = Menu.chooseCapturePath(true) orelse return;
+        const path = Menu.chooseCapturePath(.movie) orelse return;
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*g| g else return;
         if (game.movie != null or !std.mem.eql(u8, &game.rom_hash, &rom)) return;
         game.movie = try Movie.start(io, app.core.allocator, path);
         app.menu.movieActive(true);
+    }
+
+    fn saveProcessedScreenshot(app: *App) !void {
+        var frame: video.Frame = undefined;
+        try app.captureScreenshot(&frame);
+        const viewport = blk: {
+            app.core.windows.lockShared();
+            defer app.core.windows.unlockShared();
+            const window = app.core.windows.getValue(app.window_id);
+            break :blk Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
+        };
+        const image: @import("processed_screenshot.zig") = .{
+            .frame = &frame,
+            .width = @intFromFloat(@round(viewport.width)),
+            .height = @intFromFloat(@round(viewport.height)),
+            .viewport_width = viewport.width,
+            .viewport_height = viewport.height,
+            .profile = app.display_profile.load(.monotonic),
+            .bicubic = app.bicubic.load(.monotonic),
+        };
+        if (image.width == 0 or image.height == 0) return error.EmptyViewport;
+        const path = Menu.chooseCapturePath(.processed) orelse return;
+        const io = app.core.io;
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        var buffer: [4096]u8 = undefined;
+        var writer = file.file.writer(io, &buffer);
+        try @import("png.zig").writeRows(&writer.interface, app.core.allocator, image);
+        try writer.interface.flush();
+        try file.replace(io);
     }
 
     fn captureScreenshot(app: *App, frame: *video.Frame) !void {

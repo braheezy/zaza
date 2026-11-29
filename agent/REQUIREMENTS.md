@@ -295,11 +295,11 @@ The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindi
 
 The emulator shall support deterministic input recording and playback, including frame-exact reproduction where the initial machine state and configuration are identical.
 
-- [ ] **REQ-062 — Screenshots and recordings**
+- [x] **REQ-062 — Screenshots and recordings**
 
 Users shall be able to capture native-resolution screenshots, processed screenshots, and lossless gameplay recordings.
 
-The macOS player saves native PNG screenshots and lossless QuickTime gameplay movies with stereo audio. Processed screenshot export remains open. [Player controls](../docs/input.md)
+The macOS player saves native and display-processed PNG screenshots and lossless QuickTime gameplay movies with stereo audio. [Player controls](../docs/input.md)
 
 - [ ] **REQ-063 — Cheats**
 

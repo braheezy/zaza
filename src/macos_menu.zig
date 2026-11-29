@@ -26,6 +26,7 @@ pub const Action = enum(isize) {
     open_recent,
     apply_patch,
     save_screenshot,
+    save_processed_screenshot,
     toggle_movie,
     cheats,
     toggle_pause,
@@ -65,6 +66,7 @@ half_speed_item: *Id,
 advance_frame_item: *Id,
 patch_item: *Id,
 screenshot_item: *Id,
+processed_screenshot_item: *Id,
 movie_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
@@ -129,6 +131,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "Save Screenshot…",
         "",
     );
+    const processed_screenshot_item = addCommand(file_menu, target, action, .save_processed_screenshot, "Save Processed Screenshot…", "");
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
     const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
@@ -204,6 +207,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
         .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
+        .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
         .manage_states_item = manage_states_item,
         .state_items = items,
@@ -345,6 +349,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
     send(menu.patch_item, "setEnabled:", void, .{loaded});
     send(menu.movie_item, "setEnabled:", void, .{loaded});
+    send(menu.processed_screenshot_item, "setEnabled:", void, .{loaded});
     send(menu.screenshot_item, "setEnabled:", void, .{loaded});
 }
 
@@ -391,12 +396,20 @@ pub fn movieActive(menu: @This(), active: bool) void {
     send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
 }
 
-pub fn chooseCapturePath(movie: bool) ?[]const u8 {
+pub fn chooseCapturePath(kind: enum { native, processed, movie }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
-    send(panel, "setTitle:", void, .{string(if (movie) "Record Gameplay" else "Save Screenshot")});
-    send(panel, "setNameFieldStringValue:", void, .{string(if (movie) "Gameplay.mov" else "Screenshot.png")});
+    send(panel, "setTitle:", void, .{string(switch (kind) {
+        .movie => "Record Gameplay",
+        .native => "Save Screenshot",
+        .processed => "Save Processed Screenshot",
+    })});
+    send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
+        .movie => "Gameplay.mov",
+        .native => "Screenshot.png",
+        .processed => "Processed Screenshot.png",
+    })});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (movie) "mov" else "png")});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else "png")});
     const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;

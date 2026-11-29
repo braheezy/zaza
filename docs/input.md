@@ -43,6 +43,11 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 240×160 PNG. Zaza captures the frame before opening the save dialog. The image
 contains the game pixels without the FPS overlay or window scaling.
 
+Choose **File → Save Processed Screenshot…** to export the game at its current
+viewport size in backing pixels, including the active display profile and
+nearest-neighbor or bicubic filtering. Letterboxing and player overlays are
+excluded. Both screenshot commands capture the frame before the save dialog opens.
+
 Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Stop Gameplay Recording** finishes it. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
