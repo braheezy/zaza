@@ -57,7 +57,7 @@ restores the configured volume, or 30% if the player started muted.
 | L, R | A, S |
 | Start, Select | Enter, left Shift |
 
-Choose **Zaza → Configure Keyboard…** to see the current keys on a GBA diagram. Click a button, or use Tab and Return to select it, then press a new key. If another GBA button uses that key, choose **Swap keys** or press Escape. **Save** applies the layout and remembers it across launches. **Restore Defaults** puts the keys shown above back on the diagram.
+Open **Zaza → Settings… → Input → Configure Keyboard…**, or use **Zaza → Configure Keyboard…** directly, to see the current keys on a GBA diagram. Click a button, or use Tab and Return to select it, then press a new key. If another GBA button uses that key, choose **Swap keys** or press Escape. **Save** applies the layout to all games and remembers it across launches. When opened from Settings, the editor returns to the Input pane and keeps any unsaved Display edits. **Restore Defaults** puts the keys shown above back on the diagram.
 
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.

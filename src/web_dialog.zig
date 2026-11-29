@@ -8,6 +8,13 @@ fn class(comptime name: []const u8) *objc.objc.Class {
 }
 
 pub fn run(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
+    return runWithAction(allocator, title, size, html, prefix, {}, null);
+}
+
+/// A page can request a secondary modal without closing or reloading its draft.
+/// Each click sets the title to "action:" followed by an increasing sequence number.
+pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context)) void) !?[:0]u8 {
+    var last_action: u32 = 0;
     const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = size };
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ frame, @as(usize, 3), @as(usize, 2), false });
     defer panel.release();
@@ -33,6 +40,17 @@ pub fn run(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit
         send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
         const page_title = send(web, "title", ?*Id, .{}) orelse continue;
         const command = std.mem.span(send(page_title, "UTF8String", [*:0]const u8, .{}));
+        if (on_action) |invoke| {
+            if (std.mem.startsWith(u8, command, "action:")) {
+                const sequence = std.fmt.parseInt(u32, command["action:".len..], 10) catch continue;
+                if (sequence > last_action) {
+                    last_action = sequence;
+                    invoke(context);
+                    send(panel, "makeKeyAndOrderFront:", void, .{@as(?*Id, null)});
+                }
+                continue;
+            }
+        }
         if (std.mem.eql(u8, command, "cancel")) return null;
         if (std.mem.startsWith(u8, command, prefix)) return try allocator.dupeZ(u8, command[prefix.len..]);
     }

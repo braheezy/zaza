@@ -52,7 +52,7 @@ pub fn store(field: Field, rom: ?[32]u8, value: ?u2) void {
     if (value) |v| send(preferences(), "setInteger:forKey:", void, .{ @as(isize, v), name }) else send(preferences(), "removeObjectForKey:", void, .{name});
 }
 
-pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8) !void {
+pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, context: anytype, comptime configure_keyboard: fn (@TypeOf(context)) void) !void {
     const before = load(rom);
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
@@ -61,7 +61,7 @@ pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8) !void {
     defer a.free(json);
     try @import("library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("display_settings.js") ++ "</script>\x00");
-    const reply = try @import("web_dialog.zig").run(a, "Settings", .{ .width = 520, .height = 360 }, @ptrCast(html.written().ptr), "settings:") orelse return;
+    const reply = try @import("web_dialog.zig").runWithAction(a, "Settings", .{ .width = 520, .height = 404 }, @ptrCast(html.written().ptr), "settings:", context, configure_keyboard) orelse return;
     defer a.free(reply);
     const parsed = try std.json.parseFromSlice(Settings, a, reply, .{});
     defer parsed.deinit();

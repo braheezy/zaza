@@ -18,3 +18,12 @@ scope.onchange = render;
 render();
 document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify(settings); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
+
+for (const pane of document.querySelectorAll('[name=pane]')) {
+  pane.onchange = () => {
+    document.querySelector('#display').hidden = pane.value !== 'display';
+    document.querySelector('#input').hidden = pane.value !== 'input';
+  };
+}
+let editorRequests = 0;
+document.querySelector('#keyboard').onclick = () => { document.title = 'action:' + ++editorRequests; };

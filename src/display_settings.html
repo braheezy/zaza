@@ -6,11 +6,19 @@ h1{font-size:23px;margin:0}select,button{font:inherit}header select{max-width:68
 main{margin:20px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;overflow:hidden}
 .row{padding:15px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
 footer{justify-content:flex-end}button{padding:3px 14px}
+[hidden]{display:none!important}fieldset{border:0;margin:0 0 20px;padding:0;display:flex;gap:4px}
+fieldset label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
+fieldset label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
+fieldset label:focus-within{outline:2px solid Highlight}fieldset input{position:absolute;opacity:0}
+.input-card{margin:20px 0;border-radius:10px}.input-card button{flex-shrink:0}#input p{margin:4px 0 0;color:color-mix(in srgb,CanvasText 70%,Canvas);font-size:13px}
 </style>
+<fieldset aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label></fieldset>
+<section id="display">
 <header><h1>Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select></header>
 <main>
 <label class="row">Display profile<select></select></label>
 <label class="row">Scaling<select></select></label>
 <label class="row">Filtering<select></select></label>
-</main>
+</main></section>
+<section id="input" hidden><h1>Input</h1><div class="input-card row"><div><strong>Keyboard</strong><p>Bindings apply to all games and save in the editor.</p></div><button id="keyboard">Configure Keyboard…</button></div></section>
 <footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>

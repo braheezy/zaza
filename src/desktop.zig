@@ -376,6 +376,19 @@ const App = struct {
         app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
     }
 
+    fn configureKeyboard(app: *App) void {
+        const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
+            Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
+            return;
+        };
+        if (result) |bindings| {
+            app.bindings_mutex.lockUncancelable(app.core.io);
+            defer app.bindings_mutex.unlock(app.core.io);
+            app.bindings = bindings;
+            app.bindings_changed = true;
+        }
+    }
+
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
             .toggle_meters => {
@@ -431,7 +444,7 @@ const App = struct {
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings => {
-                Display.edit(app.core.allocator, app.displayRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err| Menu.showError("Couldn’t save display settings", "Settings", err);
+                Display.edit(app.core.allocator, app.displayRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app, configureKeyboard) catch |err| Menu.showError("Couldn’t save display settings", "Settings", err);
                 app.syncDisplay();
             },
             .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {
@@ -454,18 +467,7 @@ const App = struct {
                 app.syncDisplay();
             },
             .dock_icon => app.menu.selectIcon(slot),
-            .configure_keyboard => {
-                const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
-                    Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
-                    return;
-                };
-                if (result) |bindings| {
-                    app.bindings_mutex.lockUncancelable(app.core.io);
-                    defer app.bindings_mutex.unlock(app.core.io);
-                    app.bindings = bindings;
-                    app.bindings_changed = true;
-                }
-            },
+            .configure_keyboard => app.configureKeyboard(),
             .library => {
                 var arena = std.heap.ArenaAllocator.init(app.core.allocator);
                 defer arena.deinit();
