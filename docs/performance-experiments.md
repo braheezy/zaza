@@ -1930,3 +1930,12 @@ In six alternating 3,000-frame Famicom Zelda runs, median throughput rose from 2
 The five-buffer mixer accumulates in r12, which IRQ mode shares with system mode. The mapped ARM ALU previously resolved the active bank repeatedly for high register operands. Selecting an IRQ-specific handler table at batch entry lets each operation access r0–r12 directly and select the IRQ registers for SP and LR. Instructions that change CPU mode already leave the batch.
 
 On the matched mixer ROMs, three alternating pairs measured 146.94 → 127.70 retired host instructions per guest instruction in IRQ mode and 119.33 → 119.34 in system mode. IRQ-mode host cycles fell from 21.73 to 19.03. Six alternating pairs on the full 3,000-frame Zelda boot measured 2,523 → 2,590 FPS. Three separate mGBA runs measured 2,953 FPS. Median paired CPU time fell 2.88% on Zelda and 0.50% on Donkey Kong, and increased 0.46% on Advance Wars 2. The release CLI grew by roughly 174 KiB. Ten Zelda frame captures and the full WAV matched the previous build byte for byte. The mapped-versus-timed register-bank test covers reads and writes to both IRQ SP and LR. [Mixer counters](../.zig-cache/bench/irq-mix/micro.json)
+
+### Metroid Fusion station corridor
+
+The USA cartridge replay starts from an empty save, advances through the opening briefing, and walks Samus left from the ship into the station. Frame 23,268 starts the timed window in the corridor. The following 3,000 frames repeat a short route with directional movement, jumps and beam inputs. This exercises controllable gameplay without requiring an enemy encounter. The runner verifies the transcript first, checkpoints the start of the window, and reports median wall-clock throughput over five restores. Input dispatch is included. Boot, checkpoint, and restore time are excluded.
+
+```sh
+python3 scripts/bench_replay.py "$HOME/Games/gba/Metroid Fusion (USA).gba" \
+  test/replays/metroid-fusion-corridor.zaza-session --start-frame 23268
+```
