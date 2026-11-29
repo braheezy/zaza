@@ -1267,7 +1267,9 @@ noinline fn readUnbackedRom(comptime T: type, rom: []const u8, offset: u32) T {
     // 1 MiB Game Paks expose four copies inside each wait-state window.
     const mirror_size = 0x10_0000;
     const mirrored = rom.len == mirror_size;
-    // Past the backed region, each byte comes from the halfword address.
+    // Model a partial cartridge image as a zero-filled 32 MiB flash cart.
+    // The file length still determines EEPROM decoding and direct-read bounds.
+    const padded = rom.len != 0 and rom.len < 0x0200_0000 and !std.math.isPowerOfTwo(rom.len);
     var result: T = 0;
     for (0..@sizeOf(T)) |index| {
         const byte_offset = offset + @as(u32, @intCast(index));
@@ -1277,6 +1279,8 @@ noinline fn readUnbackedRom(comptime T: type, rom: []const u8, offset: u32) T {
             byte_offset;
         const byte = if (source_offset < rom.len)
             rom[source_offset]
+        else if (padded)
+            0
         else
             unbackedRomByte(rom_base + byte_offset);
         result |= @as(T, byte) << @intCast(index * 8);
@@ -1315,12 +1319,22 @@ test "Thumb BIOS fetches latch whole words for protected reads at every width" {
 }
 
 test "unbacked Game Pak data follows the halfword address on each byte lane" {
-    var bus: Bus = .{ .rom = &.{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 } };
-    try std.testing.expectEqual(@as(u32, 0x0003_6655), bus.readData(u32, rom_base + 4));
+    var bus: Bus = .{ .rom = &.{ 0x11, 0x22, 0x33, 0x44 } };
     try std.testing.expectEqual(@as(u32, 0x0283_0282), bus.readData(u32, rom_base + 0x504));
     try std.testing.expectEqual(@as(u8, 0x82), bus.readData(u8, rom_base + 0x504));
     try std.testing.expectEqual(@as(u8, 0x02), bus.readData(u8, rom_base + 0x505));
     try std.testing.expectEqual(@as(u16, 0x0283), bus.fetch16(rom_base + 0x506, .sequential));
+}
+
+test "partial Game Pak images have a zero-filled tail in every wait-state window" {
+    var bus: Bus = .{ .rom = &.{ 1, 2, 3, 4, 5 } };
+    for ([_]u32{ 0x0800_0000, 0x0A00_0000, 0x0C00_0000 }) |window| {
+        try std.testing.expectEqual(@as(u32, 5), bus.readData(u32, window + 4));
+        try std.testing.expectEqual(@as(u8, 0), bus.readData(u8, window + 5));
+        try std.testing.expectEqual([2]u32{ 5, 0 }, bus.fetchThumbPair(window + 4));
+        try std.testing.expectEqual([2]u32{ 5, 0 }, bus.fetchArmPair(window + 4));
+        try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, window + 0x01FF_FFFE));
+    }
 }
 
 test "1 MiB Game Pak mirrors stop after four copies in each wait-state window" {
@@ -1647,10 +1661,10 @@ test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
             }
         }
     };
-    const port: u32 = 0x0DFF_FF00;
+    const port: u32 = 0x0D00_0000;
     const payload: u64 = 0x0102_0304_0506_0708;
     for ([_]u32{ 6, 14 }) |address_bits| {
-        var bus: Bus = .{ .rom = &.{}, .save = .{ .kind = .eeprom } };
+        var bus: Bus = .{ .rom = &.{ 1, 2, 3 }, .save = .{ .kind = .eeprom } };
         const block: u128 = if (address_bits == 6) 63 else 1023;
         const command = (@as(u128, 2) << @intCast(address_bits)) | block;
         const write_count = 67 + address_bits;

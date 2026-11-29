@@ -1317,7 +1317,7 @@ test "Thumb literal loads preserve Game Pak data timing at the end of a cartridg
                 try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
             }
             try std.testing.expectEqual(@as(u32, 0x7856_3412), batched.cpu.registers[1]);
-            try std.testing.expectEqual(@as(u32, 0x0009_CDAB), batched.cpu.registers[2]);
+            try std.testing.expectEqual(@as(u32, 0x0000_CDAB), batched.cpu.registers[2]);
         }
     }
 }
