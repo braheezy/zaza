@@ -34,6 +34,10 @@ The emulator shall reproduce observable GBA hardware behavior as accurately as p
 - [ ] **REQ-003 — Performance**
 
 The emulator shall prioritize efficient execution, low latency, minimal memory overhead, and hardware-accelerated graphics.
+Hardware fidelity and deterministic replay take precedence over throughput.
+The current CPU performance work focuses on the portable interpreter.
+The long-term throughput goal is to match or exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
+Use stock Zaza as the baseline for individual optimization trials and mGBA for periodic corpus comparisons.
 
 - [ ] **REQ-004 — Complete desktop application**
 

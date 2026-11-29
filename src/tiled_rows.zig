@@ -10,6 +10,7 @@ const Key = struct {
     control: u16,
     windows: [2]bool,
     green_swap: bool,
+    stale_bg: bool = false,
     incoming_latch: u16,
     outgoing_latch: u16,
     changed_bg: u32 = 0,
@@ -31,6 +32,8 @@ vram: [96 * 1024]u8 = undefined,
 palette: [1024]u8 = undefined,
 oam: [1024]u8 = undefined,
 object_palette_banks: [video.height]u16 = undefined,
+bg_blocks: [video.height]Display.BgBlocks = undefined,
+changed_bg_blocks: Display.BgBlocks = @splat(0),
 
 fn changedPages(comptime size: usize, saved: *[32 * size]u8, live: *const [32 * size]u8) u32 {
     var changed: u32 = 0;
@@ -43,6 +46,59 @@ fn changedPages(comptime size: usize, saved: *[32 * size]u8, live: *const [32 * 
         }
     }
     return changed;
+}
+
+noinline fn changedBackgroundPages(self: *Rows, live: *const [65536]u8) u32 {
+    var changed: u32 = 0;
+    var changed_blocks: Display.BgBlocks = @splat(0);
+    for (0..32) |page| {
+        const old = self.vram[page * 2048 ..][0..2048];
+        const new = live[page * 2048 ..][0..2048];
+        if (!std.mem.eql(u8, old, new)) {
+            var blocks: u32 = 0;
+            for (0..32) |block| {
+                const offset = block * 64;
+                if (!std.mem.eql(u8, old[offset..][0..64], new[offset..][0..64])) {
+                    blocks |= @as(u32, 1) << @as(u5, @intCast(block));
+                }
+            }
+            old.* = new.*;
+            changed_blocks[page] = blocks;
+            changed |= @as(u32, 1) << @as(u5, @intCast(page));
+        }
+    }
+    if (changed != 0) self.changed_bg_blocks = changed_blocks;
+    return changed;
+}
+
+fn backgroundMatches(self: *const Rows, key: *const Key, y: usize, mask: u32) bool {
+    var pages = key.changed_bg & mask;
+    if (pages == 0) return true;
+    // An undrawn row can accumulate changes from multiple snapshots.
+    if (key.stale_bg) return false;
+    while (pages != 0) : (pages &= pages - 1) {
+        const page = @ctz(pages);
+        if (self.changed_bg_blocks[page] & self.bg_blocks[y][page] != 0) return false;
+    }
+    return true;
+}
+
+noinline fn revalidateDependencies(self: *Rows, key: *Key, display: Display, y: usize) bool {
+    if (key.dependencies == null) {
+        const changes = if (key.changed_bg != 0 and !key.stale_bg)
+            &self.changed_bg_blocks
+        else
+            null;
+        key.dependencies = display.rowDependencies(y, &self.bg_blocks[y], changes);
+    }
+    const deps = key.dependencies orelse return false;
+    const obj: u32 = if (display.control & 0x1000 != 0) self.object_palette_banks[y] else 0;
+    if (key.changed_palette & ((obj << 16) | deps.palette) != 0) return false;
+    if (!self.backgroundMatches(key, y, deps.bg)) return false;
+    key.stale_bg = false;
+    key.changed_bg = 0;
+    key.changed_palette = 0;
+    return true;
 }
 
 // After a write during visible drawing, give the next frame a cheap stability
@@ -77,7 +133,7 @@ fn begin(self: *Rows, bus: *const Bus, display: Display) void {
         Display.objectPaletteBanks(display.oam, &self.object_palette_banks);
         self.has_snapshot = true;
     } else {
-        const bg = if (self.bg_revision == self.frame_bg_revision) 0 else changedPages(2048, self.vram[0..65536], display.vram[0..65536]);
+        const bg = if (self.bg_revision == self.frame_bg_revision) 0 else self.changedBackgroundPages(display.vram[0..65536]);
         const obj = if (self.obj_revision == self.frame_obj_revision) 0 else changedPages(1024, self.vram[65536..], display.vram[65536..]);
         const pal = changedPages(32, &self.palette, display.palette);
         const moved = !std.mem.eql(u8, &self.oam, display.oam);
@@ -96,8 +152,10 @@ fn begin(self: *Rows, bus: *const Bus, display: Display) void {
                     self.valid.unset(line);
                     continue;
                 }
-                self.keys[line].changed_bg |= bg;
-                self.keys[line].changed_palette |= pal;
+                const key = &self.keys[line];
+                if (bg != 0 and key.changed_bg != 0) key.stale_bg = true;
+                key.changed_bg |= bg;
+                key.changed_palette |= pal;
             }
         }
     }
@@ -145,18 +203,9 @@ pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u
     if (self.valid.isSet(y) and key.control == display.control and key.green_swap == display.green_swap and
         key.incoming_latch == latch.* and std.mem.eql(bool, &key.windows, &display.vertical_windows.active) and registersMatch(key, display))
     {
-        // The map pages themselves are dependencies, so a changed map cannot
-        // validate an old row using a new set of tile or palette references.
-        var clean = true;
-        if (key.changed_bg != 0 or key.changed_palette != 0) {
-            const deps = key.dependencies orelse display.rowDependencies(y);
-            key.dependencies = deps;
-            const obj: u32 = if (display.control & 0x1000 != 0) self.object_palette_banks[y] else 0;
-            clean = key.changed_bg & deps.bg == 0 and key.changed_palette & ((obj << 16) | deps.palette) == 0;
-        }
-        if (clean) {
-            key.changed_bg = 0;
-            key.changed_palette = 0;
+        if ((key.changed_bg == 0 and key.changed_palette == 0) or
+            self.revalidateDependencies(key, display, y))
+        {
             latch.* = key.outgoing_latch;
             return true;
         }

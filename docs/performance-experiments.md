@@ -1939,3 +1939,70 @@ The USA cartridge replay starts from an empty save, advances through the opening
 python3 scripts/bench_replay.py "$HOME/Games/gba/Metroid Fusion (USA).gba" \
   test/replays/metroid-fusion-corridor.zaza-session --start-frame 23268
 ```
+
+### Fusion corridor cartridge prefetch trials
+
+At `f880f26`, two ReleaseFast changes targeted cartridge fetch timing in the recorded corridor. Each trial used ten paired 3,000-frame runs against stock, alternating order and restoring frame 23,268 before timing. Checking FIFO progress before computing the remainder on a stream stop increased paired median retired host instructions by 0.20%, host cycles by 1.01% and elapsed time by 0.94%. Skipping FIFO advancement after a ROM data load or an instruction with zero extra cycles reduced retired instructions by 0.61% but increased host cycles by 2.08% and elapsed time by 2.28%. Both changes were dropped. Revisit if a different implementation removes work from the dispatch loop without adding a per-instruction condition. [Stop trial](../.zig-cache/bench/fusion-prefetch/trial.json) · [Advance trial](../.zig-cache/bench/fusion-prefetch/advance.json)
+
+### CPU execution architecture review
+
+The scheduler already selects a code mapping and runs instructions up to a device deadline. The mapped RAM runners carry a pipeline queue through a batch. Cartridge Thumb also carries the Game Pak prefetch FIFO locally, but still dispatches through the opcode table and accounts for fetch state on each instruction. A native block can resolve operands once, keep guest registers in host registers across instructions, and amortize dispatch and timing checks when the cost of the span is known. The existing [native-block experiment](#executing-hot-iwram-blocks-as-native-code) found gains across multiple workloads. Its matched decoded-op interpreter used 3.5–4.8% more CPU on the two AW2 windows. That is evidence against adding a general predecode cache with per-op dispatch as a prerequisite.
+
+Guo and Mullins' R2VM compiles timing-model operations alongside guest instructions. Zaza could use the same principle in its simpler setting by calculating fixed fetch costs at translation time and retaining explicit timing for data-dependent operations. QEMU illustrates guarded block entry, redispatch at timing and I/O boundaries, and invalidation of translated code. Zaza's budget must use guest cycles and bus state, since equal instruction counts can have different timing. Cartridge FIFO fills, Game Pak boundary crossings and ROM data reads change later fetch cost. [R2VM paper](https://arxiv.org/abs/2005.11357) · [QEMU translator internals](https://www.qemu.org/docs/master/devel/tcg.html) · [QEMU instruction counting](https://www.qemu.org/docs/master/devel/tcg-icount.html)
+
+Copy-and-patch shows how to emit cheap native sequences from reusable machine-code templates. TPDE shows how a baseline compiler can combine instruction selection, register allocation and encoding in one pass after analysis. For the first Zaza backend, the parked Zig AArch64 emitter already provides a starting point. Its patch no longer applies cleanly to the mapped ARM runner. [Copy-and-Patch Compilation](https://arxiv.org/abs/2011.13127) · [TPDE](https://arxiv.org/abs/2505.22610) · [Parked IWRAM prototype](#on-demand-iwram-translation)
+
+If native translation is revisited, adapt the archived, opt-in IWRAM ARM prototype to the mapped runner on `main`. Start with the archived instruction coverage. At entry, check the active register bank, queued opcodes and live bytes, instruction limit and device budget. Keep the scheduler responsible for event processing and use the interpreter when a block cannot fit or needs unsupported bus behavior. At exit, commit the same registers, flags, PC, pipeline, bus latch and cycle accounting as the interpreter. Keep the derived code cache outside serialized state, with entry validation covering code changes and checkpoint restores. Use the interpreter on hosts where the tier is unavailable.
+
+Compare stock and translated Zaza on identical workloads. Use fresh-process runs to include lookup, discovery and emission, and checkpoint runs to measure gameplay throughput. Measure host CPU time, successful block length and coverage, with counters in a separate build. Check an IWRAM-heavy route, a short-block workload such as Donkey Kong, and an IRQ-heavy control. Differential checks should cover a deadline inside a block, DMA overwriting already-prefetched code through a RAM mirror, and restoring a checkpoint with a populated cache. Verify the replay's serialized state and frame/audio output before considering wider use. Cartridge Thumb is the next distinct backend question because the IWRAM result alone does not tell us how much FIFO work can be amortized in Fusion.
+
+### Reserving cycles before sequential ARM dispatch
+
+The interpreter trial at `f880f26` reserved worst-case fetch and data cycles for a group of sequential instructions, then charged the actual cost before selecting the next group. This moved the deadline check out of the inner loop and kept the original opcode and live pipeline behavior. Eight alternating 3,000-frame pairs per ROM compared the trial against stock Zaza. Median paired CPU time rose 1.08% on Famicom Zelda, 0.29% on Advance Wars 2 and 0.79% on Donkey Kong, and fell 0.86% on `interrupts`. The change was dropped. Revisit cycle budgeting when an existing span guarantees a single cycle cost for all admitted instructions. [Paired results](../.zig-cache/bench/arm-chunks/results.json)
+
+### Remaining scanline reuse in gameplay
+
+At `f880f26`, the recorder compared each visible row to the preceding frame's pixels and captured its outgoing text-fetch latch. The diagnostic skipped only rows that stock sent to a draw routine and whose pixels matched. It kept the existing framebuffer row and restored the recorded latch, while display edges and OAM latching ran as usual. This estimates the payoff from eliminating known redundant redraws before paying to identify them live. Six alternating pairs timed each 3,000-frame window in ReleaseFast after restoring its start checkpoint.
+
+| Replay | Start frame | Rows sent to draw routines | Identical rows sent to draw routines | Stock CPU | Diagnostic CPU | Median paired CPU saving |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Advance Wars 2 Mission 1 | 6,088 | 173,810 | 76,936 | 898 ms | 883 ms | 1.6% |
+| Harvest Moon farmhouse | 12,628 | 479,840 | 237,404 | 873 ms | 740 ms | 15.2% |
+
+Each window had 480,000 visible rows. Nine Mission 1 and eight farmhouse screenshots matched between stock and the diagnostic. A separate build sampled stages in about one of every 31 complex draws. Text fetching and its setup accounted for 27% of sampled draw time in Mission 1 and 28% in the farmhouse. Pixel preparation before objects accounted for 6% and 8%, sprite drawing for 19% and 17%, and the final composition stage for 48% and 47%, respectively. This is a draw-stage breakdown. The whole-process savings above come from the uninstrumented baseline and the separate timing diagnostic. [Local harness](../.zig-cache/bench/renderer-headroom/replays.py) · [Row and stage counts](../.zig-cache/bench/renderer-headroom/record.log) · [Paired timings](../.zig-cache/bench/renderer-headroom/bench.json)
+
+For 224,768 of the farmhouse's 237,404 identical redraws (94.7%), a changed 2 KiB BG VRAM page was the cache rejection. Palette-bank changes accounted for zero farmhouse misses. On Mission 1, the corresponding counts were 13,141 BG page misses, 24,672 palette-bank misses, and 586 where both changed. The next experiment is to refine text-row BG VRAM dependencies below page granularity. Check both map entries and character data, including the right-edge fetch and any open-bus latch dependencies. Measure the validation cost with the synthetic ROM and the gameplay benefit with the farmhouse replay. [Cache-miss counts](../.zig-cache/bench/renderer-headroom/reasons.log)
+
+#### Synthetic Mode 0 tile-map changes
+
+The [ZigGBA benchmark cartridge](../test/render-reuse/main.zig) draws two 4bpp text backgrounds with alpha blending. It sleeps between VBlank interrupts. With no buttons held it leaves VRAM alone. Holding A toggles one tile-map entry per frame, while holding B toggles one in each of the 20 visible tile rows. Two consecutive captures confirmed exactly 0, 64 and 1,280 changed pixels, respectively.
+
+Build against a sibling `ziggba` checkout. The measurements used ZigGBA `1ca12ca` and the installed Mach Zig toolchain.
+
+```sh
+zig 2026.4.10-mach build --build-file test/render-reuse/build.zig
+printf 'step 4 none\nstep 3000 A\nquit\n' |
+  zig-out/bin/zaza-cli session test/render-reuse/zig-out/render-reuse.gba
+```
+
+For the other workloads replace `A` in the 3,000-frame step with `none` or `B`. The six order-rotated checkpoint measurements used 39.5 ms CPU for the static scene, 159.4 ms for one tile-map entry per frame, and 401.4 ms for 20 entries. The ROM exposes the cost of coarse invalidation under sparse changes. The farmhouse replay measures whether a cache change pays off in gameplay. [Synthetic timings](../.zig-cache/bench/renderer-headroom/synthetic.json)
+
+#### Revalidate text rows at 64-byte granularity
+
+The renderer now compares 64-byte blocks inside changed 2 KiB BG VRAM pages. A text row tracks the map blocks and character blocks it can read, including the right-edge fetch. If a map block changed, the cache redraws the row before following its live tile indices. Affine backgrounds, unbacked maps and rows that missed multiple snapshots keep conservative invalidation. Visible-period VRAM writes still use the existing redraw path.
+
+The first implementation put detailed masks in each row key and slowed the static and dense-update probes by 11–12%. Moving the masks out of the keys and keeping dirty-row checks out of the hot path avoided those costs. Six alternating 3,000-frame pairs measured the final version against stock Zaza using the same checkpoint and inputs per workload.
+
+| Workload | Stock CPU | Fine BG validation CPU | Median paired CPU change |
+| --- | ---: | ---: | ---: |
+| Harvest Moon farmhouse | 893.6 ms | 794.3 ms | −11.7% |
+| Synthetic, one tile per frame | 165.1 ms | 66.3 ms | −59.8% |
+| Synthetic, 20 tiles per frame | 412.9 ms | 384.4 ms | −7.2% |
+| Synthetic, static | 41.3 ms | 40.1 ms | −0.7% |
+| Advance Wars 2 Mission 1 | 947.0 ms | 949.4 ms | +2.0% |
+| ziggba bgAffine | 105.7 ms | 107.6 ms | +0.6% |
+| Classic NES Donkey Kong | 1,923.8 ms | 1,912.2 ms | −0.6% |
+
+Ten additional Mission 1 pairs measured a 0.7% increase in CPU time, with medians of 945.3 and 948.8 ms. [First trial](../.zig-cache/bench/renderer-headroom/fine.log) · [Final paired runs](../.zig-cache/bench/renderer-headroom/outlined-harvest-timings.json) · [Mission 1 repeat](../.zig-cache/bench/renderer-headroom/outlined-aw2-timings.json)
+
+An audit independently redrew 1,469,192 cache hits across the two replays and three synthetic modes. Every row's pixels and outgoing text-fetch latch matched. The one-tile mode reused 456,000 rows over 3,000 frames, or 152 out of 160 per frame. Both complete gameplay tapes matched stock in the final BMP and full WAV capture. The Debug suite passed all 194 tests with a temporary 64 MiB test stack, including the right-edge latch and HBlank DMA tests. [Row audit](../.zig-cache/bench/renderer-headroom/audit-fine.log) · [Replay captures](../.zig-cache/bench/renderer-headroom/outlined-captures.log)

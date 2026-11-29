@@ -1007,17 +1007,49 @@ pub const Display = struct {
         return @truncate(if (self.control & 0x8000 != 0 and object_window) outside >> 8 else outside);
     }
 
+    pub const BgBlocks = [32]u32;
+
     pub const RowDependencies = struct {
         bg: u32 = 0,
         palette: u16 = 1, // backdrop
+
+        fn includeBg(self: *RowDependencies, blocks: *BgBlocks, address: usize) void {
+            const page: u5 = @intCast(address / 2048);
+            const block: u5 = @truncate(address / 64);
+            self.bg |= @as(u32, 1) << page;
+            blocks[page] |= @as(u32, 1) << block;
+        }
     };
 
-    // Screen entries themselves are dependencies, including the final bus
-    // fetch beyond pixel 239. Each aligned tile fits within a 2 KiB page.
-    pub fn rowDependencies(self: Display, y: usize) RowDependencies {
+    fn includeMapBlock(
+        deps: *RowDependencies,
+        blocks: *BgBlocks,
+        changes: ?*const BgBlocks,
+        address: usize,
+    ) bool {
+        if (address >= background_vram_size) return false;
+        if (changes) |dirty| {
+            const bit = @as(u32, 1) << @as(u5, @truncate(address / 64));
+            if (dirty[address / 2048] & bit != 0) return false;
+        }
+        deps.includeBg(blocks, address);
+        return true;
+    }
+
+    // Check each map row before following live tile indices. A changed or
+    // unbacked entry can redirect a fetch, including the one past pixel 239.
+    pub fn rowDependencies(
+        self: Display,
+        y: usize,
+        blocks: *BgBlocks,
+        changes: ?*const BgBlocks,
+    ) ?RowDependencies {
         const mode = self.control & 7;
-        if ((mode == 1 and self.control & 0x0400 != 0) or (mode == 2 and self.control & 0x0c00 != 0))
+        if ((mode == 1 and self.control & 0x0400 != 0) or (mode == 2 and self.control & 0x0c00 != 0)) {
+            blocks.* = @splat(0xffffffff);
             return .{ .bg = 0xffffffff, .palette = 0xffff };
+        }
+        blocks.* = @splat(0);
         var deps: RowDependencies = .{};
         const count: usize = if (mode == 0) 4 else if (mode == 1) 2 else 0;
         const mosaic = self.registers.stored(0x0400_004c);
@@ -1026,14 +1058,22 @@ pub const Display = struct {
             const bg = self.backgroundForLine(layer, y, mosaic);
             const sy = bg.sample_y & bg.yMask();
             const map = bg.screen_base + (sy >> 8) * @as(usize, if (bg.wide) 4096 else 2048) + ((sy >> 3) & 31) * 64;
+            const first_tile = bg.scroll_x >> 3;
+            const first_block = if (bg.wide) (first_tile >> 5) & 1 else 0;
+            if (!includeMapBlock(&deps, blocks, changes, map + first_block * 2048)) {
+                return null;
+            }
+            if (bg.wide and first_tile & 31 != 0) {
+                if (!includeMapBlock(&deps, blocks, changes, map + (first_block ^ 1) * 2048)) {
+                    return null;
+                }
+            }
             for (0..32) |i| {
-                const tile_x = (bg.scroll_x >> 3) + i;
+                const tile_x = first_tile + i;
                 const addr = map + (if (bg.wide) ((tile_x >> 5) & 1) * 2048 else 0) + (tile_x & 31) * 2;
-                if (addr >= background_vram_size) return .{ .bg = 0xffffffff, .palette = 0xffff };
-                deps.bg |= @as(u32, 1) << @intCast(addr / 2048);
                 const entry = readHalf(self.vram, addr);
                 const tile = bg.character_base + @as(usize, entry & 1023) * @as(usize, if (bg.eight_bit) 64 else 32);
-                if (tile < background_vram_size) deps.bg |= @as(u32, 1) << @intCast(tile / 2048);
+                if (tile < background_vram_size) deps.includeBg(blocks, tile);
                 deps.palette |= if (bg.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(entry >> 12);
             }
         }

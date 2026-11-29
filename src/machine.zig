@@ -3105,7 +3105,8 @@ test "a tile fetched beyond the last pixel can change only the cached row's bus 
     bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x1234);
     for (0..6) |frame| {
         switch (frame) {
-            2 => bus.writeData(u16, Bus.vram_base + 0x4000, 1), // Unused page.
+            // A different block in tile 64's page leaves the row reusable.
+            2 => bus.writeData(u16, Bus.vram_base + 64 * 32 + 64, 1),
             3 => bus.writeData(u16, final_entry, 128),
             5 => bus.writeData(u16, Bus.vram_base + 128 * 32 + 2, 0x4321),
             else => {},
@@ -3114,6 +3115,9 @@ test "a tile fetched beyond the last pixel can change only the cached row's bus 
         machine.renderAtHBlank(frame * timing.cycles_per_frame + timing.hblank_start);
         const expected: u16 = if (frame < 3) 0x9876 else if (frame < 5) 0x1234 else 0x4321;
         try std.testing.expectEqual(expected, machine.text_bg_latch);
+        if (frame == 2) {
+            try std.testing.expect(machine.scanline_cache.tiled.keys[0].dependencies != null);
+        }
         for (machine.rendered_frame[0]) |pixel| try std.testing.expectEqual(video.decodeColor(0), pixel);
     }
 }
