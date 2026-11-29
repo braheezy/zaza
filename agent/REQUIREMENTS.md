@@ -333,6 +333,8 @@ The emulator shall implement GBA serial communication and link-cable modes with 
 
 The application shall support multiple linked GBA instances on one host, including multiplayer configurations supporting up to four players where applicable.
 
+The macOS player runs a local pair with independent controls and saves. Two-ROM tests cover normal 8-bit, normal 32-bit, and multiplayer transfers, receive registers, and serial interrupts. Hardware timing verification and three- and four-player sessions remain open. [Local link cable](../docs/input.md#local-link-cable)
+
 - [ ] **REQ-069 — Network multiplayer**
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.

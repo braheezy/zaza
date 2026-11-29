@@ -418,6 +418,7 @@ const App = struct {
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
+            .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
             .toggle_meters => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
@@ -624,6 +625,24 @@ const App = struct {
         game.cheats.deinit();
         game.cheats = edited;
         if (game.recording) |*recording| recording.cheats_changed = true;
+    }
+
+    fn linkSession(app: *App) !void {
+        const io = app.core.io;
+        app.game_mutex.lockUncancelable(io);
+        if (app.managing_states) {
+            app.game_mutex.unlock(io);
+            return;
+        }
+        app.managing_states = true;
+        app.game_mutex.unlock(io);
+        defer {
+            app.game_mutex.lockUncancelable(io);
+            app.managing_states = false;
+            app.bindings_changed = true;
+            app.game_mutex.unlock(io);
+        }
+        try @import("link_window.zig").open(app.core.allocator, io, app.storage.saves, app.options, Settings.load(null).playback(app.launch_audio));
     }
 
     fn manageStates(app: *App) !void {

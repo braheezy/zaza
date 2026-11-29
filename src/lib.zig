@@ -4,6 +4,7 @@ const MatrixMemory = @import("matrix_memory.zig");
 const std = @import("std");
 pub const video = @import("video.zig");
 pub const input = @import("input.zig");
+pub const LinkCable = @import("link_cable.zig");
 pub const AudioCapture = @import("audio.zig").Capture;
 pub const sample_rate = @import("audio.zig").sample_rate;
 pub const SaveMemory = @import("save_memory.zig");

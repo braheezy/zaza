@@ -13,6 +13,7 @@ pub const Action = enum(isize) {
     toggle_channel,
     toggle_meters,
     open_rom,
+    link_session,
     library,
     settings,
     configure_keyboard,
@@ -121,6 +122,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
         send(item.*, "setRepresentedObject:", void, .{index});
     }
+    _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
     _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     const screenshot_item = addCommand(
@@ -376,14 +378,19 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: FileKind) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
-    send(panel, "setTitle:", void, .{string(if (kind == .rom) "Open ROM" else "Apply ROM Patch")});
+    send(panel, "setTitle:", void, .{string(switch (kind) {
+        .rom => "Open ROM",
+        .patch => "Apply ROM Patch",
+        .link_parent => "Choose Player 1 ROM",
+        .link_child => "Choose Player 2 ROM",
+    })});
     if (kind == .patch) {
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
         send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .rom) "gba" else "ips")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});

@@ -127,7 +127,9 @@ fn transfer(stream: anytype, value: anytype) !void {
     const reading = @TypeOf(stream) == *std.Io.Reader;
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
-            if (comptime T == @import("libzaza").Rtc and std.mem.eql(u8, f.name, "host_driven")) {
+            if (comptime T == @FieldType(Bus, "serial") and std.mem.eql(u8, f.name, "link")) {
+                if (reading) value.link = null;
+            } else if (comptime T == @import("libzaza").Rtc and std.mem.eql(u8, f.name, "host_driven")) {
                 // A headless replay always advances the restored clock from emulated cycles.
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.

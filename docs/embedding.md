@@ -111,3 +111,14 @@ that requires a detour can return `NoImprovingMove`. The save is read-only.
 ### Cartridge time
 
 `Options.rtc_enabled` defaults to cartridge detection and accepts an explicit boolean override. `Options.rtc_start` sets the initial Unix timestamp (UTC), defaulting to 946684800. The core advances the clock once per 16,777,216 emulated cycles. Its checkpoints include clock adjustments, subsecond phase, and partially transferred GPIO commands. Independent emulator instances can use different seeds.
+
+## Local link cable
+
+Initialize two independent emulators, then connect them with
+`var cable = try gba.LinkCable.connect(first, second);` and
+`defer cable.disconnect();`. Advance both through
+`try cable.runFrame(.{ first_buttons, second_buttons });`. Read each screen
+and attach audio capture through the corresponding emulator. Keep both
+emulators alive and at stable addresses for the session. The cable owns their
+stepping while connected. A single-machine checkpoint omits the paired
+timeline and in-flight transmission.

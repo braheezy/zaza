@@ -419,6 +419,21 @@ With no settings, guest messages at every level and the host's normal
 build-mode diagnostics are visible. Embedders retain their own root
 `std_options` and logging policy.
 
+## Local link cable
+
+Choose **File → New Link Cable Session…**, then choose the Player 1 and Player 2 ROMs. You can choose the same cartridge twice. The window shows Player 1 on the left and Player 2 on the right, and plays Player 1’s audio. Use each game’s own multiplayer menu to connect. Closing the link window saves both cartridges and resumes the original player.
+
+| Control | Player 1 | Player 2 |
+| --- | --- | --- |
+| Up / Left / Down / Right | Arrow keys | T / F / G / H |
+| A / B | Z / X | J / K |
+| L / R | A / S | P / O |
+| Start / Select | Return / Delete | I / U |
+
+Each player has a battery save per ROM in Zaza’s usual Saves folder, named with the ROM hash and the suffix `.link1.sav` or `.link2.sav`. On first use each slot starts from the ordinary battery save on disk if one exists. Later link sessions resume those separate slots.
+
+The local cable supports normal 8-bit and 32-bit transfers and two-player 16-bit multiplayer transfers. In multiplayer mode Player 1 is the cable parent. Four-player sessions, wireless adapters, and multiboot remain open.
+
 ## Display profiles
 
 Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.

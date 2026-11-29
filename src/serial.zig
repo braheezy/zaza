@@ -5,6 +5,8 @@ pub const base: u32 = 0x0400_0120;
 pub const rcnt_address: u32 = base + 0x14;
 // A disconnected port receives high bits on its serial input.
 remaining: u32 = 0,
+// Cable-owned line levels and player identity, excluded from single-machine states.
+link: ?struct { child: bool, status: u8 = 0 } = null,
 registers: [0x16]u8 = @splat(0),
 joy_control: u8 = 0,
 joy_status: u8 = 0,
@@ -61,17 +63,25 @@ pub fn write(self: *Serial, comptime T: type, address: u32, value: T) void {
     // Reserved control bits do not retain writes (GBATEK SIO register map).
     self.registers[9] &= 0x7F;
     self.registers[0x15] &= 0xC1;
+    if (self.link) |lines| {
+        if (lines.child and self.mode() == 2 and self.registers[0x15] & 0x80 == 0)
+            self.registers[8] = (self.registers[8] & 0x7f) | @as(u8, if (was_busy) 0x80 else 0);
+    }
     const control = self.registers[8];
-    if (control & 0x80 == 0 or !self.normalInternalClock()) {
+    if (self.link != null or control & 0x80 == 0 or !self.normalInternalClock()) {
         self.remaining = 0;
     } else if (!was_busy) {
-        const bits: u32 = if (self.mode() == 1) 32 else 8;
-        const period: u32 = if (control & 2 == 0) 64 else 8;
-        self.remaining = normal_transfer_overhead + bits * period;
+        self.remaining = self.normalDuration();
     }
 }
 
-fn mode(self: *const Serial) u2 {
+pub fn normalDuration(self: *const Serial) u32 {
+    const bits: u32 = if (self.mode() == 1) 32 else 8;
+    const period: u32 = if (self.registers[8] & 2 == 0) 64 else 8;
+    return normal_transfer_overhead + bits * period;
+}
+
+pub fn mode(self: *const Serial) u2 {
     return @truncate(self.registers[9] >> 4);
 }
 
@@ -97,13 +107,22 @@ fn readByte(self: *Serial, address: u32) u8 {
         const offset = address - base;
         return switch (offset) {
             0...3 => if (self.mode() == 1 or self.mode() == 2) self.registers[offset] else 0,
-            4...7, 0x16, 0x17 => 0,
-            8 => (self.registers[8] & @as(u8, if (self.mode() == 3) 0xAF else 0x8B)) | 4,
+            4...7 => if (self.link != null and self.mode() == 2) self.registers[offset] else 0,
+            0x16, 0x17 => 0,
+            8 => if (self.link != null and self.mode() == 2)
+                (self.registers[8] & 0x83) | self.link.?.status
+            else if (self.link != null and self.mode() < 2)
+                (self.registers[8] & 0x8b) | (self.link.?.status & 4)
+            else
+                (self.registers[8] & @as(u8, if (self.mode() == 3) 0xAF else 0x8B)) | 4,
             10, 11 => if (self.mode() == 3) 0 else self.registers[offset],
             0x14 => switch (self.registers[0x15] >> 6) {
                 3 => self.registers[offset] & 0xFC,
                 2 => self.registers[offset],
-                else => (self.registers[offset] & 0xF0) | @as(u8, if (self.mode() < 2) 5 else 15),
+                else => if (self.link != null and self.mode() == 2)
+                    (self.registers[offset] & 0xf0) | (self.link.?.status & 4) | ((self.link.?.status & 8) >> 2) | @intFromBool(self.registers[8] & 0x80 == 0)
+                else
+                    (self.registers[offset] & 0xF0) | @as(u8, if (self.mode() < 2) 5 else 15),
             },
             else => self.registers[offset],
         };
