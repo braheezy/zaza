@@ -558,32 +558,34 @@ const InstructionRun = struct { steps: usize = 0, cycles: u64 = 0 };
 // Each opcode shares the scalar ALU rules with its operation and flag behavior fixed.
 const ArmAlu = struct {
     const Handler = *const fn (*Cpu, u32) void;
-    const table = blk: {
-        @setEvalBranchQuota(5000);
-        // Bits 6:4 select the register shifter. Immediate literals share one handler.
-        var entries: [512]Handler = undefined;
-        for (&entries, 0..) |*slot, index| {
-            const key: u6 = @intCast(index >> 3);
-            slot.* = handler(key, if (key & 0x20 != 0) 0 else @truncate(index));
-        }
-        break :blk entries;
-    };
+    fn table(comptime bank: ArmAluBank) *const [512]Handler {
+        return &comptime blk: {
+            @setEvalBranchQuota(5000);
+            // Bits 6:4 select the register shifter. Immediate literals share one handler.
+            var entries: [512]Handler = undefined;
+            for (&entries, 0..) |*slot, index| {
+                const key: u6 = @intCast(index >> 3);
+                slot.* = handler(bank, key, if (key & 0x20 != 0) 0 else @truncate(index));
+            }
+            break :blk entries;
+        };
+    }
 
-    fn handler(comptime key: u6, comptime shift_form: u3) Handler {
+    fn handler(comptime bank: ArmAluBank, comptime key: u6, comptime shift_form: u3) Handler {
         return &struct {
             fn execute(cpu: *Cpu, word: u32) void {
-                executeClass(cpu, word, key, shift_form);
+                executeClass(cpu, word, key, shift_form, bank);
             }
         }.execute;
     }
 
-    inline fn executeClass(cpu: *Cpu, word: u32, comptime key: u6, comptime shift_form: u3) void {
+    inline fn executeClass(cpu: *Cpu, word: u32, comptime key: u6, comptime shift_form: u3, comptime bank: ArmAluBank) void {
         var decoded: ArmDataProcessing = @bitCast(word);
         decoded.immediate = key & 0x20 != 0;
         decoded.operation = @enumFromInt(@as(u4, @truncate(key >> 1)));
         if (key & 0x20 == 0) decoded.operand = (decoded.operand & ~@as(u12, 0x70)) | (@as(u12, shift_form) << 4);
         decoded.set_flags = key & 1 != 0;
-        _ = cpu.executeArmAlu(decoded, .unbanked);
+        _ = cpu.executeArmAlu(decoded, bank);
     }
 };
 
@@ -620,7 +622,7 @@ fn ArmSequential(comptime BusPtr: type) type {
                     const decoded: ArmDataProcessing = @bitCast(word);
                     if (decoded.destination == program_counter) return null;
                     if ((operation == .mov or operation == .mvn) and decoded.source != 0) return null;
-                    ArmAlu.executeClass(cpu, word, key, shift);
+                    ArmAlu.executeClass(cpu, word, key, shift, .unbanked);
                     return @intFromBool(key & 32 == 0 and shift & 1 != 0);
                 }
             }.run;
@@ -704,6 +706,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
+    const alu_table = if (unbanked) ArmAlu.table(.unbanked) else ArmAlu.table(.current);
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         // The indexed-jump runner handles short, frequently redirected sequences itself.
         if (sequential and unbanked) {
@@ -767,10 +770,8 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 if (decoded.destination == program_counter) break;
                 const extra: u64 = @intFromBool(decoded.registerShift());
                 if (budget - run.cycles - fetch_cycles < extra) break;
-                if (unbanked) {
-                    const key = ((word >> 17) & 0x1f8) | ((word >> 4) & 7);
-                    ArmAlu.table[key](self, word);
-                } else _ = self.executeArmDataProcessing(decoded);
+                const key = ((word >> 17) & 0x1f8) | ((word >> 4) & 7);
+                alu_table[key](self, word);
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {

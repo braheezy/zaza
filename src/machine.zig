@@ -1939,6 +1939,8 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
         0xE004_029F, // MUL r4, pc, r2 (also sees PC + 12)
         0xE0F7_6294, // SMLALS r6, r7, r4, r2
         0xE089_A008, // ADD r10, r9, r8
+        0xE1A0_CD12, // MOV r12, r2, LSL sp (banked shift count in IRQ and FIQ)
+        0xE15C_0002, // CMP r12, r2 (shared r12 in IRQ, banked in FIQ)
     };
     const std = @import("std");
     for ([_]u32{ 0x10, 0x1F, 0x12, 0x11 }) |mode| {
