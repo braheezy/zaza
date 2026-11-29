@@ -14,6 +14,7 @@ pub const Action = enum(isize) {
     toggle_meters,
     open_rom,
     library,
+    settings,
     configure_keyboard,
     dock_icon,
     display_profile,
@@ -91,7 +92,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const bar = send(class("NSMenu"), "new", *Id, .{});
     defer bar.release();
     const application_menu = addSubmenu(bar, "Zaza");
-    _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", ",");
+    _ = addCommand(application_menu, target, action, .settings, "Settings…", ",");
+    _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", "");
     const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
     if (send(bundle, "objectForInfoDictionaryKey:", ?*Id, .{string("CFBundleDocumentTypes")}) != null) {
         _ = addCommand(application_menu, target, action, .default_rom_app, "Set as Default for GBA ROMs…", "");
@@ -208,71 +210,19 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     };
     const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
     menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
-    menu.checkScaling(savedFractionalScaling());
-    menu.checkBicubic(savedBicubic());
     menu.refreshRecent();
     return menu;
 }
 
-pub fn savedFractionalScaling() bool {
-    return send(recentDefaults(), "integerForKey:", isize, .{string("ZazaFractionalScaling")}) != 0;
-}
-
-fn checkScaling(menu: @This(), enabled: bool) void {
-    send(menu.fractional_scaling_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
-}
-
-pub fn selectFractionalScaling(menu: @This(), enabled: bool) void {
-    menu.checkScaling(enabled);
-    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intFromBool(enabled)), string("ZazaFractionalScaling") });
-}
-
-pub fn savedBicubic() bool {
-    return send(recentDefaults(), "integerForKey:", isize, .{string("ZazaBicubic")}) != 0;
-}
-
-fn checkBicubic(menu: @This(), enabled: bool) void {
-    send(menu.bicubic_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
-}
-
-pub fn selectBicubic(menu: @This(), enabled: bool) void {
-    menu.checkBicubic(enabled);
-    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intFromBool(enabled)), string("ZazaBicubic") });
-}
-
-const global_profile_key = "ZazaDisplayProfile";
-
-fn storedProfile(key: [:0]const u8) ?u32 {
-    const number = send(recentDefaults(), "objectForKey:", ?*Id, .{string(key)}) orelse return null;
-    if (!send(number, "isKindOfClass:", bool, .{class("NSNumber")})) return null;
-    const value = send(number, "integerValue", isize, .{});
-    return if (value >= 0 and value < 3) @intCast(value) else null;
-}
-
-pub fn syncProfile(menu: @This(), game_key: ?[:0]const u8) u32 {
-    const local = if (game_key) |key| storedProfile(key) else null;
-    const profile = local orelse storedProfile(global_profile_key) orelse 0;
+pub fn checkDisplay(menu: @This(), settings: @import("display_settings.zig"), loaded: bool) void {
+    const profile = settings.effective(.profile);
+    const local = settings.overrides[0] != null;
     for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
-    send(menu.remember_profile_item, "setEnabled:", void, .{game_key != null and local == null});
-    send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local != null))});
-    send(menu.use_global_profile_item, "setEnabled:", void, .{local != null});
-    return profile;
-}
-
-fn storeProfile(key: [:0]const u8, profile: u32) void {
-    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, profile), string(key) });
-}
-
-pub fn changeProfile(command: Action, game_key: ?[:0]const u8, current: u32, slot: usize) void {
-    switch (command) {
-        .remember_game_profile => if (game_key) |key| storeProfile(key, current),
-        .use_global_profile => if (game_key) |key| send(recentDefaults(), "removeObjectForKey:", void, .{string(key)}),
-        .display_profile => {
-            const key = if (game_key) |key| (if (storedProfile(key) != null) key else global_profile_key) else global_profile_key;
-            storeProfile(key, @intCast(slot));
-        },
-        else => unreachable,
-    }
+    send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
+    send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
+    send(menu.use_global_profile_item, "setEnabled:", void, .{local});
+    send(menu.fractional_scaling_item, "setState:", void, .{@as(isize, settings.effective(.scaling))});
+    send(menu.bicubic_item, "setState:", void, .{@as(isize, settings.effective(.filtering))});
 }
 
 pub fn selectIcon(menu: @This(), index: usize) void {

@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<style>
+*{box-sizing:border-box}body{margin:24px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:23px;margin:0}select,button{font:inherit}header select{max-width:68%}
+main{margin:20px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;overflow:hidden}
+.row{padding:15px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
+footer{justify-content:flex-end}button{padding:3px 14px}
+</style>
+<header><h1>Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select></header>
+<main>
+<label class="row">Display profile<select></select></label>
+<label class="row">Scaling<select></select></label>
+<label class="row">Filtering<select></select></label>
+</main>
+<footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>

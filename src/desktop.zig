@@ -10,6 +10,7 @@ const Source = @import("library_archive.zig").Source;
 const Config = @import("desktop_config.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Store = @import("state_file.zig");
+const Display = @import("display_settings.zig");
 const Menu = @import("macos_menu.zig");
 const Rtc = @import("libzaza").Rtc;
 const SaveFile = @import("save_file.zig");
@@ -84,7 +85,7 @@ const Game = struct {
     states: Store,
     cheats: Cheats,
     cheat_crc: u16,
-    profile_key: [:0]const u8,
+    rom_hash: [32]u8,
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -157,7 +158,7 @@ const Game = struct {
             .states = states,
             .cheat_path = cheat_path,
             .cheat_crc = cheat_crc,
-            .profile_key = try std.fmt.allocPrintSentinel(allocator, "ZazaDisplayProfile:{x}", .{&digest}, 0),
+            .rom_hash = digest,
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
@@ -328,10 +329,8 @@ const App = struct {
             break :blk native.window;
         };
         app.window_id = window_id;
-        app.bicubic.store(Menu.savedBicubic(), .monotonic);
         app.menu = try Menu.install(app, performCommand);
-        app.fractional_scaling.store(Menu.savedFractionalScaling(), .monotonic);
-        app.syncProfile();
+        app.syncDisplay();
         if (app.initial_rom) |path| app.menu.rememberRom(io, path);
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
@@ -365,12 +364,16 @@ const App = struct {
         return true;
     }
 
-    fn profileKey(app: *App) ?[:0]const u8 {
-        return if (app.game) |*game| game.profile_key else null;
+    fn displayRom(app: *App) ?[32]u8 {
+        return if (app.game) |*game| game.rom_hash else null;
     }
 
-    fn syncProfile(app: *App) void {
-        app.display_profile.store(app.menu.syncProfile(app.profileKey()), .monotonic);
+    fn syncDisplay(app: *App) void {
+        const settings = Display.load(app.displayRom());
+        app.menu.checkDisplay(settings, app.game != null);
+        app.display_profile.store(settings.effective(.profile), .monotonic);
+        app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
+        app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
     }
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
@@ -427,19 +430,28 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
-            .toggle_bicubic => {
-                const enabled = !app.bicubic.load(.monotonic);
-                app.menu.selectBicubic(enabled);
-                app.bicubic.store(enabled, .monotonic);
+            .settings => {
+                Display.edit(app.core.allocator, app.displayRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err| Menu.showError("Couldn’t save display settings", "Settings", err);
+                app.syncDisplay();
             },
-            .toggle_fractional_scaling => {
-                const enabled = !app.fractional_scaling.load(.monotonic);
-                app.menu.selectFractionalScaling(enabled);
-                app.fractional_scaling.store(enabled, .monotonic);
-            },
-            .display_profile, .remember_game_profile, .use_global_profile => {
-                Menu.changeProfile(action, app.profileKey(), app.display_profile.load(.monotonic), slot);
-                app.syncProfile();
+            .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {
+                const rom = app.displayRom();
+                const settings = Display.load(rom);
+                switch (action) {
+                    .remember_game_profile => if (rom != null) Display.store(.profile, rom, settings.effective(.profile)),
+                    .use_global_profile => if (rom != null) Display.store(.profile, rom, null),
+                    else => {
+                        const field: Display.Field = switch (action) {
+                            .toggle_bicubic => .filtering,
+                            .toggle_fractional_scaling => .scaling,
+                            .display_profile => .profile,
+                            else => unreachable,
+                        };
+                        const value: u2 = if (field == .profile) @intCast(slot) else 1 - settings.effective(field);
+                        Display.store(field, if (settings.overrides[@intFromEnum(field)] != null) rom else null, value);
+                    },
+                }
+                app.syncDisplay();
             },
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => {
@@ -648,7 +660,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
-        app.syncProfile();
+        app.syncDisplay();
         if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);
