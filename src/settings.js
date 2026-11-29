@@ -1,4 +1,4 @@
-const {settings, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
+const {settings, layouts, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -46,6 +46,9 @@ function render() {
       render();
     };
   }
+  layoutMode.hidden = !perGame;
+  layoutMode.value = layouts.overrides === null ? '' : 'custom';
+  keyboard.disabled = perGame && layouts.overrides === null;
   volume.value = effective('volume');
   document.querySelector('#level').value = volume.value + '%';
   volume.disabled = perGame && settings.overrides.volume === null;
@@ -76,16 +79,28 @@ if (flags.length && audio_available) {
   note.textContent = 'Launch override: ' + flags.join(', ') + '.';
   note.hidden = false;
 }
+const layoutMode = document.querySelector('#layout-mode');
+const keyboard = document.querySelector('#keyboard');
+layoutMode.onchange = () => {
+  layouts.overrides = layoutMode.value === '' ? null : layouts.defaults;
+  render();
+};
 scope.onchange = render;
 render();
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify(settings); };
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts}); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
     document.querySelector('#heading').textContent = pane.parentElement.textContent;
-    scope.hidden = pane.value === 'input';
   };
 }
 let editorRequests = 0;
-document.querySelector('#keyboard').onclick = () => { document.title = 'action:' + ++editorRequests; };
+let editingScope;
+keyboard.onclick = () => {
+  editingScope = scope.value;
+  document.title = 'action:' + ++editorRequests + ':' + layouts[editingScope];
+};
+function acceptKeyboardLayout(encoded) {
+  layouts[editingScope] = encoded;
+}

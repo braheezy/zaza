@@ -57,7 +57,9 @@ restores the configured volume, or 30% when launched with `--mute` or `--volume 
 | L, R | A, S |
 | Start, Select | Enter, left Shift |
 
-Open **Zaza → Settings… → Input → Configure Keyboard…**, or use **Zaza → Configure Keyboard…** directly, to see the current keys on a GBA diagram. Click a button, or use Tab and Return to select it, then press a new key. If another GBA button uses that key, choose **Swap keys** or press Escape. **Save** applies the layout to all games and remembers it across launches. When opened from Settings, the editor returns to the Input pane and keeps any unsaved Display edits. **Restore Defaults** puts the keys shown above back on the diagram.
+In **Zaza → Settings… → Input**, choose **Defaults for all games** to edit the shared keyboard layout. For the loaded ROM, choose **This game → Customize for this game** to start with a copy of the default layout. **Use default layout** restores inheritance, including future changes to the default.
+
+Choose **Configure Keyboard…** to see the current keys on a GBA diagram. Click a button, or use Tab and Return, then press its new key. If another button uses the key, choose **Swap keys** or press Escape. **Restore Defaults** puts the factory keys shown above back on the diagram. **Done** returns to Settings with the draft intact. Choose **Save Changes** to apply it, or **Cancel** to discard it. The direct **Zaza → Configure Keyboard…** command saves immediately to the active override, or to the shared layout when the game inherits it.
 
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
@@ -412,7 +414,7 @@ build-mode diagnostics are visible. Embedders retain their own root
 
 ## Display profiles
 
-Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display and Audio share the scope selector. The quick menus change the game override for a setting that has one, or the global default otherwise.
+Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. The quick menus change the game override for a setting that has one, or the global default otherwise.
 
 Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. Profiles normally change the global default. To give one game its own profile, choose **Remember for This Game** first, then choose a profile. Zaza remembers the choice across launches and matches the loaded ROM by content, including the result of any patch. **Use Global Default** clears the override and immediately applies the current default. Native screenshots and replay hashes use the original framebuffer.
 

@@ -42,8 +42,7 @@ pub fn playback(self: Settings, launch: Launch) AudioSettings {
     return .{ .volume = launch.volume orelse self.effective(.volume), .muted = launch.muted orelse (self.effective(.muted) != 0), .muted_channels = @intCast(self.effective(.muted_channels)) };
 }
 
-fn key(comptime field: Field, rom: ?[32]u8, buf: *[96]u8) [:0]const u8 {
-    const base = @field(specs, @tagName(field)).key;
+pub fn preferenceKey(base: [:0]const u8, rom: ?[32]u8, buf: *[96]u8) [:0]const u8 {
     return if (rom) |hash| std.fmt.bufPrintZ(buf, "{s}:{x}", .{ base, &hash }) catch unreachable else base;
 }
 
@@ -53,7 +52,7 @@ fn preferences() *Id {
 
 fn read(comptime field: Field, rom: ?[32]u8) ?u8 {
     var buf: [96]u8 = undefined;
-    const num = send(preferences(), "objectForKey:", ?*Id, .{string(key(field, rom, &buf))}) orelse return null;
+    const num = send(preferences(), "objectForKey:", ?*Id, .{string(preferenceKey(@field(specs, @tagName(field)).key, rom, &buf))}) orelse return null;
     if (!send(num, "isKindOfClass:", bool, .{objc.objc.ExternClass("NSNumber", Id, objc.foundation.ObjectInterface, &.{}).class()})) return null;
     const n = send(num, "integerValue", isize, .{});
     return if (n >= 0 and n <= @field(specs, @tagName(field)).max) @intCast(n) else null;
@@ -71,7 +70,7 @@ pub fn load(rom: ?[32]u8) Settings {
 
 pub fn store(comptime field: Field, rom: ?[32]u8, value: ?u8) void {
     var buf: [96]u8 = undefined;
-    const name = string(key(field, rom, &buf));
+    const name = string(preferenceKey(@field(specs, @tagName(field)).key, rom, &buf));
     if (value) |v| send(preferences(), "setInteger:forKey:", void, .{ @as(isize, v), name }) else send(preferences(), "removeObjectForKey:", void, .{name});
 }
 

@@ -289,7 +289,7 @@ The emulator shall support configurable input-latency reduction through speculat
 
 Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
 
-The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings and restoring defaults. Controller support and binding profiles remain open.
+The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering a layout per ROM. Controller support and named binding profiles remain open.
 
 - [x] **REQ-061 — Input recording**
 
@@ -309,7 +309,7 @@ The desktop player supports named per-ROM groups of CodeBreaker cheats, includin
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, and channel mix. Each can inherit its global default. [Display profiles](../docs/input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](../docs/input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 

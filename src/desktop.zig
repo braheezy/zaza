@@ -58,7 +58,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = Keyboard.load() };
+    app.* = .{ .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = .{} };
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
@@ -279,7 +279,6 @@ const App = struct {
     initial_rom: ?[]const u8 = null,
     config: Config,
     bindings: Keyboard.Bindings,
-    bindings_mutex: std.Io.Mutex = .init,
     bindings_changed: bool = false,
     storage: Storage,
     options: cartridge.Options,
@@ -379,18 +378,25 @@ const App = struct {
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
         app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
         app.applyAudioLocked(settings.playback(app.launch_audio));
+        const layout = Keyboard.effective(app.settingsRom());
+        if (!std.meta.eql(layout, app.bindings)) {
+            app.bindings = layout;
+            app.bindings_changed = true;
+        }
     }
 
     fn configureKeyboard(app: *App) void {
-        const result = Keyboard.edit(app.bindings, &app.config) catch |err| {
+        const rom = app.settingsRom();
+        const target = if (rom != null and Keyboard.load(rom) != null) rom else null;
+        const edited = Keyboard.edit(Keyboard.effective(rom), &app.config, false) catch |err| {
             Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
             return;
         };
-        if (result) |bindings| {
-            app.bindings_mutex.lockUncancelable(app.core.io);
-            defer app.bindings_mutex.unlock(app.core.io);
-            app.bindings = bindings;
-            app.bindings_changed = true;
+        if (edited) |layout| {
+            Keyboard.store(target, layout);
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            app.syncSettingsLocked();
         }
     }
 
@@ -447,7 +453,7 @@ const App = struct {
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings => {
-                @import("settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, app, configureKeyboard) catch |err| {
+                @import("settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, &app.config) catch |err| {
                     Menu.showError("Couldn’t save settings", "Settings", err);
                     return;
                 };
@@ -785,12 +791,15 @@ const App = struct {
     }
 
     pub fn pollInput(app: *App, core: *mach.Core) void {
-        app.bindings_mutex.lockUncancelable(core.io);
-        defer app.bindings_mutex.unlock(core.io);
-        if (app.bindings_changed) {
-            app.keys = .{};
-            app.bindings_changed = false;
-        }
+        const bindings = blk: {
+            app.game_mutex.lockUncancelable(core.io);
+            defer app.game_mutex.unlock(core.io);
+            if (app.bindings_changed) {
+                app.keys = .{};
+                app.bindings_changed = false;
+            }
+            break :blk app.bindings;
+        };
         var events = core.events(.default);
         while (events.next()) |event| {
             switch (event) {
@@ -817,14 +826,14 @@ const App = struct {
                             .quit => core.exit(),
                             .showFps => app.config.show_fps = !app.config.show_fps,
                         }
-                    } else if (app.bindings.button(physicalKey(key.key))) |button| {
+                    } else if (bindings.button(physicalKey(key.key))) |button| {
                         app.keys.press(button);
                     }
                 },
                 .key_release => |key| {
                     if (app.rewind_key == key.key) app.endRewind();
                     if (app.fast_forward_key == key.key) app.fast_forward_key = null;
-                    if (app.bindings.button(physicalKey(key.key))) |button| app.keys.release(button);
+                    if (bindings.button(physicalKey(key.key))) |button| app.keys.release(button);
                 },
                 else => {},
             }
@@ -845,6 +854,7 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        if (app.bindings_changed) app.keys = .{};
         app.pending_meters = null;
         if (app.audio) |audio| {
             audio.capture.peaks = if (app.show_meters) @splat(0) else null;
