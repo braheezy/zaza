@@ -1007,6 +1007,19 @@ fn runArmRamTransfer(
     comptime extra: bool,
     budget: u64,
 ) ?u8 {
+    // LDRH/STRH with a positive immediate offset or post-increment.
+    if (extra and word & 0x0ee0_00f0 == 0x00c0_00b0) {
+        const base: u4 = @truncate(word >> 16);
+        const reg: u4 = @truncate(word >> 12);
+        const pre = word & (1 << 24) != 0;
+        if (reg == program_counter or (!pre and base == program_counter)) return null;
+        const address = self.readRegister(base);
+        const next = address +% ((word >> 4 & 0xf0) | (word & 15));
+        const load = word & (1 << 20) != 0;
+        const cycles = self.accessRam(bus, .work_and_video, .halfword, if (pre) next else address, reg, load, budget) orelse return null;
+        if (!pre and (!load or reg != base)) self.writeGeneralRegister(base, next);
+        return cycles;
+    }
     if (!extra) switch (@as(u6, @truncate(word >> 20))) {
         // Pre-indexed word load with a positive immediate and no writeback.
         0x19 => {

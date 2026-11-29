@@ -1772,6 +1772,8 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         0xE1D1_30F0, // LDRSH r3, [r1]
         0xE111_40D5, // LDRSB r4, [r1, -r5]
         0xE151_60F1, // LDRSH r6, [r1, #-1]
+        0xE1C7_01B2, // STRH r0, [r7, #0x12] (split immediate)
+        0xE0C7_71B2, // STRH r7, [r7], #0x12 (store the old base)
         0xE0D1_10B2, // LDRH r1, [r1], #2 (loaded value wins over writeback)
     };
     for ([_]u32{ Bus.ewram_base, Bus.iwram_base }) |region| {
@@ -1785,6 +1787,7 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         batched.cpu.registers[0] = 0x1234_80AB;
         batched.cpu.registers[1] = region + 0x100;
         batched.cpu.registers[5] = 1;
+        batched.cpu.registers[7] = region + 0x200;
         var reference = batched;
 
         // One cycle is enough to fetch, but the store must wait for its data access.
@@ -1793,7 +1796,7 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
 
-        // Finish exactly on the cycle budget with all six instructions in the runner.
+        // Finish exactly on the cycle budget with all instructions in the runner.
         const data_cycles = timing.ramAccessCycles(u16, @truncate(region >> 24));
         const budget = words.len * (1 + @as(u64, data_cycles)) + 5;
         const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), words.len, budget, false);
@@ -1806,6 +1809,7 @@ test "batched ARM halfword and signed transfers match timed steps in both work R
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        try std.testing.expectEqual(region + 0x212, batched.cpu.registers[7]);
         try std.testing.expectEqual(@as(u32, 0xAB00_0080), batched.cpu.registers[1]);
         try std.testing.expectEqual(@as(u32, 0xAB00_0080), batched.cpu.registers[2]);
         try std.testing.expectEqual(@as(u32, 0xFFFF_FF80), batched.cpu.registers[3]);
