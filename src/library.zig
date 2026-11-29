@@ -23,7 +23,7 @@ pub const Format = enum {
         return null;
     }
 };
-pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
+pub const Media = Catalog.Media;
 
 pub const Face = enum { front, back, left, right, top, bottom, cart, label };
 pub const Overrides = std.EnumArray(Face, ?[:0]const u8);
@@ -212,16 +212,11 @@ fn entryFor(catalog: Catalog, arena: std.mem.Allocator, io: std.Io, path: []cons
         break :identify value;
     };
     if (hash.len == 0) return null;
-    var media: Media = .{};
-    const cover = if (format == .gba) try catalog.title(arena, hash) else null;
-    if (format == .gba) {
-        if (catalogRow(@embedFile("gba_media.tsv"), hash)) |row| {
-            var fields = std.mem.splitScalar(u8, row, '\t');
-            media = .{ .front = fields.next().?, .back = fields.next().?, .cart = fields.next().?, .spine = fields.next().? };
-        }
-    }
+    const metadata = if (format == .gba) try catalog.rom(arena, hash) else null;
+    const cover = if (metadata) |m| m.title else null;
+    const media: Media = if (metadata) |m| m.media else .{};
     const owned = try arena.dupe(u8, path);
-    return .{ .path = owned, .title = cover orelse std.fs.path.stem(owned), .cover = cover, .media = media, .content_hash = try arena.dupe(u8, hash), .screenshot = if (format != .gba) hackScreenshot(std.fs.path.stem(owned)) else null, .kind = if (format == .gba) .rom else .patch, .format = format, .source_info = info };
+    return .{ .path = owned, .title = cover orelse std.fs.path.stem(owned), .cover = cover, .media = media, .content_hash = try arena.dupe(u8, hash), .screenshot = if (format != .gba) try hackScreenshot(catalog, arena, std.fs.path.stem(owned)) else null, .kind = if (format == .gba) .rom else .patch, .format = format, .source_info = info };
 }
 
 fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
@@ -239,7 +234,7 @@ pub fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
     return hex;
 }
 
-fn hackScreenshot(name: []const u8) ?[]const u8 {
+fn hackScreenshot(catalog: Catalog, arena: std.mem.Allocator, name: []const u8) !?[]const u8 {
     var key: [255]u8 = undefined;
     var len: usize = 0;
     for (name) |byte| {
@@ -248,25 +243,7 @@ fn hackScreenshot(name: []const u8) ?[]const u8 {
         key[len] = std.ascii.toLower(byte);
         len += 1;
     }
-    return catalogRow(@embedFile("gba_hack_screens.tsv"), key[0..len]);
-}
-
-// Search sorted TSV keys directly without allocating a map on each scan.
-fn catalogRow(table: []const u8, key: []const u8) ?[]const u8 {
-    var rows = std.mem.trimEnd(u8, table, "\n");
-    while (rows.len != 0) {
-        const mid = rows.len / 2;
-        const start = if (std.mem.lastIndexOfScalar(u8, rows[0..mid], '\n')) |n| n + 1 else 0;
-        const end = std.mem.indexOfScalarPos(u8, rows, mid, '\n') orelse rows.len;
-        const row = rows[start..end];
-        const separator = std.mem.indexOfScalar(u8, row, '\t').?;
-        switch (std.mem.order(u8, row[0..separator], key)) {
-            .eq => return row[separator + 1 ..],
-            .lt => rows = rows[@min(end + 1, rows.len)..],
-            .gt => rows = rows[0..start -| 1],
-        }
-    }
-    return null;
+    return catalog.screenshot(arena, key[0..len]);
 }
 
 fn hasHeader(rom: []const u8) bool {
@@ -364,8 +341,13 @@ test "library disk cache reuses unchanged ROMs and reconciles modified, added an
 }
 
 test "library matches archived hack screenshots by exact normalized release title" {
-    try std.testing.expectEqualStrings("1086screenshot1.png", hackScreenshot("Final Fantasy VI Advance - Font Facelift v0.5").?);
-    try std.testing.expectEqual(null, hackScreenshot("Final Fantasy VI"));
+    const db = try Catalog.open();
+    defer db.close();
+    const a = std.testing.allocator;
+    const match = (try hackScreenshot(db, a, "Final Fantasy VI Advance - Font Facelift v0.5")).?;
+    defer a.free(match);
+    try std.testing.expectEqualStrings("1086screenshot1.png", match);
+    try std.testing.expectEqual(null, try hackScreenshot(db, a, "Final Fantasy VI"));
 }
 
 test "library preserves the chosen base revision after moving and prefers the selected identical copy" {

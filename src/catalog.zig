@@ -11,6 +11,7 @@ extern "c" fn sqlite3_prepare_v2(db: *Database, sql: [*:0]const u8, len: c_int, 
 extern "c" fn sqlite3_bind_text(stmt: *Statement, index: c_int, data: [*]const u8, len: c_int, destructor: ?*anyopaque) c_int;
 extern "c" fn sqlite3_step(stmt: *Statement) c_int;
 extern "c" fn sqlite3_finalize(stmt: *Statement) c_int;
+extern "c" fn sqlite3_column_int(stmt: *Statement, index: c_int) c_int;
 extern "c" fn sqlite3_column_text(stmt: *Statement, index: c_int) ?[*:0]const u8;
 const row = 100;
 const done = 101;
@@ -32,11 +33,13 @@ pub fn close(self: Catalog) void {
     _ = sqlite3_close(self.db);
 }
 
-fn query(self: Catalog, sql: [:0]const u8, sha1: []const u8) !*Statement {
+fn query(self: Catalog, sql: [:0]const u8, key: ?[]const u8) !*Statement {
     var stmt: ?*Statement = null;
     if (sqlite3_prepare_v2(self.db, sql.ptr, -1, &stmt, null) != 0) return error.CatalogQuery;
     errdefer _ = sqlite3_finalize(stmt.?);
-    if (sqlite3_bind_text(stmt.?, 1, sha1.ptr, @intCast(sha1.len), null) != 0) return error.CatalogQuery;
+    if (key) |value| {
+        if (sqlite3_bind_text(stmt.?, 1, value.ptr, @intCast(value.len), null) != 0) return error.CatalogQuery;
+    }
     return stmt.?;
 }
 
@@ -44,14 +47,51 @@ fn column(stmt: *Statement, index: c_int) ![]const u8 {
     return std.mem.span(sqlite3_column_text(stmt, index) orelse return error.CatalogQuery);
 }
 
-pub fn title(self: Catalog, a: std.mem.Allocator, sha1: []const u8) !?[]const u8 {
-    const stmt = try self.query("SELECT title FROM rom WHERE sha1=?1", sha1);
+pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
+pub const Rom = struct { title: []const u8, media: Media };
+
+pub fn rom(self: Catalog, arena: std.mem.Allocator, sha1: []const u8) !?Rom {
+    const stmt = try self.query("SELECT title,front,back,cart,spine FROM rom WHERE sha1=?1", sha1);
+    defer _ = sqlite3_finalize(stmt);
+    return switch (sqlite3_step(stmt)) {
+        row => .{ .title = try arena.dupe(u8, try column(stmt, 0)), .media = .{
+            .front = try arena.dupe(u8, try column(stmt, 1)),
+            .back = try arena.dupe(u8, try column(stmt, 2)),
+            .cart = try arena.dupe(u8, try column(stmt, 3)),
+            .spine = try arena.dupe(u8, try column(stmt, 4)),
+        } },
+        done => null,
+        else => error.CatalogQuery,
+    };
+}
+
+pub fn screenshot(self: Catalog, a: std.mem.Allocator, alias: []const u8) !?[]const u8 {
+    const stmt = try self.query("SELECT screenshot FROM hack_alias JOIN hack ON hack.id=hack_id WHERE name=?1", alias);
     defer _ = sqlite3_finalize(stmt);
     return switch (sqlite3_step(stmt)) {
         row => try a.dupe(u8, try column(stmt, 0)),
         done => null,
         else => error.CatalogQuery,
     };
+}
+
+// The launcher picker expects [numeric ID, hack title, base title, screenshot filename].
+pub fn writeHackList(self: Catalog, w: *std.Io.Writer) !void {
+    const stmt = try self.query("SELECT id,title,base_title,screenshot FROM hack ORDER BY display_order", null);
+    defer _ = sqlite3_finalize(stmt);
+    try w.writeByte('[');
+    var first = true;
+    while (true) switch (sqlite3_step(stmt)) {
+        row => {
+            if (!first) try w.writeByte(',');
+            first = false;
+            const id = sqlite3_column_int(stmt, 0);
+            try std.json.Stringify.value(.{ id, try column(stmt, 1), try column(stmt, 2), try column(stmt, 3) }, .{}, w);
+        },
+        done => break,
+        else => return error.CatalogQuery,
+    };
+    try w.writeByte(']');
 }
 
 pub fn available(self: Catalog, a: std.mem.Allocator, sha1: []const u8) ![]const Cheats.Entry {
@@ -76,7 +116,7 @@ test "catalog resolves the exact revision and restores cheat selections alongsid
     defer arena.deinit();
     const a = arena.allocator();
     const sha1 = "f3ae088181bf583e55daf962a92bb46f4f1d07b7";
-    try std.testing.expectEqualStrings("Pokemon - Emerald Version (USA, Europe)", (try db.title(a, sha1)).?);
+    try std.testing.expectEqualStrings("Pokemon - Emerald Version (USA, Europe)", (try db.rom(a, sha1)).?.title);
     const available_cheats = try db.available(a, sha1);
     try std.testing.expectEqual(2, available_cheats.len);
     try std.testing.expectEqual(0, (try db.available(a, "0" ** 40)).len);

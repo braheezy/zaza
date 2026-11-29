@@ -158,7 +158,16 @@ pub fn install(self: *Bridge, config: *Id) !void {
         \\  });
         \\}
     ;
-    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(script ++ "\nconst rhdnCatalog = " ++ @embedFile("gba_hack_catalog.json") ++ ";\n" ++ @embedFile("library_carousel.js")), @as(isize, 0), true, world });
+    const catalog = try @import("catalog.zig").open();
+    defer catalog.close();
+    var source: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+    defer source.deinit();
+    try source.writer.writeAll(script ++ "\nconst rhdnCatalog = ");
+    try catalog.writeHackList(&source.writer);
+    try source.writer.writeAll(";\n" ++ @embedFile("library_carousel.js"));
+    const js = try source.toOwnedSliceSentinel(0);
+    defer std.heap.page_allocator.free(js);
+    const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(js), @as(isize, 0), true, world });
     defer user_script.release();
     send(controller, "addUserScript:", void, .{user_script});
 }

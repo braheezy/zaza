@@ -18,3 +18,10 @@ The two original Pokémon Emerald entries were encoded for SHA-1
 [Symbol map](https://raw.githubusercontent.com/pret/pokeemerald/symbols/pokeemerald.sym) ·
 [Encounter flag](https://github.com/pret/pokeemerald/blob/master/src/wild_encounter.c) ·
 [Safari Ball counter](https://github.com/pret/pokeemerald/blob/master/src/safari_zone.c)
+
+The [ROM artwork index](../../src/gba_media.tsv) supplies front, back, cartridge,
+and spine filenames by ROM SHA-1. An empty field means that view has no indexed
+image. The [hack list](../../src/gba_hack_catalog.json) supplies the picker order,
+base titles, and screenshot filenames. [Release aliases](../../src/gba_hack_screens.tsv)
+link normalized patch names to those same hack records. The snapshot contains
+image references. Downloaded images live in the launcher's existing file cache.
