@@ -84,6 +84,7 @@ const Game = struct {
     states: Store,
     cheats: Cheats,
     cheat_crc: u16,
+    profile_key: [:0]const u8,
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -156,6 +157,7 @@ const Game = struct {
             .states = states,
             .cheat_path = cheat_path,
             .cheat_crc = cheat_crc,
+            .profile_key = try std.fmt.allocPrintSentinel(allocator, "ZazaDisplayProfile:{x}", .{&digest}, 0),
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
@@ -329,9 +331,7 @@ const App = struct {
         app.bicubic.store(Menu.savedBicubic(), .monotonic);
         app.menu = try Menu.install(app, performCommand);
         app.fractional_scaling.store(Menu.savedFractionalScaling(), .monotonic);
-        const profile = Menu.savedProfile();
-        app.menu.checkProfile(profile);
-        app.display_profile.store(profile, .monotonic);
+        app.syncProfile();
         if (app.initial_rom) |path| app.menu.rememberRom(io, path);
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
@@ -363,6 +363,14 @@ const App = struct {
             return false;
         };
         return true;
+    }
+
+    fn profileKey(app: *App) ?[:0]const u8 {
+        return if (app.game) |*game| game.profile_key else null;
+    }
+
+    fn syncProfile(app: *App) void {
+        app.display_profile.store(app.menu.syncProfile(app.profileKey()), .monotonic);
     }
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
@@ -429,10 +437,9 @@ const App = struct {
                 app.menu.selectFractionalScaling(enabled);
                 app.fractional_scaling.store(enabled, .monotonic);
             },
-            .display_profile => {
-                const profile: u32 = @intCast(slot);
-                app.menu.selectProfile(profile);
-                app.display_profile.store(profile, .monotonic);
+            .display_profile, .remember_game_profile, .use_global_profile => {
+                Menu.changeProfile(action, app.profileKey(), app.display_profile.load(.monotonic), slot);
+                app.syncProfile();
             },
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => {
@@ -641,6 +648,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        app.syncProfile();
         if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);

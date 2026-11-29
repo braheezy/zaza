@@ -309,6 +309,8 @@ The desktop player supports named per-ROM groups of CodeBreaker cheats, includin
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
+The desktop display-profile menu supports a per-ROM override and can restore the global default. [Display profiles](../docs/input.md#display-profiles)
+
 - [x] **REQ-065 — Game identification**
 
 The application shall identify games using cartridge metadata and hashes, preserving compatibility across alternate regions and revisions.
