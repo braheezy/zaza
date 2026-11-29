@@ -272,6 +272,8 @@ fn stepBatch(self: *Machine, limit: usize) !usize {
 
 fn BatchCache(comptime profile: CartridgeProfile) type {
     return struct {
+        // Keep IWRAM-only frames on the indexed-jump runner.
+        ran_vram_arm: bool = false,
         arm: [8]Cpu.ArmDispatchHint = @splat(.{}),
         thumb: Cpu.PollCache = .{},
         trace: switch (profile) {
@@ -315,7 +317,11 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         inline .ewram, .iwram, .vram => |ram| blk: {
             if (!arm) break :blk self.runBatch(limit, .{ .ram_thumb = ram });
             const page = (self.cpu.instruction_address >> 8) ^ @intFromEnum(ram);
-            break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, &cache.arm[page % cache.arm.len]);
+            const hint = &cache.arm[page % cache.arm.len];
+            if (ram == .vram) cache.ran_vram_arm = true;
+            if (ram == .vram or (ram == .iwram and cache.ran_vram_arm))
+                break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, true);
+            break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, false);
         },
         .bios => if (arm) self.runBatch(limit, .bios) else self.runBatch(limit, .generic),
         .rom => blk: {
@@ -399,10 +405,10 @@ const BatchMode = union(enum) {
 };
 
 inline fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usize {
-    return self.runBatchWithHint(limit, mode, null);
+    return self.runBatchWithHint(limit, mode, null, false);
 }
 
-fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint: ?*Cpu.ArmDispatchHint) !usize {
+fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint: ?*Cpu.ArmDispatchHint, comptime cross_mappings: bool) !usize {
     const bus = &self.bus;
     const ram: ?Bus.CodeRegion = switch (mode) {
         .ram_arm, .ram_thumb => |region| region,
@@ -427,7 +433,7 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
         bus.irq_access_deadline = 0;
     };
     var index: usize = 0;
-    while (index < limit) : (index += 1) {
+    while (index < limit) {
         if (ram != null or mode == .rom or mode == .bios) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const budget = before_edge -| 1;
@@ -449,31 +455,41 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
             bus.deferred_cycles += run.cycles;
             index += run.steps;
             if (index == limit) return limit;
-            if (iwram and self.cpu.tryIwramLoadPc(bus, before_edge -| (run.cycles + 1))) {
-                self.elapsed_cycles += Cpu.iwram_load_pc_cycles;
-                bus.deferred_cycles += Cpu.iwram_load_pc_cycles;
-                // Specialize the rest of this batch after the guest takes an IWRAM jump.
-                if (mode == .ram_arm) {
-                    const done = index + 1;
-                    if (done == limit) return done;
-                    return done + try @call(.never_inline, runBatchWithHint, .{ self, limit - done, .iwram_jumps, null });
+            if (cross_mappings or iwram) {
+                const scope = if (cross_mappings) .either else .iwram_only;
+                if (self.cpu.tryMappedArmRedirect(bus, code, budget - run.cycles, scope)) |cost| {
+                    self.elapsed_cycles += cost;
+                    bus.deferred_cycles += cost;
+                    index += 1;
+                    if (index == limit) return index;
+                    if (cross_mappings and self.cpu.instruction_address >> 24 != region) {
+                        const body = self.cpu.runArmAfterCrossing(bus, code, limit - index, budget - run.cycles - cost);
+                        self.elapsed_cycles += body.cycles;
+                        bus.deferred_cycles += body.cycles;
+                        index += body.steps;
+                        if (self.cpu.instruction_address >> 24 != region) return index;
+                    } else if (mode == .ram_arm and iwram) {
+                        // An in-bank table jump selects the indexed runner for this interval.
+                        return index + try @call(.never_inline, runBatchWithHint, .{ self, limit - index, .iwram_jumps, null, cross_mappings });
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         const cycles = try self.stepInstruction(mode != .generic and mode != .bios and !thumb);
+        index += 1;
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
             self.advanceClock(cycles);
-            return index + 1;
+            return index;
         }
         self.elapsed_cycles += cycles;
         bus.deferred_cycles += cycles;
         // Resample the IRQ line before the next instruction can take an exception.
-        if (mode == .arm_masked and !self.cpu.irqMasked()) return index + 1;
+        if (mode == .arm_masked and !self.cpu.irqMasked()) return index;
         // An IRQ or a return from BIOS can change which runner handles the next instruction.
         if (self.cpu.instruction_address >> 24 != region or self.cpu.inArmState() != arm_state)
-            return index + 1;
+            return index;
     }
     return limit;
 }
@@ -2220,6 +2236,90 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
         }
         try std.testing.expectEqual(second + 4, batched.cpu.instruction_address);
         try std.testing.expectEqual(@as(u32, 3), batched.cpu.registers[0]);
+    }
+}
+
+test "mapped ARM round trip across VRAM honors both refill deadlines and live writes" {
+    const std = @import("std");
+    const entry = Bus.iwram_base;
+    const stub = Bus.vram_base + 0xb000;
+    const table = entry + 0x100;
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    initial.cpu.cpsr = 0x11; // r12 and lr use the FIQ bank.
+    initial.cpu.banked.fiq[4] = table;
+    initial.cpu.registers[1] = 1;
+    initial.cpu.registers[2] = entry + 0x200;
+    initial.cpu.registers[3] = stub + 12;
+    initial.bus.writeData(u32, entry, 0xe79c_f101); // LDR pc, [r12, r1, LSL #2]
+    initial.bus.writeData(u32, table + 4, stub);
+    initial.bus.writeData(u32, stub, 0xe583_2000); // STR r2, [r3] changes the return literal.
+    initial.bus.writeData(u32, stub + 4, 0xe59f_f000); // LDR pc, [pc]
+    initial.bus.writeData(u32, stub + 12, entry);
+    initial.cpu.instruction_address = entry;
+    initial.cpu.refillArmPipeline(&initial.bus);
+
+    for (1..25) |cycles_to_edge| {
+        var batched = initial;
+        batched.advanceClock(batched.next_display_edge - cycles_to_edge);
+        var reference = batched;
+        var cache = BatchCache(.standard){ .ran_vram_arm = true };
+        var retired: usize = 0;
+        while (retired < 3) {
+            const count = try batched.stepBatchCached(3 - retired, .standard, &cache);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            retired += count;
+        }
+        try std.testing.expectEqual(entry + 0x200, batched.cpu.instruction_address);
+    }
+}
+
+test "mapped ARM round trip redirects registers only when the refill fits" {
+    const std = @import("std");
+    for ([_]u32{ 0x112f_ff10, 0x11a0_f000 }) |word| { // BXNE r0, MOVNE pc, r0
+        var initial: Machine = undefined;
+        initial.initCartridge(&.{});
+        const start = Bus.iwram_base;
+        const stub = Bus.vram_base + 0x200;
+        initial.bus.writeData(u32, start, word);
+        initial.bus.writeData(u32, stub, 0xe1a0_f001); // MOV pc, r1
+        initial.cpu.registers[0] = stub;
+        initial.cpu.registers[1] = start;
+        initial.cpu.instruction_address = start;
+        initial.cpu.refillArmPipeline(&initial.bus);
+        for (0..17) |budget| {
+            var batched = initial;
+            var reference = initial;
+            const cost = batched.cpu.tryMappedArmRedirect(&batched.bus, batched.bus.codeMapping(.iwram), budget, .either);
+            try std.testing.expectEqual(budget >= 5, cost != null);
+            const cycles = cost orelse 0;
+            if (cost != null) try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqual(reference.elapsed_cycles, cycles);
+            try std.testing.expectEqual(reference.bus.bus_cycles, batched.bus.bus_cycles);
+            try std.testing.expectEqual(reference.bus.prefetch_word, batched.bus.prefetch_word);
+        }
+        if (word == 0x112f_ff10) {
+            var thumb = initial;
+            thumb.cpu.registers[0] = stub | 1;
+            const before = thumb;
+            try std.testing.expect(thumb.cpu.tryMappedArmRedirect(&thumb.bus, thumb.bus.codeMapping(.iwram), 40, .either) == null);
+            try std.testing.expectEqualDeep(before.cpu, thumb.cpu);
+            try std.testing.expectEqualDeep(before.bus, thumb.bus);
+        }
+        for ([_]u32{ stub, Bus.vram_base + 0x17ffc, Bus.vram_base + 0x18000 }) |target| {
+            var declined = initial;
+            declined.cpu.registers[0] = target;
+            if (target == stub) declined.cpu.cpsr |= 1 << 30; // NE fails.
+            const reference = declined;
+            const cost = declined.cpu.tryMappedArmRedirect(&declined.bus, declined.bus.codeMapping(.iwram), 40, .either);
+            try std.testing.expect(cost == null);
+            try std.testing.expectEqualDeep(reference.cpu, declined.cpu);
+            try std.testing.expectEqualDeep(reference.bus, declined.bus);
+        }
     }
 }
 

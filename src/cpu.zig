@@ -933,32 +933,86 @@ fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struc
     return .{ .cycles = cycles, .next_address = next_address };
 }
 
-// One sequential fetch, one data read, one internal cycle and two ARM refill fetches.
+// Continue on the destination mapping up to the next event or unsupported
+// instruction. A short return stub can redirect straight back to the caller.
+pub noinline fn runArmAfterCrossing(self: *Cpu, bus: anytype, source: anytype, limit: usize, budget: u64) InstructionRun {
+    if (limit == 0) return .{};
+    const destination = bus.codeMapping(if (@TypeOf(source).region == .iwram) .vram else .iwram);
+    if (self.tryMappedArmRedirect(bus, destination, budget, .cross_only)) |cycles|
+        return .{ .steps = 1, .cycles = cycles };
+    var run = self.runMappedArmLoop(bus, destination, limit, budget, false, false, null);
+    if (run.steps != 0 and run.steps < limit) {
+        if (self.tryMappedArmRedirect(bus, destination, budget - run.cycles, .cross_only)) |cycles| {
+            run.steps += 1;
+            run.cycles += cycles;
+        }
+    }
+    return run;
+}
+
+const RedirectScope = enum { iwram_only, cross_only, either };
 pub const iwram_load_pc_cycles = 5;
 
-// Check the deadline and both mappings before committing the redirect.
-pub noinline fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
-    if (budget < iwram_load_pc_cycles or (self.instruction_address +% 8) >> 24 != 3) return false;
-    const queue = self.pipeline orelse return false;
-    const word = queue[0];
-    // Pre-indexed word load into PC without base writeback.
-    if (word & 0x0D70_F000 != 0x0510_F000) return false;
+pub fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
+    return self.tryMappedArmRedirect(bus, bus.codeMapping(.iwram), budget, .iwram_only) != null;
+}
+
+// Read the live table and charge the source fetch, data beat, load completion
+// and destination refill before committing the redirect.
+pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, budget: u64, comptime scope: RedirectScope) ?u8 {
+    const word = (self.pipeline orelse return null)[0];
+    if (word & 0xf000 != 0xf000 or !source.contains(self.instruction_address +% 8)) return null;
     const condition: u4 = @truncate(word >> 28);
-    if (!conditionPassed(condition, self.readFlags())) return false;
-    const base = self.readRegister(@truncate(word >> 16));
-    const offset = if (word & (1 << 25) == 0) word & 0xFFF else offset: {
-        // Jump tables commonly use a register offset scaled by an immediate LSL.
-        if (word & 0x70 != 0) return false;
-        break :offset self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7));
-    };
-    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
-    const target = iwramJumpTarget(bus, address) orelse return false;
-    self.pipeline = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
-    self.instruction_address = target;
-    self.internal_cycles += 1;
-    bus.iwram_data_cycles += 1;
-    bus.finishRamCodeRun(iwram_load_pc_cycles - 1, 1, self.pipeline.?[1]);
-    return true;
+    if (condition != 14 and !conditionPassed(condition, self.readFlags())) return null;
+    const source_fetch = @TypeOf(source).fetchCycles(u32);
+    var data_cycles: u8 = 0;
+    var iwram_data: u8 = 0;
+    const raw = if (word & 0x0d70_f000 == 0x0510_f000) load: {
+        const base = self.readRegister(@truncate(word >> 16));
+        const offset = if (word & (1 << 25) == 0) word & 0xfff else offset: {
+            if (word & 0x70 != 0) return null;
+            break :offset self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7));
+        };
+        const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
+        if (address & 3 != 0) return null;
+        if (address >> 24 == 3) {
+            data_cycles = timing.ramAccessCycles(u32, 3);
+            iwram_data = data_cycles;
+            break :load bus.iwramWord(address);
+        }
+        const video = bus.codeMapping(.vram);
+        if (scope == .iwram_only or !video.contains(address)) return null;
+        data_cycles = @TypeOf(video).fetchCycles(u32);
+        break :load video.read(u32, address);
+    } else if (scope != .iwram_only and word & 0x0fff_fff0 == 0x012f_ff10) bx: {
+        const address = self.readRegister(@truncate(word));
+        if (address & 1 != 0) return null;
+        break :bx address;
+    } else if (scope != .iwram_only and word & 0x0fff_fff0 == 0x01a0_f000)
+        self.readRegister(@truncate(word))
+    else
+        return null;
+
+    const target = raw & ~@as(u32, 3);
+    const internal: u8 = @intFromBool(data_cycles != 0);
+    inline for (.{ .iwram, .vram }) |region| {
+        const same = @TypeOf(source).region == region;
+        const eligible = if (same) scope != .cross_only and region == .iwram and iwram_data != 0 else scope != .iwram_only;
+        if (eligible) {
+            const code = bus.codeMapping(region);
+            if (code.contains(target) and code.contains(target +% 4)) {
+                const cost = source_fetch + data_cycles + internal + 2 * @TypeOf(code).fetchCycles(u32);
+                if (cost > budget) return null;
+                self.pipeline = .{ code.read(u32, target), code.read(u32, target + 4) };
+                self.instruction_address = target;
+                self.internal_cycles += internal;
+                bus.iwram_data_cycles += iwram_data;
+                bus.finishRamCodeRun(cost - internal, internal, self.pipeline.?[1]);
+                return cost;
+            }
+        }
+    }
+    return null;
 }
 
 inline fn iwramJumpTarget(bus: anytype, address: u32) ?u32 {
