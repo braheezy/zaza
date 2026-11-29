@@ -3,6 +3,8 @@ const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
   scope.value = 'overrides';
+  document.querySelector('#overrides-tab').hidden = false;
+  document.querySelector('#game-name').textContent = game;
 }
 const choices = {
   profile: ['Raw', 'Original GBA', 'GBA SP (AGS-101)'],
@@ -27,7 +29,61 @@ function describe(field, value) {
   }
   return choices[field][value];
 }
+const settingNames = {
+  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering',
+  volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
+};
+function overrideValue(field, value) {
+  if (field === 'muted_channels') return channelNames.filter((_, i) => value & (1 << i)).join(', ') || 'None muted';
+  return describe(field, value);
+}
+function resetOverride(field) {
+  if (field === 'keyboard') layouts.overrides = null;
+  else settings.overrides[field] = null;
+}
+function renderOverrides() {
+  const list = document.querySelector('#override-list');
+  const items = Object.entries(settings.overrides)
+    .filter(([, value]) => value !== null)
+    .map(([field, value]) => [field, settingNames[field], overrideValue(field, value)]);
+  if (layouts.overrides !== null) {
+    const defaults = layouts.defaults.split(',');
+    const count = layouts.overrides.split(',').filter((key, i) => key !== defaults[i]).length;
+    items.push(['keyboard', 'Keyboard layout', count === 0 ? 'Matches the default layout' :
+      count + (count === 1 ? ' binding differs' : ' bindings differ') + ' from the default layout']);
+  }
+  list.replaceChildren();
+  for (const [index, [field, name, value]] of items.entries()) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('div');
+    const detail = document.createElement('small');
+    detail.textContent = value;
+    label.append(name, detail);
+    const reset = document.createElement('button');
+    reset.textContent = 'Use default';
+    reset.setAttribute('aria-label', 'Use default for ' + name);
+    reset.onclick = () => {
+      resetOverride(field);
+      render();
+      (list.children[Math.min(index, list.children.length - 1)]?.querySelector('button') ??
+        document.querySelector('#save')).focus();
+    };
+    row.append(label, reset);
+    list.append(row);
+  }
+  list.hidden = items.length === 0;
+  document.querySelector('#inherited').hidden = items.length !== 0;
+  document.querySelector('#reset-all').hidden = items.length === 0;
+}
+document.querySelector('#reset-all').onclick = () => {
+  for (const field of Object.keys(settings.overrides)) resetOverride(field);
+  resetOverride('keyboard');
+  render();
+  document.querySelector('#save').focus();
+};
 function render() {
+  if (!document.querySelector('#overrides').hidden) renderOverrides();
   const perGame = scope.value === 'overrides';
   for (const select of document.querySelectorAll('[data-field], [data-mode]')) {
     const field = select.dataset.field ?? select.dataset.mode;
@@ -92,7 +148,11 @@ document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; }
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
-    document.querySelector('#heading').textContent = pane.parentElement.textContent;
+    const reviewing = pane.value === 'overrides';
+    scope.hidden = reviewing;
+    document.querySelector('#game-name').hidden = !reviewing;
+    document.querySelector('#heading').textContent = reviewing ? 'Game overrides' : pane.parentElement.textContent;
+    if (reviewing) renderOverrides();
   };
 }
 let editorRequests = 0;

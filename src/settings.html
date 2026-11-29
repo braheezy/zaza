@@ -13,9 +13,13 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 #input p,#launch{font-size:13px;color:color-mix(in srgb,CanvasText 74%,Canvas)}
 .stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
 #channels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+#game-name{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#override-list{max-height:270px;overflow:auto}
+#override-list small{display:block;margin-top:3px;color:color-mix(in srgb,CanvasText 72%,Canvas)}
+#overrides button{flex-shrink:0}#overrides{margin-bottom:18px}
 </style>
-<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label></nav>
-<header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select></header>
+<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
+<header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
 <section id="display" class="card">
 <label class="row">Display profile<select data-field="profile"></select></label>
 <label class="row">Scaling<select data-field="scaling"></select></label>
@@ -27,4 +31,9 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <label class="row">Mute audio<select data-field="muted"></select></label>
 <div class="row stacked"><span id="mix-label">Mute channels</span> <select data-mode="muted_channels" aria-label="Channel mix inheritance"></select><fieldset id="channels" aria-labelledby="mix-label"></fieldset></div>
 </div></section>
+<section id="overrides" hidden>
+<p id="inherited" role="status">This game uses the defaults for all settings.</p>
+<div id="override-list" class="card"></div>
+<button id="reset-all">Use all defaults</button>
+</section>
 <footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>
