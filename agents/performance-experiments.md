@@ -2067,3 +2067,25 @@ Six alternating fresh-start pairs per ROM compared the candidate with `e940b9c` 
 The ziggba audioSmoke ROM kept forced blank active on all 480,000 visible scanlines of its first 3,000 frames. The white fill accounted for 1,351 of 2,546 Zaza host samples. The renderer now remembers which rows already contain forced-blank white. The first fill invalidates the previous row's rendering dependencies, and ordinary rendering clears that row's blank marker. In-process checkpoints copy the markers with the framebuffer. Disk state loads rebuild row reuse data.
 
 Across 12 fresh runs per configuration, median process CPU time was 186.6 ms for stock, 83.2 ms with row reuse and 71.6 ms for mGBA with idle detection. The final BMP and full WAV matched stock byte for byte. [Host samples](../.zig-cache/bench/audio-smoke-profile/profile.log) · [Production timings and output hashes](../.zig-cache/bench/audio-smoke-profile/production.log)
+
+### Mode 3 bitmap fades in the SpongeBob opening
+
+A scanline counter found 11,199 full compositor calls in the first 500 frames of GBA Video: SpongeBob SquarePants Volume 1. Every call drew Mode 3 with BG2 selected for brightness increase and a live coefficient of 1–16. The earlier frame-end snapshots read BLDY as zero through mGBA's CPU bus. BLDY is write-only. Those reads cannot establish the fade applied during drawing. [Live row counts](../.zig-cache/bench/bitmap-fade/census.log) · [Display register access](../src/display/registers.zig)
+
+The renderer now applies brightness to a contiguous Mode 3 row when BG2 covers every pixel, windows are disabled, no per-dot mask is active, and latched OAM rules out every sprite on the line. Maximum brightness or darkness fills the row directly. Other fade levels use the same five-bit arithmetic as the existing uniform fade path. The differential test checks brightening and darkening at all 17 levels with green swap enabled. Stock and candidate BMPs matched at each of the first 500 frames and at frame 3,000. [Compositor](../src/display/compositor.zig) · [Capture comparison](../.zig-cache/bench/bitmap-fade/verify.py)
+
+Nine fresh runs per build rotated stock Zaza, the release candidate and mGBA with software drawing, idle detection, the same emibios and no input. Timings cover emulation after frame 1 and use median process CPU time. The third row uses the median of the per-run totals.
+
+| SpongeBob frames | Stock Zaza | Updated Zaza | mGBA | Stock → updated throughput relative to mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 2–500 | 63.96 ms | 54.06 ms | 46.00 ms | 71.9% → 85.1% |
+| 501–1,000 | 102.06 ms | 96.01 ms | 80.25 ms | 78.6% → 83.6% |
+| 2–3,000 | 720.54 ms | 706.22 ms | 576.70 ms | 80.0% → 81.7% |
+
+The same six-window sweep covered the other 16 local ROMs with three runs per build. Across all 17 ROMs the geometric mean change in CPU time was −0.14%. Shrek had the two lowest windows after the change, at 50.5% in frames 2–500 and 57.2% in frames 501–1,000. Its last four windows each reached at least 101%. [SpongeBob timings](../.zig-cache/bench/bitmap-fade/sponge.log) · [Other 16 ROMs](../.zig-cache/bench/bitmap-fade/library.log)
+
+### Shrek boot and BIOS decompression
+
+Six further rotations confirmed 63.01 ms for updated Zaza and 31.93 ms for mGBA in frames 2–500 (50.7%). At frame 500 the two cores agreed on all 38,400 pixels at GBA color depth. Eight of the ten 50-frame checkpoints from frame 50 through 500 matched. Frames 350 and 450 differed by 1,507 and 1,771 pixels, respectively. The fixed-frame timings therefore include some visible differences during transitions. Harvest Moon had the largest whole-run slowdown in the initial sweep (+1.22%). In the six-pair repeat its median paired change was +0.39%. [Repeat timings](../.zig-cache/bench/bitmap-fade/repeat.log) · [Shrek pixel comparisons](../.zig-cache/bench/bitmap-fade/shrek-pixels.log)
+
+The stock opening profile put 149 of 361 Zaza samples directly in the batch function that runs BIOS ARM code. Inline stacks there include ALU execution and register access. mGBA guest samples in the bundled BIOS cluster around the Huffman tree traversal at 0x0CC4–0x0D28. A separate Zaza counter recorded 59,503 single-stepped stack word loads at 0x0CC0, 59,503 conditional word stores at 0x0CAC (including failed conditions), and 59,505 indexed byte loads at 0x0D04. The BIOS Thumb VRAM run-length decoder also single-stepped 746,218 instructions in 0x0EDC–0x0F0F. The counts measure instruction volume. To choose the next change, time the two decoders separately and test batching the repeated BIOS stack load against the current ARM path. [Host and guest profile](../.zig-cache/bench/bitmap-fade/shrek-profile.log) · [Inline sites](../.zig-cache/bench/bitmap-fade/shrek-sites.log) · [Single-step counts, aggregated by four-byte address](../.zig-cache/bench/bitmap-fade/shrek-counts.log)

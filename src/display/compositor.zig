@@ -159,6 +159,7 @@ pub const Display = struct {
             }
         }
         const effect = Effects.init(self.registers);
+        if (mode == 3 and self.drawFadedBitmap(row, y, mosaic, effect)) return;
         const front = self.frontRow(effect, y);
         const front_mask = if (front) |plan| plan.mask else null;
         var bg_indices: [4][video.width]u8 = undefined;
@@ -339,13 +340,7 @@ pub const Display = struct {
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
         const front = self.frontRow(Effects.init(self.registers), y) orelse return null;
         if (front.brightness) return null;
-        if (self.control & 0x1000 != 0) {
-            // OAM is already latched for this line. The same conservative Y filter
-            // used by the compositor can rule out every sprite before cache lookup.
-            for (0..16) |group| {
-                if (Sprites.objectCandidates(self.oam, group * 8, @intCast(y), false) != 0) return null;
-            }
-        }
+        if (self.hasObjectCandidates(y)) return null;
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
         const mosaic = self.registers.stored(0x0400_004C);
         if (mode == 0) {
@@ -364,16 +359,55 @@ pub const Display = struct {
             self.textFetch().fetchTextLine(&backgrounds, text_pixels, latch, enabled);
             return .{ .indexed = &text_pixels[layer] };
         }
+        return self.bitmapRowSource(y, mosaic);
+    }
+
+    /// Check whether any latched sprite could cover this scanline.
+    fn hasObjectCandidates(self: Display, y: usize) bool {
+        if (self.control & 0x1000 == 0) return false;
+        for (0..16) |group| {
+            if (Sprites.objectCandidates(self.oam, group * 8, @intCast(y), false) != 0) return true;
+        }
+        return false;
+    }
+
+    /// Return a contiguous source row for a unit-step Mode 3 or Mode 4 background.
+    fn bitmapRowSource(self: Display, y: usize, mosaic: u16) ?RowSource {
         const bg = AffineLine.init(self.registers, 0, y, mosaic);
         if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
         const source_y = bg.start_y >> 8;
         if (bg.start_x >> 8 != 0 or source_y < 0 or source_y >= video.height) return null;
         const row: usize = @intCast(source_y);
-        if (mode == 3) {
+        if (self.control & 7 == 3) {
             const row_bytes = video.width * @sizeOf(u16);
             return .{ .direct = self.vram[row * row_bytes ..][0..row_bytes] };
         }
         return .{ .indexed = AffineLine.mode4SourceRow(self, row) };
+    }
+
+    /// Apply a fade to the whole row when the opaque bitmap supplies every pixel.
+    noinline fn drawFadedBitmap(
+        self: Display,
+        row: *[video.width]video.Rgb,
+        y: usize,
+        mosaic: u16,
+        effect: Effects,
+    ) bool {
+        if (effect.control & 0x84 != 0x84 or effect.brightness == 0) return false;
+        if (self.control & 0xE400 != 0x0400 or self.bg_pixel_mask != null) return false;
+        const source = self.bitmapRowSource(y, mosaic) orelse return false;
+        if (self.hasObjectCandidates(y)) return false;
+
+        const brighten = effect.control & 0x40 == 0;
+        if (effect.brightness == 16) {
+            row.* = @splat(video.decodeColor(if (brighten) 0x7FFF else 0));
+        } else {
+            self.renderPlainRow(row, source);
+            const level: i8 = @intCast(effect.brightness);
+            adjustBrightness(row, if (brighten) level else -level);
+            if (self.green_swap) video.swapGreen(row);
+        }
+        return true;
     }
 
     pub fn renderPlainRow(self: Display, row: *[video.width]video.Rgb, source: RowSource) void {
@@ -810,6 +844,43 @@ fn insideWindow(position: usize, limits: u16) bool {
     const end = limits & 255;
     if (start <= end) return position >= start and position < end;
     return position >= start or position < end;
+}
+
+test "Mode 3 bitmap fades match per-pixel effects at every brightness level" {
+    var random = std.Random.DefaultPrng.init(211);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    random.random().bytes(&vram);
+    const palette: [1024]u8 = @splat(0);
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2;
+    var regs: DisplayRegisters = .{};
+    const display: Display = .{
+        .control = 0x1403,
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    // A per-dot BG mask takes the scalar path with the same visible pixels.
+    const all_visible: [video.width]u8 = @splat(0x0F);
+    var reference = display;
+    reference.bg_pixel_mask = &all_visible;
+    for ([_]u16{ 0x0084, 0x00FF }) |effect| {
+        regs.write(0x0400_0050, effect);
+        for (0..17) |level| {
+            regs.write(0x0400_0054, @intCast(level));
+            var actual: [video.width]video.Rgb = undefined;
+            var expected: @TypeOf(actual) = undefined;
+            var latch: u16 = 0xA5C3;
+            var reference_latch = latch;
+            display.renderLine(159, &actual, &latch);
+            reference.renderLine(159, &expected, &reference_latch);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+            try std.testing.expectEqual(reference_latch, latch);
+        }
+    }
 }
 
 test "indexed Mode 4 rows match per-pixel composition at both page and priority boundaries" {
