@@ -684,6 +684,15 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                             continue;
                         }
                     }
+                } else if (region == .iwram and unbanked and word & 0x00b0_0000 == 0x0020_0000 and
+                    left != program_counter and right != program_counter and (word >> 12) & 15 != program_counter)
+                {
+                    const operand = self.registers[right];
+                    const cycles = timing.multiplyCycles(operand, true) + 1;
+                    const accumulator = self.registers[@as(u4, @truncate(word >> 12))];
+                    self.registers[@as(u4, @truncate(word >> 16))] = self.registers[left] *% operand +% accumulator;
+                    self.internal_cycles += cycles;
+                    run.cycles += cycles;
                 } else {
                     self.instruction_address = pc + 4;
                     const before = self.internal_cycles;

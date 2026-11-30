@@ -114,6 +114,8 @@ test "IWRAM ARM shifts and multiplies preserve register banks, PC operands and i
         0xE1B0_911F, // MOVS r9, pc, LSL r1 (sees PC + 12)
         0xE002_0192, // MUL r2, r2, r1 (aliased destination)
         0x1008_029D, // MULNE r8, sp, r2 (banked registers, variable cycles)
+        0x1022_2192, // MLANE r2, r2, r1, r2 (aliased sources and accumulator)
+        0x0022_2192, // MLAEQ skips when Z is clear.
         0xE004_029F, // MUL r4, pc, r2 (also sees PC + 12)
         0xE0F7_6294, // SMLALS r6, r7, r4, r2
         0xE089_A008, // ADD r10, r9, r8
