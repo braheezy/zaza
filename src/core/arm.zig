@@ -426,6 +426,24 @@ fn writeTransferBase(self: *Cpu, bus: anytype, base: u4, updated: u32) void {
 
 // Each opcode shares the scalar ALU rules with its operation and flag behavior fixed.
 const ArmAlu = struct {
+    handlers: *const [512]Handler,
+
+    /// The register bank stays fixed until an instruction leaves the batch.
+    fn init(cpu: *Cpu, unbanked: bool) ArmAlu {
+        const handlers = if (unbanked)
+            table(.unbanked)
+        else if (cpu.mode() == .irq)
+            table(.irq)
+        else
+            table(.current);
+        return .{ .handlers = handlers };
+    }
+
+    inline fn run(self: ArmAlu, cpu: *Cpu, word: u32) void {
+        const key = ((word >> 17) & 0x1f8) | ((word >> 4) & 7);
+        self.handlers[key](cpu, word);
+    }
+
     const Handler = *const fn (*Cpu, u32) void;
     fn table(comptime bank: ArmAluBank) *const [512]Handler {
         return &comptime blk: {
@@ -575,7 +593,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const internal_before = self.internal_cycles;
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
-    const alu_table = if (unbanked) ArmAlu.table(.unbanked) else if (self.mode() == .irq) ArmAlu.table(.irq) else ArmAlu.table(.current);
+    const alu = ArmAlu.init(self, unbanked);
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         // The indexed-jump runner handles short, frequently redirected sequences itself.
         if (sequential and unbanked) {
@@ -645,8 +663,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 if (decoded.destination == program_counter) break;
                 const extra: u64 = @intFromBool(decoded.registerShift());
                 if (budget - run.cycles - fetch_cycles < extra) break;
-                const key = ((word >> 17) & 0x1f8) | ((word >> 4) & 7);
-                alu_table[key](self, word);
+                alu.run(self, word);
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
@@ -1032,6 +1049,7 @@ fn runArmRamTransfer(
 pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
     var queue = self.pipeline orelse return .{};
     var run: InstructionRun = .{};
+    const alu = ArmAlu.init(self, self.mode() == .system or self.mode() == .user);
     const internal_before = self.internal_cycles;
     var nonsequential = false;
     var next_rom_address: ?u32 = null;
@@ -1068,7 +1086,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
             if (execute) {
                 extra = @intFromBool(decoded.registerShift());
                 if (budget - run.cycles <= extra) break;
-                _ = executeArmDataProcessing(self, decoded);
+                alu.run(self, word);
             }
         }
         queue = .{ queue[1], code.read(u32, pc + 8) };

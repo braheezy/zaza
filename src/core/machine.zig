@@ -596,6 +596,41 @@ test "BIOS batch hands off to the Thumb cartridge runner" {
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
 }
 
+test "BIOS arithmetic follows bank changes across batches" {
+    const std = @import("std");
+    // Each MSR leaves the fast path. The next ALU instruction must see the new bank.
+    const words = [_]u32{
+        0xE321_F01F, // MSR CPSR_c, #0x1F (system)
+        0xE3A0_D003, // MOV sp, #3
+        0xE321_F012, // MSR CPSR_c, #0x12 (IRQ)
+        0xE3A0_D005, // MOV sp, #5
+        0xE1B0_ED1F, // MOVS lr, pc, LSL sp
+        0xE321_F011, // MSR CPSR_c, #0x11 (FIQ)
+        0xE28D_8001, // ADD r8, sp, #1
+        0xE321_F010, // MSR CPSR_c, #0x10 (user)
+        0xE28D_E001, // ADD lr, sp, #1
+    };
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    for (words, 0..) |word, i| std.mem.writeInt(u32, bios[i * 4 ..][0..4], word, .little);
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    machine.cpu.banked.fiq[5] = 7;
+    var reference = machine;
+    var remaining: usize = words.len;
+    while (remaining > 0) {
+        const count = try machine.stepBatch(remaining);
+        try std.testing.expect(count > 0 and count <= remaining);
+        for (0..count) |_| try reference.stepTimed();
+        remaining -= count;
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    }
+    try std.testing.expectEqual(@as(u32, 4), machine.cpu.registers[14]);
+    try std.testing.expectEqual(@as(u32, 8), machine.cpu.banked.fiq[0]);
+    try std.testing.expectEqual(@as(u32, (16 + 12) << 5), machine.cpu.banked.irq[1]);
+}
+
 test "BIOS LZ77 WRAM and VRAM calls match timed steps through the copy and return" {
     const std = @import("std");
     const bios = @embedFile("emibios");
