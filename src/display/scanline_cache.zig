@@ -5,6 +5,7 @@ const Display = @import("compositor.zig").Display;
 const video = @import("video.zig");
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 
+forced_blank: ScanlineValidRows = .initEmpty(),
 effects: Display.EffectsCache = .{},
 valid: ScanlineValidRows = .initEmpty(),
 format: @import("std").meta.Tag(Display.RowSource) = .indexed,

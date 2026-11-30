@@ -505,6 +505,25 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     defer if (line == video.height - 1) self.scanline_cache.tiled.finishFrame(&self.bus);
     if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
 
+    defer {
+        self.rendered_lines += 1;
+        if (self.rendered_lines == video.height) self.rendered_frame_number = edge / timing.cycles_per_frame;
+    }
+
+    const cache = &self.scanline_cache;
+    if (control & 0x80 != 0) {
+        if (!cache.forced_blank.isSet(line)) {
+            self.rendered_frame[line] = @splat(video.decodeColor(0x7FFF));
+            cache.forced_blank.set(line);
+            // Every other row cache describes pixels that the white fill replaced.
+            cache.valid.unset(line);
+            cache.tiled.valid.unset(line);
+            cache.effects.valid.unset(line);
+        }
+        return;
+    }
+    cache.forced_blank.unset(line);
+
     // Sample the visible line before the bus applies HBlank DMA writes.
     var display = self.currentDisplay();
     display.control = control;
@@ -536,10 +555,6 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
                 if (!tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
             }
         }
-    }
-    self.rendered_lines += 1;
-    if (self.rendered_lines == video.height) {
-        self.rendered_frame_number = edge / timing.cycles_per_frame;
     }
 }
 
@@ -2688,6 +2703,42 @@ test "composited bitmap rows track pixels in upper VRAM, affine origins and pale
             const expected: u16 = if (frame == 4) 0 else if (frame < 2 or (frame == 3 and mode == 4)) 0x001f else 0x7c00;
             try std.testing.expectEqual(video.decodeColor(expected), machine.rendered_frame[0][0]);
         }
+    }
+}
+
+test "forced blank rows follow mid-frame transitions and checkpoint restore" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const saved = try std.testing.allocator.create(Checkpoint);
+    defer std.testing.allocator.destroy(saved);
+    const white = video.decodeColor(0x7FFF);
+    const red = video.decodeColor(0x001F);
+    const first = timing.hblank_start;
+    const second = first + timing.cycles_per_line;
+
+    machine.bus.writeData(u16, Bus.palette_base, 0x001F);
+    machine.bus.writeData(u16, Bus.dispcnt_address, 0x80);
+    machine.renderAtHBlank(first);
+    machine.bus.writeData(u16, Bus.dispcnt_address, 0);
+    machine.renderAtHBlank(second);
+    machine.checkpoint(saved);
+    try std.testing.expectEqual(white, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(red, machine.rendered_frame[1][0]);
+
+    machine.renderAtHBlank(first + timing.cycles_per_frame);
+    machine.bus.writeData(u16, Bus.dispcnt_address, 0x80);
+    machine.renderAtHBlank(second + timing.cycles_per_frame);
+    try std.testing.expectEqual(red, machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(white, machine.rendered_frame[1][0]);
+
+    saved.restore(&machine, null);
+    machine.bus.writeData(u16, Bus.dispcnt_address, 0x80);
+    machine.renderAtHBlank(first + timing.cycles_per_frame);
+    machine.renderAtHBlank(second + timing.cycles_per_frame);
+    try std.testing.expectEqual(@as(usize, 2), machine.rendered_lines);
+    for (machine.rendered_frame[0..2]) |row| {
+        for (row) |pixel| try std.testing.expectEqual(white, pixel);
     }
 }
 
