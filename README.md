@@ -31,7 +31,7 @@ In Finder, Control-click a `.gba` file and choose **Open With → Zaza**. To lau
 Choose **File → Open ROM…** (⌘O), or pass a ROM path when launching the player.
 
 For servers and agents, build with `zig build cli` and run
-`./zig-out/bin/zaza-cli session <rom>`. See [headless commands](docs/input.md).
+`./zig-out/bin/zaza-cli session <rom>`. See [headless commands](agents/input.md).
 
 ## External tests
 
@@ -41,4 +41,4 @@ For servers and agents, build with `zig build cli` and run
 - [gba-tests](https://github.com/jsmolka/gba-tests) - passing
 - [mGBA test suite](https://github.com/mgba-emu/suite) - mostlyy passing
 
-See the [hardware verification checklist](docs/hardware-verification.md) for behaviors that still need a physical GBA result.
+See the [hardware verification checklist](agents/hardware-verification.md) for behaviors that still need a physical GBA result.

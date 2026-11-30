@@ -1,4 +1,4 @@
-//! Desktop save states. See docs/input.md for the disk format.
+//! Desktop save states. See agents/input.md for the disk format.
 const std = @import("std");
 const Emulator = @import("libzaza").Emulator;
 const Machine = @TypeOf(@as(Emulator, undefined).machine);

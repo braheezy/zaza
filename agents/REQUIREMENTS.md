@@ -14,12 +14,12 @@
 Checked requirements have working implementations on the current macOS build. An
 open box can mean partial support or an unverified acceptance criterion.
 
-- The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](../docs/embedding.md)
-- The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](../docs/input.md#save-states) · [Cross-build check](../docs/performance-experiments.md)
-- Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](../docs/input.md#operating-a-game-from-an-agent)
-- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](../docs/profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
-- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](../docs/hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](../docs/input.md#silent-audio-testing)
+- The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
+- The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](./input.md#save-states) · [Cross-build check](./performance-experiments.md)
+- Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
+- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
+- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -121,7 +121,7 @@ Interrupt enabling, requesting, servicing, acknowledgement, and timing shall mat
 
 The emulator shall support BIOS calls, software interrupts, HALT, STOP, reset behavior, and power-management-related hardware states.
 
-HALT and keypad-wake STOP are implemented. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](../docs/hardware-verification.md)
+HALT and keypad-wake STOP are implemented. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
 
 - [x] **REQ-023 — BIOS compatibility**
 
@@ -241,7 +241,7 @@ Battery-backed saves shall persist independently of emulator save states, with p
 
 Cartridge-based real-time clocks shall be supported, including configurable clock behavior for deterministic execution.
 
-The cartridge GPIO clock supports a battery-backed wall clock in the desktop player and reproducible emulation-time clocks in headless sessions, recordings, and native hosts. [Clock options](../docs/input.md#cartridge-clock)
+The cartridge GPIO clock supports a battery-backed wall clock in the desktop player and reproducible emulation-time clocks in headless sessions, recordings, and native hosts. [Clock options](./input.md#cartridge-clock)
 
 - [ ] **REQ-050 — Cartridge sensors**
 
@@ -303,19 +303,19 @@ The emulator shall support deterministic input recording and playback, including
 
 Users shall be able to capture native-resolution screenshots, processed screenshots, and lossless gameplay recordings.
 
-The macOS player saves native and display-processed PNG screenshots and lossless QuickTime gameplay movies with stereo audio. [Player controls](../docs/input.md)
+The macOS player saves native and display-processed PNG screenshots and lossless QuickTime gameplay movies with stereo audio. [Player controls](./input.md)
 
 - [ ] **REQ-063 — Cheats**
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.
 
-The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled SQLite catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](../docs/input.md#cheats)
+The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled SQLite catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
 
 - [ ] **REQ-064 — Per-game configuration**
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](../docs/input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 
@@ -337,7 +337,7 @@ The emulator shall implement GBA serial communication and link-cable modes with 
 
 The application shall support multiple linked GBA instances on one host, including multiplayer configurations supporting up to four players where applicable.
 
-The macOS player runs a local pair with independent controls and saves. Two-ROM tests cover normal 8-bit, normal 32-bit, and multiplayer transfers, receive registers, and serial interrupts. Hardware timing verification and three- and four-player sessions remain open. [Local link cable](../docs/input.md#local-link-cable)
+The macOS player runs a local pair with independent controls and saves. Two-ROM tests cover normal 8-bit, normal 32-bit, and multiplayer transfers, receive registers, and serial interrupts. Hardware timing verification and three- and four-player sessions remain open. [Local link cable](./input.md#local-link-cable)
 
 - [ ] **REQ-069 — Network multiplayer**
 
@@ -627,4 +627,4 @@ A web application shall be able to embed Zaza, load a user-supplied ROM, deliver
 
 - [x] **REQ-137 — Native Zig embedding**
 
-A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advance frames from button state, consume RGB frames and PCM, and manage saves and in-process checkpoints. The CLI and desktop player use that interface. The host owns presentation, storage and pacing. See [Embedding libzaza](../docs/embedding.md).
+A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advance frames from button state, consume RGB frames and PCM, and manage saves and in-process checkpoints. The CLI and desktop player use that interface. The host owns presentation, storage and pacing. See [Embedding libzaza](./embedding.md).
