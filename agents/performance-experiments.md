@@ -2131,3 +2131,50 @@ These nine-run medians use uninstrumented ReleaseFast Zaza and Release mGBA with
 Across four alternating pairs for each of the 17 local ROMs, the geometric mean of the per-ROM median paired CPU ratios fell 1.27%. Fire Emblem used 2.81% less CPU in the sweep and 2.12% less in a separate eight-pair comparison. The ziggba controls measured −0.35% for interrupts and +0.13% for mode4fliplz. All 232 tests passed. [Library and controls](../.zig-cache/bench/shrek-rl/controls.log) · [Fire Emblem repeat](../.zig-cache/bench/shrek-rl/fire.log)
 
 Donkey Kong and Famicom Mini Zelda showed the largest slowdowns in the sweep. Eight further alternating pairs measured +1.87% CPU for Donkey Kong and +0.30% for Zelda. Shrek's opening still trails mGBA by 15.90 ms in the uninstrumented runs. The Huffman call accounts for an estimated 6.39 ms of excess CPU in the separate instrumented comparison. Its indexed byte load at 0x0D04 is the next handoff to measure. [Control repeats](../.zig-cache/bench/shrek-rl/recheck.log)
+
+#### Huffman tree traversal in Shrek's opening
+
+Starting from `cb38c4a`, all 59,505 scalar executions of `LDRB r10, [r10, r11]` at 0x0D04 in frames 2–500 read the Huffman tree in EWRAM, at 0x02003191–0x020031AB. Extending the BIOS batch to accept an unshifted register offset increased the time spent inside the three Huffman calls from 24.25 to 26.04 ms. mGBA took 17.16 ms in that nine-rotation comparison. [Effective addresses](../.zig-cache/bench/shrek-huff/counts.log) · [Decoder timings](../.zig-cache/bench/shrek-huff/indexed-routines.log)
+
+Twelve fresh boots per build compared four alternatives with stock and mGBA. Build order rotated and reversed. All used the same emibios, software drawing and no input. Times are median process CPU milliseconds. The last column compares each build with stock within each rotation. [Release timings](../.zig-cache/bench/shrek-huff/matrix.log)
+
+| BIOS ARM implementation | Frames 2–500 | Frames 501–1,000 | Frames 2–3,000 | Paired CPU change, frames 2–500 |
+| --- | ---: | ---: | ---: | ---: |
+| Stock | 51.43 | 85.00 | 455.78 | — |
+| Batch the indexed byte load | 53.32 | 88.20 | 462.27 | +3.16% |
+| Handle indexed loads and word transfers in the BIOS transfer helper | 50.97 | 83.45 | 453.49 | −0.63% |
+| Use the mapped RAM handler for additional transfers | 51.63 | 84.26 | 457.25 | −0.13% |
+| Check arithmetic instructions first | 50.12 | 83.19 | 456.07 | −2.02% |
+| mGBA | 33.57 | 62.15 | 424.35 | — |
+
+The decoder retired 4,784,530 guest instructions in both builds. Handling word and indexed transfers reduced scalar steps from 198,111 to 13,480 (93.2%). The indexed load at 0x0D04 went from 59,505 scalar steps to 471. The two byte reads at 0x0CD4 and 0x0CE4 already ran inside the stock batch on over 99% of visits. In a separate nine-rotation comparison the broader transfer helper took 24.11 ms inside Huffman, stock took 24.36 ms and mGBA took 17.24 ms. [Stock instruction counts](../.zig-cache/bench/shrek-huff/mix-stock.log) · [Broader transfer counts](../.zig-cache/bench/shrek-huff/mix-transfers.log) · [Decoder timings](../.zig-cache/bench/shrek-huff/transfers-routines.log)
+
+A second 12-rotation comparison mixed Shrek, Donkey Kong and Fire Emblem. Checking arithmetic first went from a 2.02% saving to a 1.54% increase in Shrek's first window. The broader transfer helper used 0.10% less CPU in that window, 1.39% more in the second window and 0.79% more across 3,000 frames. It used 1.76% less CPU on Donkey Kong and 0.46% less on Fire Emblem over the full run. [Paired control repeat](../.zig-cache/bench/shrek-huff/repeat.log)
+
+Coverage counters recorded zero uses of the added transfer path on Donkey Kong and nine on Fire Emblem in frames 2–3,000. The apparent Donkey Kong gain therefore has no direct explanation in BIOS transfer execution. All four variants stayed in the benchmark workspace. [Control coverage](../.zig-cache/bench/shrek-huff/coverage.log)
+
+Stock reached 65.3% of mGBA throughput in Shrek's first window and 93.1% across the full run. A fresh opening profile attributed 130 of 889 Zaza host samples to indexed background and sprite composition with color effects. The next experiment can count which blend and brightness modes those rows use and time their composition in both cores. [Host profile](../.zig-cache/bench/shrek-huff/stock-profile.log) · [Inline sample sites](../.zig-cache/bench/shrek-huff/stock-sites.log)
+
+#### Indexed brightness in Shrek's opening
+
+In frames 2–500, Zaza's indexed compositor redrew 17,441 rows. Of the 4,185,840 pixels on those rows, 3,607,268 selected brightness increase and 172,440 selected alpha blending. BG0 supplied the only background on 15,040 rows with brightness enabled. OBJ was enabled on all of them, but sprite evaluation produced no visible pixels. Of those rows, 5,918 used one palette index across the entire width. All but one of the 17,441 rows had a uniform window mask. [Effect and pixel counts](../.zig-cache/bench/shrek-color/census.log) · [Single-background rows](../.zig-cache/bench/shrek-color/solid-count.log)
+
+Eleven alternating fresh boots sampled one in 32 visible scanlines with the same rotating sample position in both cores. Estimated time in the visible HBlank renderer was 18.55 ms in Zaza and 9.01 ms in mGBA's software scanline renderer. Rows with brightness increase selected in BLDCNT accounted for 16.28 and 7.41 ms respectively, including cache hits and other drawing work on those rows. A disjoint sample in Zaza estimated 8.11 ms inside indexed effects composition. The estimates subtract each process's measured thread-clock read cost and scale to the full window. [Sampled timings](../.zig-cache/bench/shrek-color/clocks.log)
+
+The retained path checks for a single enabled background selected as a brightness target. If the window mask is uniform and sprites contribute no visible pixels, the compositor can use the existing faded palette before building per-pixel masks. Transparent pixels use the backdrop's own target bit. Text and affine fetches, sprite evaluation and green swap keep their normal ordering. A separate twelve-run timing probe estimated that indexed composition fell from 7.86 to 4.59 ms. Total visible scanline rendering fell from 17.71 to 14.31 ms, with mGBA at 8.79 ms. [Renderer and differential test](../src/display/compositor.zig) · [Stage timings](../.zig-cache/bench/shrek-color/retained-clocks.log)
+
+| Shrek frames | Stock CPU | Updated CPU | mGBA CPU | Stock → updated throughput relative to mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 2–500 | 49.44 ms | 46.32 ms | 33.00 ms | 66.8% → 71.2% |
+| 501–1,000 | 81.29 ms | 79.66 ms | 61.08 ms | 75.1% → 76.7% |
+| 2–3,000 | 443.32 ms | 438.79 ms | 410.64 ms | 92.6% → 93.6% |
+
+These are medians of twelve rotating fresh boots per uninstrumented build. The updated first window used 6.20% less CPU in the paired comparison and sustained 10,772 FPS against mGBA's 15,119. All 1,004 sampled stock framebuffers, the final replay BMP and the 3,000-frame WAV matched. All 14 compositor and display dependency tests passed. [Release timings](../.zig-cache/bench/shrek-color/retained-shrek.log) · [Replay verification](../.zig-cache/bench/shrek-color/retained-verify.log)
+
+Applying the fade before sprite evaluation improved the opening but cost 7.77% across frames 1,001–3,000 in the twelve-run comparison. A counter recorded zero calls to its helper in those later frames. Deferring the palette lookup until after the effects-row cache check saved little, while checking explicitly for solid rows saved less than the retained palette lookup. Extending the source-row cache to track fades separately increased first-window CPU by 4.81%. [Rotated comparisons](../.zig-cache/bench/shrek-color/rotation.log) · [Early-path coverage](../.zig-cache/bench/shrek-color/trial-windows.log) · [Source-cache trial](../.zig-cache/bench/shrek-color/source.log)
+
+An initial palette path also handled multiple enabled backgrounds when the window hid all but one. Its 17-ROM geometric mean increased 1.09%, and Golden Sun took 3.30% more CPU in an eight-pair repeat. Checking for exactly one enabled background before calling the helper preserved the Shrek opening gain. Six further rotations measured 0.37% less CPU than stock on Golden Sun and 1.29% less on Donkey Kong with the narrower check. [Initial library sweep](../.zig-cache/bench/shrek-color/final-controls.log) · [Control repeat](../.zig-cache/bench/shrek-color/control-repeat.log) · [Dispatch comparison](../.zig-cache/bench/shrek-color/gate.log)
+
+The retained build used 0.21% less CPU across the 17 local ROMs, taking the geometric mean of the four-run median paired ratios. The ziggba controls used 0.39% more CPU on interrupts and 0.81% more on mode4fliplz. Eight further alternating pairs measured −1.63% CPU on Donkey Kong, −0.10% on Fire Emblem and +0.04% on Digimon Racing, which had the largest increase in the sweep. The first Shrek window still ranked lowest among the 102 measured game windows at 71.5% of mGBA throughput, followed by The Minish Cap's opening at 73.3%. [Library and controls](../.zig-cache/bench/shrek-color/gated-controls.log) · [Control repeats](../.zig-cache/bench/shrek-color/retained-repeat.log) · [Lowest-throughput windows](../.zig-cache/bench/shrek-color/retained-floor.log)
+
+A fresh profile of the retained Shrek opening placed 73 of 474 host samples directly in BIOS ARM batch execution. The Huffman tree walk executes consecutive right and left shifts at 0x0CDC–0x0CE0 to clear the low address bit, 227,853 times each. The next experiment is to retire this common shift pair together when the remaining cycle and instruction budgets cover both, then compare the register, pipeline and fetch latch with timed stepping at each boundary. [Updated sample sites](../.zig-cache/bench/shrek-color/retained-sites.log) · [Guest instruction counts](../.zig-cache/bench/shrek-huff/mix-stock.log)

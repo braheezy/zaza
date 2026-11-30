@@ -485,6 +485,14 @@ pub const Display = struct {
         objects: *const [video.width]PalettePixel,
         effect: Effects,
     ) void {
+        if (effect.control & 0x80 != 0) {
+            const enabled: u4 = @truncate(self.control >> 8);
+            if (@popCount(enabled) == 1 and effect.control & enabled != 0) {
+                const layer = @ctz(enabled);
+                if (ranks[layer] != absent_rank and
+                    self.drawFadedBackground(row, enabled, &bg_indices[layer], objects, effect)) return;
+            }
+        }
         var masks: [video.width]u8 = undefined;
         for (&masks, objects, 0..) |*mask, obj, x| {
             mask.* = self.windowMask(x, obj.window);
@@ -510,6 +518,38 @@ pub const Display = struct {
             const x = group * 8;
             IndexedEffectGroup.draw(row[x..][0..8], self.palette, layers[0..count], x, objects[x..][0..8], masks[x..][0..8].*, effect);
         }
+    }
+
+    /// Resolve a single faded background directly when all pixels share the same window.
+    noinline fn drawFadedBackground(
+        self: Display,
+        row: *[video.width]video.Rgb,
+        enabled: u8,
+        pixels: *const [video.width]u8,
+        objects: *const [video.width]PalettePixel,
+        effect: Effects,
+    ) bool {
+        if (self.bg_pixel_mask != null) return false;
+        const mask = self.uniformWindowMask() orelse return false;
+        const required = 0x20 | enabled;
+        if (mask & required != required) return false;
+        if (self.control & 0x1000 != 0 and mask & 0x10 != 0) {
+            // A transparent OBJ texel leaves the evaluated scanline at its initial value.
+            const empty: [video.width]PalettePixel = @splat(.{});
+            if (!std.mem.eql(u8, std.mem.asBytes(objects), std.mem.asBytes(&empty))) return false;
+        }
+
+        const backdrop = readHalf(self.palette, 0);
+        const lookup = self.effects_row orelse return false;
+        const level: i8 = @intCast(effect.brightness);
+        const fade = if (effect.control & 0x40 == 0) level else -level;
+        const colors = lookup.cache.faded_palette.lookup(self.palette, fade) orelse return false;
+        const transparent = if (effect.control & (1 << backdrop_layer) != 0)
+            colors[0]
+        else
+            video.decodeColor(backdrop);
+        for (row, pixels) |*out, index| out.* = if (index == 0) transparent else colors[index];
+        return true;
     }
 
     const IndexedEffectGroup = struct {
@@ -1073,6 +1113,57 @@ test "indexed scanlines pick up live BG and OBJ palette writes and fade changes"
                     try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                     try std.testing.expectEqual(expected_latch, latch);
                 }
+            }
+        }
+    }
+}
+
+test "Mode 0 text fades preserve the backdrop, palette writes and semitransparent OBJ" {
+    var regs: DisplayRegisters = .{};
+    regs.write(0x0400_000A, 0x1000); // BG1 uses tile zero and a separate screen map.
+    regs.write(0x0400_0052, 0x0808);
+    var vram: [background_vram_size + object_vram_size]u8 = @splat(0);
+    @memset(vram[background_vram_size..][0..32], 0x11);
+    var palette: [1024]u8 = @splat(0);
+    palette[0..6].* = .{ 0x20, 0x51, 0xD1, 0x13, 0xA6, 0x72 };
+    palette[0x202..0x204].* = .{ 0xD4, 0x21 };
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[i * 8 + 1] = 2;
+    var cache: Display.EffectsCache = .{};
+    var lookup: Display.EffectsCache.Lookup = undefined;
+    const display: Display = .{
+        .control = 0x1200,
+        .green_swap = true,
+        .vertical_windows = .{},
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+        .effects_row = &lookup,
+    };
+    var reference = display;
+    reference.effects_row = null;
+    const all_visible: [video.width]u8 = @splat(0x0F);
+    reference.bg_pixel_mask = &all_visible;
+    for ([_]u16{ 0x0282, 0x02C2, 0x02E2 }) |targets| {
+        regs.write(0x0400_0050, targets);
+        for ([_]u16{ 7, 16 }) |level| {
+            regs.write(0x0400_0054, level);
+            for (0..6) |y| {
+                // Warm the palette, change a BG color, then introduce a blending sprite.
+                @memset(vram[y * 4 ..][0..4], @as(u8, 0x11) * @as(u8, @intCast(y % 3)));
+                if (y % 3 == 2) vram[y * 4] = 0x10;
+                if (y == 2) palette[2] ^= 0x1B;
+                oam[1] = if (y == 5) 4 else 2;
+                lookup = cache.begin(y);
+                var actual: [video.width]video.Rgb = undefined;
+                var expected: @TypeOf(actual) = undefined;
+                var latch: u16 = 0x78AB;
+                var expected_latch = latch;
+                display.renderLine(y, &actual, &latch);
+                reference.renderLine(y, &expected, &expected_latch);
+                try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                try std.testing.expectEqual(expected_latch, latch);
             }
         }
     }
