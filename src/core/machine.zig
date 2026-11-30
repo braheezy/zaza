@@ -273,7 +273,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
     }
     return switch (region) {
         inline .ewram, .iwram, .vram => |ram| blk: {
-            if (!arm) break :blk self.runBatch(limit, .{ .ram_thumb = ram });
+            if (!arm) break :blk self.runBatch(limit, .{ .mapped_thumb = ram });
             const page = (self.cpu.instruction_address >> 8) ^ @intFromEnum(ram);
             const hint = &cache.arm[page % cache.arm.len];
             if (ram == .vram) cache.ran_vram_arm = true;
@@ -281,7 +281,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
                 break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, true);
             break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, false);
         },
-        .bios => if (arm) self.runBatch(limit, .bios) else self.runBatch(limit, .generic),
+        .bios => if (arm) self.runBatch(limit, .bios) else self.runBatch(limit, .{ .mapped_thumb = .bios }),
         .rom => blk: {
             if (arm) break :blk self.runBatch(limit, .rom);
             if (profile != .standard) {
@@ -358,7 +358,7 @@ const BatchMode = union(enum) {
     arm_masked,
     rom,
     ram_arm: Bus.CodeRegion,
-    ram_thumb: Bus.CodeRegion,
+    mapped_thumb: Bus.CodeRegion,
     iwram_jumps,
 };
 
@@ -368,18 +368,18 @@ inline fn runBatch(self: *Machine, limit: usize, comptime mode: BatchMode) !usiz
 
 fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint: ?*Cpu.ArmDispatchHint, comptime cross_mappings: bool) !usize {
     const bus = &self.bus;
-    const ram: ?Bus.CodeRegion = switch (mode) {
-        .ram_arm, .ram_thumb => |region| region,
+    const mapped_region: ?Bus.CodeRegion = switch (mode) {
+        .ram_arm, .mapped_thumb => |region| region,
         .iwram_jumps => .iwram,
         else => null,
     };
-    const code = if (ram) |region| bus.codeMapping(region) else switch (mode) {
+    const code = if (mapped_region) |region| bus.codeMapping(region) else switch (mode) {
         .bios => bus.codeMapping(.bios),
         .rom => bus.codeMapping(.rom),
         else => {},
     };
-    const iwram = mode == .iwram_jumps or (mode == .ram_arm and ram == .iwram);
-    const thumb = mode == .ram_thumb;
+    const iwram = mode == .iwram_jumps or (mode == .ram_arm and mapped_region == .iwram);
+    const thumb = mode == .mapped_thumb;
     const region = self.cpu.instruction_address >> 24;
     const arm_state = if (mode == .generic) self.cpu.inArmState() else !thumb;
     const defer_irq_access = mode == .arm_dispatch or mode == .arm_masked or mode == .generic or mode == .bios;
@@ -392,7 +392,7 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
     };
     var index: usize = 0;
     while (index < limit) {
-        if (ram != null or mode == .rom or mode == .bios) {
+        if (mapped_region != null or mode == .rom or mode == .bios) {
             const before_edge = bus.batch_deadline - self.elapsed_cycles;
             const budget = before_edge -| 1;
             const run = if (mode == .bios)
@@ -401,7 +401,7 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
                 self.cpu.runMappedThumb(bus, code, limit - index, budget)
             else if (mode == .ram_arm)
                 self.cpu.runMappedArmAdaptive(bus, code, limit - index, budget, hint.?)
-            else if (ram != null)
+            else if (mapped_region != null)
                 self.cpu.runMappedArm(bus, code, limit - index, budget, mode == .iwram_jumps)
             else
                 self.cpu.runRomAluSpan(bus, code, u32, limit - index, budget);
@@ -661,6 +661,40 @@ test "BIOS LZ77 WRAM and VRAM calls match timed steps through the copy and retur
         const result = if (swi == 0x11) machine.bus.ewram[0..20] else machine.bus.vram[0..20];
         try std.testing.expectEqualSlices(u8, &([_]u8{ 0x12, 0x34 } ** 10), result);
     }
+}
+
+test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
+    const std = @import("std");
+    const bios = @embedFile("emibios");
+    var rom: [64]u8 = @splat(0);
+    rom[0..4].* = .{ 0, 0, 0x15, 0xef }; // SWI RLUnCompVram.
+    rom[4..8].* = .{ 0xfe, 0xff, 0xff, 0xea };
+    // Mix odd-length runs and literals so packed halfwords cross run boundaries.
+    rom[32..44].* = .{ 0x30, 12, 0, 0, 0x82, 0xa5, 2, 1, 2, 3, 0x81, 0xc7 };
+    var machine: Machine = undefined;
+    machine.initCartridgeWithBios(&rom, bios);
+    machine.cpu.registers[0] = Bus.rom_base + 32;
+    machine.cpu.registers[1] = Bus.vram_base;
+    var reference = machine;
+    // Stop around individual Thumb fetches and then batch across a display edge.
+    var entered = false;
+    for (0..1024) |i| {
+        if (!entered and !machine.cpu.inArmState()) {
+            entered = true;
+            const advance = timing.hblank_start - machine.elapsed_cycles - 32;
+            machine.advanceClock(advance);
+            reference.advanceClock(advance);
+        }
+        const count = try machine.stepBatch(1 + i % 8);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+    } else return error.BiosDidNotReturn;
+    try std.testing.expect(entered);
+    const expected = [_]u8{ 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 1, 2, 3, 0xc7, 0xc7, 0xc7, 0xc7 };
+    try std.testing.expectEqualSlices(u8, &expected, machine.bus.vram[0..expected.len]);
 }
 
 test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {

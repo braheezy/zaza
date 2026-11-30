@@ -53,8 +53,7 @@ fn ThumbDispatch(comptime BusPtr: type) type {
     };
 }
 
-// RAM is writable. Fetch before a data store, and keep both queued halfwords
-// until they execute or a taken branch refills the pipeline.
+/// Run mapped Thumb instructions, fetching lookahead before a store can overwrite RAM.
 pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
     const region = @TypeOf(code).region;
     const fetch_cycles = @TypeOf(code).fetchCycles(u16);
@@ -62,6 +61,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
     var pc = self.instruction_address;
     var queue = self.pipeline orelse return run;
     var latch = bus.prefetch_word;
+    var nonsequential = false;
     const internal_before = self.internal_cycles;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         const fetch = pc +% 4;
@@ -74,6 +74,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         var next_latch = if (region != .iwram) @as(u32, next) * 0x0001_0001 else (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
         var extra: u8 = 0;
         const available = budget - run.cycles - fetch_cycles;
+        const branch = op >= 0xD000 and op < 0xDE00 or op >> 11 == 0x1C;
         if (op < 0x4000 or op & 0xFFC0 == 0x4280) {
             executeThumbLowAlu(self, op, op) catch unreachable;
         } else if (op >> 12 == 7) {
@@ -87,7 +88,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 finishThumbLoad(self, reg, bus.stableSaveByte(address) orelse break);
                 break :blk cycles;
             };
-        } else if (op >= 0xD000 and op < 0xDE00 or op >> 11 == 0x1C) {
+        } else if (branch) {
             const unconditional = op >> 11 == 0x1C;
             if (unconditional or evaluateCondition(@truncate(op >> 8), self.readFlags())) {
                 next_pc = thumbBranchTarget(fetch, op, unconditional);
@@ -97,7 +98,10 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 next_latch = if (region != .iwram) next_queue[1] * 0x0001_0001 else if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
                 extra = 2 * fetch_cycles;
             }
+        } else if (region == .bios) {
+            extra = biosThumbOperation(self, bus, code, op, fetch, available) orelse break;
         } else break;
+        if (region == .bios) nonsequential = extra != 0 and !branch;
         latch = next_latch;
         queue = next_queue;
         pc = next_pc;
@@ -108,9 +112,54 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         self.instruction_address = pc;
         self.pipeline = queue;
         const internal = self.internal_cycles - internal_before;
+        // BIOS fetches drive the entire aligned word, including on a branch refill.
+        if (region == .bios) latch = code.read(u32, (pc + 2) & ~@as(u32, 3));
         bus.finishRamCodeRun(run.cycles - internal, internal, latch);
+        if (region == .bios) {
+            bus.bios_fetch_word = latch;
+            bus.next_fetch_nonsequential = nonsequential;
+        }
     }
     return run;
+}
+
+/// Execute the shifts and transfers used to unpack BIOS runs into VRAM.
+inline fn biosThumbOperation(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    op: u16,
+    fetch: u32,
+    budget: u64,
+) ?u8 {
+    if (op == 0x46C0) return 0; // MOV r8, r8.
+    switch (op & 0xffc0) {
+        0x4080 => {
+            if (budget == 0) return null;
+            executeThumbRegisterAlu(self, 0x4080, op); // LSL by register.
+            return 1;
+        },
+        0x4300 => {
+            executeThumbRegisterAlu(self, 0x4300, op); // ORR.
+            return 0;
+        },
+        else => {},
+    }
+    if (op & 0xf800 == 0x4800) {
+        const address = thumbLiteralAddress(fetch, op);
+        if (budget < 2 or !code.contains(address)) return null;
+        finishThumbLoad(self, @truncate(op >> 8), code.read(u32, address));
+        return 2;
+    }
+    switch (op & 0xf800) {
+        0x9800, 0x8000 => {
+            const transfer = decodeThumbTransfer(self, op, op).?;
+            if (transfer.operation == .ldr)
+                return self.accessRam(bus, .work, .word, transfer.address, transfer.register, true, budget);
+            return self.accessRam(bus, .work_and_video, .halfword, transfer.address, transfer.register, false, budget);
+        },
+        else => return null,
+    }
 }
 
 const ThumbStep = packed struct(u8) {

@@ -2113,3 +2113,21 @@ Nine rotating runs per build measured a 14.28% median paired CPU saving in the f
 Four alternating pairs per ROM measured a 1.19% reduction in the geometric mean of the paired CPU ratios across the 17 local games. Donkey Kong used 1.08% less CPU and Famicom Mini Zelda 1.60% less. Fire Emblem: The Sacred Stones had the largest increase, 2.66% in the sweep and 2.41% in an eight-pair repeat. Both ziggba controls improved, by 1.04% on interrupts and 0.80% on mode4fliplz. Shrek's settled menu remained near mGBA throughput (99.6–101.1%). [Library and controls](../.zig-cache/bench/shrek-decoders/retained-controls.log) · [Fire Emblem repeat](../.zig-cache/bench/shrek-decoders/fire-emblem.log)
 
 The updated decoder timing still leaves about 6 ms in each of the two routines relative to mGBA in the same rotation. A next trial can use the existing mapped Thumb arithmetic and branch handling for the BIOS VRAM run-length loop. Its tests need to compare the protected BIOS fetch word with timed halfword fetches at branches and device deadlines. Keep Fire Emblem as a control.
+
+#### Thumb run-length decoding into VRAM
+
+The hot Thumb loop loads a saved run byte from the stack, shifts it into the low or high half of a packed pixel, and writes the result with STRH. Shrek's first 500 frames previously single-stepped 746,218 instructions in the range 0x0EDC–0x0F0F. BIOS Thumb execution now uses the mapped runner for arithmetic and branches. It also handles the loop's register shifts, ORR, padding, stack and literal loads, and halfword stores within the available device budget. At batch exit the last halfword fetch determines which aligned 32-bit BIOS word is visible to protected reads. [Loop disassembly](../.zig-cache/bench/shrek-rl/routine.asm) · [Thumb runner](../src/core/thumb.zig)
+
+In nine rotating runs per build from a fresh Shrek boot, the two run-length calls in frames 2–500 took 8.06 ms of thread CPU on stock, 2.92 ms on the candidate and 2.31 ms on mGBA. This closed 5.14 ms of the 5.75 ms decoder gap. The ARM Huffman calls measured 22.67 ms, 22.68 ms and 16.29 ms respectively. Timers include device work during each call and stop at the frame boundary. [Per-decoder timings](../.zig-cache/bench/shrek-rl/routines.log)
+
+| Shrek frames, median CPU time | Stock Zaza | Updated Zaza | mGBA | Stock → updated throughput relative to mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 2–500 | 54.44 ms | 48.27 ms | 32.37 ms | 59.5% → 67.1% |
+| 501–1,000 | 86.42 ms | 79.84 ms | 59.72 ms | 69.1% → 74.8% |
+| 2–3,000 | 447.14 ms | 432.92 ms | 402.15 ms | 89.9% → 92.9% |
+
+These nine-run medians use uninstrumented ReleaseFast Zaza and Release mGBA with software drawing, idle detection, the same emibios and no input. Each process booted anew and timing began after frame 1. The full-window values are medians of per-run totals. The retained build reproduced 1,004 stock framebuffers including every frame of the first 1,000, the final replay BMP and the full WAV. A differential test decodes a mix of odd-length runs and literals through the BIOS SWI and compares the CPU, entire bus, elapsed cycles and output against timed stepping across a display edge. [Release timings](../.zig-cache/bench/shrek-rl/shrek.log) · [Capture check](../.zig-cache/bench/shrek-rl/verify.log) · [Differential test](../src/core/machine.zig)
+
+Across four alternating pairs for each of the 17 local ROMs, the geometric mean of the per-ROM median paired CPU ratios fell 1.27%. Fire Emblem used 2.81% less CPU in the sweep and 2.12% less in a separate eight-pair comparison. The ziggba controls measured −0.35% for interrupts and +0.13% for mode4fliplz. All 232 tests passed. [Library and controls](../.zig-cache/bench/shrek-rl/controls.log) · [Fire Emblem repeat](../.zig-cache/bench/shrek-rl/fire.log)
+
+Donkey Kong and Famicom Mini Zelda showed the largest slowdowns in the sweep. Eight further alternating pairs measured +1.87% CPU for Donkey Kong and +0.30% for Zelda. Shrek's opening still trails mGBA by 15.90 ms in the uninstrumented runs. The Huffman call accounts for an estimated 6.39 ms of excess CPU in the separate instrumented comparison. Its indexed byte load at 0x0D04 is the next handoff to measure. [Control repeats](../.zig-cache/bench/shrek-rl/recheck.log)
