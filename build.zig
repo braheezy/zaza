@@ -15,6 +15,8 @@ pub fn build(b: *Build) void {
     });
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
 
+    addWeb(b, optimize, bios);
+
     // Load dependencies
     const parser = b.lazyDependency("ini", .{ .target = target, .optimize = optimize }) orelse return;
 
@@ -54,6 +56,39 @@ pub fn build(b: *Build) void {
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
+}
+
+fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) void {
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const lib = frontendModule(b, target, optimize, "src/lib.zig", &.{});
+    lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
+    const imports: []const Module.Import = &.{.{ .name = "libzaza", .module = lib }};
+    const module = frontendModule(b, target, optimize, "src/web/wasm.zig", imports);
+    const wasm = b.addExecutable(.{ .name = "zaza", .root_module = module });
+    wasm.entry = .disabled;
+    wasm.export_memory = true;
+    wasm.rdynamic = true;
+    module.strip = true;
+    wasm.stack_size = 1024 * 1024;
+    const web = b.step("web", "Install the static-site WebAssembly package");
+    const package = b.addWriteFiles();
+    _ = package.addCopyFile(wasm.getEmittedBin(), "zaza.wasm");
+    _ = package.addCopyFile(b.path("src/web/zaza.mjs"), "zaza.mjs");
+    inline for (.{ "LICENSE", "NOTICE" }) |name| {
+        _ = package.addCopyFile(b.path("vendor/emibios/" ++ name), "emibios/" ++ name);
+    }
+    const files = package.getDirectory();
+    b.addNamedLazyPath("web", files);
+    const player = b.addWriteFiles();
+    _ = player.addCopyDirectory(files, "", .{});
+    _ = player.addCopyFile(b.path("src/web/index.html"), "index.html");
+    const player_files = player.getDirectory();
+    b.addNamedLazyPath("web_player", player_files);
+    web.dependOn(&b.addInstallDirectory(.{
+        .source_dir = player_files,
+        .install_dir = .prefix,
+        .install_subdir = "web",
+    }).step);
 }
 
 fn installNotices(b: *Build, parser: *Build.Dependency) *Build.Step {

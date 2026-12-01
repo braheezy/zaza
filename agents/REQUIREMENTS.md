@@ -623,7 +623,7 @@ The released application shall expose a documented, stable interface for an agen
 
 - [ ] **REQ-136 — Efficient web embedding**
 
-A web application shall be able to embed Zaza, load a user-supplied ROM, deliver controller input, and present video and audio using the same emulation core as the desktop player. Optimize against measurements from a representative embedded game, including download size, time to the first playable frame, frame pacing, and audio underruns. WebAssembly is the leading candidate. The packaging, browser APIs, and performance targets remain open design decisions.
+A web application shall be able to embed Zaza, load a user-supplied ROM, deliver controller input, and present video and audio using the same emulation core as the desktop player. Optimize against measurements from a representative embedded game, including download size, time to the first playable frame, frame pacing, and audio underruns. The initial WebAssembly package exposes ROM loading, input, video, PCM and battery saves. Browser playback and performance targets remain open. [Web embedding guide](./web.md)
 
 - [x] **REQ-137 — Native Zig embedding**
 

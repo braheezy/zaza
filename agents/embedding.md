@@ -1,5 +1,7 @@
 # Embedding libzaza
 
+For static sites, see [Embedding Zaza on a static site](./web.md).
+
 Add Zaza as a Zig package dependency named `zaza` using the Zig version in its
 manifest. In your build, import the public module into your host executable.
 
