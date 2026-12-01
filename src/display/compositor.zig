@@ -329,6 +329,7 @@ pub const Display = struct {
         text_pixels: *[4][video.width]u8,
         latch: *u16,
         cache: *TextRowCache,
+        objects: *Sprites.ObjectSnapshot,
     ) ?RowSource {
         const mode = self.control & 7;
         const enabled: u4 = @truncate(self.control >> 8);
@@ -340,7 +341,7 @@ pub const Display = struct {
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
         const front = self.frontRow(Effects.init(self.registers), y) orelse return null;
         if (front.brightness) return null;
-        if (self.hasObjectCandidates(y)) return null;
+        if (self.control & 0x1000 != 0 and objects.hasCandidates(self.oam, y)) return null;
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
         const mosaic = self.registers.stored(0x0400_004C);
         if (mode == 0) {
@@ -360,15 +361,6 @@ pub const Display = struct {
             return .{ .indexed = &text_pixels[layer] };
         }
         return self.bitmapRowSource(y, mosaic);
-    }
-
-    /// Check whether any latched sprite could cover this scanline.
-    fn hasObjectCandidates(self: Display, y: usize) bool {
-        if (self.control & 0x1000 == 0) return false;
-        for (0..16) |group| {
-            if (Sprites.objectCandidates(self.oam, group * 8, @intCast(y), false) != 0) return true;
-        }
-        return false;
     }
 
     /// Return a contiguous source row for a unit-step Mode 3 or Mode 4 background.
@@ -396,7 +388,7 @@ pub const Display = struct {
         if (effect.control & 0x84 != 0x84 or effect.brightness == 0) return false;
         if (self.control & 0xE400 != 0x0400 or self.bg_pixel_mask != null) return false;
         const source = self.bitmapRowSource(y, mosaic) orelse return false;
-        if (self.hasObjectCandidates(y)) return false;
+        if (self.control & 0x1000 != 0 and Sprites.hasObjectCandidates(self.oam, y)) return false;
 
         const brighten = effect.control & 0x40 == 0;
         if (effect.brightness == 16) {

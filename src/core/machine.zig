@@ -487,6 +487,7 @@ fn renderVisibleLines(self: *Machine, end: u64) u64 {
 inline fn latchOam(self: *Machine) void {
     if (self.bus.oam_latch == .clean) return;
     self.line_oam = self.bus.oam;
+    self.scanline_cache.tiled.objects.onLatch();
     if (self.bus.oam_latch == .dirty) self.bus.oam_latch = .clean;
 }
 
@@ -536,7 +537,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
             self.scanline_cache.valid.isSet(line)) self.scanline_cache.aligned_text[line] else null,
         .pixels = self.scanline_cache.source_bytes[line * video.width ..][0..video.width],
     };
-    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache);
+    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache, &cache.tiled.objects);
     self.scanline_cache.aligned_text[line] = text_cache.next;
     if (source != null) {
         self.scanline_cache.effects.valid.unset(line);
@@ -2733,6 +2734,44 @@ test "plain row reuse checks latched OAM for vertically wrapped sprites" {
     machine.renderAtHBlank(2 * timing.cycles_per_frame + timing.hblank_start);
     try std.testing.expect(!machine.scanline_cache.valid.isSet(0));
     try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+
+    // Toggling OBJ only changes whether we consult the cached result.
+    bus.dispcnt &= ~@as(u16, 0x1000);
+    machine.renderAtHBlank(3 * timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+    bus.dispcnt |= 0x1000;
+    bus.oam_latch = .clean;
+    bus.writeData(u16, Bus.oam_base, 0x0200);
+    machine.renderAtHBlank(4 * timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[0][0]);
+    machine.renderAtHBlank(5 * timing.cycles_per_frame + timing.hblank_start);
+    try std.testing.expect(machine.scanline_cache.valid.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[0][0]);
+}
+
+test "sprite coverage follows the latched canvas across HBlank" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x1040;
+    bus.writeData(u16, Bus.palette_base, 0x7C00);
+    bus.writeData(u16, Bus.palette_base + 514, 0x001F);
+    @memset(bus.vram[0x10000..][0..32], 0x11);
+    for (1..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i * 8)), 0x0200);
+    machine.latchOam();
+    bus.oam_latch = .clean;
+
+    // The 8x8 sprite ends on line 7. Its new Y is latched after drawing line 8.
+    for (0..12) |y| {
+        if (y == 8) bus.writeData(u16, Bus.oam_base, 9);
+        if (y == 10) bus.writeData(u16, Bus.oam_base, 40);
+        machine.renderAtHBlank(y * timing.cycles_per_line + timing.hblank_start);
+        const covered = y < 8 or y == 9 or y == 10;
+        const expected = video.decodeColor(if (covered) 0x001F else 0x7C00);
+        try std.testing.expectEqual(expected, machine.rendered_frame[y][0]);
+        try std.testing.expectEqual(!covered, machine.scanline_cache.valid.isSet(y));
+    }
 }
 
 test "composited bitmap rows track pixels in upper VRAM, affine origins and palette" {

@@ -16,6 +16,43 @@ control: u16,
 oam: *const [1024]u8,
 vram: *const [background_vram_size + object_vram_size]u8,
 
+/// Tracks the sprite coverage and palette banks of the composited row snapshot.
+pub const ObjectSnapshot = struct {
+    oam: [1024]u8 = undefined,
+    palette_banks: [video.height]u16 = undefined,
+    state: enum { empty, unchecked, matching, changed } = .empty,
+
+    pub fn update(self: *ObjectSnapshot, oam: *const [1024]u8) void {
+        self.oam = oam.*;
+        objectPaletteBanks(oam, &self.palette_banks);
+        self.state = .matching;
+    }
+
+    /// A fresh latch can contain the same bytes, including after an identical DMA write.
+    pub fn onLatch(self: *ObjectSnapshot) void {
+        if (self.state != .empty) self.state = .unchecked;
+    }
+
+    pub fn matches(self: *ObjectSnapshot, oam: *const [1024]u8) bool {
+        if (self.state == .unchecked)
+            self.state = if (std.mem.eql(u8, &self.oam, oam)) .matching else .changed;
+        return self.state == .matching;
+    }
+
+    pub fn hasCandidates(self: *ObjectSnapshot, oam: *const [1024]u8, y: usize) bool {
+        // Every sprite that covers this row contributes at least one palette bank.
+        if (self.matches(oam)) return self.palette_banks[y] != 0;
+        return hasObjectCandidates(oam, y);
+    }
+};
+
+pub fn hasObjectCandidates(oam: *const [1024]u8, y: usize) bool {
+    for (0..16) |group| {
+        if (objectCandidates(oam, group * 8, @intCast(y), false) != 0) return true;
+    }
+    return false;
+}
+
 pub fn objectPaletteBanks(oam: *const [1024]u8, banks: *[video.height]u16) void {
     banks.* = @splat(0);
     for (0..128) |i| {
