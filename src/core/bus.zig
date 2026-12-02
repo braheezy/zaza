@@ -126,6 +126,8 @@ obj_vram_revision: u64 = 0,
 // calls the caller can also change the backing bytes directly.
 oam_latch: enum { untracked, dirty, clean } = .untracked,
 rtc: ?@import("../hardware/rtc.zig") = null,
+// Indexed rows consume this flag after checking the background palette.
+bg_palette_dirty: bool = true,
 
 /// Sample BG enables for this scanline, then advance their two-line startup delay.
 pub fn scanlineDisplayControl(self: *Bus) u16 {
@@ -841,6 +843,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
             const memory = if (region == 5) &self.palette else &self.oam;
             const offset = aligned % memory.len;
             if (offset + size > memory.len) return false;
+            if (!load and region == 5 and offset < 512) self.bg_palette_dirty = true;
             break :blk memory[offset..][0..size];
         },
         else => self.ramWordSpan(aligned, count) orelse return false,
@@ -1083,6 +1086,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         return;
     }
     if (paletteOffset(aligned_address)) |offset| {
+        if (offset < 512) self.bg_palette_dirty = true;
         if (T == u8) {
             // Palette RAM drives both byte lanes on a byte store.
             const halfword_offset = offset & ~@as(u32, 1);
@@ -1772,6 +1776,18 @@ test "palette RAM mirrors share storage and byte writes update only the addresse
     bus.writeData(u16, 0x05FF_FFFE, 0xFEDC);
     try std.testing.expectEqual(@as(u16, 0xFEDC), bus.readData(u16, palette_base + 0x3FE));
     try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, palette_base));
+}
+
+test "palette block stores recheck the background half across mirrors" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.bg_palette_dirty = false;
+    var words = [_]u32{ 0x7C00, 0x03E0 };
+    try std.testing.expect(bus.transferRegisterWords(palette_base + 0x600, &words, false));
+    try std.testing.expect(!bus.bg_palette_dirty);
+    try std.testing.expect(bus.transferRegisterWords(palette_base + 0x5FC, &words, true));
+    try std.testing.expect(!bus.bg_palette_dirty);
+    try std.testing.expect(bus.transferRegisterWords(palette_base + 0x5FC, &words, false));
+    try std.testing.expect(bus.bg_palette_dirty);
 }
 
 test "VRAM widths and mirrors share storage with a hole in bitmap modes" {

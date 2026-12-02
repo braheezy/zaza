@@ -142,6 +142,8 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_access_deadline")) {
                 // Recalculate this deadline when an ARM batch starts.
                 if (reading) value.irq_access_deadline = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "bg_palette_dirty")) {
+                if (reading) value.bg_palette_dirty = true;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "oam_latch")) {
                 if (reading) value.oam_latch = .untracked;
             } else if (comptime T == Bus and (std.mem.eql(u8, f.name, "bg_vram_revision") or

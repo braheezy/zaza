@@ -195,6 +195,11 @@ pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
 
 /// Return at the next VBlank or yield for external input when STOP suspends the LCD clock.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
+    self.scanline_cache.track_palette_writes = true;
+    defer {
+        self.scanline_cache.track_palette_writes = false;
+        self.bus.bg_palette_dirty = true;
+    }
     self.bus.oam_latch = .dirty;
     defer self.bus.oam_latch = .untracked;
     return switch (self.cartridge_profile) {
@@ -543,7 +548,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
         self.scanline_cache.effects.valid.unset(line);
         self.scanline_cache.tiled.valid.unset(line);
     }
-    if (!self.scanline_cache.reuse(line, source, self.bus.palette[0..512])) {
+    if (!self.scanline_cache.reuse(line, source, &self.bus)) {
         const row = &self.rendered_frame[line];
         if (source) |plain| {
             display.renderPlainRow(row, plain);
@@ -2628,6 +2633,28 @@ test "Thumb OAM stores across HBlank match timed execution" {
             try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12 }, batched.bus.oam[0..2]);
         }
     }
+}
+
+test "indexed rows observe host palette edits and HBlank DMA on the next line" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA }); // B to self.
+    const bus = &machine.bus;
+    bus.dispcnt = 0;
+    bus.writeData(u16, Bus.palette_base, 0x001F);
+    try machine.runToVBlank(timing.cycles_per_frame);
+    try std.testing.expectEqual(video.decodeColor(0x001F), machine.rendered_frame[1][0]);
+
+    // The host can change palette memory directly between frame calls.
+    std.mem.writeInt(u16, bus.palette[0..2], 0x03E0, .little);
+    const channel = @import("../hardware/dma.zig").end - 12;
+    bus.writeData(u16, Bus.iwram_base, 0x7C00);
+    bus.writeData(u32, channel, Bus.iwram_base);
+    bus.writeData(u32, channel + 4, Bus.palette_base + 0x400); // Mirrored backdrop.
+    bus.writeData(u32, channel + 8, 0xA000_0001);
+    try machine.runToVBlank(timing.cycles_per_frame);
+    try std.testing.expectEqual(video.decodeColor(0x03E0), machine.rendered_frame[0][0]);
+    try std.testing.expectEqual(video.decodeColor(0x7C00), machine.rendered_frame[1][0]);
 }
 
 test "reused text rows still fetch VRAM and respect palette and backdrop effects" {

@@ -5,6 +5,8 @@ const Display = @import("compositor.zig").Display;
 const video = @import("video.zig");
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 
+// Only the frame runner owns palette memory between scanlines.
+track_palette_writes: bool = false,
 forced_blank: ScanlineValidRows = .initEmpty(),
 effects: Display.EffectsCache = .{},
 valid: ScanlineValidRows = .initEmpty(),
@@ -19,7 +21,7 @@ pub fn reuse(
     self: *ScanlineCache,
     line: usize,
     source: ?Display.RowSource,
-    palette: *const [512]u8,
+    bus: *@import("../core/bus.zig"),
 ) bool {
     const row = source orelse {
         if (self.valid.isSet(line)) self.valid.unset(line);
@@ -33,9 +35,13 @@ pub fn reuse(
                 self.format = format;
             }
             if (comptime format == .indexed) {
-                if (!mem.eql(u8, &self.palette, palette)) {
-                    self.valid = .initEmpty();
-                    self.palette = palette.*;
+                if (bus.bg_palette_dirty) {
+                    const palette = bus.palette[0..512];
+                    if (!mem.eql(u8, &self.palette, palette)) {
+                        self.valid = .initEmpty();
+                        self.palette = palette.*;
+                    }
+                    bus.bg_palette_dirty = !self.track_palette_writes;
                 }
             }
 
