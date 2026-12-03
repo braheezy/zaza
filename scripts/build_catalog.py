@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "src/catalog.sqlite"
+OUTPUT = ROOT / "src/library/catalog.sqlite"
 
 
 def build(output):
@@ -37,23 +37,23 @@ def build(output):
             CREATE INDEX cheat_by_rom ON cheat(rom_sha1);
         """)
         db.execute("INSERT INTO release VALUES (?)", (source["revision"],))
-        for line in (ROOT / "src/gba_titles.tsv").read_text().splitlines():
+        for line in (ROOT / "src/library/gba_titles.tsv").read_text().splitlines():
             sha1, title = line.split("\t", 1)
             if not re.fullmatch(r"[0-9a-f]{40}", sha1) or not title:
                 raise ValueError(line)
             db.execute("INSERT INTO rom(sha1,title) VALUES (?,?)", (sha1, title))
-        for line in (ROOT / "src/gba_media.tsv").read_text().splitlines():
+        for line in (ROOT / "src/library/gba_media.tsv").read_text().splitlines():
             sha1, front, back, cart, spine = line.split("\t")
             updated = db.execute("UPDATE rom SET front=?,back=?,cart=?,spine=? WHERE sha1=?",
                                  (front, back, cart, spine, sha1))
             if updated.rowcount != 1:
                 raise ValueError(f"Artwork has no matching ROM: {sha1}")
-        hacks = json.loads((ROOT / "src/gba_hack_catalog.json").read_text())
+        hacks = json.loads((ROOT / "src/library/gba_hack_catalog.json").read_text())
         ids_by_image = {}
         for order, (hack_id, title, base, screenshot) in enumerate(hacks):
             db.execute("INSERT INTO hack VALUES (?,?,?,?,?)", (hack_id, title, base, screenshot, order))
             ids_by_image[screenshot] = hack_id
-        for line in (ROOT / "src/gba_hack_screens.tsv").read_text().splitlines():
+        for line in (ROOT / "src/library/gba_hack_screens.tsv").read_text().splitlines():
             name, screenshot = line.split("\t")
             db.execute("INSERT INTO hack_alias VALUES (?,?)", (name, ids_by_image[screenshot]))
         for item in source["cheats"]:

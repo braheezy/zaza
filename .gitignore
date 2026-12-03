@@ -1,5 +1,4 @@
 agent/*
-!agent/REQUIREMENTS.md
 zig-out/
 CPU-TEST-RESOURCES.md
 *.pdf

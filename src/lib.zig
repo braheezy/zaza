@@ -1,16 +1,16 @@
 //! Caller-owned GBA emulation. All mutable state belongs to one Emulator.
-const Machine = @import("machine.zig");
-const MatrixMemory = @import("matrix_memory.zig");
+const Machine = @import("core/machine.zig");
+const MatrixMemory = @import("hardware/matrix_memory.zig");
 const std = @import("std");
-pub const video = @import("video.zig");
-pub const input = @import("input.zig");
-pub const LinkCable = @import("link_cable.zig");
-pub const AudioCapture = @import("audio.zig").Capture;
-pub const sample_rate = @import("audio.zig").sample_rate;
-pub const SaveMemory = @import("save_memory.zig");
-pub const cycles_per_frame = @import("timing.zig").cycles_per_frame;
+pub const video = @import("display/video.zig");
+pub const input = @import("core/input.zig");
+pub const LinkCable = @import("core/link_cable.zig");
+pub const AudioCapture = @import("audio/audio.zig").Capture;
+pub const sample_rate = @import("audio/audio.zig").sample_rate;
+pub const SaveMemory = @import("hardware/save_memory.zig");
+pub const cycles_per_frame = @import("core/timing.zig").cycles_per_frame;
 pub const frame_period_ns = cycles_per_frame * std.time.ns_per_s / (1 << 24);
-pub const Bios = [@import("bus.zig").bios_size_bytes]u8;
+pub const Bios = [@import("core/bus.zig").bios_size_bytes]u8;
 const linear_rom_size = 32 * 1024 * 1024;
 pub const max_rom_size = MatrixMemory.rom_size;
 
@@ -20,7 +20,7 @@ pub fn validateRom(rom: []const u8) !void {
         return error.RomTooLarge;
 }
 
-pub const Rtc = @import("rtc.zig");
+pub const Rtc = @import("hardware/rtc.zig");
 pub const Options = struct {
     rtc_start: i64 = Rtc.epoch,
     rtc_enabled: ?bool = null,
@@ -49,7 +49,7 @@ pub const Emulator = struct {
     /// Observe the exact cartridge instruction selected by a cheat master code.
     /// Ordinary frames continue to use the batched CPU path.
     pub fn runFrameWithHook(self: *Emulator, buttons: input.Buttons, address: u32, context: anytype, comptime handler: anytype) !void {
-        const timing = @import("timing.zig");
+        const timing = @import("core/timing.zig");
         const m = &self.machine;
         m.bus.setPressedButtons(buttons);
         m.bus.oam_latch = .dirty;

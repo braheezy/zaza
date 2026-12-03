@@ -1,0 +1,135 @@
+# Embedding libzaza
+
+For static sites, see [Embedding Zaza on a static site](./web.md).
+
+Add Zaza as a Zig package dependency named `zaza` using the Zig version in its
+manifest. In your build, import the public module into your host executable.
+
+```zig
+const zaza = b.dependency("zaza", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("libzaza", zaza.module("libzaza"));
+```
+
+A terminal renderer, native app or agent can all use the same frame loop.
+Allocate one emulator per console. ROM and optional custom BIOS bytes are
+borrowed and must remain alive and immutable, including while checkpoints exist.
+
+```zig
+const gba = @import("libzaza");
+
+const emu = try allocator.create(gba.Emulator);
+defer allocator.destroy(emu);
+try emu.init(rom, .{}); // Cartridge entry point, bundled emibios.
+
+var pixels: gba.video.Frame = undefined;
+const buttons = gba.input.Button.a.mask() | gba.input.Button.right.mask();
+try emu.runFrame(buttons);
+try emu.snapshotFrame(&pixels);
+// pixels[y][x] has red, green and blue fields. The host owns the copy.
+```
+
+Pass the complete held-button mask each frame, or zero to release all buttons.
+One call advances to the next VBlank or returns when the ROM enters STOP.
+Keep supplying input at the usual cadence during STOP. The CPU, display and
+audio clocks stay frozen until an enabled wake interrupt arrives. The host controls pacing
+(`gba.frame_period_ns`) and serializes calls for each instance. A terminal host
+can combine two rows of the 240 × 160 frame per row of half-block characters.
+To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
+
+Audio is optional. Attach a `gba.AudioCapture{ .writer = writer }` with
+`setAudioCapture(&capture)`. The writer receives interleaved left and right
+signed 16-bit little-endian samples at `gba.sample_rate` during emulation.
+Keep the capture and writer at stable addresses until detached with
+`setAudioCapture(null)`. A streaming host can reset the capture byte counter
+after consuming each batch. The desktop player handles device buffering and
+resampling. The CLI uses the same output for WAV files.
+
+Use `saveMemory().load(bytes)` to import battery data and copy
+`saveMemory().bytes()` to persist it. Clear `dirty` after storage succeeds.
+For branching a session, allocate an `Emulator.Checkpoint`, call
+`checkpoint(out)` and later `restore(out)`. Restoring keeps the destination's
+audio sink. Checkpoints are in-process values and borrow the original images.
+
+The public distribution is a Zig module. Its build fetches the pinned emibios
+image on cache miss. Ship the emibios license and notice with binaries that
+embed it. Mach, OS audio devices, configuration files and window creation all
+belong to the desktop host.
+
+## Libretro
+
+Run `zig build libretro -Doptimize=ReleaseFast`. On macOS, select
+`zig-out/lib/libzaza_libretro.dylib` in RetroArch under **Load Core**,
+then open a `.gba` file with **Load Content**. The core uses bundled emibios.
+The frontend handles controller bindings, pacing, audio playback, cartridge
+save files and state slots. EEPROM save buffers occupy 8 KiB even for games
+with 512-byte EEPROM so the frontend can restore them before the first access.
+
+## Benchmarking agent branches
+
+From the repository root, supply a ROM and the frame where exploration should start.
+
+```sh
+zig build bench-branches -Doptimize=ReleaseFast -- game.gba 120
+zig build bench-branches -Doptimize=ReleaseFast -- game.gba 120 --shared
+```
+
+Use `--save game.sav` to load a battery save read-only and `--input-file setup.txt`
+to drive menus during warmup using the [replay input format](input.md).
+Choose a starting frame where the game responds to movement.
+
+Each run evaluates 32 two-second paths serially. By default, the first 60 frames hold one
+of four directions. The next 60 hold one of four directions with A pressed or
+released. Direct mode restores the starting checkpoint for each path. Shared
+mode runs each common prefix once and reuses a second checkpoint for its eight
+continuations. This executes 2,160 guest frames across the same paths that
+require 3,840 guest frames in direct mode.
+
+Add `--deep` to either command for a three-stage search with less shared input.
+The first 10 frames hold a direction with A pressed or released. The next 20
+hold Up or Down, and the last 90 hold Left or Right. Shared mode keeps a
+checkpoint at each branch depth and reuses the slots as it visits successive
+paths. It executes 3,280 frames using three live checkpoints. Direct mode
+executes 3,840 using one checkpoint. The `guest_frames` field reports the
+actual number executed during the timed search.
+
+Elapsed time includes checkpoint copies, frame execution, and capturing and
+hashing the 32 final screens. Warmup and an independent replay of each complete
+path are outside the timer. The aggregate digest should match across modes for
+the same starting data. Distinct frame count shows how many different final
+screens the inputs produced. Peak RSS on Linux and macOS covers the process
+through the measured search, including the ROM and warmup.
+
+## Navigating Pallet Town from the framebuffer
+
+The LeafGreen example loads a battery save outside the player's house, explores
+movement inputs, and reads the town sign. It expects the English US/Europe
+Rev 1 cartridge and the Pallet Town save used for the overworld benchmark.
+Give it a new screenshot path.
+
+```sh
+zig build example-pallet-town -Doptimize=ReleaseFast -- \
+  "Pokemon - LeafGreen Version (USA, Europe) (Rev 1).gba" \
+  zig-out/agent/leafgreen/pallet-town.sav sign.png
+```
+
+The controller tracks a small patch of the sign as the camera moves. From
+each position it restores the same checkpoint to try all four directions,
+then keeps the candidate that brings the sign closest to the interaction
+tile. It checks the pixels of the resulting dialogue before writing the PNG.
+This greedy search works while at least one move reduces the distance. A map
+that requires a detour can return `NoImprovingMove`. The save is read-only.
+
+### Cartridge time
+
+`Options.rtc_enabled` defaults to cartridge detection and accepts an explicit boolean override. `Options.rtc_start` sets the initial Unix timestamp (UTC), defaulting to 946684800. The core advances the clock once per 16,777,216 emulated cycles. Its checkpoints include clock adjustments, subsecond phase, and partially transferred GPIO commands. Independent emulator instances can use different seeds.
+
+## Local link cable
+
+Initialize two independent emulators, then connect them with
+`var cable = try gba.LinkCable.connect(first, second);` and
+`defer cable.disconnect();`. Advance both through
+`try cable.runFrame(.{ first_buttons, second_buttons });`. Read each screen
+and attach audio capture through the corresponding emulator. Keep both
+emulators alive and at stable addresses for the session. The cable owns their
+stepping while connected. A single-machine checkpoint omits the paired
+timeline and in-flight transmission.

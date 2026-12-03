@@ -1,0 +1,995 @@
+//! Thumb instruction decoding, execution and cycle-budgeted dispatch.
+
+const Cpu = @import("cpu.zig");
+const std = @import("std");
+const timing = @import("timing.zig");
+const arm = @import("arm.zig");
+const stack_pointer = Cpu.stack_pointer;
+const link_register = Cpu.link_register;
+const program_counter = Cpu.program_counter;
+const thumb_bit = Cpu.thumb_bit;
+const InstructionRun = Cpu.InstructionRun;
+const signedHalfwordValue = Cpu.signedHalfwordValue;
+const signExtendByte = Cpu.signExtendByte;
+const addWithCarry = Cpu.addWithCarry;
+const conditionPassed = Cpu.conditionPassed;
+const evaluateCondition = Cpu.evaluateCondition;
+
+pub fn stepQueuedThumb(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedInstruction }!void {
+    const queued = self.pipeline orelse return error.PipelineNotReady;
+    return stepThumb(self, bus, @truncate(queued[0]));
+}
+
+// Bits 15..6 identify every Thumb operation. Ignore operand bits within that
+// index so entries for different registers or offsets share the same handler.
+fn thumbOpcode(bits: u16) u16 {
+    return switch (bits) {
+        0x1800...0x1fff, 0x5000...0x5fff => bits & 0xfe00,
+        0x4000...0x43ff => bits & 0xffc0,
+        0x4400...0x47ff, 0xb000...0xbfff, 0xd000...0xdfff => bits & 0xff00,
+        else => bits & 0xf800,
+    };
+}
+
+fn ThumbDispatch(comptime BusPtr: type) type {
+    return struct {
+        const Handler = *const fn (*Cpu, BusPtr, u16) error{UnsupportedInstruction}!void;
+        const table = blk: {
+            @setEvalBranchQuota(20000);
+            var handlers: [1024]Handler = undefined;
+            for (&handlers, 0..) |*entry, index| {
+                entry.* = handler(thumbOpcode(@as(u16, @intCast(index)) << 6));
+            }
+            break :blk handlers;
+        };
+
+        fn handler(comptime opcode: u16) Handler {
+            return &struct {
+                fn run(cpu: *Cpu, bus: BusPtr, instruction: u16) error{UnsupportedInstruction}!void {
+                    return stepThumbDecoded(cpu, bus, opcode, instruction);
+                }
+            }.run;
+        }
+    };
+}
+
+/// Run mapped Thumb instructions, fetching lookahead before a store can overwrite RAM.
+pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
+    const region = @TypeOf(code).region;
+    const fetch_cycles = @TypeOf(code).fetchCycles(u16);
+    var run: InstructionRun = .{};
+    var pc = self.instruction_address;
+    var queue = self.pipeline orelse return run;
+    var latch = bus.prefetch_word;
+    var nonsequential = false;
+    const internal_before = self.internal_cycles;
+    while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        const fetch = pc +% 4;
+        if (!code.contains(fetch)) break;
+        const op: u16 = @truncate(queue[0]);
+        const next = code.read(u16, fetch);
+        var next_pc = pc + 2;
+        var next_queue = [2]u32{ queue[1], next };
+        const shift: u5 = @intCast((fetch & 2) * 8);
+        var next_latch = if (region != .iwram) @as(u32, next) * 0x0001_0001 else (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
+        var extra: u8 = 0;
+        const available = budget - run.cycles - fetch_cycles;
+        const branch = op >= 0xD000 and op < 0xDE00 or op >> 11 == 0x1C;
+        if (op < 0x4000 or op & 0xFFC0 == 0x4280) {
+            executeThumbLowAlu(self, op, op) catch unreachable;
+        } else if (op >> 12 == 7) {
+            const address = self.registers[@as(u3, @truncate(op >> 3))] +% @as(u5, @truncate(op >> 6));
+            const reg: u3 = @truncate(op);
+            const load = op & 0x0800 != 0;
+            extra = self.accessRam(bus, .work, .byte, address, reg, load, available) orelse blk: {
+                // The opcode fetch has already stopped cartridge prefetch.
+                const cycles = timing.saveAccessCycles(bus.waitcnt) + 1;
+                if (!load or cycles > available) break;
+                finishThumbLoad(self, reg, bus.stableSaveByte(address) orelse break);
+                break :blk cycles;
+            };
+        } else if (branch) {
+            const unconditional = op >> 11 == 0x1C;
+            if (unconditional or evaluateCondition(@truncate(op >> 8), self.readFlags())) {
+                next_pc = thumbBranchTarget(fetch, op, unconditional);
+                if (available < 2 * fetch_cycles or !code.contains(next_pc) or !code.contains(next_pc +% 2)) break;
+                next_queue = .{ code.read(u16, next_pc), code.read(u16, next_pc + 2) };
+                const pair = next_queue[0] | (next_queue[1] << 16);
+                next_latch = if (region != .iwram) next_queue[1] * 0x0001_0001 else if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
+                extra = 2 * fetch_cycles;
+            }
+        } else if (region == .bios) {
+            extra = biosThumbOperation(self, bus, code, op, fetch, available) orelse break;
+        } else break;
+        if (region == .bios) nonsequential = extra != 0 and !branch;
+        latch = next_latch;
+        queue = next_queue;
+        pc = next_pc;
+        run.steps += 1;
+        run.cycles += fetch_cycles + extra;
+    }
+    if (run.steps != 0) {
+        self.instruction_address = pc;
+        self.pipeline = queue;
+        const internal = self.internal_cycles - internal_before;
+        // BIOS fetches drive the entire aligned word, including on a branch refill.
+        if (region == .bios) latch = code.read(u32, (pc + 2) & ~@as(u32, 3));
+        bus.finishRamCodeRun(run.cycles - internal, internal, latch);
+        if (region == .bios) {
+            bus.bios_fetch_word = latch;
+            bus.next_fetch_nonsequential = nonsequential;
+        }
+    }
+    return run;
+}
+
+/// Execute the shifts and transfers used to unpack BIOS runs into VRAM.
+inline fn biosThumbOperation(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    op: u16,
+    fetch: u32,
+    budget: u64,
+) ?u8 {
+    if (op == 0x46C0) return 0; // MOV r8, r8.
+    switch (op & 0xffc0) {
+        0x4080 => {
+            if (budget == 0) return null;
+            executeThumbRegisterAlu(self, 0x4080, op); // LSL by register.
+            return 1;
+        },
+        0x4300 => {
+            executeThumbRegisterAlu(self, 0x4300, op); // ORR.
+            return 0;
+        },
+        else => {},
+    }
+    if (op & 0xf800 == 0x4800) {
+        const address = thumbLiteralAddress(fetch, op);
+        if (budget < 2 or !code.contains(address)) return null;
+        finishThumbLoad(self, @truncate(op >> 8), code.read(u32, address));
+        return 2;
+    }
+    switch (op & 0xf800) {
+        0x9800, 0x8000 => {
+            const transfer = decodeThumbTransfer(self, op, op).?;
+            if (transfer.operation == .ldr)
+                return self.accessRam(bus, .work, .word, transfer.address, transfer.register, true, budget);
+            return self.accessRam(bus, .work_and_video, .halfword, transfer.address, transfer.register, false, budget);
+        },
+        else => return null,
+    }
+}
+
+const ThumbStep = packed struct(u8) {
+    // The runner charges Game Pak cycles after the handler returns.
+    // ROM loads use this field for the number of Game Pak halfword transfers.
+    cost: u6 = 0,
+    flow: enum(u2) { next, branch, rom_load, handoff } = .next,
+};
+
+fn RomThumbDispatch(comptime BusPtr: type) type {
+    return struct {
+        const Handler = *const fn (*Cpu, BusPtr, u16) ThumbStep;
+        const table = blk: {
+            @setEvalBranchQuota(20000);
+            var handlers: [1024]Handler = undefined;
+            for (&handlers, 0..) |*entry, i| entry.* = handler(@as(u16, @intCast(i)) << 6);
+            break :blk handlers;
+        };
+
+        fn handler(comptime prefix: u16) Handler {
+            return &struct {
+                fn run(cpu: *Cpu, bus: BusPtr, op: u16) ThumbStep {
+                    if (prefix < 0x1800) {
+                        // This dispatch entry fixes the shift type and immediate amount.
+                        executeThumbLowAlu(cpu, prefix, prefix | (op & 0x3f)) catch unreachable;
+                        return .{};
+                    }
+                    return executeRomThumb(cpu, bus, thumbOpcode(prefix), op);
+                }
+            }.run;
+        }
+    };
+}
+
+inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u16) ThumbStep {
+    // The runner checks its deadline after the complete instruction.
+    const budget = std.math.maxInt(u8);
+    if (opcode >= 0xD000 and opcode < 0xDF00 or opcode == 0xE000) {
+        if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
+        const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
+        return branchRomThumb(self, bus, target);
+    }
+    if (opcode == 0xF000) {
+        thumbLinkPrefix(self, op);
+        return .{};
+    }
+    if (opcode == 0xF800) {
+        const link = (self.instruction_address +% 2) | 1;
+        const branch = branchRomThumb(self, bus, thumbLinkTarget(self, op));
+        if (branch.flow == .branch) self.writeGeneralRegister(link_register, link);
+        return branch;
+    }
+    if (opcode == 0x4700) {
+        const target = self.readRegister(@truncate(op >> 3));
+        if (target & 1 == 0) return .{ .flow = .handoff };
+        return branchRomThumb(self, bus, target & ~@as(u32, 1));
+    }
+    if (opcode == 0xB400 or opcode == 0xB500 or opcode == 0xBC00) {
+        return romThumbStack(self, bus, op, opcode == 0xBC00);
+    }
+    if (opcode >= 0x4400 and opcode < 0x4700) {
+        // High-register ADD and MOV may write PC. CMP only updates flags.
+        if (opcode != 0x4500 and op & 0x87 == 0x87) return .{ .flow = .handoff };
+        _ = executeThumbHighAlu(self, opcode, op) catch unreachable;
+        return .{};
+    }
+    // Immediate STRB in byte-copy loops needs only a low register and an unscaled offset.
+    if (opcode == 0x7000) {
+        const base: u3 = @truncate(op >> 3);
+        const source: u3 = @truncate(op);
+        const offset: u5 = @truncate(op >> 6);
+        const address = self.registers[base] +% offset;
+        const cycles = self.accessRam(bus, .work, .byte, address, source, false, budget) orelse
+            return .{ .flow = .handoff };
+        return .{ .cost = @intCast(cycles) };
+    }
+    if (opcode == 0xC800) {
+        const list: u8 = @truncate(op);
+        if (@popCount(list) != 1) return .{ .flow = .handoff };
+        const destination: u3 = @intCast(@ctz(list));
+        const base: u3 = @truncate(op >> 8);
+        const address = self.registers[base];
+        // LDM reads the aligned word and retains the original low bits on writeback.
+        const aligned = address & ~@as(u32, 3);
+        const cycles = self.accessRam(bus, .work, .word, aligned, destination, true, budget);
+        const result: ThumbStep = if (cycles) |cost|
+            .{ .cost = @intCast(cost) }
+        else
+            loadCartridge(self, bus, .word, aligned, destination);
+        if (result.flow != .handoff and base != destination) self.registers[base] = address +% 4;
+        return result;
+    }
+    if (opcode >= 0xB100) return .{ .flow = .handoff };
+    if (opcode == 0x4800) {
+        const address = thumbLiteralAddress(self.instruction_address + 4, op);
+        return loadCartridge(self, bus, .word, address, @truncate(op >> 8));
+    }
+    if (decodeThumbTransfer(self, opcode, op)) |transfer| {
+        // Aligned IWRAM stack slots need one data beat and no load rotation.
+        if (opcode >> 12 == 9 and transfer.address & 0xFF00_0003 == 0x0300_0000) {
+            const cycles = self.accessRam(
+                bus,
+                .work,
+                .word,
+                transfer.address,
+                transfer.register,
+                opcode == 0x9800,
+                budget,
+            ).?;
+            return .{ .cost = @intCast(cycles) };
+        }
+        const kind: Cpu.TransferOperation = switch (transfer.operation) {
+            .str, .ldr => .word,
+            .strh, .ldrh => .halfword,
+            .strb, .ldrb => .byte,
+            .ldrsb => .signed_byte,
+            .ldrsh => .signed_halfword,
+        };
+        const load = switch (transfer.operation) {
+            .str, .strb, .strh => false,
+            else => true,
+        };
+        const cycles = switch (kind) {
+            inline else => |width| self.accessRam(
+                bus,
+                .work_and_video,
+                width,
+                transfer.address,
+                transfer.register,
+                load,
+                budget,
+            ) orelse {
+                if (width == .halfword and !load and bus.tryWriteOam(u16, transfer.address, @truncate(self.registers[transfer.register])))
+                    return .{ .cost = @intCast(timing.ramAccessCycles(u16, 7)) };
+                if (load) return loadCartridge(self, bus, width, transfer.address, transfer.register);
+                return .{ .flow = .handoff };
+            },
+        };
+        return .{ .cost = @intCast(cycles) };
+    }
+    const before = self.internal_cycles;
+    executeThumbLowAlu(self, opcode, op) catch return .{ .flow = .handoff };
+    return .{ .cost = @intCast(self.internal_cycles - before) };
+}
+
+inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
+    // The streamed refill needs two backed halfwords with the same wait states.
+    if ((target ^ self.instruction_address) >> 25 != 0 or
+        (target & 0x01FF_FFFF) + 4 > bus.rom.len or target & 0x1_FFFF == 0x1_FFFE)
+        return .{ .flow = .handoff };
+    self.instruction_address = target;
+    return .{ .flow = .branch };
+}
+
+fn romThumbStack(self: *Cpu, bus: anytype, op: u16, comptime load: bool) ThumbStep {
+    var list: u8 = @truncate(op);
+    const link = op & 0x100 != 0;
+    const count: u32 = @as(u32, @popCount(list)) + @intFromBool(link);
+    if (count == 0) return .{ .flow = .handoff };
+    const sp = self.readRegister(stack_pointer);
+    const start = if (load) sp else sp -% (count * 4);
+    const region: u8 = @truncate(start >> 24);
+    if (region != 2 and region != 3) return .{ .flow = .handoff };
+    const bytes = bus.ramWordSpan(start, count) orelse return .{ .flow = .handoff };
+    var offset: usize = 0;
+    while (list != 0) : (list &= list - 1) {
+        const reg = @ctz(list);
+        const word = bytes[offset..][0..4];
+        if (load) {
+            self.registers[reg] = std.mem.readInt(u32, word, .little);
+        } else {
+            std.mem.writeInt(u32, word, self.registers[reg], .little);
+        }
+        offset += 4;
+    }
+    if (link) std.mem.writeInt(u32, bytes[offset..][0..4], self.readRegister(link_register), .little);
+    self.writeGeneralRegister(stack_pointer, if (load) sp +% (count * 4) else start);
+    const data_cycles = count * timing.ramAccessCycles(u32, region);
+    if (region == 3) bus.iwram_data_cycles += data_cycles;
+    self.internal_cycles += @intFromBool(load);
+    return .{ .cost = @intCast(data_cycles + @intFromBool(load)) };
+}
+
+inline fn loadCartridge(
+    self: *Cpu,
+    bus: anytype,
+    comptime op: Cpu.TransferOperation,
+    address: u32,
+    destination: u3,
+) ThumbStep {
+    const T = op.Data();
+    const aligned = address & ~@as(u32, @sizeOf(T) - 1);
+    const offset = aligned & 0x01FF_FFFF;
+    // Use the fetch window's wait states and leave EEPROM and unbacked reads to the bus.
+    if ((address ^ self.instruction_address) >> 25 != 0 or
+        address >= 0x0D00_0000 or offset + @sizeOf(T) > bus.rom.len) return .{ .flow = .handoff };
+    if (bus.gpioRegister(aligned)) return .{ .flow = .handoff };
+    const value = std.mem.readInt(T, bus.rom[offset..][0..@sizeOf(T)], .little);
+    finishThumbLoad(self, destination, op.loadValue(value, address));
+    bus.next_rom_data_address = (aligned & ~@as(u32, 1)) + @max(2, @sizeOf(T));
+    return .{ .flow = .rom_load, .cost = if (T == u32) 2 else 1 };
+}
+
+const ThumbRun = struct { steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+
+/// Stream immutable cartridge instructions while fetch timing is predictable.
+/// RAM operands can change on every visit. An access that can observe devices,
+/// a complex control transfer or an unsupported opcode stays queued for step.
+pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
+    const pc = self.instruction_address;
+    const offset = @TypeOf(code).offset(pc);
+    const mapped = code.bytes.len;
+    if (offset + 6 > mapped) return .{};
+    const queued = self.pipeline orelse return .{};
+    const pair = std.mem.readInt(u32, code.bytes[offset..][0..4], .little);
+    if (queued[0] != @as(u16, @truncate(pair)) or queued[1] != pair >> 16) return .{};
+
+    const base = pc & 0xFE00_0000;
+    const last = base + @as(u32, @intCast(mapped)) - 6;
+    const window: u2 = @intCast((pc - @TypeOf(bus.*).rom_base) >> 25);
+    const sequential = timing.gamePakAccessCycles(u16, .sequential, bus.waitcnt, window);
+    const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
+    const prefetch = bus.prefetchEnabled();
+    var fifo = bus.cartridge_prefetch;
+    var nonsequential = bus.next_fetch_nonsequential;
+    var fetch_total: u64 = 0;
+    const internal_before = self.internal_cycles;
+    // A sequential step or branch refill leaves the FIFO at the next opcode fetch.
+    // A ROM data load takes the cartridge bus and stops that stream.
+    var continues = fifo.next_address == pc + 4;
+    var run: ThumbRun = .{};
+    while (run.steps < limit and self.instruction_address <= last) {
+        const address = self.instruction_address + 4;
+        const op = std.mem.readInt(u16, code.bytes[self.instruction_address - base ..][0..2], .little);
+        const executed = RomThumbDispatch(@TypeOf(bus)).table[op >> 6](self, bus, op);
+        if (executed.flow == .handoff) break;
+        const miss = if (nonsequential or address & 0x1_FFFF == 0) first else sequential;
+        var fetch = if (!prefetch) miss else if (continues and address & 0x1_FFFF != 0)
+            fifo.consume(u16, address)
+        else
+            fifo.fetch(u16, address, .sequential, miss, sequential);
+        if (executed.flow == .branch) {
+            const refill = first + sequential;
+            fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
+        } else self.instruction_address += 2;
+        var other: u8 = executed.cost;
+        continues = executed.flow != .rom_load;
+        if (!continues) {
+            // After the opcode fetch, ROM data starts a new sequence on the 16-bit bus.
+            other = 1 + fifo.stop() + first + (if (executed.cost == 2) sequential else 0);
+        }
+        fifo.advance(other);
+        nonsequential = other != 0;
+        fetch_total += fetch;
+        const cycles = @as(u64, fetch) + other;
+        run.steps += 1;
+        run.cycles += cycles;
+        if (run.cycles >= deadline) {
+            run.edge_cycles = cycles;
+            break;
+        }
+    }
+
+    if (run.steps != 0) {
+        // Only the last two fetched halfwords are visible to the next instruction.
+        const next_offset = self.instruction_address - base;
+        const next_pair = std.mem.readInt(u32, code.bytes[next_offset..][0..4], .little);
+        self.pipeline = .{ @as(u16, @truncate(next_pair)), next_pair >> 16 };
+        bus.prefetch_word = (next_pair >> 16) * 0x0001_0001;
+        // Only a final ROM data load leaves a cartridge data sequence open.
+        if (continues) bus.next_rom_data_address = null;
+        bus.dma_bus_word = null;
+        bus.cartridge_prefetch = fifo;
+        bus.next_fetch_nonsequential = nonsequential;
+        bus.rom_fetch_cycles += fetch_total;
+        const internal = self.internal_cycles - internal_before;
+        bus.bus_cycles += run.cycles - internal;
+        bus.cpu_internal_cycles += internal;
+    }
+    return run;
+}
+
+// Local to one frame run so the ROM and the watched RAM cannot be replaced.
+pub const PollCache = struct {
+    entries: [8]Entry = @splat(.{}),
+
+    const Entry = struct {
+        pc: u32 = 0,
+        registers: [8]u32 = undefined,
+        flags: u32 = undefined,
+        pipeline: ?[2]u32 = undefined,
+        fifo: timing.CartridgePrefetch = undefined,
+        latch: u32 = undefined,
+        nonsequential: bool = undefined,
+        waitcnt: u16 = undefined,
+        address: u32 = undefined, // Zero for a loop that does not read data.
+        value: u32 = undefined,
+        steps: usize = undefined,
+        cycles: u64 = undefined,
+        internal: u64 = undefined,
+        rom: u64 = undefined,
+        iwram: u64 = undefined,
+    };
+};
+
+/// Run Thumb arithmetic, stable reads and short branches up to a device event.
+/// The admitted instructions can change PC, the pipeline, flags and low registers.
+pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, cache: *PollCache) struct {
+    instructions: usize,
+    cycles: u64,
+    edge_cycles: u64,
+} {
+    const start_pc = self.instruction_address;
+    const entry = &cache.entries[(start_pc >> 1) % cache.entries.len];
+    if (entry.pc == start_pc and self.cpsr == entry.flags and bus.waitcnt == entry.waitcnt and
+        bus.next_fetch_nonsequential == entry.nonsequential and bus.prefetch_word == entry.latch and
+        std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
+        std.mem.eql(u32, self.registers[0..8], &entry.registers) and
+        (entry.address == 0 or bus.iwramWord(entry.address) == entry.value))
+    {
+        const n = @min(limit / entry.steps, (deadline - 1) / entry.cycles);
+        if (n != 0) {
+            const internal = entry.internal * n;
+            self.internal_cycles += internal;
+            bus.cpu_internal_cycles += internal;
+            bus.bus_cycles += entry.cycles * n - internal;
+            bus.rom_fetch_cycles += entry.rom * n;
+            bus.iwram_data_cycles += entry.iwram * n;
+            bus.dma_bus_word = null;
+            bus.next_rom_data_address = null;
+            return .{ .instructions = entry.steps * n, .cycles = entry.cycles * n, .edge_cycles = 0 };
+        }
+    }
+    // Track one aligned IWRAM word, or leave the watch empty for a self-branch.
+    var watched: ?u32 = null;
+    var registers = self.registers[0..8].*;
+    var flags = self.cpsr;
+    var pipeline = self.pipeline;
+    var fifo = bus.cartridge_prefetch;
+    var latch = bus.prefetch_word;
+    var nonsequential = bus.next_fetch_nonsequential;
+    const start_bus = bus.bus_cycles;
+    const start_internal = self.internal_cycles;
+    const start_rom = bus.rom_fetch_cycles;
+    const start_iwram = bus.iwram_data_cycles;
+    var count: usize = 0;
+    var cycles: u64 = 0;
+    var last: u64 = 0;
+    var loop_steps: usize = 0;
+    var loop_cycles: u64 = 0;
+    var loop_bus = start_bus;
+    var loop_internal = start_internal;
+    var loop_rom = start_rom;
+    var loop_iwram = start_iwram;
+    while (count < limit and cycles < deadline) {
+        const pc = self.instruction_address;
+        if (pc < 0x0800_0000 or pc >= 0x0DFF_F7FC) break;
+        const queued = self.pipeline orelse break;
+        const op: u16 = @truncate(queued[0]);
+        // Near the cartridge entry, leave branches out of ROM to the timed interpreter.
+        if (pc < 0x0800_0800 and (op >> 12 == 0xD or op >> 11 == 28) and
+            thumbBranchTarget(pc + 4, op, op >> 11 == 28) < 0x0800_0000) break;
+        if ((queued[0] | queued[1]) < 0x4000) {
+            const span = self.runRomAluSpan(bus, code, u16, limit - count, deadline - cycles - 1);
+            if (span.steps != 0) {
+                count += span.steps;
+                cycles += span.cycles;
+                continue;
+            }
+        }
+        const before = self.internal_cycles;
+        if (!stepReadOnlyThumb(self, bus, op, deadline - cycles, &watched)) break;
+        const internal = self.internal_cycles - before;
+        if (internal != 0) {
+            bus.next_fetch_nonsequential = true;
+            bus.cartridge_prefetch.advance(internal);
+        }
+        count += 1;
+        const elapsed = (bus.bus_cycles - start_bus) + (self.internal_cycles - start_internal);
+        last = elapsed - cycles;
+        cycles = elapsed;
+
+        // A read-only loop with identical operands, pipeline and fetch timing
+        // repeats exactly until the first device event or instruction budget.
+        if (self.instruction_address == start_pc and cycles < deadline and
+            self.cpsr == flags and std.mem.eql(u32, self.registers[0..8], &registers) and
+            std.meta.eql(self.pipeline, pipeline) and std.meta.eql(bus.cartridge_prefetch, fifo) and
+            bus.next_fetch_nonsequential == nonsequential and bus.prefetch_word == latch)
+        {
+            const iteration_cycles = cycles - loop_cycles;
+            const iteration_steps = count - loop_steps;
+            const repeats = @min((deadline - 1 - cycles) / iteration_cycles, (limit - count) / iteration_steps);
+            const self_branch = watched == null and iteration_steps == 1 and op == 0xE7FE;
+            if (repeats != 0 and ((watched orelse 0) != 0 or self_branch)) {
+                entry.* = .{
+                    .pc = start_pc,
+                    .registers = registers,
+                    .flags = flags,
+                    .pipeline = pipeline,
+                    .fifo = fifo,
+                    .latch = latch,
+                    .nonsequential = nonsequential,
+                    .waitcnt = bus.waitcnt,
+                    .address = watched orelse 0,
+                    .value = if (watched) |address| bus.iwramWord(address) else 0,
+                    .steps = iteration_steps,
+                    .cycles = iteration_cycles,
+                    .internal = self.internal_cycles - loop_internal,
+                    .rom = bus.rom_fetch_cycles - loop_rom,
+                    .iwram = bus.iwram_data_cycles - loop_iwram,
+                };
+            }
+            bus.bus_cycles += (bus.bus_cycles - loop_bus) * repeats;
+            bus.rom_fetch_cycles += (bus.rom_fetch_cycles - loop_rom) * repeats;
+            bus.iwram_data_cycles += (bus.iwram_data_cycles - loop_iwram) * repeats;
+            self.internal_cycles += (self.internal_cycles - loop_internal) * repeats;
+            count += iteration_steps * repeats;
+            cycles += iteration_cycles * repeats;
+        }
+        if (self.instruction_address == start_pc) {
+            // Entry flags and prefetch state may settle during the first iteration.
+            registers = self.registers[0..8].*;
+            flags = self.cpsr;
+            pipeline = self.pipeline;
+            fifo = bus.cartridge_prefetch;
+            latch = bus.prefetch_word;
+            nonsequential = bus.next_fetch_nonsequential;
+            loop_steps = count;
+            loop_cycles = cycles;
+            loop_bus = bus.bus_cycles;
+            loop_internal = self.internal_cycles;
+            loop_rom = bus.rom_fetch_cycles;
+            loop_iwram = bus.iwram_data_cycles;
+        }
+    }
+    if (count != 0) {
+        bus.cpu_internal_cycles += self.internal_cycles - start_internal;
+        bus.dma_bus_word = null;
+    }
+    return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
+}
+
+// RAM and display status remain stable until the deadline in this read-only run.
+// A rejected instruction is left queued for the normal timed interpreter.
+inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *?u32) bool {
+    switch (op >> 11) {
+        0...7, 28 => stepThumb(self, bus, op) catch unreachable,
+        8 => {
+            if (op >= 0x4400) return false; // High registers can redirect PC.
+            stepThumb(self, bus, op) catch unreachable;
+        },
+        26, 27 => {
+            if (op >= 0xDE00) return false; // Reserved condition or SWI.
+            stepThumb(self, bus, op) catch unreachable;
+        },
+        13, 15, 17 => {
+            const transfer = decodeThumbTransfer(self, op, op).?;
+            const region = transfer.address >> 24;
+            const address = transfer.address & ~@as(u32, 3);
+            if (region != 3 or (watched.* != null and watched.* != address)) {
+                watched.* = 0;
+            } else watched.* = address;
+            if (region == 2 or region == 3) {
+                advanceThumbPipeline(self, bus, self.instruction_address + 4);
+                executeThumbTransfer(self, bus, transfer);
+            } else {
+                if (transfer.operation != .ldrh and transfer.operation != .ldrb) return false;
+                if (!@TypeOf(bus.*).canReadStableDisplay(transfer.address, cycles_left)) return false;
+                advanceThumbPipeline(self, bus, self.instruction_address + 4);
+                const value = if (transfer.operation == .ldrb)
+                    bus.readStableDisplay(u8, transfer.address)
+                else
+                    bus.readStableDisplay(u16, transfer.address);
+                finishThumbLoad(self, transfer.register, value);
+            }
+        },
+        else => return false,
+    }
+    return true;
+}
+
+fn stepThumb(self: *Cpu, bus: anytype, instruction: u16) error{UnsupportedInstruction}!void {
+    return ThumbDispatch(@TypeOf(bus)).table[instruction >> 6](self, bus, instruction);
+}
+
+inline fn thumbLinkPrefix(self: *Cpu, op: u16) void {
+    const displacement: i11 = @bitCast(@as(u11, @truncate(op)));
+    const high: u32 = @bitCast(@as(i32, displacement) * 4096);
+    self.writeGeneralRegister(link_register, self.instruction_address +% 4 +% high);
+}
+
+inline fn thumbLinkTarget(self: *Cpu, op: u16) u32 {
+    return (self.readRegister(link_register) +% (@as(u32, op & 0x7FF) * 2)) & ~@as(u32, 1);
+}
+
+inline fn thumbBranchTarget(pc: u32, instruction: u16, unconditional: bool) u32 {
+    const displacement: i32 = if (unconditional)
+        @as(i11, @bitCast(@as(u11, @truncate(instruction))))
+    else
+        @as(i8, @bitCast(@as(u8, @truncate(instruction))));
+    return pc +% @as(u32, @bitCast(displacement * 2));
+}
+
+inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, instruction: u16) error{UnsupportedInstruction}!void {
+    const pc = self.instruction_address +% 4;
+    if (decodeThumbTransfer(self, opcode, instruction)) |transfer| {
+        advanceThumbPipeline(self, bus, pc);
+        executeThumbTransfer(self, bus, transfer);
+        return;
+    }
+    const stack_transfer = opcode & 0xF600 == 0xB400;
+    if (stack_transfer or opcode >> 12 == 0xC) {
+        advanceThumbPipeline(self, bus, pc);
+        executeThumbBlockTransfer(self, bus, instruction, stack_transfer);
+        return;
+    }
+    var target: ?u32 = null;
+    const software_interrupt = opcode >> 8 == 0xDF;
+    // BX consumes only the source register field in the Thumb high-register format.
+    const exchange = opcode >> 8 == 0x47;
+    if (software_interrupt) {
+        // Exception entry runs after the sequential Thumb fetch.
+    } else if (exchange) {
+        const source: u4 = @truncate(instruction >> 3);
+        target = self.readRegister(source);
+    } else if (opcode >> 10 == 0b010001) {
+        target = try executeThumbHighAlu(self, opcode, instruction);
+    } else if (opcode >> 12 == 0xD) {
+        const condition: u4 = @truncate(opcode >> 8);
+        // The pinned ARM7TDMI vectors take the reserved 0xE condition as AL.
+        if (conditionPassed(condition, self.readFlags())) {
+            target = thumbBranchTarget(pc, instruction, false);
+        }
+    } else switch (opcode >> 11) {
+        0b11100 => target = thumbBranchTarget(pc, instruction, true),
+        0b11110 => thumbLinkPrefix(self, instruction),
+        0b11111 => {
+            target = thumbLinkTarget(self, instruction);
+            // Bit zero marks the return address as Thumb for BX.
+            self.writeGeneralRegister(link_register, (self.instruction_address +% 2) | 1);
+        },
+        else => try executeThumbLowAlu(self, opcode, instruction),
+    }
+
+    // A taken branch still performs the sequential fetch before refilling.
+    advanceThumbPipeline(self, bus, pc);
+    if (software_interrupt) {
+        self.enterSoftwareInterrupt(bus);
+    } else if (target) |address| {
+        if (exchange and address & 1 == 0) {
+            self.cpsr &= ~thumb_bit;
+            self.instruction_address = address & ~@as(u32, 3);
+            self.refillArmPipeline(bus);
+        } else {
+            self.instruction_address = address & ~@as(u32, 1);
+            self.refillThumbPipeline(bus);
+        }
+    }
+}
+
+fn advanceThumbPipeline(self: *Cpu, bus: anytype, fetch_address: u32) void {
+    const queued = self.pipeline.?;
+    self.pipeline = .{ queued[1], bus.fetch16(fetch_address, .sequential) };
+    self.instruction_address +%= 2;
+}
+
+const ThumbTransfer = struct {
+    operation: enum(u3) { str, strh, strb, ldrsb, ldr, ldrh, ldrb, ldrsh },
+    address: u32,
+    register: u3,
+};
+
+inline fn thumbLiteralAddress(pc: u32, instruction: u16) u32 {
+    return (pc & ~@as(u32, 3)) +% (@as(u32, @as(u8, @truncate(instruction))) * 4);
+}
+
+inline fn decodeThumbTransfer(self: *Cpu, opcode: u16, instruction: u16) ?ThumbTransfer {
+    const low_register: u3 = @truncate(instruction);
+    const high_register: u3 = @truncate(instruction >> 8);
+    const base_register: u3 = @truncate(instruction >> 3);
+    const offset: u32 = @as(u5, @truncate(instruction >> 6));
+    const load = opcode & (1 << 11) != 0;
+    const offset_word = @as(u32, @as(u8, @truncate(instruction))) * 4;
+    return switch (opcode >> 12) {
+        4 => if (load) .{
+            .operation = .ldr,
+            .address = thumbLiteralAddress(self.readRegister(program_counter), instruction),
+            .register = high_register,
+        } else null,
+        5 => .{
+            .operation = @enumFromInt(@as(u3, @truncate(opcode >> 9))),
+            .address = self.readRegister(base_register) +% self.readRegister(@as(u3, @truncate(instruction >> 6))),
+            .register = low_register,
+        },
+        6, 7, 8 => blk: {
+            const width: u32 = switch (opcode >> 12) {
+                6 => 4,
+                7 => 1,
+                8 => 2,
+                else => unreachable,
+            };
+            break :blk .{
+                .operation = switch (width) {
+                    4 => if (load) .ldr else .str,
+                    2 => if (load) .ldrh else .strh,
+                    1 => if (load) .ldrb else .strb,
+                    else => unreachable,
+                },
+                .address = self.readRegister(base_register) +% (offset * width),
+                .register = low_register,
+            };
+        },
+        9 => .{
+            .operation = if (load) .ldr else .str,
+            .address = self.readRegister(stack_pointer) +% offset_word,
+            .register = high_register,
+        },
+        else => null,
+    };
+}
+
+fn executeThumbTransfer(self: *Cpu, bus: anytype, transfer: ThumbTransfer) void {
+    const address = transfer.address;
+    const register = transfer.register;
+    const result: u32 = switch (transfer.operation) {
+        // The bus receives the effective address but accesses naturally aligned data.
+        .str => return bus.writeData(u32, address, self.readRegister(register)),
+        .strh => return bus.writeData(u16, address, @truncate(self.readRegister(register))),
+        .strb => return bus.writeData(u8, address, @truncate(self.readRegister(register))),
+        .ldr => std.math.rotr(u32, bus.readData(u32, address), (address & 3) * 8),
+        .ldrh => std.math.rotr(u32, bus.readData(u16, address), (address & 1) * 8),
+        .ldrb => bus.readData(u8, address),
+        .ldrsb => signExtendByte(bus.readData(u8, address)),
+        .ldrsh => signedHalfwordValue(bus.readData(u16, address), address),
+    };
+    finishThumbLoad(self, register, result);
+}
+
+inline fn finishThumbLoad(self: *Cpu, register: u3, result: u32) void {
+    self.internal_cycles += 1;
+    self.writeGeneralRegister(register, result);
+}
+
+fn executeThumbBlockTransfer(self: *Cpu, bus: anytype, instruction: u16, stack: bool) void {
+    const load = instruction & (1 << 11) != 0;
+    const base_register: u4 = if (stack) stack_pointer else @as(u3, @truncate(instruction >> 8));
+    const base = self.readRegister(base_register);
+    var registers: u16 = instruction & 0xFF;
+    if (stack and instruction & (1 << 8) != 0) {
+        registers |= @as(u16, 1) << if (load) program_counter else link_register;
+    }
+    // ARM7TDMI transfers PC for an empty list but adjusts the base by 16 words.
+    const count: u32 = if (registers == 0) 16 else @popCount(registers);
+    if (registers == 0) registers = 1 << program_counter;
+    const push = stack and !load;
+    const writeback = if (push) base -% (count * 4) else base +% (count * 4);
+    var address = if (push) writeback else base;
+    const first_register: u4 = @intCast(@ctz(registers));
+    var target: ?u32 = null;
+
+    // The lowest register always uses the lowest address, including on PUSH.
+    while (registers != 0) {
+        const register: u4 = @intCast(@ctz(registers));
+        registers &= registers - 1;
+        if (load) {
+            const value = bus.readData(u32, address);
+            if (register == program_counter) {
+                target = value;
+            } else {
+                self.writeGeneralRegister(register, value);
+            }
+        } else {
+            // STMIA stores the updated base unless it is the first register transferred.
+            const value = if (register == base_register and register != first_register)
+                writeback
+            else
+                self.readRegister(register);
+            bus.writeData(u32, address, value);
+        }
+        address +%= 4;
+    }
+
+    if (load) self.internal_cycles += 1;
+    // LDMIA lets a loaded base register win over writeback.
+    const base_in_list = !stack and instruction & (@as(u16, 1) << base_register) != 0;
+    if (!load or !base_in_list) self.writeGeneralRegister(base_register, writeback);
+    if (target) |value| {
+        self.instruction_address = value & ~@as(u32, 1);
+        self.refillThumbPipeline(bus);
+    }
+}
+
+inline fn executeThumbHighAlu(self: *Cpu, comptime opcode: u16, instruction: u16) error{UnsupportedInstruction}!?u32 {
+    const operation: u2 = @truncate(opcode >> 8);
+    if (operation == 3) return error.UnsupportedInstruction;
+    const source: u4 = @truncate(instruction >> 3);
+    const destination: u4 = (@as(u4, @truncate(instruction >> 4)) & 8) |
+        @as(u3, @truncate(instruction));
+    const right = self.readRegister(source);
+    if (operation == 1) {
+        self.writeFlags(addWithCarry(self.readRegister(destination), ~right, true).flags);
+        return null;
+    }
+    const result = if (operation == 0) self.readRegister(destination) +% right else right;
+    // High-register ADD and MOV can redirect PC without exchanging state.
+    if (destination == program_counter) return result;
+    self.writeGeneralRegister(destination, result);
+    return null;
+}
+
+pub inline fn executeThumbLowAlu(self: *Cpu, opcode: u16, instruction: u16) error{UnsupportedInstruction}!void {
+    if (opcode >> 10 == 0b010000) {
+        executeThumbRegisterAlu(self, opcode, instruction);
+        return;
+    }
+    if (opcode >> 12 == 0b1010) {
+        const destination: u3 = @truncate(instruction >> 8);
+        const offset = @as(u32, @as(u8, @truncate(instruction))) * 4;
+        // Thumb PC-relative address generation uses a word-aligned PC.
+        const base = if (opcode & (1 << 11) != 0)
+            self.readRegister(stack_pointer)
+        else
+            self.readRegister(program_counter) & ~@as(u32, 3);
+        self.writeGeneralRegister(destination, base +% offset);
+        return;
+    }
+    if (opcode >> 8 == 0xB0) {
+        const offset = @as(u32, @as(u7, @truncate(instruction))) * 4;
+        const base = self.readRegister(stack_pointer);
+        const result = if (instruction & (1 << 7) != 0) base -% offset else base +% offset;
+        self.writeGeneralRegister(stack_pointer, result);
+        return;
+    }
+    switch (opcode >> 13) {
+        0b000 => {
+            const destination: u3 = @truncate(instruction);
+            const source: u3 = @truncate(instruction >> 3);
+            const kind: u2 = @truncate(opcode >> 11);
+            if (kind == 3) {
+                const operand: u3 = @truncate(instruction >> 6);
+                const right = if (opcode & (1 << 10) != 0)
+                    @as(u32, operand)
+                else
+                    self.readRegister(operand);
+                const subtract = opcode & (1 << 9) != 0;
+                const result = addWithCarry(self.readRegister(source), if (subtract) ~right else right, subtract);
+                self.writeGeneralRegister(destination, result.value);
+                self.writeFlags(result.flags);
+            } else {
+                // Both operands are low registers, which share storage in every CPU mode.
+                const amount: u5 = @truncate(instruction >> 6);
+                const shifted = self.shiftByEncodedAmount(self.registers[source], kind, amount);
+                var flags = self.readFlags();
+                flags.negative = shifted.value >> 31 != 0;
+                flags.zero = shifted.value == 0;
+                flags.carry = shifted.carry;
+                self.registers[destination] = shifted.value;
+                self.writeFlags(flags);
+            }
+        },
+        0b001 => {
+            const operation: u2 = @truncate(opcode >> 11);
+            const destination: u3 = @truncate(instruction >> 8);
+            const immediate: u32 = @as(u8, @truncate(instruction));
+            if (operation == 0) {
+                // MOV immediate updates N and Z but keeps C and V.
+                var flags = self.readFlags();
+                flags.negative = false;
+                flags.zero = immediate == 0;
+                self.writeGeneralRegister(destination, immediate);
+                self.writeFlags(flags);
+            } else {
+                const subtract = operation != 2;
+                const result = addWithCarry(self.readRegister(destination), if (subtract) ~immediate else immediate, subtract);
+                // CMP uses the subtraction flags without writing a result.
+                if (operation != 1) self.writeGeneralRegister(destination, result.value);
+                self.writeFlags(result.flags);
+            }
+        },
+        else => return error.UnsupportedInstruction,
+    }
+}
+
+inline fn executeThumbRegisterAlu(self: *Cpu, opcode: u16, instruction: u16) void {
+    const operation: u4 = @truncate(opcode >> 6);
+    const source: u3 = @truncate(instruction >> 3);
+    const destination: u3 = @truncate(instruction);
+    const left = self.readRegister(destination);
+    const right = self.readRegister(source);
+    var flags = self.readFlags();
+    const result: u32 = switch (operation) {
+        0, 8 => left & right, // AND, TST.
+        1 => left ^ right, // EOR.
+        2, 3, 4, 7 => blk: {
+            self.internal_cycles += 1;
+            const kind: u2 = if (operation == 7) 3 else @intCast(operation - 2);
+            const shifted = arm.shiftedRegisterOperand(self, .{
+                .register = destination,
+                .kind = kind,
+                .amount = .{ .register = source },
+            });
+            flags.carry = shifted.carry;
+            break :blk shifted.value;
+        },
+        5, 6, 9, 10, 11 => blk: {
+            const arithmetic = switch (operation) {
+                5 => addWithCarry(left, right, flags.carry), // ADC.
+                6 => addWithCarry(left, ~right, flags.carry), // SBC.
+                9 => addWithCarry(0, ~right, true), // NEG.
+                10 => addWithCarry(left, ~right, true), // CMP.
+                11 => addWithCarry(left, right, false), // CMN.
+                else => unreachable,
+            };
+            flags = arithmetic.flags;
+            break :blk arithmetic.value;
+        },
+        12 => left | right, // ORR.
+        13 => blk: {
+            // Thumb MUL uses the original destination as the timing-sensitive multiplier.
+            self.internal_cycles += timing.multiplyCycles(left, true);
+            break :blk left *% right;
+        },
+        14 => left & ~right, // BIC.
+        15 => ~right, // MVN.
+    };
+    switch (operation) {
+        8, 10, 11 => {}, // Tests and comparisons only write flags.
+        else => self.writeGeneralRegister(destination, result),
+    }
+    flags.negative = result >> 31 != 0;
+    flags.zero = result == 0;
+    self.writeFlags(flags);
+}

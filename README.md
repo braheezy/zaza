@@ -24,21 +24,10 @@ zig build desktop
 open zig-out/Zaza.app
 ```
 
-The build also installs the command-line launcher at `zig-out/bin/zaza`. The app uses the Cobalt clamshell logo in Finder. Choose **Zaza → Dock Icon** for Cobalt, Onyx, or Platinum during playback. Zaza remembers the choice across launches.
-
-In Finder, Control-click a `.gba` file and choose **Open With → Zaza**. To launch all GBA ROMs by double-clicking, open **Zaza → Set as Default for GBA ROMs…** in the app bundle and confirm if macOS prompts. You can also drag one `.gba` file from Finder onto the player window to start or switch games.
-
-Choose **File → Open ROM…** (⌘O), or pass a ROM path when launching the player.
-
-For servers and agents, build with `zig build cli` and run
-`./zig-out/bin/zaza-cli session <rom>`. See [headless commands](docs/input.md).
-
 ## External tests
 
-- [SingleStepTests ARM7TDMI](https://github.com/SingleStepTests/ARM7TDMI) — passing
-- [FuzzARM](https://github.com/DenSinH/FuzzARM) - passing
-- [Armwrestler GBA fixed](https://github.com/destoer/armwrestler-gba-fixed) - mostly passing
-- [gba-tests](https://github.com/jsmolka/gba-tests) - passing
-- [mGBA test suite](https://github.com/mgba-emu/suite) - mostlyy passing
-
-See the [hardware verification checklist](docs/hardware-verification.md) for behaviors that still need a physical GBA result.
+- [SingleStepTests ARM7TDMI](https://github.com/SingleStepTests/ARM7TDMI) — **100%**
+- [FuzzARM](https://github.com/DenSinH/FuzzARM) — **100%**
+- [Armwrestler GBA fixed](https://github.com/destoer/armwrestler-gba-fixed) — **100%**
+- [gba-tests](https://github.com/jsmolka/gba-tests) — **92.3%**
+- [mGBA test suite](https://github.com/mgba-emu/suite) — **99.9%**

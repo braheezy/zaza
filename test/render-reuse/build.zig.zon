@@ -1,0 +1,10 @@
+.{
+    .name = .zaza_render_reuse,
+    .version = "0.0.0",
+    .fingerprint = 0x8b4862621933b73c,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{
+        .ziggba = .{ .path = "../../../ziggba" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}

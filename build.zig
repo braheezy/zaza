@@ -15,6 +15,8 @@ pub fn build(b: *Build) void {
     });
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
 
+    addWeb(b, optimize, bios);
+
     // Load dependencies
     const parser = b.lazyDependency("ini", .{ .target = target, .optimize = optimize }) orelse return;
 
@@ -27,6 +29,11 @@ pub fn build(b: *Build) void {
     };
     // For lsp feedback
     const check = b.step("check", "Compile the frontends without installing them");
+    const retro_module = frontendModule(b, target, optimize, "src/libretro.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const retro = b.addLibrary(.{ .name = "zaza_libretro", .linkage = .dynamic, .root_module = retro_module });
+    const retro_step = b.step("libretro", "Install the Zaza libretro core");
+    retro_step.dependOn(notices);
+    retro_step.dependOn(&b.addInstallArtifact(retro, .{}).step);
     // Headless usage
     const cli_step = b.step("cli", "Install the headless CLI");
     cli_step.dependOn(notices);
@@ -54,6 +61,39 @@ pub fn build(b: *Build) void {
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
+}
+
+fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) void {
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const lib = frontendModule(b, target, optimize, "src/lib.zig", &.{});
+    lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
+    const imports: []const Module.Import = &.{.{ .name = "libzaza", .module = lib }};
+    const module = frontendModule(b, target, optimize, "src/web/wasm.zig", imports);
+    const wasm = b.addExecutable(.{ .name = "zaza", .root_module = module });
+    wasm.entry = .disabled;
+    wasm.export_memory = true;
+    wasm.rdynamic = true;
+    module.strip = true;
+    wasm.stack_size = 1024 * 1024;
+    const web = b.step("web", "Install the static-site WebAssembly package");
+    const package = b.addWriteFiles();
+    _ = package.addCopyFile(wasm.getEmittedBin(), "zaza.wasm");
+    _ = package.addCopyFile(b.path("src/web/zaza.mjs"), "zaza.mjs");
+    inline for (.{ "LICENSE", "NOTICE" }) |name| {
+        _ = package.addCopyFile(b.path("vendor/emibios/" ++ name), "emibios/" ++ name);
+    }
+    const files = package.getDirectory();
+    b.addNamedLazyPath("web", files);
+    const player = b.addWriteFiles();
+    _ = player.addCopyDirectory(files, "", .{});
+    _ = player.addCopyFile(b.path("src/web/index.html"), "index.html");
+    const player_files = player.getDirectory();
+    b.addNamedLazyPath("web_player", player_files);
+    web.dependOn(&b.addInstallDirectory(.{
+        .source_dir = player_files,
+        .install_dir = .prefix,
+        .install_subdir = "web",
+    }).step);
 }
 
 fn installNotices(b: *Build, parser: *Build.Dependency) *Build.Step {
@@ -99,7 +139,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     const bundle = "Zaza.app/Contents/";
     desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);
     inline for (.{ "Info.plist", "Resources/Zaza.icns" }, .{ "Info.plist", "Zaza.icns" }) |dest, source| {
-        desktop.dependOn(&b.addInstallFile(b.path("src/branding/" ++ source), bundle ++ dest).step);
+        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/" ++ source), bundle ++ dest).step);
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
@@ -142,7 +182,7 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
     const vectors = b.lazyDependency("arm7tdmi_vectors", .{}) orelse return;
     const styling = b.lazyDependency("chameleon", .{ .target = b.graph.host, .optimize = optimize }) orelse return;
     const module = b.createModule(.{ .root_source_file = b.path("test/cputest.zig"), .target = b.graph.host, .optimize = optimize });
-    module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/cpu.zig") }));
+    module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/core/cpu.zig") }));
     module.addImport("chameleon", styling.module("chameleon"));
     const exe = b.addExecutable(.{ .name = "cputest", .root_module = module });
     const run = b.addRunArtifact(exe);

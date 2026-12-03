@@ -1,7 +1,7 @@
 // A screen-driven controller for the English LeafGreen Pallet Town save fixture.
 const std = @import("std");
 const gba = @import("libzaza");
-const screenshot = @import("screenshot.zig");
+const screenshot = @import("media/screenshot.zig");
 const Emulator = gba.Emulator;
 const Button = gba.input.Button;
 const Frame = gba.video.Frame;
