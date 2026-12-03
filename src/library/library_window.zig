@@ -5,6 +5,7 @@ const index = @import("library.zig");
 const Bridge = @import("library_bridge.zig");
 const page = @import("library_page.zig");
 const Gamepad = @import("../desktop/gamepad.zig");
+const picker = @import("folder_picker.zig");
 const input = @import("libzaza").input;
 const Id = objc.objc.Id;
 const send = objc.objc.msgSend;
@@ -32,16 +33,6 @@ fn setPref(key: [:0]const u8, value: [:0]const u8) void {
     send(defaults(), "setObject:forKey:", void, .{ string(value), string(key) });
 }
 
-fn folderPicker() ?[]const u8 {
-    const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
-    send(panel, "setCanChooseDirectories:", void, .{true});
-    send(panel, "setCanChooseFiles:", void, .{false});
-    send(panel, "setPrompt:", void, .{string("Use Library Folder")});
-    if (send(panel, "runModal", isize, .{}) != 1) return null;
-    const url = send(panel, "URL", *objc.foundation.URL, .{});
-    return std.mem.span(url.fileSystemRepresentation());
-}
-
 const Source = @import("library_archive.zig").Source;
 fn sourceFor(arena: std.mem.Allocator, folder: []const u8, entry: index.Entry) !Source {
     return .{ .path = try std.fs.path.join(arena, &.{ folder, entry.archive_path orelse entry.path }), .member = if (entry.member) |m| try arena.dupe(u8, m) else null };
@@ -58,11 +49,11 @@ pub const Launch = struct {
     }
 };
 
-const Choice = union(enum) { close, folder, rescan, launch: Launch };
+const Choice = union(enum) { close, folder: picker.Mode, rescan, launch: Launch };
 
-pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !?Launch {
+pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, mode: picker.Mode, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !?Launch {
     const key = "ZazaLibraryFolder";
-    var folder = try arena.dupeZ(u8, pref(key) orelse folderPicker() orelse return null);
+    var folder = if (pref(key)) |saved| try arena.dupeZ(u8, saved) else try picker.choose(arena, io, gamepad, mode, null) orelse return null;
     while (true) {
         var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer temp.deinit();
@@ -71,8 +62,8 @@ pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, con
             .close => return null,
             .launch => |launch| return launch,
             .rescan => {},
-            .folder => if (folderPicker()) |new| {
-                folder = try arena.dupeZ(u8, new);
+            .folder => |source| if (try picker.choose(arena, io, gamepad, source, folder)) |new| {
+                folder = new;
             },
         }
     }
@@ -166,7 +157,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         if (!job.done.load(.acquire)) continue;
         if (entries == null) {
             entries = job.result catch {
-                load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button></body>");
+                load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button> or press Down on your controller.</body>");
                 entries = &.{};
                 dirty = false;
                 continue;
@@ -204,7 +195,8 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         bridge.pending = null;
         const row = switch (action) {
             .choose_cover, .assign_rhdn, .add_favorite, .remove_favorite => unreachable, // Handled immediately in the bridge.
-            .choose_folder => return .folder,
+            .choose_folder => return .{ .folder = .desktop },
+            .choose_folder_controller => return .{ .folder = .controller },
             .close => return .close,
             .rescan => return .rescan,
             .back => {

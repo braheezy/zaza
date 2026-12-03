@@ -14,6 +14,7 @@ pub const Action = union(enum) {
     close,
     rescan,
     choose_folder,
+    choose_folder_controller,
 
     pub fn decode(json: []const u8) ?Action {
         if (json.len > 128) return null;
@@ -25,7 +26,7 @@ pub const Action = union(enum) {
         return switch (msg.action) {
             inline .choose_cover, .assign_rhdn => |tag| @unionInit(Action, @tagName(tag), .{ .row = msg.row orelse return null, .id = msg.id orelse return null }),
             inline .game_details, .launch_game, .choose_patch_base, .select_base, .add_favorite, .remove_favorite => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
-            inline .back, .close, .rescan, .choose_folder => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
+            inline .back, .close, .rescan, .choose_folder, .choose_folder_controller => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
         };
     }
 };

@@ -433,7 +433,7 @@ const App = struct {
             return;
         }
         if (state.library) {
-            app.performCommand(.library, 0);
+            app.openLibrary(.controller);
             return;
         }
         app.controller_buttons.store(state.buttons, .release);
@@ -512,6 +512,25 @@ const App = struct {
         app.menu.updateMute(next.muted);
     }
 
+    fn openLibrary(app: *App, mode: @import("../library/folder_picker.zig").Mode) void {
+        app.releaseController();
+        defer app.releaseController();
+        var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+        defer arena.deinit();
+        const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, mode, app, App.showGameDetails) catch |err| {
+            Menu.showError("Couldn’t open the library", "Game Library", err);
+            return;
+        };
+        if (chosen) |launch| {
+            const path = launch.patch orelse launch.rom;
+            app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
+                Menu.showError("Couldn’t launch the game", path.name(), err);
+                return;
+            };
+            launch.remember();
+        }
+    }
+
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
         switch (action) {
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
@@ -586,24 +605,7 @@ const App = struct {
             },
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => app.configureKeyboard(),
-            .library => {
-                app.releaseController();
-                defer app.releaseController();
-                var arena = std.heap.ArenaAllocator.init(app.core.allocator);
-                defer arena.deinit();
-                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, app, App.showGameDetails) catch |err| {
-                    Menu.showError("Couldn’t open the library", "Game Library", err);
-                    return;
-                };
-                if (chosen) |launch| {
-                    const path = launch.patch orelse launch.rom;
-                    app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
-                        Menu.showError("Couldn’t launch the game", path.name(), err);
-                        return;
-                    };
-                    launch.remember();
-                }
-            },
+            .library => app.openLibrary(.desktop),
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
                 app.openCartridge(.{ .path = path }, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);

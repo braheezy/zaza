@@ -395,11 +395,11 @@ Users shall be able to resume sessions, launch games directly, switch games, and
 
 The macOS player can resume the last session, open or switch ROMs, and run independent games in separate player windows. The Window menu switches between running players. [Desktop player controls](./input.md#playing-and-replaying-input)
 
-- [ ] **REQ-081 — Controller-first usability**
+- [x] **REQ-081 — Controller-first usability**
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.
 
-On macOS a controller can open the library, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. The first library folder selection still uses the macOS folder picker. [Controller controls](./input.md#game-controllers-on-macos)
+On macOS a controller can open the library, choose or change its folder, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. [Controller controls](./input.md#game-controllers-on-macos)
 
 - [ ] **REQ-082 — High-DPI UI**
 

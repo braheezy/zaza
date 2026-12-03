@@ -73,6 +73,11 @@ if (location.origin === 'https://library.zaza.invalid') {
             else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'close' }));
             return;
         }
+        if (command === 'down') {
+            if (document.querySelector('button[data-action=choose_folder]'))
+                window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'choose_folder_controller' }));
+            return;
+        }
         if (command === 'up') {
             const dialog = document.querySelector('#pad-search');
             if (dialog) openSearch(dialog);

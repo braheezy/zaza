@@ -87,7 +87,7 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     }
     try w.writeAll("</template>");
     if (shown == 0) {
-        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives.</p>");
+        try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives. Press Down on a controller to change folders.</p>");
     } else {
         try w.writeAll("<div class=shelf-tools>");
         if (selecting == null) try w.writeAll(

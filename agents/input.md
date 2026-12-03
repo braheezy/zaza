@@ -122,7 +122,14 @@ The carousel uses its default browse and confirm controls across games.
 | Select | Options / Back or left face button | Button 9 or 3 |
 | Open game library | Top face button | Button 4 |
 
-For the first library visit, choose a ROM folder in the macOS folder picker.
+On your first visit, press the top face button (USB button 4) to open the
+library folder browser at your home folder. Use **Up/Down** to highlight a
+subfolder, **A** or **Right** to open it, and **Left** to go to its parent.
+When the displayed path is your ROM folder, press **Start** to use it.
+**B** cancels. From the shelf, press **Down** to change folders, including
+when the current folder is empty or unavailable. **File → Game Library…**
+and the **Change folder…** button use the standard macOS picker.
+
 In the carousel, tap Left or Right to browse, A or Start to launch, and B
 to go back or close. Press **Up** to open the search keyboard. Move with the
 D-pad or left stick, press **A** to enter a key, **Start** to apply the search,
