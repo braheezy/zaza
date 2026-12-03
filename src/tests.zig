@@ -18,6 +18,7 @@ test {
     _ = @import("tests/machine_tests.zig");
     _ = @import("core/link_cable.zig");
     _ = @import("desktop/desktop_config.zig");
+    _ = @import("desktop/hid_gamepad.zig");
     _ = @import("state/state_file.zig");
     _ = @import("state/mgba_state.zig");
     _ = @import("state/named_states.zig");

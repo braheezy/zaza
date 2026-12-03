@@ -135,6 +135,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
     app.linkFramework("WebKit", .{});
+    app.linkFramework("GameController", .{});
+    app.linkFramework("IOKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
     const bundle = "Zaza.app/Contents/";
     desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);

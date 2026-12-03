@@ -71,6 +71,27 @@ Choose **Configure Keyboard…** to see the current keys on a GBA diagram. Click
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
+### Game controllers on macOS
+
+Connect a controller before or during play. Its buttons work alongside the
+keyboard and are included in gameplay input recordings. The player reads
+one controller. Unplugging it releases its buttons.
+
+| Action | Apple extended gamepad | Generic USB gamepad (HID) |
+| --- | --- | --- |
+| Move | D-pad or left stick | D-pad, hat switch, or X/Y axes |
+| GBA A, B | Bottom, right face buttons | Buttons 1, 2 |
+| GBA L, R | Left, right shoulder | Buttons 5, 6 |
+| Start | Menu / Start | Button 10 |
+| Select | Options / Back or left face button | Button 9 or 3 |
+| Open game library | Top face button | Button 4 |
+
+For the first library visit, choose a ROM folder in the macOS folder picker.
+In the carousel, tap Left or Right to browse, A or Start to launch, and B
+to go back or close. Release the launch button before pressing it in the
+game. USB button numbers follow the device descriptor and can differ from
+the labels printed on the pad.
+
 ## Game library
 
 Choose **File → Game Library…** and pick a folder. Zaza remembers the folder

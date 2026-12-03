@@ -8,6 +8,16 @@ const string = objc.foundation.String.stringWithUTF8String;
 const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
+pub const ControllerCommand = enum { previous, next, play, back };
+
+pub fn controllerCommand(web: *Id, command: ControllerCommand) void {
+    const source = switch (command) {
+        inline else => |tag| "globalThis.libraryController?.('" ++ @tagName(tag) ++ "')",
+    };
+    const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+    send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(source), @as(?*Id, null), world, @as(?*Id, null) });
+}
+
 io: std.Io,
 pending: ?Action = null,
 entries: []@import("library.zig").Entry = &.{},
@@ -160,6 +170,21 @@ pub fn install(self: *Bridge, config: *Id) !void {
     // Only the injected main-frame script sees the message handler. Shelf markup needs no script permission.
     const script =
         \\if (location.origin === 'https://library.zaza.invalid') {
+        \\  globalThis.libraryController = command => {
+        \\    const dialog = document.querySelector('dialog[open]');
+        \\    if (dialog) {
+        \\      if (command === 'back') dialog.close();
+        \\      return;
+        \\    }
+        \\    if (command === 'back') {
+        \\      const back = document.querySelector('button[data-action=back]');
+        \\      if (back) back.click();
+        \\      else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'close'}));
+        \\      return;
+        \\    }
+        \\    const shelf = document.querySelector('#carousel:not([hidden])');
+        \\    shelf?.querySelector({previous:'#prev', next:'#next', play:'#play'}[command])?.click();
+        \\  };
         \\  document.addEventListener('click', event => {
         \\    const button = event.target.closest('button[data-action]');
         \\    if (!button) return;

@@ -10,6 +10,8 @@ const Source = @import("../library/library_archive.zig").Source;
 const LibraryPreferences = @import("../library/library_preferences.zig");
 const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
+const Gamepad = @import("gamepad.zig");
+const objc = @import("objc");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
@@ -312,6 +314,11 @@ const App = struct {
     app_thread: mach.Thread = undefined,
     renderer: ?Renderer = null,
     keys: input.LiveKeys = .{},
+    player_window: *objc.app_kit.Window = undefined,
+    controller_timer: *objc.objc.Id = undefined,
+    controller_buttons: std.atomic.Value(u16) = .init(0),
+    controller_armed: bool = false,
+    gamepad: Gamepad = .{},
     rewind_key: ?mach.Core.KeyButtonID = null,
     fast_forward_key: ?mach.Core.KeyButtonID = null,
     next_frame_ns: ?i96 = null,
@@ -343,6 +350,7 @@ const App = struct {
             break :blk native.window;
         };
         app.window_id = window_id;
+        app.player_window = window;
         app.menu = try Menu.install(app, performCommand);
         app.syncSettingsLocked();
         if (app.initial_rom) |path| {
@@ -361,6 +369,31 @@ const App = struct {
             _ = app.openFromFinder(path);
         }
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
+        app.gamepad.hid.start();
+        app.controller_timer = Gamepad.startPolling(app, pollController);
+    }
+
+    // AppKit delivers this timer and all modal commands on the main thread.
+    fn pollController(app: *App) void {
+        if (!Gamepad.focused(app.player_window)) {
+            app.releaseController();
+            return;
+        }
+        const state = app.gamepad.read();
+        if (!app.controller_armed) {
+            app.controller_armed = state.buttons == 0 and !state.library;
+            return;
+        }
+        if (state.library) {
+            app.performCommand(.library, 0);
+            return;
+        }
+        app.controller_buttons.store(state.buttons, .release);
+    }
+
+    fn releaseController(app: *App) void {
+        app.controller_buttons.store(0, .release);
+        app.controller_armed = false;
     }
 
     fn openFromFinder(app: *App, path: []const u8) bool {
@@ -500,9 +533,11 @@ const App = struct {
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => app.configureKeyboard(),
             .library => {
+                app.releaseController();
+                defer app.releaseController();
                 var arena = std.heap.ArenaAllocator.init(app.core.allocator);
                 defer arena.deinit();
-                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io) catch |err| {
+                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad) catch |err| {
                     Menu.showError("Couldn’t open the library", "Game Library", err);
                     return;
                 };
@@ -1031,7 +1066,7 @@ const App = struct {
             const offset = if (live) |audio| audio.pcm.written().len else 0;
             if (live == null) machine.setAudioCapture(if (game.movie != null and !game.movie_interrupted) &capture else null);
             game.history.beforeFrame(machine);
-            const buttons = app.keys.sample();
+            const buttons = app.keys.sample() | @as(input.Buttons, @intCast(app.controller_buttons.load(.acquire)));
             Cheats.Operation.runFrame(game.cheats.active, machine, buttons) catch |err| {
                 std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
@@ -1133,6 +1168,8 @@ const App = struct {
     }
 
     pub fn deinit(app: *App, io: std.Io) !void {
+        objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
+        app.gamepad.hid.stop();
         app.app_thread.join();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {

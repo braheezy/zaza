@@ -10,6 +10,7 @@ pub const Action = union(enum) {
     choose_patch_base: usize,
     select_base: usize,
     back,
+    close,
     rescan,
     choose_folder,
 
@@ -23,7 +24,7 @@ pub const Action = union(enum) {
         return switch (msg.action) {
             inline .choose_cover, .assign_rhdn => |tag| @unionInit(Action, @tagName(tag), .{ .row = msg.row orelse return null, .id = msg.id orelse return null }),
             inline .launch_game, .choose_patch_base, .select_base, .add_favorite, .remove_favorite => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
-            inline .back, .rescan, .choose_folder => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
+            inline .back, .close, .rescan, .choose_folder => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
         };
     }
 };

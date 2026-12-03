@@ -293,7 +293,7 @@ The emulator shall support configurable input-latency reduction through speculat
 
 Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
 
-The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering a layout per ROM. Controller support and named binding profiles remain open.
+The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering a layout per ROM. The player accepts a hot-pluggable controller with default bindings for all ten buttons. Controller remapping, named profiles, and turbo remain open. [Player controls](./input.md#game-controllers-on-macos)
 
 - [x] **REQ-061 — Input recording**
 
@@ -394,6 +394,8 @@ Users shall be able to resume sessions, launch games directly, switch games, and
 - [ ] **REQ-081 — Controller-first usability**
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.
+
+On macOS a controller can open the library, browse the carousel, choose a patch base, launch the selected game, and return to gameplay. The first folder selection, search, collection filters, and sorting still use the desktop controls.
 
 - [ ] **REQ-082 — High-DPI UI**
 

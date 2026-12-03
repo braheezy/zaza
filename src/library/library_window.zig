@@ -4,6 +4,8 @@ const objc = @import("objc");
 const index = @import("library.zig");
 const Bridge = @import("library_bridge.zig");
 const page = @import("library_page.zig");
+const Gamepad = @import("../desktop/gamepad.zig");
+const input = @import("libzaza").input;
 const Id = objc.objc.Id;
 const send = objc.objc.msgSend;
 const string = objc.foundation.String.stringWithUTF8String;
@@ -58,13 +60,13 @@ pub const Launch = struct {
 
 const Choice = union(enum) { close, folder, rescan, launch: Launch };
 
-pub fn choose(arena: std.mem.Allocator, io: std.Io) !?Launch {
+pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad) !?Launch {
     const key = "ZazaLibraryFolder";
     var folder = try arena.dupeZ(u8, pref(key) orelse folderPicker() orelse return null);
     while (true) {
         var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer temp.deinit();
-        const choice = try browse(temp.allocator(), arena, io, folder);
+        const choice = try browse(temp.allocator(), arena, io, folder, gamepad);
         switch (choice) {
             .close => return null,
             .launch => |launch| return launch,
@@ -97,7 +99,7 @@ fn load(web: *Id, html: [:0]const u8) void {
     _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(html), origin });
 }
 
-fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8) !Choice {
+fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad) !Choice {
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{
         rect(0, 0, 820, 560), @as(usize, 11), @as(usize, 2), false,
     });
@@ -136,12 +138,28 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     var entries: ?[]index.Entry = null;
     var selecting: ?usize = null;
     var dirty = true;
+    var previous = gamepad.read().buttons;
     while (true) {
         const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
         defer send(pool, "drain", void, .{});
         if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) return .close;
-        const until = send(class("NSDate"), "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, 0.05)});
+        const until = send(class("NSDate"), "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, 1.0 / 60.0)});
         send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
+        const buttons = gamepad.read().buttons;
+        const pressed = buttons & ~previous;
+        previous = buttons;
+        if (pressed != 0 and Gamepad.focused(panel)) {
+            if (pressed & input.Button.b.mask() != 0) {
+                if (entries == null) return .close;
+                Bridge.controllerCommand(web, .back);
+            } else if (pressed & (input.Button.a.mask() | input.Button.start.mask()) != 0) {
+                Bridge.controllerCommand(web, .play);
+            } else if (pressed & input.Button.left.mask() != 0) {
+                Bridge.controllerCommand(web, .previous);
+            } else if (pressed & input.Button.right.mask() != 0) {
+                Bridge.controllerCommand(web, .next);
+            }
+        }
         if (!job.done.load(.acquire)) continue;
         if (entries == null) {
             entries = job.result catch {
@@ -184,6 +202,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const row = switch (action) {
             .choose_cover, .assign_rhdn, .add_favorite, .remove_favorite => unreachable, // Handled immediately in the bridge.
             .choose_folder => return .folder,
+            .close => return .close,
             .rescan => return .rescan,
             .back => {
                 selecting = null;
