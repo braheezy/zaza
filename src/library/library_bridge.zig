@@ -8,7 +8,7 @@ const string = objc.foundation.String.stringWithUTF8String;
 const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
-pub const ControllerCommand = enum { previous, next, play, back };
+pub const ControllerCommand = enum { previous, next, up, down, play, start, back, collection, sort, favorite };
 
 pub fn controllerCommand(web: *Id, command: ControllerCommand) void {
     const source = switch (command) {
@@ -170,21 +170,6 @@ pub fn install(self: *Bridge, config: *Id) !void {
     // Only the injected main-frame script sees the message handler. Shelf markup needs no script permission.
     const script =
         \\if (location.origin === 'https://library.zaza.invalid') {
-        \\  globalThis.libraryController = command => {
-        \\    const dialog = document.querySelector('dialog[open]');
-        \\    if (dialog) {
-        \\      if (command === 'back') dialog.close();
-        \\      return;
-        \\    }
-        \\    if (command === 'back') {
-        \\      const back = document.querySelector('button[data-action=back]');
-        \\      if (back) back.click();
-        \\      else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'close'}));
-        \\      return;
-        \\    }
-        \\    const shelf = document.querySelector('#carousel:not([hidden])');
-        \\    shelf?.querySelector({previous:'#prev', next:'#next', play:'#play'}[command])?.click();
-        \\  };
         \\  document.addEventListener('click', event => {
         \\    const button = event.target.closest('button[data-action]');
         \\    if (!button) return;
@@ -200,7 +185,8 @@ pub fn install(self: *Bridge, config: *Id) !void {
     defer source.deinit();
     try source.writer.writeAll(script ++ "\nconst rhdnCatalog = ");
     try catalog.writeHackList(&source.writer);
-    try source.writer.writeAll(";\n" ++ @embedFile("library_carousel.js"));
+    try source.writer.writeAll(";\n" ++ @embedFile("library_carousel.js") ++ "\n" ++
+        @embedFile("library_controller.js"));
     const js = try source.toOwnedSliceSentinel(0);
     defer std.heap.page_allocator.free(js);
     const user_script = send(send(class("WKUserScript"), "alloc", *Id, .{}), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", *Id, .{ string(js), @as(isize, 0), true, world });

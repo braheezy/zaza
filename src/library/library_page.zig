@@ -19,10 +19,6 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search games and ROM hacks'><nav>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
     try w.writeAll("</nav></header><main>");
-    if (selecting == null and entries.len != 0) try w.writeAll(
-        \\<div class="shelf-tools"><label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
-        \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label></div>
-    );
     try w.writeAll("<template id=entries>");
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
@@ -92,7 +88,17 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try w.writeAll("</template>");
     if (shown == 0) {
         try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives.</p>");
-    } else try w.writeAll("<p id=no-matches hidden>No matching games.</p>" ++ @embedFile("library_carousel.html"));
+    } else {
+        try w.writeAll("<div class=shelf-tools>");
+        if (selecting == null) try w.writeAll(
+            \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
+            \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label>
+        );
+        try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
+        if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite");
+        try w.writeAll("</small></div><p id=no-matches hidden>No matching games.</p>" ++
+            @embedFile("library_carousel.html") ++ @embedFile("library_search.html"));
+    }
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);
 }

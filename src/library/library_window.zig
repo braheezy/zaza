@@ -149,15 +149,18 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const pressed = buttons & ~previous;
         previous = buttons;
         if (pressed != 0 and Gamepad.focused(panel)) {
-            if (pressed & input.Button.b.mask() != 0) {
-                if (entries == null) return .close;
-                Bridge.controllerCommand(web, .back);
-            } else if (pressed & (input.Button.a.mask() | input.Button.start.mask()) != 0) {
-                Bridge.controllerCommand(web, .play);
-            } else if (pressed & input.Button.left.mask() != 0) {
-                Bridge.controllerCommand(web, .previous);
-            } else if (pressed & input.Button.right.mask() != 0) {
-                Bridge.controllerCommand(web, .next);
+            if (entries == null and pressed & input.Button.b.mask() != 0) return .close;
+            // Back takes priority over a simultaneous confirmation.
+            const Binding = struct { input.Button, Bridge.ControllerCommand };
+            for ([_]Binding{
+                .{ .b, .back },        .{ .start, .start }, .{ .a, .play }, .{ .select, .favorite },
+                .{ .l, .collection },  .{ .r, .sort },      .{ .up, .up },  .{ .down, .down },
+                .{ .left, .previous }, .{ .right, .next },
+            }) |binding| {
+                if (pressed & binding[0].mask() != 0) {
+                    Bridge.controllerCommand(web, binding[1]);
+                    break;
+                }
             }
         }
         if (!job.done.load(.acquire)) continue;

@@ -399,7 +399,7 @@ The macOS player can resume the last session, open or switch ROMs, and run indep
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.
 
-On macOS a controller can open the library, browse the carousel, choose a patch base, launch the selected game, and return to gameplay. The first folder selection, search, collection filters, and sorting still use the desktop controls.
+On macOS a controller can open the library, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. The first library folder selection still uses the macOS folder picker. [Controller controls](./input.md#game-controllers-on-macos)
 
 - [ ] **REQ-082 — High-DPI UI**
 

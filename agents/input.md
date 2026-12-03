@@ -124,8 +124,17 @@ The carousel uses its default browse and confirm controls across games.
 
 For the first library visit, choose a ROM folder in the macOS folder picker.
 In the carousel, tap Left or Right to browse, A or Start to launch, and B
-to go back or close. Release the launch button before pressing it in the
-game. USB button numbers follow the device descriptor and can differ from
+to go back or close. Press **Up** to open the search keyboard. Move with the
+D-pad or left stick, press **A** to enter a key, **Start** to apply the search,
+or **B** to discard your edit. The keyboard includes Space, Delete, and Clear.
+Search also works when choosing a patch’s base ROM.
+
+On the shelf, **L** cycles All games, Favorites, and Recently played. **R**
+cycles title order (A–Z), title order (Z–A), and last played. **Select**
+toggles Favorite for the displayed game. If a search or filter yields no
+games, Up reopens search and L still switches collections.
+
+Release the launch button before pressing it in the game. USB button numbers follow the device descriptor and can differ from
 the labels printed on the pad.
 
 ## Game library

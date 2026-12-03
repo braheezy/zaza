@@ -4,7 +4,8 @@ if (location.origin === 'https://library.zaza.invalid') {
         const root = document.querySelector('#carousel');
         if (!root) return;
         const allEntries = [...document.querySelector('#entries').content.children];
-        const searchText = allEntries.map(entry => [...entry.children].map(child => child.textContent.toLowerCase()).join(' '));
+        const searchKey = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+        const searchText = allEntries.map(entry => searchKey([...entry.children].map(child => child.textContent).join(' ')));
         const byRow = new Map(allEntries.map(entry => [entry.dataset.row, entry]));
         const patches = new Map();
         for (const entry of allEntries) {
@@ -307,7 +308,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         const collection = document.querySelector('#collection');
         const sort = document.querySelector('#sort');
         function refresh(selected) {
-            const query = search.value.trim().toLowerCase();
+            const query = searchKey(search.value.trim());
             entries = allEntries.filter((entry, i) => {
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
@@ -368,7 +369,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (coverPicker.open || picker.open || event.target.matches('input,select') || !entries.length) return;
+            if (document.querySelector('dialog[open]') || event.target.matches('input,select') || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();

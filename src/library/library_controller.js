@@ -1,0 +1,93 @@
+// The same controls and change handlers serve the desktop toolbar and the gamepad.
+if (location.origin === 'https://library.zaza.invalid') {
+    const keyColumns = 8;
+    const keyLabels = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.'/&:+", 'Space', 'Delete', 'Clear', 'Cancel', 'Search'];
+
+    function applySearch(dialog) {
+        const search = document.querySelector('#search');
+        search.value = dialog.querySelector('input').value;
+        dialog.close();
+        search.dispatchEvent(new Event('input'));
+    }
+
+    function openSearch(dialog) {
+        const query = dialog.querySelector('input');
+        const keys = dialog.querySelector('#pad-keys');
+        if (!keys.childElementCount) {
+            for (const label of keyLabels) {
+                const button = document.createElement('button');
+                button.textContent = label;
+                button.onclick = () => {
+                    switch (label) {
+                        case 'Search': applySearch(dialog); break;
+                        case 'Cancel': dialog.close(); break;
+                        case 'Clear': query.value = ''; break;
+                        case 'Delete': query.value = [...query.value].slice(0, -1).join(''); break;
+                        case 'Space': query.value += ' '; break;
+                        default: query.value += label.toLowerCase();
+                    }
+                };
+                keys.append(button);
+            }
+        }
+        query.value = document.querySelector('#search').value;
+        dialog.showModal();
+        keys.firstElementChild.focus();
+    }
+
+    function keyboardCommand(command, dialog) {
+        if (command === 'back') return dialog.close();
+        if (command === 'start') return applySearch(dialog);
+        const buttons = [...dialog.querySelectorAll('#pad-keys button')];
+        const at = buttons.indexOf(document.activeElement);
+        if (command === 'play') {
+            if (at >= 0) buttons[at].click();
+            else buttons[0].focus();
+            return;
+        }
+        if (!['previous', 'next', 'up', 'down'].includes(command)) return;
+        const index = Math.max(0, at);
+        const column = index % keyColumns;
+        const rowStart = index - column;
+        let next;
+        if (command === 'previous' || command === 'next') {
+            const step = command === 'next' ? 1 : -1;
+            next = rowStart + (column + step + keyColumns) % keyColumns;
+        } else {
+            const step = command === 'down' ? keyColumns : -keyColumns;
+            next = (index + step + buttons.length) % buttons.length;
+        }
+        buttons[next].focus();
+    }
+
+    globalThis.libraryController = command => {
+        const modal = document.querySelector('dialog[open]');
+        if (modal) {
+            if (modal.id === 'pad-search') keyboardCommand(command, modal);
+            else if (command === 'back') modal.close();
+            return;
+        }
+        if (command === 'back') {
+            const back = document.querySelector('button[data-action=back]');
+            if (back) back.click();
+            else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'close' }));
+            return;
+        }
+        if (command === 'up') {
+            const dialog = document.querySelector('#pad-search');
+            if (dialog) openSearch(dialog);
+            return;
+        }
+        if (command === 'collection' || command === 'sort') {
+            const select = document.getElementById(command);
+            if (select) {
+                select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
+                select.dispatchEvent(new Event('change'));
+            }
+            return;
+        }
+        const shelf = document.querySelector('#carousel:not([hidden])');
+        const selector = { previous: '#prev', next: '#next', play: '#play', start: '#play', favorite: '#favorite:not([hidden])' }[command];
+        if (selector) shelf?.querySelector(selector)?.click();
+    };
+}
