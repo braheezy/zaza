@@ -269,11 +269,15 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         bus.flushDeferred();
         bus.batch_deadline = 0;
     }
-    // With no asserted IRQ, only a device deadline or a peripheral access can raise one.
+    // Take an enabled IRQ before choosing the runner for its vector.
     const region = bus.codeRegion(self.cpu.instruction_address) orelse return self.runBatch(limit, .generic);
     const arm = self.cpu.inArmState();
     if (bus.irqLine()) {
-        if (region == .rom and arm and self.cpu.irqMasked()) return self.runBatch(limit, .arm_masked);
+        if (!self.cpu.irqMasked()) {
+            try self.stepTimed();
+            return 1;
+        }
+        if (arm and (region == .rom or region == .iwram or region == .bios)) return self.runBatch(limit, .arm_masked);
         return self.runBatch(limit, .generic);
     }
     return switch (region) {
@@ -439,7 +443,11 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
                 }
             }
         }
-        const cycles = try self.stepInstruction(mode != .generic and mode != .bios and !thumb);
+        const cycles = if (mode == .arm_masked) blk: {
+            bus.executing_bios = self.cpu.instruction_address < Bus.bios_size_bytes;
+            defer bus.executing_bios = false;
+            break :blk try self.stepInstruction(true);
+        } else try self.stepInstruction(mode != .generic and mode != .bios and !thumb);
         index += 1;
         if (self.elapsed_cycles + cycles >= bus.batch_deadline) {
             bus.flushDeferred();
@@ -2172,41 +2180,48 @@ test "a BIOS SWI can read its literal and leaves a protected fetch word after re
     try std.testing.expectEqual(@as(u32, 0xE1A0_0000), machine.cpu.readRegister(3));
 }
 
-test "masked ARM cartridge batch samples a pending IRQ when MSR unmasks it" {
+test "masked ARM batches preserve BIOS read protection and sample IRQ on unmask" {
     const std = @import("std");
-    const bios = [_]u8{0} ** Bus.bios_size_bytes;
-    for ([_]bool{ false, true }) |acknowledge| {
-        // Acknowledge IF or leave it asserted, unmask IRQs, then increment r4.
-        const words = [_]u32{
-            if (acknowledge) 0xE1C0_10B2 else 0xE1A0_0000, // STRH r1, [r0, #2] or NOP
-            0xE121_F003, // MSR CPSR_c, r3
-            0xE284_4001, // ADD r4, r4, #1
-            0xE1A0_0000,
-            0xE1A0_0000,
-        };
-        var rom: [words.len * 4]u8 = undefined;
-        for (words, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
-        var batched: Machine = undefined;
-        batched.initCartridgeWithBios(&rom, &bios);
-        batched.cpu.cpsr = 0x92; // IRQ mode, IRQs masked.
-        batched.cpu.registers[0] = Bus.ie_address;
-        batched.cpu.registers[1] = 2;
-        batched.cpu.registers[3] = 0x1F; // System mode, IRQs enabled.
-        batched.bus.writeData(u16, Bus.ie_address, 2);
-        batched.bus.writeData(u16, Bus.ime_address, 1);
-        batched.bus.requestInterrupt(2);
+    for ([_]u32{ 0x100, Bus.iwram_base, Bus.rom_base }) |entry| {
+        for ([_]bool{ false, true }) |acknowledge| {
+            const words = [_]u32{
+                0xE595_6000, // LDR r6, [r5] reads BIOS data or its protected latch.
+                if (acknowledge) 0xE1C0_10B2 else 0xE1A0_0000,
+                0xE121_F003, // MSR CPSR_c, r3
+                0xE284_4001, // ADD r4, r4, #1
+                0xE1A0_0000,
+                0xE1A0_0000,
+            };
+            var rom: [words.len * 4]u8 = undefined;
+            for (words, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
+            var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+            @memcpy(bios[0x100..][0..rom.len], &rom);
+            std.mem.writeInt(u32, bios[0..4], 0x12345678, .little);
+            var batched: Machine = undefined;
+            batched.initCartridgeWithBios(&rom, &bios);
+            @memcpy(batched.bus.iwram[0..rom.len], &rom);
+            batched.cpu.instruction_address = entry;
+            batched.cpu.refillArmPipeline(&batched.bus);
+            batched.cpu.cpsr = 0x92;
+            batched.cpu.registers[0] = Bus.ie_address;
+            batched.cpu.registers[1] = 2;
+            batched.cpu.registers[3] = 0x1F; // System mode, IRQs enabled.
+            batched.bus.writeData(u16, Bus.ie_address, 2);
+            batched.bus.writeData(u16, Bus.ime_address, 1);
+            batched.bus.requestInterrupt(2);
 
-        var reference = batched;
-        try std.testing.expectEqual(@as(usize, 2), try batched.stepBatch(5));
-        try reference.stepTimed();
-        try reference.stepTimed();
-        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
-        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
-        try reference.stepTimed();
-        try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge)), batched.cpu.registers[4]);
-        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
-        try std.testing.expectEqualDeep(reference.bus, batched.bus);
-        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            var reference = batched;
+            try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(6));
+            for (0..3) |_| try reference.stepTimed();
+            try std.testing.expectEqual(@as(u32, if (entry == 0x100) 0x12345678 else 0), batched.cpu.registers[6]);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+            try reference.stepTimed();
+            try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge)), batched.cpu.registers[4]);
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        }
     }
 }
 
