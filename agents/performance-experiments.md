@@ -2346,3 +2346,95 @@ Six alternating pairs of fresh no-input boots per title compared ReleaseFast bui
 | interrupts | +4.1% | -0.1% |
 
 Nine additional fresh boots per condition rotated stock Zaza, the new build and mGBA with idle detection. The Ant Bully used 10.6% less CPU in frames 101–200 and 2.7% less across frames 2–3,000. Those windows reached 58.6% and 70.7% of mGBA throughput respectively (median paired ratios). The interrupts demo used 1.9% more CPU over the opening and recorded zero polling-cache hits. Measure the cost of unsuccessful loop recognition on that control before extending the detector to ARM or additional device registers. [Interleaved confirmation](../.zig-cache/bench/shared-poll/confirm.log)
+
+#### How much idle-loop handling saves on The Ant Bully
+
+At `074ae9f`, 15 order-rotated fresh boots per condition measured process CPU time in frames 101–200 with no input and the same emibios. A single scratch Zaza binary switched modes after frame 100. Bypassing the polling runner sent every iteration through ordinary Thumb dispatch. The halt trial entered Zaza's HALT path on a verified single-word external RAM loop with enabled interrupts, allowing devices to advance until wakeup. mGBA used its own detect and ignore modes. [Timing and endpoint checks](../.zig-cache/bench/idle-ab/result.log)
+
+| Core | Ordinary loop execution | Current idle-loop handling | Experimental halt on a verified loop |
+| --- | ---: | ---: | ---: |
+| Zaza | 41.19 ms | 20.34 ms | 18.02 ms |
+| mGBA | 37.29 ms | 11.86 ms | |
+
+Zaza's full polling runner saved 50.6% CPU in paired runs, compared with 68.0% for mGBA's detector. The previously reported 10.6% measured the incremental benefit over Zaza's earlier runner, which already skipped iterations. Halting saved a further 11.7% over current Zaza and still left about 6.2 ms per 100 frames versus mGBA. Zaza entered HALT 200 times. All three Zaza framebuffers matched at frame 200. Ordinary execution and the current runner produced byte-identical serialized state, while the halt trial diverged. Profile time in the waiting loop, IRQ handlers and devices separately before attributing the remaining gap to wakeups.
+
+#### Portable cached ARM blocks for the redraw-disabled IRQ demo
+
+At `074ae9f`, a scratch ReleaseFast CLI decoded immutable BIOS and cartridge ARM instructions into a 512-slot session-local cache. Each entry held up to 12 instructions and two lookahead words. The runner checked the live pipeline at entry, read banked registers and data at execution time, and exited on a redirect, instruction-set change, visible IRQ or device deadline. Its first version charged consecutive predictable ALU fetches together and combined the IWRAM data beats of eligible register saves and restores. The second also decoded immediate-offset word, byte and halfword transfers at cache fill, then used their live addresses and exact bus timing. Neither version selected cartridges or handler addresses. [First runner](../.zig-cache/bench/arm-cached-block/src/core/cached_arm.zig) · [Mixed transfers](../.zig-cache/bench/arm-cached-block/mixed/src/core/cached_arm.zig)
+
+Twelve order-rotated fresh-boot triplets per ROM and build measured stock, enabled and same-binary bypass with the same emibios and no input in frames 301–3,300. The target was 20% higher throughput than stock on the redraw-disabled interrupt demo. Zeleste served as the unrelated control. Timing runs omitted counters and state exports. In separate counter runs the IRQ workload had 6,880,433 cache hits and 12,036 fills. The blocks retired 12.48 million BIOS and 24.15 million cartridge instructions. The initial ALU groups averaged 1.40 instructions, and 4.17 million stack operations transferred 16.61 million words. The second version handled 12.42 million immediate-offset transfers with cached operands. [IRQ counters](../.zig-cache/bench/arm-cached-block/mixed/IRQ-count.log) · [Zeleste counters](../.zig-cache/bench/arm-cached-block/mixed/Zeleste-count.log)
+
+A third version carried the fetch latch, sequential/nonsequential state, pipeline and bus counters locally across mixed arithmetic, work RAM transfers and eligible interrupt-register reads. It stopped before IRQ-register writes, other device accesses and instructions too close to the deadline, and used the timed path when Game Pak prefetch was active. This grouped 13.83 million instructions, including 4.14 million data transfers, into 6.23 million spans on the IRQ workload. Each span averaged 2.22 instructions. [Mixed fetch schedule](../.zig-cache/bench/arm-cached-block/schedule/src/core/cached_arm.zig) · [Counts](../.zig-cache/bench/arm-cached-block/schedule/IRQ-count.log) · [Reproducible patch](../.zig-cache/bench/arm-cached-block/schedule/prototype.patch)
+
+For each version, serialized states matched the stock core at 12 checkpoints per ROM from boot through frame 3,300. A separate diagnostic replayed 2,482 sampled exits of the third runner with ordinary timed single steps, including 241 that crossed a display edge. CPU state, bus state, clock, pending DMA cycles, next display edge and framebuffer matched at every sampled exit. [Checkpoint comparisons](../.zig-cache/bench/arm-cached-block/schedule/checks.log) · [Single-step audit](../.zig-cache/bench/arm-cached-block/audit/audit.log)
+
+| Variant | IRQ stock → enabled CPU ms | IRQ throughput vs stock | IRQ throughput vs bypass | Zeleste throughput vs stock |
+| --- | ---: | ---: | ---: | ---: |
+| Cached handlers, ALU groups and stack transfers | 627.74 → 638.02 | −1.80% | +1.12% | −1.24% |
+| Also predecode immediate-offset transfers | 623.39 → 603.29 | +3.33% | +3.87% | −0.03% |
+| Group fetch accounting across mixed operations | 616.11 → 645.58 | −4.55% | −3.65% | −0.31% |
+
+Timings are process CPU medians. Throughput changes are medians of within-triplet ratios. The second version beat stock on the IRQ demo in all 12 comparisons. It fell short of the 20% target, so all three versions stayed in the benchmark cache. The large number of cache hits and short execution spans favor testing a guarded trace across basic-block boundaries before expanding this interpreter to writable code. [Cached handlers](../.zig-cache/bench/arm-cached-block/timing.log) · [Immediate-offset transfers](../.zig-cache/bench/arm-cached-block/mixed/timing.log) · [Mixed fetch accounting](../.zig-cache/bench/arm-cached-block/schedule/timing.log)
+
+#### Guarded traces across IRQ branches and ARM/Thumb exchanges
+
+At `074ae9f`, a scratch ReleaseFast CLI learned the sequence of branches taken through immutable BIOS and cartridge code at runtime. Each trace began in ARM state and could link up to 12 segments of 12 instructions each. At segment entry it checked the live PC, instruction set and both queued instructions. It executed guest operations on live registers and memory, took a side exit when a branch went elsewhere and returned to the scheduler at a device deadline. A single-segment mode in the same binary isolated the effect of linking. [Prototype patch](../.zig-cache/bench/guarded-trace/prototype.patch)
+
+In frames 301–3,300 of the redraw-disabled IRQ demo, 1.39 million trace entries retired 61.97 million instructions, averaging 44.7 instructions per entry. They followed 6.87 million learned nonsequential transfers, including 1.38 million ARM/Thumb exchanges. Only 3,403 entries exited on an unexpected successor. The first version used ordinary Thumb handlers for the 25.34 million Thumb instructions inside the trace. A second version reused the cartridge Thumb runner to accumulate fetch and bus timing until a branch, unsupported instruction or device deadline. [IRQ counts](../.zig-cache/bench/guarded-trace/IRQ-count.log) · [Streaming prototype patch](../.zig-cache/bench/guarded-trace/stream/prototype.patch)
+
+Both versions matched the stock serialized state at 12 checkpoints on each ROM from boot through frame 3,300. In a separate run of each version, ordinary timed single steps reproduced all 797 sampled batch exits, including 367 that crossed a display edge and 410 that switched between ARM and Thumb on a learned edge. The audit compared CPU and bus state, elapsed cycles, pending DMA cycles, next display edge and framebuffer. Both versions followed the same paths in the counter runs. [First checkpoints](../.zig-cache/bench/guarded-trace/checks.log) · [Streaming checkpoints](../.zig-cache/bench/guarded-trace/stream/checks.log) · [First audit](../.zig-cache/bench/guarded-trace/audit/audit.log) · [Streaming audit](../.zig-cache/bench/guarded-trace/stream/audit/audit.log)
+
+Twelve fresh-boot sets per ROM and variant rotated stock, linked, single-segment and bypassed execution through all four positions. Each measured process CPU time with the same emibios and no input in frames 301–3,300. Timing builds ran with counters and state exports disabled. Throughput changes are medians of paired ratios.
+
+| Thumb execution inside the trace | IRQ stock → linked CPU ms | IRQ throughput vs stock | IRQ throughput vs single segment | Zeleste throughput vs stock |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary handlers | 591.87 → 695.29 | −15.13% | −13.58% | −1.19% |
+| Cartridge Thumb streaming | 590.52 → 579.30 | +2.83% | +3.54% | −0.88% |
+
+The streaming trace beat stock in 11 of 12 IRQ runs and 2 of 12 Zeleste runs. It fell short of the 20% target, so both prototypes stayed in the benchmark cache. The trace already followed nearly all observed branches on the IRQ demo. Before building another runner, measure how many instructions occur in repeated spans with identical live inputs between device accesses or deadlines. Comparing input registers, memory reads and fetch timing on both the IRQ demo and a retail ROM would establish how much guest execution a shared shortcut could actually skip. [Ordinary-handler timings](../.zig-cache/bench/guarded-trace/timing.log) · [Streaming timings](../.zig-cache/bench/guarded-trace/stream/timing.log)
+
+#### Repeated inputs during HBlank service
+
+At `074ae9f`, a scratch CLI single-stepped from the BIOS vector until the interrupted PC and status were restored. It selected entries where HBlank was the sole enabled pending source, including calls that switched CPU mode or instruction set. It split the handler at device accesses, instructions reaching a display, timer or serial deadline, and pending device work. Only work-RAM data transfers and backed cartridge data reads were eligible. Neither workload nested an IRQ inside a recorded service. Each measured window ended during one service, whose retired instructions are included. [Instrumentation patch](../.zig-cache/bench/irq-span-inputs/probe.patch) · [Boot windows, ROM hashes and state checks](../.zig-cache/bench/irq-span-inputs/checks.log)
+
+A shadow cache kept the last four observations per starting PC. To count a repeat it compared fingerprints of instruction addresses and queued words, entry fetch state, instruction timing, observed register operands and status, and ordered data addresses, widths and values, including stores. All comparisons happened after execution. Winning spans identify candidates for a future entry guard. Coverage is the fraction of **all instructions in the observed HBlank handlers**, including instructions excluded at device boundaries. [Coverage and dominant spans](../.zig-cache/bench/irq-span-inputs/coverage.log)
+
+| No-input window | HBlank entries | Matching instructions in spans ≥4 | Matching instructions in spans ≥8 | Spans ≥8 with full register bank match |
+| --- | ---: | ---: | ---: | ---: |
+| Redraw-disabled interrupts, frames 301–400 | 22,798 | 76.78% | 61.59% | 61.59% |
+| Van Helsing, frames 2,701–2,800 | 22,700 | 48.29% | 39.88% | 27.45% |
+
+Two independent 100-frame IRQ-demo windows starting after frames 1,700 and 3,200 also gave 61.59% coverage at eight instructions. The largest recurring demo span began at 0x0800015C and ran 39 instructions. Van Helsing reached 65.84% coverage using just control flow and per-instruction timing at the eight-instruction threshold. Checking fetch state and data accesses reduced that to 40.47%. Checking the observed register operands reduced it to 39.88%. Its largest repeatable spans started in both IWRAM and cartridge ROM. The instrumented and stock builds produced byte-identical serialized states at all 20 checkpoints across the four windows.
+
+A separate ReleaseFast CLI sampled host CPU time during ordinary batched execution. Six processes per ROM each restored the warm checkpoint for 50 runs of the same 100 frames. The sampler collected 3,134 host samples on the demo and 7,124 on Van Helsing. For CPU and bus samples, each live guest PC was weighted by the fraction of its visits in matching spans across the entire window. Assigning PCs at instruction entry and at instruction exit gives the two estimates below. Addresses shared by expensive and cheap instructions make this approximate. Device, rendering and unclassified samples contribute zero to the attribution and remain in the denominator. [Sampler patch](../.zig-cache/bench/irq-span-inputs/host/probe.patch) · [Four-instruction threshold](../.zig-cache/bench/irq-span-inputs/host/share-four.log) · [Eight-instruction threshold](../.zig-cache/bench/irq-span-inputs/host/share.log)
+
+| Share of total host samples attributed to matching spans | ≥4 instructions, entry / exit | ≥8 instructions, entry / exit |
+| --- | ---: | ---: |
+| Redraw-disabled interrupts | 44.45% / 46.11% | 31.45% / 33.06% |
+| Van Helsing | 24.62% / 23.82% | 18.61% / 17.95% |
+
+A 20% throughput gain requires removing 16.67% of total CPU time. With a four-instruction minimum, a shared runner would have to save about 36–38% of the attributed work on the demo and 68–70% on Van Helsing, including guard and replay costs. The eight-instruction minimum leaves very little margin on Van Helsing. The next timed experiment is to learn the registers and RAM bytes read before their first write, validate them and writable instruction bytes at entry, then replay the ordered RAM writes and CPU/fetch effects up to the next device boundary. Use the same implementation on both ROMs and compare its exits to ordinary stepping.
+
+#### Replaying a verified IRQ prefix in the frame runner
+
+Starting from `074ae9f`, the production frame runner learns at the ARM IRQ vector when successive interrupts return to the same address. Four frame-local entries hold up to 96 instructions each. Training executes ordinary timed instructions through a bus that records work RAM data accesses and instruction fetches. It merges mirrored addresses and byte lanes, records which bytes were read before being written, and retains the final writes. IE, IF and IME can change inside the prefix. Other device accesses and instructions that reach a device deadline terminate it. The cache checks the full register banks, pipeline, interrupt state, fetch state, WAITCNT, RAM dependencies, remaining instruction budget and time before the next event. Frames with RTC or Matrix cartridges use the ordinary runners. [Replay and cycle accounting](../src/core/irq_replay.zig) · [Recording bus and RAM effects](../src/core/irq_memory.zig)
+
+The first implementation filled its four entries with the first IRQ contexts of each frame. On Van Helsing, the early interrupts landed on different instructions in foreground code. Once the game settled into BIOS wait, the table was full. Over frames 2,701–2,800 that version replayed zero entries. Waiting for a repeated return address before learning left room for the BIOS wait context. When a changing RAM value prevents reuse, the next recording can end just before the read. Van Helsing then replayed 20,600 prefixes and 932,300 instructions in the same 100 frames. Over 3,000 frames, the redraw-disabled demo replayed 680,895 prefixes and the original demo replayed 78,666. Zeleste recorded no entries. [Initial pilot](../.zig-cache/bench/irq-replay/pilot-v1.log) · [Admission pilot](../.zig-cache/bench/irq-replay/pilot-v2.log) · [Van Helsing counts](../.zig-cache/bench/irq-replay/audit/Van.log)
+
+On the two interrupt demos, Van Helsing and Zeleste, the candidate matched stock at 404 serialized frame checkpoints with alternating keypad input and checkpoint restore. The final BMP and complete 3,000-frame WAV also matched stock byte for byte on Van Helsing and the original demo. [Audio and video comparisons](../.zig-cache/bench/irq-replay/captures.log)
+
+A separate build replayed sampled cache hits with ordinary timed single steps from the same entry state. All 4,437 sampled exits matched CPU, bus, pending DMA, next display edge, elapsed cycles and framebuffer from boot through the end of the benchmark windows. The machine-level test exercises mutable handler code, changed input RAM and registers, unrelated bytes beside a partial store, absolute cycle counters, instruction and device budgets, and a display-register write after a replayable prefix. [State comparisons](../.zig-cache/bench/irq-replay/input.log) · [IRQ demo audit](../.zig-cache/bench/irq-replay/audit/IRQ.log) · [Original demo audit](../.zig-cache/bench/irq-replay/audit/IRQ-original.log)
+
+Fresh-boot comparisons used uninstrumented ReleaseFast CLIs from stock and the candidate, the same emibios and no input. Twelve interleaved triplets included an aligned mGBA reference on each target window. Eight alternating pairs covered the longer Van Helsing opening and three controls. CPU times are medians in milliseconds. Throughput changes and mGBA percentages are medians of ratios within each set. [Release comparison](../.zig-cache/bench/irq-replay/release.log)
+
+| Workload and frames from boot | Stock CPU ms | Replay CPU ms | Throughput change | Throughput vs mGBA, stock → replay |
+| --- | ---: | ---: | ---: | ---: |
+| Redraw-disabled interrupts, 301–3,300 | 580.69 | 398.83 | +45.37% | 58.2% → 85.1% |
+| Van Helsing, 2,701–2,800 | 29.15 | 22.48 | +29.51% | 47.8% → 62.3% |
+| Original interrupts, 301–3,300 | 871.67 | 862.31 | +1.44% | 73.4% → 74.3% |
+| Van Helsing, 2–3,000 | 891.59 | 704.74 | +27.41% | |
+| Zeleste, 301–3,300 | 922.80 | 930.61 | −0.50% | |
+| Classic NES Donkey Kong, 2–3,000 | 1,919.18 | 1,893.90 | +1.28% | |
+| Fire Emblem: The Sacred Stones, 2–3,000 | 226.27 | 228.70 | −0.31% | |
+
+Keep the shared runner. Both target windows beat stock in every triplet and cleared the 20% throughput goal. The much smaller gain on the original interrupt demo is consistent with its less repetitive foreground context. The next target is the code after Van Helsing's changing RAM read. The cache reused an average of 45.3 instructions per accepted entry in its slow window. Measure the remaining callback and return costs there before extending replay.
