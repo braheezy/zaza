@@ -13,6 +13,8 @@ pub const Action = enum(isize) {
     toggle_channel,
     toggle_meters,
     open_rom,
+    resume_last,
+    toggle_auto_resume,
     link_session,
     library,
     settings,
@@ -78,6 +80,8 @@ meters_item: *Id,
 channel_items: [6]*Id,
 recent_items: [10]*Id,
 recent_menu_item: *Id,
+resume_item: *Id,
+auto_resume_item: *Id,
 
 pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void) !@This() {
     // Register one target for the application's lifetime. Each item's tag selects its action.
@@ -115,6 +119,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const file_menu = addSubmenu(bar, "File");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
     send(file_menu, "setAutoenablesItems:", void, .{false});
+    const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
+    const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
+    send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
     const recent = addSubmenu(file_menu, "Open Recent");
     const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
     send(recent, "setAutoenablesItems:", void, .{false});
@@ -204,6 +211,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
+        .resume_item = resume_item,
+        .auto_resume_item = auto_resume_item,
         .cheats_item = cheats_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
@@ -255,6 +264,21 @@ fn applyIcon(menu: @This(), index: usize) void {
 pub fn localClockOffset() i64 {
     const zone = send(class("NSTimeZone"), "localTimeZone", *Id, .{});
     return send(zone, "secondsFromGMT", isize, .{});
+}
+
+pub fn enableResume(menu: @This(), available: bool) void {
+    send(menu.resume_item, "setEnabled:", void, .{available});
+}
+
+pub fn resumeOnLaunch() bool {
+    const value = send(recentDefaults(), "objectForKey:", ?*Id, .{string("ZazaResumeOnLaunch")}) orelse return true;
+    return send(value, "boolValue", bool, .{});
+}
+
+pub fn toggleAutoResume(menu: @This()) void {
+    const enabled = !resumeOnLaunch();
+    send(recentDefaults(), "setBool:forKey:", void, .{ enabled, string("ZazaResumeOnLaunch") });
+    send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
 }
 
 fn recentDefaults() *Id {
@@ -441,6 +465,8 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.BatterySaveChanged => "The battery save changed since this session was saved. Open the ROM normally to use its current save.",
+            error.DamagedSession, error.InvalidLastSession => "The session checkpoint could not be read. Open the ROM normally to continue.",
             error.DifferentCartridge => "Open the exact ROM revision used to create this state.",
             error.DifferentSaveHardware => "The cartridge save type differs from the one in this state.",
             error.UnsupportedMgbaVersion => "This mGBA state uses an unsupported format.",

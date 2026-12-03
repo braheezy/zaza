@@ -24,6 +24,7 @@ const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
 const History = @import("../state/rewind.zig");
 const Movie = @import("desktop_movie.zig");
+const LastSession = @import("last_session.zig");
 const Recording = @import("desktop_recording.zig");
 const screenshot = @import("../media/screenshot.zig");
 
@@ -35,7 +36,7 @@ const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 
 const Modules = mach.Modules(.{ mach.Core, App });
 const Cheats = @import("../cheats/cheats.zig");
-const Storage = struct { cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
+const Storage = struct { root: []const u8, cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8) !void {
     const arena = init.arena.allocator();
@@ -59,6 +60,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
     const storage: Storage = .{
+        .root = data_root,
         .cheats = try std.fs.path.join(arena, &.{ data_root, "Cheats" }),
         .recordings = try std.fs.path.join(arena, &.{ data_root, "Recordings" }),
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
@@ -85,6 +87,7 @@ const Game = struct {
     save: ?SaveSession,
     title: [:0]const u8,
     rom_name: []const u8,
+    cartridge_source: LastSession.Cartridge,
     clock_path: ?[]const u8 = null,
     saved_clock: ?Rtc.Data = null,
     paused: bool = false,
@@ -106,7 +109,7 @@ const Game = struct {
     next_rewind_ns: ?i96 = null,
     rewind_strip: ?History.Strip = null,
 
-    const PatchBase = struct { rom: []const u8, name: []const u8 };
+    const PatchBase = struct { rom: []const u8, sources: []const Source };
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -125,7 +128,7 @@ const Game = struct {
         errdefer arena.deinit();
         const allocator = arena.allocator();
         const filename = source.name();
-        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.name else filename);
+        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.sources[0].name() else filename);
         var library_hash: [40]u8 = undefined;
         const rom = if (patch_base) |base| patched: {
             const patch = source.read(io, gpa, 64 * 1024 * 1024) catch |err| switch (err) {
@@ -134,10 +137,7 @@ const Game = struct {
             };
             defer gpa.free(patch);
             _ = fingerprint(patch, &library_hash);
-            if (std.mem.startsWith(u8, patch, "UPS1")) break :patched try @import("../patches/ups.zig").apply(allocator, base.rom, patch);
-            if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("../patches/bps.zig").apply(allocator, base.rom, patch);
-            if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) break :patched try @import("../patches/xdelta.zig").apply(allocator, base.rom, patch);
-            break :patched try @import("../patches/ips.zig").apply(allocator, base.rom, patch);
+            break :patched try LastSession.applyPatch(allocator, base.rom, patch);
         } else try source.read(io, allocator, @import("libzaza").max_rom_size);
         const title = if (patch_base != null)
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
@@ -170,6 +170,7 @@ const Game = struct {
             .save = null,
             .title = title,
             .rom_name = rom_name,
+            .cartridge_source = try LastSession.Cartridge.capture(allocator, io, if (patch_base) |base| base.sources else &.{}, source, options),
             .states = states,
             .cheat_path = cheat_path,
             .cheat_crc = cheat_crc,
@@ -178,7 +179,7 @@ const Game = struct {
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
-        var save_options = options.save;
+        var save_options = game.cartridge_source.options.save;
         if (save_options.path == null and kind != .none) {
             const directory = try std.Io.Dir.cwd().createDirPathOpen(io, storage.saves, .{});
             defer directory.close(io);
@@ -365,10 +366,18 @@ const App = struct {
         app.menu.updateGameControls(app.game != null, false, .normal);
         try Menu.installRomDrop(window, app, App.openFromFinder);
         app.finder_ready = true;
+        const has_session = if (std.Io.Dir.cwd().openDir(io, app.storage.root, .{})) |dir| exists: {
+            defer dir.close(io);
+            dir.access(io, LastSession.filename, .{}) catch break :exists false;
+            break :exists true;
+        } else |_| false;
+        app.menu.enableResume(has_session);
         if (app.pending_finder_rom) |path| {
             app.pending_finder_rom = null;
             defer app.finder_allocator.free(path);
             _ = app.openFromFinder(path);
+        } else if (has_session and app.game == null and Menu.resumeOnLaunch() and std.meta.eql(app.options, cartridge.Options{})) {
+            app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err);
         }
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
         app.gamepad.hid.start();
@@ -486,6 +495,8 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
+            .resume_last => app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
+            .toggle_auto_resume => app.menu.toggleAutoResume(),
             .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
@@ -797,8 +808,28 @@ const App = struct {
         defer if (disk_base) |rom| core.allocator.free(rom);
         const patch_base: ?Game.PatchBase = switch (kind) {
             .rom => null,
-            .patch => if (disk_base) |rom| .{ .rom = rom, .name = base_path.?.name() } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .name = current.rom_name } else return error.NoCartridge,
+            .patch => if (disk_base) |rom| .{ .rom = rom, .sources = &.{base_path.?} } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .sources = current.cartridge_source.sources } else return error.NoCartridge,
         };
+        try app.replaceCartridgeLocked(source, patch_base, app.options, null);
+    }
+
+    fn resumeLast(app: *App) !void {
+        const core = app.core;
+        var arena = std.heap.ArenaAllocator.init(core.allocator);
+        defer arena.deinit();
+        const session = try LastSession.read(arena.allocator(), core.io, app.storage.root);
+        const saved = session.meta.cartridge;
+        const sources = saved.sources;
+        const base = if (sources.len > 1) try saved.readPatchBase(core.allocator, core.io) else null;
+        defer if (base) |rom| core.allocator.free(rom);
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        const patch_base: ?Game.PatchBase = if (base) |rom| .{ .rom = rom, .sources = sources[0 .. sources.len - 1] } else null;
+        try app.replaceCartridgeLocked(sources[sources.len - 1], patch_base, saved.options, session);
+    }
+
+    fn replaceCartridgeLocked(app: *App, source: Source, patch_base: ?Game.PatchBase, options: cartridge.Options, session: ?LastSession) !void {
+        const core = app.core;
         const previous_save = if (app.game) |*current| previous: {
             try current.flush(core.io);
             break :previous current.save;
@@ -808,7 +839,7 @@ const App = struct {
             core.io,
             source,
             patch_base,
-            app.options,
+            options,
             app.audio,
             app.storage,
             app.config.rewind_seconds,
@@ -816,6 +847,13 @@ const App = struct {
         );
         var next = loaded.game;
         errdefer next.deinit(core.io);
+        if (session) |saved| {
+            const battery = loaded.reused_save orelse next.save;
+            try saved.restore(core.allocator, next.states, next.machine, if (battery) |file| file.exists else false);
+            next.paused = saved.meta.paused;
+            next.speed = saved.meta.speed;
+            next.refresh_frame = true;
+        }
         {
             core.windows.lock();
             defer core.windows.unlock();
@@ -830,19 +868,20 @@ const App = struct {
                 movie.stop() catch |err| Menu.showError("Previous gameplay recording", current.rom_name, err);
             }
         }
-        if (loaded.reused_save) |session| {
+        if (loaded.reused_save) |battery| {
             // The active cartridge owns the lock until the replacement is ready.
             app.game.?.save = null;
-            next.save = session;
+            next.save = battery;
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
         app.menu.movieActive(false);
         app.syncSettingsLocked();
-        if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
+        if (app.audio) |audio| audio.discardQueued();
+        if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, source.path);
         LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.states.occupied);
-        app.menu.updateGameControls(true, false, .normal);
+        app.menu.updateGameControls(true, next.paused, next.speed);
         // Explicit save options belong to the first successfully opened cartridge.
         app.options.save = .{};
     }
@@ -1189,6 +1228,14 @@ const App = struct {
                 app.game = null;
             }
             try game.flush(io);
+            if (app.failure == null) {
+                LastSession.write(app.core.allocator, io, app.storage.root, .{
+                    .cartridge = game.cartridge_source,
+                    .paused = game.paused,
+                    .speed = game.speed,
+                    .battery_digest = LastSession.batteryDigest(game.machine, if (game.save) |save| save.exists else false),
+                }, game.states, game.machine) catch |err| Menu.showError("Couldn’t save the last session", LastSession.filename, err);
+            }
         }
         if (app.renderer) |renderer| {
             renderer.bind_group.release();

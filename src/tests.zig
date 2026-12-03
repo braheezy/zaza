@@ -24,6 +24,7 @@ test {
     _ = @import("state/named_states.zig");
     _ = @import("cheats/cheats.zig");
     _ = @import("desktop/desktop_recording.zig");
+    _ = @import("desktop/last_session.zig");
     _ = @import("state/rewind.zig");
     _ = @import("patches/ips.zig");
     _ = @import("patches/xdelta.zig");

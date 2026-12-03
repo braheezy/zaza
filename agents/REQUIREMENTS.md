@@ -391,6 +391,8 @@ Game-specific saves, states, settings, screenshots, recordings, and metadata sha
 
 Users shall be able to resume sessions, launch games directly, switch games, and manage multiple emulation instances.
 
+The macOS player can resume the last session on launch or from the File menu, open a ROM directly, and switch games in the player window. Managing multiple independent instances remains open. [Desktop player controls](./input.md#playing-and-replaying-input)
+
 - [ ] **REQ-081 — Controller-first usability**
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.

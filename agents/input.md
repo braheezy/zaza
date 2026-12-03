@@ -14,6 +14,15 @@ current cartridge running. **File → Open Recent** lists the last ten successfu
 opened ROMs, newest first, across launches. Opening a ROM from the command
 line also adds it to the list.
 
+Quit Zaza normally to save the current frame, pause status, and playback speed.
+Reopen Zaza without a ROM to continue. To start with an empty window instead,
+uncheck **File → Resume on Launch**. **File → Resume Last Session** also works
+when another game is open. Opening a specific ROM always starts it normally.
+The checkpoint lives at `~/Library/Application Support/Zaza/Last Session.zaza`.
+Keep the original ROM, archives, patches, and any custom BIOS at their original
+paths. If the cartridge's battery save has changed since quitting, Zaza leaves
+that save intact. Open the ROM normally to play from it.
+
 With a ROM running, choose **File → Apply ROM Patch…** and select a classic
 `.ips`, `.ups`, `.bps`, or `.xdelta` file for that ROM revision. The game restarts and the window title shows
 the patch name. Zaza applies each patch to the current in-memory cartridge.
