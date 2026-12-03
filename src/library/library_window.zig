@@ -151,6 +151,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 continue;
             };
             for (entries.?) |*entry| {
+                @import("library_preferences.zig").load(entry);
                 if (entry.kind != .patch) continue;
                 var buf: [64]u8 = undefined;
                 const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{entry.content_hash});
@@ -181,7 +182,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         const action = bridge.pending orelse continue;
         bridge.pending = null;
         const row = switch (action) {
-            .choose_cover, .assign_rhdn => unreachable, // Handled immediately in the bridge.
+            .choose_cover, .assign_rhdn, .add_favorite, .remove_favorite => unreachable, // Handled immediately in the bridge.
             .choose_folder => return .folder,
             .rescan => return .rescan,
             .back => {

@@ -18,7 +18,12 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     try escaped(w, if (selecting) |i| entries[i].path else folder);
     try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search games and ROM hacks'><nav>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
-    try w.writeAll("</nav></header><main><template id=entries>");
+    try w.writeAll("</nav></header><main>");
+    if (selecting == null and entries.len != 0) try w.writeAll(
+        \\<div class="shelf-tools"><label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
+        \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label></div>
+    );
+    try w.writeAll("<template id=entries>");
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
         if (selecting) |row| {
@@ -29,9 +34,9 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
         try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
             i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
         });
-        if (entry.kind == .patch) {
-            try w.print(" data-hash='{s}' data-rhdn='{d}'", .{ entry.content_hash, entry.rhdn_id });
-        }
+        try w.print(" data-hash='{s}' data-played='{d}'", .{ entry.content_hash, entry.last_played });
+        if (entry.favorite) try w.writeAll(" data-favorite");
+        if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
         if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
         if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
         if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});

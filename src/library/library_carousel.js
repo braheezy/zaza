@@ -29,9 +29,11 @@ if (location.origin === 'https://library.zaza.invalid') {
                 button.onclick = () => {
                     if (!entries.includes(member)) {
                         search.value = '';
-                        entries = allEntries;
+                        if (collection) collection.value = 'all';
+                        refresh(member);
+                    } else {
+                        show(entries.indexOf(member));
                     }
-                    show(entries.indexOf(member));
                     get('#family [aria-current=true]').focus();
                 };
                 family.append(button);
@@ -234,7 +236,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const assigned = catalogById.get(data.rhdn);
             const screenshot = assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
             const matchButton = get('#match-hack');
-            matchButton.hidden = !data.hash;
+            matchButton.hidden = data.patch !== 'yes';
             matchButton.textContent = assigned ? 'Change RHDN match · ' + assigned[1] : 'Match RHDN entry…';
             const title = entry.querySelector('strong').textContent;
             const tags = title.match(/(?: \([^()]*\))+$/);
@@ -251,6 +253,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#play').dataset.action = data.action;
             get('#play').dataset.row = data.row;
             get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';
+            get('#favorite').hidden = data.action === 'select_base';
+            get('#favorite').setAttribute('aria-pressed', String(entry.hasAttribute('data-favorite')));
             const pair = get('.pair');
             pair.hidden = data.patch !== 'yes';
             pair.dataset.row = data.row;
@@ -298,14 +302,46 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
 
         const search = document.querySelector('#search');
-        search.oninput = () => {
+        const collection = document.querySelector('#collection');
+        const sort = document.querySelector('#sort');
+        function refresh(selected) {
             const query = search.value.trim().toLowerCase();
-            const selected = entries[index];
-            entries = query ? allEntries.filter((_, i) => searchText[i].includes(query)) : allEntries;
+            entries = allEntries.filter((entry, i) => {
+                if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
+                if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
+                return searchText[i].includes(query);
+            });
+            if (sort?.value === 'reverse') entries.reverse();
+            if (sort?.value === 'recent') {
+                entries.sort((a, b) => Number(b.dataset.played) - Number(a.dataset.played));
+            }
             root.hidden = !entries.length;
-            document.querySelector('#no-matches').hidden = !!entries.length;
+            const empty = document.querySelector('#no-matches');
+            empty.hidden = !!entries.length;
+            empty.textContent = query ? 'No matching games.'
+                : collection?.value === 'favorites' ? 'Choose Favorite on a game to add it here.'
+                : collection?.value === 'played' ? 'Games appear here after you open them.'
+                : 'No matching games.';
             if (entries.length) show(Math.max(0, entries.indexOf(selected)));
             else clearTimeout(preloadTimer);
+        }
+        search.oninput = () => refresh(entries[index]);
+        if (sort) sort.onchange = () => refresh();
+        if (collection) collection.onchange = () => {
+            if (collection.value === 'played') sort.value = 'recent';
+            refresh();
+        };
+        get('#favorite').onclick = () => {
+            const entry = entries[index];
+            const favorite = !entry.hasAttribute('data-favorite');
+            window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({
+                action: favorite ? 'add_favorite' : 'remove_favorite', row: Number(entry.dataset.row)
+            }));
+            for (const other of allEntries) {
+                if (other.dataset.hash === entry.dataset.hash) other.toggleAttribute('data-favorite', favorite);
+            }
+            refresh(entry);
+            if (root.hidden) collection.focus();
         };
 
         get('#prev').onclick = get('.previous').onclick = () => show(index - 1, -1);
@@ -330,7 +366,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (coverPicker.open || picker.open || event.target === search || !entries.length) return;
+            if (coverPicker.open || picker.open || event.target.matches('input,select') || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();

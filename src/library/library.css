@@ -11,6 +11,10 @@ header p {font-size:11px;color:#b6b0b7;margin:4px 0 0;overflow-wrap:anywhere}
 nav,.controls,.position {display:flex;align-items:center;gap:12px}
 nav button,.pair {font-size:12px;color:#e4c796}
 main>p {padding:6vw}
+.shelf-tools {display:flex;gap:18px;flex-wrap:wrap;padding:7px 5vw;color:#d6cfdc;font-size:12px}
+.shelf-tools select {font:inherit;margin-left:4px}
+.controls #favorite[aria-pressed=true] {background:#514653;color:#ffdb95}
+.controls #favorite[aria-pressed=true]::before {content:"★ "}
 .showcase {--size:clamp(135px,min(44vh,36vw),330px);--depth:calc(var(--size)*.13); position:relative;isolation:isolate;overflow:hidden;height:clamp(215px,62vh,540px);display:grid;place-items:center;perspective:1000px;background:radial-gradient(ellipse at 50% 45%,#66577b 0%,#494056 30%,#302c3d 64%,#24212f 100%)}
 .showcase:after {content:"";position:absolute;z-index:-1;bottom:12%;width:42%;height:8%;background:#100c1d;border-radius:50%;filter:blur(14px);opacity:.7}
 #object {width:var(--size);height:var(--size);position:relative;transform-style:preserve-3d;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}

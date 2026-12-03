@@ -38,6 +38,17 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     if (n > 128) return;
     const bytes = send(body, "UTF8String", ?[*]const u8, .{}) orelse return;
     const action = Action.decode(bytes[0..n]) orelse return;
+    if (action == .add_favorite or action == .remove_favorite) {
+        const favorite = action == .add_favorite;
+        const row = if (favorite) action.add_favorite else action.remove_favorite;
+        if (row >= self.entries.len) return;
+        const hash = self.entries[row].content_hash;
+        @import("library_preferences.zig").setFavorite(hash, favorite);
+        for (self.entries) |*other| {
+            if (std.mem.eql(u8, hash, other.content_hash)) other.favorite = favorite;
+        }
+        return;
+    }
     if (action == .choose_cover) {
         const choice = action.choose_cover;
         if (choice.row >= self.entries.len) return;

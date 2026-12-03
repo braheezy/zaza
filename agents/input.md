@@ -79,6 +79,15 @@ Search by title, filename, or subfolder. Browse with the arrow buttons,
 neighboring boxes, or Left and Right. Drag the center box to turn it in place,
 or use **Flip box**. Select the box or **View cartridge** to inspect the cart.
 **Play game** launches the displayed entry.
+Choose **Favorite** to mark or unmark the displayed game. Under **Show**,
+choose **Favorites** or **Recently played** to narrow the carousel. Recently
+played starts with the most recently opened game. **Sort by** also offers
+both title orders. Search works within the selected collection.
+
+Favorites and play history follow the contents of each ROM or patch across
+renames, folder changes, and archive copies. Opening a game from the command
+line, Finder, or the File menu also updates its library history. Applying a
+patch records the patch as the played entry.
 Opening the library or choosing **Rescan** checks for added, changed, and removed
 files on a background thread. Zaza caches fingerprints in
 `~/Library/Caches/Zaza/Library/` so unchanged ROMs can be identified without
@@ -106,7 +115,7 @@ faces, then choose **Rescan**. Missing or unreadable images fall back to the
 usual artwork or generated panels. A patch uses its own folder, such as
 `Translation.ips.art/`, even if its base ROM shares the same stem.
 
-Select a base game or a paired patch to see its related local releases. Select any title in that strip to inspect it. If a related title falls outside the active search, selecting it clears the search.
+Select a base game or a paired patch to see its related local releases. Select any title in that strip to inspect it. If a related title falls outside the current results, selecting it clears the search and shows all games.
 
 For patch files named after a published hack, Zaza matches the filename against an offline GBA title index from the [August 2024 RHDN website backup](https://archive.org/details/romhackingbackup08102024). Matching ignores case, spaces and punctuation and accepts the archived version suffix. Choose **Choose cover…** on a patch to preview its included images. Select a thumbnail to use it immediately. Zaza remembers the image name for that patch across rescans and launches. **Use automatic cover** restores the usual priority. In automatic mode, an explicit `front` override wins. Next, Zaza tries images included in the ZIP/RAR or beside an extracted patch. Names such as `Box Art.png` and `Front Cover.jpg` take priority over title screens and screenshots. In loose folders containing multiple patches, image names must identify the patch. If local artwork is missing or unreadable, pausing on a matched hack loads its Romhacking.net screenshot as the cover. Otherwise the box displays the patch title. The patch and its filename stay on your machine. For a patch with a generic filename, choose **Match RHDN entry…**, search the offline catalog by title, base game, or RHDN number, and choose **Use entry**. Zaza remembers the assignment by patch fingerprint across renames and moves. **Clear assignment** restores automatic filename matching.
 

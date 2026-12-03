@@ -377,11 +377,11 @@ The user interface shall be implemented in Zig using the project's permitted ren
 
 The application shall support light and dark themes, automatic system-theme selection, and configurable appearance.
 
-- [ ] **REQ-078 — Game library**
+- [x] **REQ-078 — Game library**
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
-The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Favorites and user-selectable sorting remain open.
+The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
 
 - [ ] **REQ-079 — Game management**
 

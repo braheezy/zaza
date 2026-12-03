@@ -7,6 +7,8 @@ const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
 const input = @import("libzaza").input;
 const Source = @import("../library/library_archive.zig").Source;
+const LibraryPreferences = @import("../library/library_preferences.zig");
+const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
@@ -90,6 +92,7 @@ const Game = struct {
     cheats: Cheats,
     cheat_crc: u16,
     rom_hash: [32]u8,
+    library_hash: [40]u8,
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -120,12 +123,14 @@ const Game = struct {
         const allocator = arena.allocator();
         const filename = source.name();
         const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.name else filename);
+        var library_hash: [40]u8 = undefined;
         const rom = if (patch_base) |base| patched: {
             const patch = source.read(io, gpa, 64 * 1024 * 1024) catch |err| switch (err) {
                 error.StreamTooLong => return error.PatchTooLarge,
                 else => return err,
             };
             defer gpa.free(patch);
+            _ = fingerprint(patch, &library_hash);
             if (std.mem.startsWith(u8, patch, "UPS1")) break :patched try @import("../patches/ups.zig").apply(allocator, base.rom, patch);
             if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("../patches/bps.zig").apply(allocator, base.rom, patch);
             if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) break :patched try @import("../patches/xdelta.zig").apply(allocator, base.rom, patch);
@@ -149,7 +154,8 @@ const Game = struct {
         const catalog = try @import("../library/catalog.zig").open();
         defer catalog.close();
         var sha1: [40]u8 = undefined;
-        const available = try catalog.available(allocator, @import("../library/library.zig").fingerprint(rom, &sha1));
+        const available = try catalog.available(allocator, fingerprint(rom, &sha1));
+        if (patch_base == null) library_hash = sha1;
         var cheats = Cheats.open(gpa, io, cheat_path, cheat_crc, available) catch |err| blk: {
             std.log.warn("Couldn’t load cheats for {s}: {s}", .{ filename, @errorName(err) });
             break :blk try Cheats.restore(gpa, "[]", cheat_crc, available);
@@ -165,6 +171,7 @@ const Game = struct {
             .cheat_path = cheat_path,
             .cheat_crc = cheat_crc,
             .rom_hash = digest,
+            .library_hash = library_hash,
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
@@ -338,7 +345,10 @@ const App = struct {
         app.window_id = window_id;
         app.menu = try Menu.install(app, performCommand);
         app.syncSettingsLocked();
-        if (app.initial_rom) |path| app.menu.rememberRom(io, path);
+        if (app.initial_rom) |path| {
+            app.menu.rememberRom(io, path);
+            LibraryPreferences.recordLaunch(io, &app.game.?.library_hash);
+        }
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
         app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
@@ -786,6 +796,7 @@ const App = struct {
         app.menu.movieActive(false);
         app.syncSettingsLocked();
         if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
+        LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, false, .normal);
         // Explicit save options belong to the first successfully opened cartridge.
