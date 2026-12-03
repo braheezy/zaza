@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<style>
+*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}main{padding:22px 24px}header,.heading,.group,article{display:flex;align-items:center;justify-content:space-between;gap:12px}h1{font-size:23px;margin:0}h2{font-size:18px;margin:0}.group{margin:18px 0 4px}.group button{font-size:12px}h3{font-size:14px;margin:0}h1,h2,dd,article div{overflow-wrap:anywhere;min-width:0}dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:18px 0}dt,small,.empty{color:GrayText}dd{margin:0}code{font-size:12px}section{border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent);padding:16px 0 0;margin:16px 0 0}article{padding:7px 0}article+article{border-top:1px solid color-mix(in srgb,CanvasText 10%,transparent)}small{display:block;margin-top:3px}button{font:inherit;white-space:nowrap;cursor:pointer}.empty{margin:4px 0}
+</style>
+<script>
+let sequence = 0;
+document.addEventListener('DOMContentLoaded', () => {
+  for (const time of document.querySelectorAll('time[data-ms]')) {
+    time.textContent = new Date(Number(time.dataset.ms)).toLocaleString();
+  }
+  document.querySelector('#done').onclick = () => { document.title = 'cancel'; };
+});
+document.addEventListener('click', event => {
+  const attach = event.target.closest('button[data-attach]');
+  if (attach) document.title = 'attach:' + attach.dataset.attach;
+  const button = event.target.closest('button[data-command]');
+  if (button) document.title = 'action:' + (++sequence) + ':' + button.dataset.command;
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') document.title = 'cancel';
+});
+</script>

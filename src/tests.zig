@@ -29,6 +29,7 @@ test {
     _ = @import("patches/ips.zig");
     _ = @import("patches/xdelta.zig");
     _ = @import("library/library.zig");
+    _ = @import("library/game_files.zig");
     _ = @import("library/library_page.zig");
     _ = @import("library/library_action.zig");
 }

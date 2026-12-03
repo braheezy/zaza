@@ -7,6 +7,8 @@ const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
 const input = @import("libzaza").input;
 const Source = @import("../library/library_archive.zig").Source;
+const GameFiles = @import("../library/game_files.zig");
+const GameDetails = @import("../library/game_details.zig");
 const LibraryPreferences = @import("../library/library_preferences.zig");
 const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
@@ -249,6 +251,15 @@ const Game = struct {
         if (self.save) |*session| try session.flush(io, self.machine.saveMemory());
     }
 
+    fn files(self: *const Game, storage: Storage) GameFiles.Location {
+        return .{ .root = storage.root, .image = self.rom_hash };
+    }
+
+    fn indexGame(self: *const Game, io: std.Io, storage: Storage, state: [32]u8) void {
+        self.files(storage).rememberGame(io, &self.library_hash, state, if (self.save) |save| save.path else null, self.rom_name) catch |err|
+            std.log.warn("indexing game files for {s}: {s}", .{ self.rom_name, @errorName(err) });
+    }
+
     fn stopRecording(self: *Game, io: std.Io) !void {
         if (self.recording) |*recording| {
             defer {
@@ -357,6 +368,7 @@ const App = struct {
         app.menu = try Menu.install(app, performCommand);
         app.syncSettingsLocked();
         if (app.initial_rom) |path| {
+            app.game.?.indexGame(io, app.storage, app.game.?.states.identity);
             app.menu.rememberRom(io, path);
             LibraryPreferences.recordLaunch(io, &app.game.?.library_hash);
         }
@@ -522,13 +534,8 @@ const App = struct {
             .settings => {
                 app.releaseController();
                 defer app.releaseController();
-                @import("windows/settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, &app.config, &app.gamepad) catch |err| {
+                app.editSettings(app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
-                    return;
-                };
-                app.game_mutex.lockUncancelable(app.core.io);
-                defer app.game_mutex.unlock(app.core.io);
-                app.syncSettingsLocked();
             },
             .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -557,7 +564,7 @@ const App = struct {
                 defer app.releaseController();
                 var arena = std.heap.ArenaAllocator.init(app.core.allocator);
                 defer arena.deinit();
-                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad) catch |err| {
+                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, app, App.showGameDetails) catch |err| {
                     Menu.showError("Couldn’t open the library", "Game Library", err);
                     return;
                 };
@@ -583,15 +590,29 @@ const App = struct {
                 Menu.showError("Couldn’t save the processed screenshot", "Processed Screenshot.png", err),
             .save_screenshot => {
                 var frame: video.Frame = undefined;
-                app.captureScreenshot(&frame) catch |err| {
+                const files = app.captureScreenshot(&frame) catch |err| {
                     Menu.showError("Couldn’t capture the screenshot", "Screenshot.png", err);
                     return;
                 };
                 const path = Menu.chooseCapturePath(.native) orelse return;
-                screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err|
+                screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err| {
                     Menu.showError("Couldn’t save the screenshot", path, err);
+                    return;
+                };
+                files.rememberCapture(app.core.io, .screenshot, path);
             },
         }
+    }
+
+    fn editSettings(app: *App, rom: ?[32]u8, title: ?[]const u8) !void {
+        try @import("windows/settings_window.zig").edit(app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad);
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        app.syncSettingsLocked();
+    }
+
+    fn showGameDetails(app: *App, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
+        try GameDetails.show(app.core.allocator, app.core.io, app.storage.root, entry, rom, patch, app, App.editSettings);
     }
 
     fn toggleMovie(app: *App) !void {
@@ -615,13 +636,13 @@ const App = struct {
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*g| g else return;
         if (game.movie != null or !std.mem.eql(u8, &game.rom_hash, &rom)) return;
-        game.movie = try Movie.start(io, app.core.allocator, path);
+        game.movie = try Movie.start(io, app.core.allocator, path, game.files(app.storage));
         app.menu.movieActive(true);
     }
 
     fn saveProcessedScreenshot(app: *App) !void {
         var frame: video.Frame = undefined;
-        try app.captureScreenshot(&frame);
+        const files = try app.captureScreenshot(&frame);
         const viewport = blk: {
             app.core.windows.lockShared();
             defer app.core.windows.unlockShared();
@@ -647,14 +668,16 @@ const App = struct {
         try @import("../media/png.zig").writeRows(&writer.interface, app.core.allocator, image);
         try writer.interface.flush();
         try file.replace(io);
+        files.rememberCapture(io, .screenshot, path);
     }
 
-    fn captureScreenshot(app: *App, frame: *video.Frame) !void {
+    fn captureScreenshot(app: *App, frame: *video.Frame) !GameFiles.Location {
         const io = app.core.io;
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return error.NoCartridge;
         try game.machine.snapshotFrame(frame);
+        return game.files(app.storage);
     }
 
     fn stopStateRecording(app: *App, game: *Game) !void {
@@ -875,6 +898,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        next.indexGame(core.io, app.storage, next.states.identity);
         app.menu.movieActive(false);
         app.syncSettingsLocked();
         if (app.audio) |audio| audio.discardQueued();
@@ -901,6 +925,8 @@ const App = struct {
             });
             if (game.clock_path != null) Game.syncWallClock(game.machine, core.io);
             game.recording = try Recording.start(core.allocator, core.io, directory, game.machine);
+            const id = game.recording.?.state_identity;
+            if (!std.mem.eql(u8, &id, &game.states.identity)) game.indexGame(core.io, app.storage, id);
             if (game.machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
             std.log.info("recording session to {s}", .{directory});
         }

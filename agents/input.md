@@ -127,6 +127,19 @@ choose **Favorites** or **Recently played** to narrow the carousel. Recently
 played starts with the most recently opened game. **Sort by** also offers
 both title orders. Search works within the selected collection.
 
+Choose **Game Details…** on the displayed game to see its library path, format,
+fingerprint, and last-played time. **Game Settings…** opens that game's overrides
+even while a different cartridge is running. **Show in Finder** reveals a battery
+save, quick or named state, screenshot, movie, or input recording at its actual
+location. For an input recording, keep the whole folder when copying or sharing it.
+
+Zaza finds existing state files and input recordings by cartridge identity.
+It remembers custom save paths when you open a game with them, and remembers
+where it writes new PNG screenshots and QuickTime movies. For an older export
+or one you moved, choose **Link existing screenshot…** or **Link existing movie…**
+and select the file. Linking keeps the file in place. Patch details group files and
+settings by the resulting ROM, including previously played versions of that patch.
+
 Favorites and play history follow the contents of each ROM or patch across
 renames, folder changes, and archive copies. Opening a game from the command
 line, Finder, or the File menu also updates its library history. Applying a

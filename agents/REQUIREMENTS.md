@@ -383,9 +383,11 @@ The application shall provide a browsable game library with search, filtering, s
 
 The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
 
-- [ ] **REQ-079 — Game management**
+- [x] **REQ-079 — Game management**
 
 Game-specific saves, states, settings, screenshots, recordings, and metadata shall be accessible through a unified interface.
+
+The macOS library’s **Game Details…** view shows metadata, opens per-game settings, and reveals saves, states, screenshots, and recordings in Finder. Existing PNG and QuickTime exports can also be linked to a game. [Game library](./input.md#game-library)
 
 - [ ] **REQ-080 — Session management**
 

@@ -5,6 +5,7 @@ pub const Action = union(enum) {
     choose_cover: struct { row: usize, id: u32 },
     assign_rhdn: struct { row: usize, id: u32 },
     launch_game: usize,
+    game_details: usize,
     add_favorite: usize,
     remove_favorite: usize,
     choose_patch_base: usize,
@@ -23,7 +24,7 @@ pub const Action = union(enum) {
         if (msg.id != null and msg.action != .assign_rhdn and msg.action != .choose_cover) return null;
         return switch (msg.action) {
             inline .choose_cover, .assign_rhdn => |tag| @unionInit(Action, @tagName(tag), .{ .row = msg.row orelse return null, .id = msg.id orelse return null }),
-            inline .launch_game, .choose_patch_base, .select_base, .add_favorite, .remove_favorite => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
+            inline .game_details, .launch_game, .choose_patch_base, .select_base, .add_favorite, .remove_favorite => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
             inline .back, .close, .rescan, .choose_folder => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
         };
     }

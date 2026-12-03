@@ -253,6 +253,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#play').dataset.action = data.action;
             get('#play').dataset.row = data.row;
             get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';
+            get('#game-details').hidden = data.action === 'select_base';
+            get('#game-details').dataset.row = data.row;
             get('#favorite').hidden = data.action === 'select_base';
             get('#favorite').setAttribute('aria-pressed', String(entry.hasAttribute('data-favorite')));
             const pair = get('.pair');

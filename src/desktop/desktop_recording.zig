@@ -6,6 +6,7 @@ const session = @import("../cli/session.zig");
 const Recording = @This();
 
 file: std.Io.File,
+state_identity: [32]u8,
 frames: u64 = 0,
 cheats_changed: bool = true,
 had_cheats: bool = false,
@@ -26,7 +27,7 @@ pub fn start(
     var header_buffer: [128]u8 = undefined;
     const header = try std.fmt.bufPrint(&header_buffer, "zaza-session 2\nsave-type {s}\n", .{@tagName(machine.saveMemory().kind)});
     try file.writeStreamingAll(io, header);
-    return .{ .file = file };
+    return .{ .file = file, .state_identity = store.identity };
 }
 
 pub fn frame(self: *Recording, io: std.Io, buttons: zaza.input.Buttons, active: []const @import("../cheats/cheats.zig").Operation) !void {

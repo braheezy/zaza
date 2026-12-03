@@ -8,7 +8,7 @@ const Store = @This();
 const Hash = std.crypto.hash.Blake3;
 const magic = "ZAZAST\x00";
 pub const slots = 4; // Quick plus three numbered slots.
-const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.state" };
+pub const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.state" };
 
 directory: []const u8,
 identity: [32]u8,
@@ -30,10 +30,14 @@ pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Em
 
 pub fn cartridgeIdentity(machine: *Emulator, kind: @import("libzaza").SaveMemory.Kind) [32]u8 {
     const bus = &machine.machine.bus;
+    return imageIdentity(bus.rom, bus.bios.?, kind);
+}
+
+pub fn imageIdentity(rom: []const u8, bios: []const u8, kind: @import("libzaza").SaveMemory.Kind) [32]u8 {
     var hash = Hash.init(.{});
-    hash.update(bus.bios.?);
+    hash.update(bios);
     hash.update(&.{@intFromEnum(kind)});
-    hash.update(bus.rom);
+    hash.update(rom);
     var id: [32]u8 = undefined;
     hash.final(&id);
     return id;

@@ -60,13 +60,13 @@ pub const Launch = struct {
 
 const Choice = union(enum) { close, folder, rescan, launch: Launch };
 
-pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad) !?Launch {
+pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !?Launch {
     const key = "ZazaLibraryFolder";
     var folder = try arena.dupeZ(u8, pref(key) orelse folderPicker() orelse return null);
     while (true) {
         var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer temp.deinit();
-        const choice = try browse(temp.allocator(), arena, io, folder, gamepad);
+        const choice = try browse(temp.allocator(), arena, io, folder, gamepad, context, details);
         switch (choice) {
             .close => return null,
             .launch => |launch| return launch,
@@ -99,7 +99,7 @@ fn load(web: *Id, html: [:0]const u8) void {
     _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(html), origin });
 }
 
-fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad) !Choice {
+fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !Choice {
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{
         rect(0, 0, 820, 560), @as(usize, 11), @as(usize, 2), false,
     });
@@ -209,11 +209,25 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 dirty = true;
                 continue;
             },
-            .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
+            .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
             .select_base => |i| if (selecting != null) i else continue,
         };
         if (row >= entries.?.len) continue;
         const selected = entries.?[row];
+        if (action == .game_details) {
+            var detail_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer detail_arena.deinit();
+            const a = detail_arena.allocator();
+            const source = try sourceFor(a, folder, selected);
+            const rom = if (selected.kind == .rom) source else if (selected.base_row) |i|
+                try sourceFor(a, folder, entries.?[i])
+            else
+                null;
+            details(context, selected, rom, if (selected.kind == .patch) source else null) catch |err|
+                @import("../desktop/macos_menu.zig").showError("Couldn’t open game details", selected.path, err);
+            send(panel, "makeKeyAndOrderFront:", void, .{@as(?*Id, null)});
+            continue;
+        }
         if (action == .choose_patch_base and selected.kind != .patch) continue;
         if (action == .select_base) {
             if (selected.kind != .rom) continue;

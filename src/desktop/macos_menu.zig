@@ -432,6 +432,18 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }
     return std.mem.span(url.fileSystemRepresentation());
 }
 
+pub fn chooseExistingCapture(kind: @import("../library/game_files.zig").Capture) ?[]const u8 {
+    const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
+    const ext = string(if (kind == .screenshot) "png" else "mov");
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{ext});
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
+    send(panel, "setAllowedContentTypes:", void, .{types});
+    send(panel, "setPrompt:", void, .{string("Link to Game")});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *objc.foundation.URL, .{});
+    return std.mem.span(url.fileSystemRepresentation());
+}
+
 pub fn movieActive(menu: @This(), active: bool) void {
     send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
 }
