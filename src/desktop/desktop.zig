@@ -19,6 +19,7 @@ const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
 const Settings = @import("scoped_settings.zig");
+const Players = @import("player_windows.zig");
 const Menu = @import("macos_menu.zig");
 const Rtc = @import("libzaza").Rtc;
 const SaveFile = @import("../state/save_file.zig");
@@ -40,7 +41,7 @@ const Modules = mach.Modules(.{ mach.Core, App });
 const Cheats = @import("../cheats/cheats.zig");
 const Storage = struct { root: []const u8, cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
     const arena = init.arena.allocator();
     const config = Config.load(init.io, arena) catch |err| {
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
@@ -68,7 +69,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = .{} };
+    app.* = .{ .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = .{} };
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
         app.game = loaded.game;
@@ -216,7 +217,10 @@ const Game = struct {
                         break :reuse try session.reload(io, allocator, path, save_memory);
                 }
             }
-            game.save = try save_options.open(io, allocator, save_memory);
+            game.save = save_options.open(io, allocator, save_memory) catch |err| switch (err) {
+                error.WouldBlock => return error.SaveAlreadyOpen,
+                else => return err,
+            };
             break :reuse null;
         };
         game.arena = arena;
@@ -303,6 +307,7 @@ const App = struct {
     finder_ready: bool = false,
     pending_finder_rom: ?[]u8 = null,
     initial_rom: ?[]const u8 = null,
+    new_window: bool,
     config: Config,
     bindings: Keyboard.Bindings,
     bindings_changed: bool = false,
@@ -331,6 +336,7 @@ const App = struct {
     controller_timer: *objc.objc.Id = undefined,
     controller_buttons: std.atomic.Value(u16) = .init(0),
     controller_armed: bool = false,
+    player_focused: bool = false,
     gamepad: Gamepad = .{},
     controller_layout: Gamepad.Layout = .{},
     rewind_key: ?mach.Core.KeyButtonID = null,
@@ -366,10 +372,11 @@ const App = struct {
         app.window_id = window_id;
         app.player_window = window;
         app.menu = try Menu.install(app, performCommand);
+        Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
         app.syncSettingsLocked();
         if (app.initial_rom) |path| {
             app.game.?.indexGame(io, app.storage, app.game.?.states.identity);
-            app.menu.rememberRom(io, path);
+            app.menu.rememberRom(io, app.storage.root, path);
             LibraryPreferences.recordLaunch(io, &app.game.?.library_hash);
         }
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
@@ -378,29 +385,47 @@ const App = struct {
         app.menu.updateGameControls(app.game != null, false, .normal);
         try Menu.installRomDrop(window, app, App.openFromFinder);
         app.finder_ready = true;
-        const has_session = if (std.Io.Dir.cwd().openDir(io, app.storage.root, .{})) |dir| exists: {
-            defer dir.close(io);
-            dir.access(io, LastSession.filename, .{}) catch break :exists false;
-            break :exists true;
-        } else |_| false;
+        const has_session = app.sessionAvailable();
         app.menu.enableResume(has_session);
         if (app.pending_finder_rom) |path| {
             app.pending_finder_rom = null;
             defer app.finder_allocator.free(path);
             _ = app.openFromFinder(path);
-        } else if (has_session and app.game == null and Menu.resumeOnLaunch() and std.meta.eql(app.options, cartridge.Options{})) {
+        } else if (!app.new_window and has_session and app.game == null and Menu.resumeOnLaunch() and std.meta.eql(app.options, cartridge.Options{})) {
             app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err);
         }
+        if (app.new_window) Players.bringForward();
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
         app.gamepad.hid.start();
         app.controller_timer = Gamepad.startPolling(app, pollController);
     }
 
+    fn sessionAvailable(app: *const App) bool {
+        const io = app.core.io;
+        const dir = std.Io.Dir.cwd().openDir(io, app.storage.root, .{}) catch return false;
+        defer dir.close(io);
+        dir.access(io, LastSession.filename, .{}) catch return false;
+        return true;
+    }
+
     // AppKit delivers this timer and all modal commands on the main thread.
     fn pollController(app: *App) void {
         if (!Gamepad.focused(app.player_window)) {
+            app.player_focused = false;
             app.releaseController();
             return;
+        }
+        if (!app.player_focused) {
+            // Another player may have saved a state, changed settings, or closed with a checkpoint.
+            app.player_focused = true;
+            app.menu.refreshShared(app.sessionAvailable());
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            if (app.game) |*game| {
+                game.states.refresh(app.core.io);
+                app.menu.updateStates(game.states.occupied);
+            }
+            app.syncSettingsLocked();
         }
         const state = app.controller_layout.map(app.gamepad.physical().held);
         if (!app.controller_armed) {
@@ -507,6 +532,8 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
+            .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
+                Menu.showError("Couldn’t open a player window", "Zaza", err),
             .resume_last => app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
             .toggle_auto_resume => app.menu.toggleAutoResume(),
             .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
@@ -898,11 +925,12 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        Players.publishTitle(next.title["Zaza — ".len..]);
         next.indexGame(core.io, app.storage, next.states.identity);
         app.menu.movieActive(false);
         app.syncSettingsLocked();
         if (app.audio) |audio| audio.discardQueued();
-        if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, source.path);
+        if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, app.storage.root, source.path);
         LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.states.occupied);
         app.menu.updateGameControls(true, next.paused, next.speed);
@@ -1243,6 +1271,7 @@ const App = struct {
 
     pub fn deinit(app: *App, io: std.Io) !void {
         objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
+        defer Players.forgetTitle();
         app.gamepad.hid.stop();
         app.app_thread.join();
         // Mach exits the process after this callback, so publish SRAM here.

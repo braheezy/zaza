@@ -389,11 +389,11 @@ Game-specific saves, states, settings, screenshots, recordings, and metadata sha
 
 The macOS library’s **Game Details…** view shows metadata, opens per-game settings, and reveals saves, states, screenshots, and recordings in Finder. Existing PNG and QuickTime exports can also be linked to a game. [Game library](./input.md#game-library)
 
-- [ ] **REQ-080 — Session management**
+- [x] **REQ-080 — Session management**
 
 Users shall be able to resume sessions, launch games directly, switch games, and manage multiple emulation instances.
 
-The macOS player can resume the last session on launch or from the File menu, open a ROM directly, and switch games in the player window. Managing multiple independent instances remains open. [Desktop player controls](./input.md#playing-and-replaying-input)
+The macOS player can resume the last session, open or switch ROMs, and run independent games in separate player windows. The Window menu switches between running players. [Desktop player controls](./input.md#playing-and-replaying-input)
 
 - [ ] **REQ-081 — Controller-first usability**
 

@@ -14,10 +14,24 @@ current cartridge running. **File → Open Recent** lists the last ten successfu
 opened ROMs, newest first, across launches. Opening a ROM from the command
 line also adds it to the list.
 
+Choose **File → New Player Window** (**⌘N**) to start an empty player alongside
+the current game. Open a ROM or the library in that window. The **Window** menu
+lists the players from this copy of Zaza by game title and checks the current one.
+Select a title to switch. Keyboard and controller input follow the focused player.
+Each player runs in its own process, with independent pause, speed, and recording
+controls. Close one with **⌘W**. Other players keep running.
+
+Players share per-game save files and state slots. Only one player can open
+a given battery save at a time. To run two copies of a cartridge with battery
+saves, launch the second with its own path, for example
+`zaza --new-window --save second.sav game.gba`. From a terminal,
+`zaza --new-window` opens an empty player even when automatic resume is enabled.
+
 Quit Zaza normally to save the current frame, pause status, and playback speed.
 Reopen Zaza without a ROM to continue. To start with an empty window instead,
 uncheck **File → Resume on Launch**. **File → Resume Last Session** also works
 when another game is open. Opening a specific ROM always starts it normally.
+With several players, the last game closed normally supplies the checkpoint.
 The checkpoint lives at `~/Library/Application Support/Zaza/Last Session.zaza`.
 Keep the original ROM, archives, patches, and any custom BIOS at their original
 paths. If the cartridge's battery save has changed since quitting, Zaza leaves

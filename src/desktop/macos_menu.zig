@@ -13,6 +13,7 @@ pub const Action = enum(isize) {
     toggle_channel,
     toggle_meters,
     open_rom,
+    new_player,
     resume_last,
     toggle_auto_resume,
     link_session,
@@ -117,11 +118,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
     const file_menu = addSubmenu(bar, "File");
+    _ = addCommand(file_menu, target, action, .new_player, "New Player Window", "n");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
     send(file_menu, "setAutoenablesItems:", void, .{false});
     const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
     const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
     send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
+    _ = addCommand(file_menu, target, action, .quit, "Close Player Window", "w");
     const recent = addSubmenu(file_menu, "Open Recent");
     const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
     send(recent, "setAutoenablesItems:", void, .{false});
@@ -201,6 +204,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         for ([_]*Id{ items[i].save, items[i].load, items[i].delete.? }) |item|
             send(item, "setRepresentedObject:", void, .{number});
     }
+    try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
         .fractional_scaling_item = fractional_scaling_item,
@@ -285,6 +289,12 @@ fn recentDefaults() *Id {
     return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
 }
 
+pub fn refreshShared(menu: @This(), has_session: bool) void {
+    menu.enableResume(has_session);
+    send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
+    menu.refreshRecent();
+}
+
 fn refreshRecent(menu: @This()) void {
     const paths = send(recentDefaults(), "stringArrayForKey:", ?*Id, .{string("ZazaRecentROMPaths")});
     const count = if (paths) |array| send(array, "count", usize, .{}) else 0;
@@ -303,13 +313,22 @@ pub fn recentPath(menu: @This(), index: usize) []const u8 {
     return std.mem.span(send(path, "fileSystemRepresentation", [*:0]const u8, .{}));
 }
 
-pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
+pub fn rememberRom(menu: @This(), io: std.Io, root: []const u8, path: []const u8) void {
     var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
     const len = std.Io.Dir.cwd().realPathFile(io, path, buf[0 .. buf.len - 1]) catch return;
     buf[len] = 0;
     const file_manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
     const absolute = send(file_manager, "stringWithFileSystemRepresentation:length:", ?*Id, .{ buf[0..len :0].ptr, len }) orelse return;
+    // Serialize the read-modify-write across players sharing the recent ROM list.
+    const dir = std.Io.Dir.cwd().createDirPathOpen(io, root, .{}) catch return;
+    defer dir.close(io);
+    const lock = dir.createFile(io, "Recent ROMs.lock", .{
+        .truncate = false,
+        .lock = .exclusive,
+    }) catch return;
+    defer lock.close(io);
     const defaults = recentDefaults();
+    _ = send(defaults, "synchronize", bool, .{});
     const key = string("ZazaRecentROMPaths");
     const paths = send(class("NSMutableArray"), "array", *Id, .{});
     if (send(defaults, "stringArrayForKey:", ?*Id, .{key})) |saved|
@@ -319,6 +338,7 @@ pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
     while (send(paths, "count", usize, .{}) > menu.recent_items.len)
         send(paths, "removeLastObject", void, .{});
     send(defaults, "setObject:forKey:", void, .{ paths, key });
+    _ = send(defaults, "synchronize", bool, .{});
     menu.refreshRecent();
 }
 
@@ -477,6 +497,7 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.SaveAlreadyOpen => "Another player is using this battery save. Close that game or open a different cartridge.",
             error.BatterySaveChanged => "The battery save changed since this session was saved. Open the ROM normally to use its current save.",
             error.DamagedSession, error.InvalidLastSession => "The session checkpoint could not be read. Open the ROM normally to continue.",
             error.DifferentCartridge => "Open the exact ROM revision used to create this state.",

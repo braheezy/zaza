@@ -18,14 +18,19 @@ pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Em
     const id = cartridgeIdentity(machine, kind);
     const directory = try std.fmt.allocPrint(arena, "{s}/{x}", .{ root, &id });
     var store: Store = .{ .directory = directory, .identity = id, .occupied = @splat(false) };
-    if (std.Io.Dir.cwd().openDir(io, directory, .{})) |dir| {
+    store.refresh(io);
+    return store;
+}
+
+pub fn refresh(store: *Store, io: std.Io) void {
+    store.occupied = @splat(false);
+    if (std.Io.Dir.cwd().openDir(io, store.directory, .{})) |dir| {
         defer dir.close(io);
         for (names, 0..) |name, i| {
             dir.access(io, name, .{}) catch continue;
             store.occupied[i] = true;
         }
     } else |_| {}
-    return store;
 }
 
 pub fn cartridgeIdentity(machine: *Emulator, kind: @import("libzaza").SaveMemory.Kind) [32]u8 {
@@ -211,6 +216,26 @@ fn transfer(stream: anytype, value: anytype) !void {
         },
         else => @compileError("Missing state encoding for " ++ @typeName(T)),
     }
+}
+
+test "independent players refresh occupied slots after another player saves and deletes" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    var first = try Store.init(a, io, root, &machine, .none);
+    defer a.free(first.directory);
+    var second = first;
+    try first.save(a, io, 1, &machine);
+    second.refresh(io);
+    try std.testing.expect(second.occupied[1]);
+    try second.remove(io, 1);
+    first.refresh(io);
+    try std.testing.expect(!first.occupied[1]);
 }
 
 test "desktop state data excludes runtime caches and the cartridge execution profile" {
