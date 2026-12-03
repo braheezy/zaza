@@ -69,6 +69,8 @@ At batch entry the machine checks pending interrupts and DMA, computes the next 
 
 BIOS and cartridge code use the same mapping interface with fetch logic for BIOS protection and Game Pak wait states and prefetch. Device register accesses and switchable cartridge mappings use the timed bus. At a deadline the scheduler services the device before dispatching the next instruction. A guest-PC hotspot in a new region is a reason to check its mapping, fetch timing and handoffs before introducing another dispatch loop.
 
+For cartridge Thumb code, the runner learns read-only loops from live execution. When a loop returns to the same registers, flags, pipeline and fetch state, it can repeat whole iterations before the next device deadline. The frame-local cache watches up to two operands, each an aligned work RAM word, DISPSTAT or VCOUNT. It checks their live values on reuse, including after DMA or an IRQ handler. Stores, arbitrary MMIO and loops that keep changing registers still require instruction execution. [Thumb polling detector](../src/core/thumb.zig) · [Machine-level timing tests](../src/core/machine.zig)
+
 ## Cartridge execution profiles
 
 The shared core identifies the cartridge at initialization and dispatches to its runner once per frame. Each entry identifies a measured ROM revision by size, header code and full SHA-256. Unrecognized images use the standard runners. A save state uses the profile selected for its loaded cartridge.

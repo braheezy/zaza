@@ -442,43 +442,65 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadli
     return run;
 }
 
+// Each slot watches an aligned RAM word or the individual LCD register read by the loop.
+const PollOperands = struct {
+    addresses: [2]u32 = .{ 0, 0 },
+    cacheable: bool = true,
+
+    fn observe(self: *PollOperands, address: u32) void {
+        for (&self.addresses) |*slot| {
+            if (slot.* == address) return;
+            if (slot.* == 0) {
+                slot.* = address;
+                return;
+            }
+        }
+        self.cacheable = false;
+    }
+
+    inline fn sample(address: u32, bus: anytype) u32 {
+        return if (address == 0) 0 else bus.peekPollOperand(address);
+    }
+};
+
 // Local to one frame run so the ROM and the watched RAM cannot be replaced.
 pub const PollCache = struct {
-    entries: [8]Entry = @splat(.{}),
+    // Most frames visit few slots. Only the PC tags need initialization.
+    pcs: [8]u32 = @splat(0),
+    entries: [8]Entry = undefined,
 
     const Entry = struct {
-        pc: u32 = 0,
-        registers: [8]u32 = undefined,
-        flags: u32 = undefined,
-        pipeline: ?[2]u32 = undefined,
-        fifo: timing.CartridgePrefetch = undefined,
-        latch: u32 = undefined,
-        nonsequential: bool = undefined,
-        waitcnt: u16 = undefined,
-        address: u32 = undefined, // Zero for a loop that does not read data.
-        value: u32 = undefined,
-        steps: usize = undefined,
-        cycles: u64 = undefined,
-        internal: u64 = undefined,
-        rom: u64 = undefined,
-        iwram: u64 = undefined,
+        registers: [8]u32,
+        flags: u32,
+        pipeline: ?[2]u32,
+        fifo: timing.CartridgePrefetch,
+        latch: u32,
+        nonsequential: bool,
+        waitcnt: u16,
+        addresses: [2]u32,
+        values: [2]u32,
+        steps: usize,
+        cycles: u64,
+        internal: u64,
+        rom: u64,
+        iwram: u64,
     };
 };
 
+const PollRun = struct { instructions: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+
 /// Run Thumb arithmetic, stable reads and short branches up to a device event.
 /// The admitted instructions can change PC, the pipeline, flags and low registers.
-pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, cache: *PollCache) struct {
-    instructions: usize,
-    cycles: u64,
-    edge_cycles: u64,
-} {
+pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, cache: *PollCache) PollRun {
     const start_pc = self.instruction_address;
-    const entry = &cache.entries[(start_pc >> 1) % cache.entries.len];
-    if (entry.pc == start_pc and self.cpsr == entry.flags and bus.waitcnt == entry.waitcnt and
+    const slot = (start_pc >> 1) % cache.entries.len;
+    const entry = &cache.entries[slot];
+    if (cache.pcs[slot] == start_pc and self.cpsr == entry.flags and bus.waitcnt == entry.waitcnt and
         bus.next_fetch_nonsequential == entry.nonsequential and bus.prefetch_word == entry.latch and
         std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
         std.mem.eql(u32, self.registers[0..8], &entry.registers) and
-        (entry.address == 0 or bus.iwramWord(entry.address) == entry.value))
+        (entry.addresses[0] == 0 or bus.peekPollOperand(entry.addresses[0]) == entry.values[0]) and
+        (entry.addresses[1] == 0 or bus.peekPollOperand(entry.addresses[1]) == entry.values[1]))
     {
         const n = @min(limit / entry.steps, (deadline - 1) / entry.cycles);
         if (n != 0) {
@@ -493,8 +515,24 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
             return .{ .instructions = entry.steps * n, .cycles = entry.cycles * n, .edge_cycles = 0 };
         }
     }
-    // Track one aligned IWRAM word, or leave the watch empty for a self-branch.
-    var watched: ?u32 = null;
+    const queue = self.pipeline orelse return .{};
+    if (pollOperation(@truncate(queue[0])) == .other) return .{};
+    return learnThumbPoll(self, bus, code, limit, deadline, cache, slot);
+}
+
+// Keep the register and timing snapshots off the common cache-hit path.
+noinline fn learnThumbPoll(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    limit: usize,
+    deadline: u64,
+    cache: *PollCache,
+    slot: usize,
+) PollRun {
+    const start_pc = self.instruction_address;
+    const entry = &cache.entries[slot];
+    var watched: PollOperands = .{};
     var registers = self.registers[0..8].*;
     var flags = self.cpsr;
     var pipeline = self.pipeline;
@@ -552,10 +590,9 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
             const iteration_cycles = cycles - loop_cycles;
             const iteration_steps = count - loop_steps;
             const repeats = @min((deadline - 1 - cycles) / iteration_cycles, (limit - count) / iteration_steps);
-            const self_branch = watched == null and iteration_steps == 1 and op == 0xE7FE;
-            if (repeats != 0 and ((watched orelse 0) != 0 or self_branch)) {
+            if (repeats != 0 and watched.cacheable) {
+                cache.pcs[slot] = start_pc;
                 entry.* = .{
-                    .pc = start_pc,
                     .registers = registers,
                     .flags = flags,
                     .pipeline = pipeline,
@@ -563,8 +600,11 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
                     .latch = latch,
                     .nonsequential = nonsequential,
                     .waitcnt = bus.waitcnt,
-                    .address = watched orelse 0,
-                    .value = if (watched) |address| bus.iwramWord(address) else 0,
+                    .addresses = watched.addresses,
+                    .values = .{
+                        PollOperands.sample(watched.addresses[0], bus),
+                        PollOperands.sample(watched.addresses[1], bus),
+                    },
                     .steps = iteration_steps,
                     .cycles = iteration_cycles,
                     .internal = self.internal_cycles - loop_internal,
@@ -580,6 +620,8 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
             cycles += iteration_cycles * repeats;
         }
         if (self.instruction_address == start_pc) {
+            // Only the next complete iteration contributes operands to a new entry.
+            watched = .{};
             // Entry flags and prefetch state may settle during the first iteration.
             registers = self.registers[0..8].*;
             flags = self.cpsr;
@@ -602,32 +644,31 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
 }
 
+// Only low-register arithmetic, direct branches and side-effect-free loads can repeat.
+inline fn pollOperation(op: u16) enum { compute, load, other } {
+    return switch (op) {
+        0x0000...0x43FF, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
+        0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
+        else => .other,
+    };
+}
+
 // RAM and display status remain stable until the deadline in this read-only run.
 // A rejected instruction is left queued for the normal timed interpreter.
-inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *?u32) bool {
-    switch (op >> 11) {
-        0...7, 28 => stepThumb(self, bus, op) catch unreachable,
-        8 => {
-            if (op >= 0x4400) return false; // High registers can redirect PC.
-            stepThumb(self, bus, op) catch unreachable;
-        },
-        26, 27 => {
-            if (op >= 0xDE00) return false; // Reserved condition or SWI.
-            stepThumb(self, bus, op) catch unreachable;
-        },
-        13, 15, 17 => {
+inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *PollOperands) bool {
+    switch (pollOperation(op)) {
+        .compute => stepThumb(self, bus, op) catch unreachable,
+        .load => {
             const transfer = decodeThumbTransfer(self, op, op).?;
             const region = transfer.address >> 24;
-            const address = transfer.address & ~@as(u32, 3);
-            if (region != 3 or (watched.* != null and watched.* != address)) {
-                watched.* = 0;
-            } else watched.* = address;
             if (region == 2 or region == 3) {
+                watched.observe(transfer.address & ~@as(u32, 3));
                 advanceThumbPipeline(self, bus, self.instruction_address + 4);
                 executeThumbTransfer(self, bus, transfer);
             } else {
                 if (transfer.operation != .ldrh and transfer.operation != .ldrb) return false;
                 if (!@TypeOf(bus.*).canReadStableDisplay(transfer.address, cycles_left)) return false;
+                watched.observe(transfer.address);
                 advanceThumbPipeline(self, bus, self.instruction_address + 4);
                 const value = if (transfer.operation == .ldrb)
                     bus.readStableDisplay(u8, transfer.address)
@@ -636,7 +677,7 @@ inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64,
                 finishThumbLoad(self, transfer.register, value);
             }
         },
-        else => return false,
+        .other => return false,
     }
     return true;
 }

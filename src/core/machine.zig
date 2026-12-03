@@ -962,12 +962,63 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
                 try std.testing.expectEqualDeep(reference.bus, batched.bus);
                 if (batched.cpu.registers[4] == 42) break;
             } else return error.DmaNotObserved;
-            if (flag_address >> 24 == 3) {
-                for (cache.thumb.entries) |entry| {
-                    if (entry.pc != 0 and entry.address == flag_address) break;
-                } else return error.PollLoopNotCached;
-            }
+            for (cache.thumb.pcs, 0..) |tag, slot| {
+                if (tag != 0 and cache.thumb.entries[slot].addresses[0] == flag_address) break;
+            } else return error.PollLoopNotCached;
         }
+    }
+}
+
+test "Thumb polling rechecks mirrored work RAM after an IRQ handler writes it" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x68, // LDR r0, [r1]
+        0x13, 0x5F, // LDRSH r3, [r2, r4]
+        0x35, 0x78, // LDRB r5, [r6]
+        0x00, 0x2B, // CMP r3, #0
+        0xFA, 0xD0, // BEQ to LDR
+        0x2A, 0x20, // MOV r0, #42
+        0xFE, 0xE7, // B to self
+    };
+    var bios = [_]u8{0} ** Bus.bios_size_bytes;
+    std.mem.writeInt(u32, bios[0x18..][0..4], 0xE58A7000, .little); // STR r7, [r10]
+    std.mem.writeInt(u32, bios[0x1C..][0..4], 0xE1C890B0, .little); // STRH r9, [r8] (IF)
+    std.mem.writeInt(u32, bios[0x20..][0..4], 0xE25EF004, .little); // SUBS pc, lr, #4
+
+    // The third read either shares the first word or exceeds the two-word watch.
+    for ([_]u32{ Bus.iwram_base + 3, Bus.ewram_base + 4 }) |third| {
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        const bus = &batched.bus;
+        bus.writeData(u16, Bus.dispstat_address, 1 << 4);
+        bus.writeData(u16, Bus.ie_address, 1 << 1);
+        bus.writeData(u16, Bus.ime_address, 1);
+        batched.cpu.registers[1] = Bus.iwram_base;
+        batched.cpu.registers[2] = Bus.ewram_base + 0x7_FFFC;
+        batched.cpu.registers[4] = 1; // Odd signed-halfword load reads the high byte.
+        batched.cpu.registers[6] = third;
+        batched.cpu.registers[7] = 0x8000;
+        batched.cpu.registers[8] = Bus.if_address;
+        batched.cpu.registers[9] = 1 << 1;
+        batched.cpu.registers[10] = Bus.ewram_base + 0x3_FFFC;
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        var cache: BatchCache(.standard) = .{};
+        var cached_loop = false;
+        for (0..64) |_| {
+            const count = try batched.stepBatchCached(25, .standard, &cache);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            for (cache.thumb.pcs) |tag| {
+                if (tag >= Bus.rom_base and tag <= Bus.rom_base + 8) cached_loop = true;
+            }
+            if (batched.cpu.registers[0] == 42) break;
+        } else return error.IrqWriteNotObserved;
+        try std.testing.expectEqual(@as(u32, 0xFFFF_FF80), batched.cpu.registers[3]);
+        try std.testing.expectEqual(third == Bus.iwram_base + 3, cached_loop);
     }
 }
 
@@ -1007,8 +1058,8 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
             try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
             if (batched.cpu.instruction_address == 0x18) break;
         } else return error.HBlankIrqNotObserved;
-        try std.testing.expectEqual(Bus.rom_base, cache.thumb.entries[0].pc);
-        try std.testing.expectEqual(@as(u32, 0), cache.thumb.entries[0].address);
+        try std.testing.expectEqual(Bus.rom_base, cache.thumb.pcs[0]);
+        try std.testing.expectEqual(@as(u32, 0), cache.thumb.entries[0].addresses[0]);
         try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
     }
 }
@@ -1089,14 +1140,21 @@ test "Thumb display polling samples the correct bus beat across display edges" {
             batched.cpu.instruction_address = pc;
             batched.cpu.pipeline = .{ batched.bus.fetch16(pc, .nonsequential), batched.bus.fetch16(pc + 2, .sequential) };
             var reference = batched;
+            var cache: BatchCache(.standard) = .{};
+            var cached_register = false;
             for (0..32) |_| {
-                const count = try batched.stepBatch(30);
+                const count = try batched.stepBatchCached(30, .standard, &cache);
+                for (cache.thumb.pcs, 0..) |tag, slot| {
+                    if (tag != 0 and cache.thumb.entries[slot].addresses[0] == case.address)
+                        cached_register = true;
+                }
                 for (0..count) |_| try reference.stepTimed();
                 try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
                 try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
                 try std.testing.expectEqualDeep(reference.bus, batched.bus);
                 if (batched.cpu.registers[4] == 42) break;
             } else return error.DisplayEdgeNotObserved;
+            if (distance == 200) try std.testing.expect(cached_register);
         }
     }
 }

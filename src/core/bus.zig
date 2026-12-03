@@ -353,6 +353,15 @@ pub fn readStableDisplay(self: *Bus, comptime T: type, address: u32) T {
     return wordLane(T, self.displayStatusAt(self.display_phase), address);
 }
 
+/// Sample a previously verified polling operand without charging a second bus access.
+pub inline fn peekPollOperand(self: *Bus, address: u32) u32 {
+    if (address == vcount_address or address == dispstat_address) {
+        return wordLane(u16, self.displayStatusAt(self.display_phase), address);
+    }
+    std.debug.assert(address & 3 == 0);
+    return std.mem.readInt(u32, self.workRamBytes(u32, address).?, .little);
+}
+
 fn displayStatusAt(self: *const Bus, phase: u64) u32 {
     const line = phase / timing.cycles_per_line;
     var status = self.dispstat & ~display_status_mask;

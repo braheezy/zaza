@@ -2301,3 +2301,48 @@ Starting from `ddcae23`, the scheduler takes an asserted, unmasked IRQ with an o
 Twelve alternating fresh-boot pairs on Van Helsing measured 32.48 → 29.74 CPU ms in frames 2,701–2,800 (+8.7% paired throughput) and 984.86 → 905.68 ms in frames 2–3,000 (+8.0%). In the initial six-pair sweep, paired CPU time changed by −0.11% on interrupts.gba, −0.47% on Classic NES Donkey Kong and +0.97% on Fire Emblem: The Sacred Stones. Extending masked dispatch to IWRAM alone saved 1.7% CPU in the Van Helsing window. A variant allowing direct dispatch in every mapped ARM region and reselecting immediately on acknowledgement saved 2.6%. The core keeps the BIOS/IWRAM variant. [Confirmation](../.zig-cache/bench/shared-irq/confirm.log) · [Control sweep](../.zig-cache/bench/shared-irq/vector.log) · [IWRAM trial](../.zig-cache/bench/shared-irq/dispatch.log) · [Reselection trial](../.zig-cache/bench/shared-irq/reselect.log)
 
 All 120 serialized checkpoints across the four ROMs matched the baseline. The full suite passed 236 tests, and the expanded masked-IRQ test checks BIOS read protection and exception timing against single stepping from BIOS, IWRAM and cartridge ROM. [State comparisons](../.zig-cache/bench/shared-irq/state-check.log)
+
+#### The Ant Bully polls a word in external work RAM
+
+At `57ac305`, five fresh boots per condition ran the USA release with no input, the bundled emibios and software rendering. The table gives median process CPU milliseconds. The last column divides mGBA's idle-detection time by Zaza's time for the same frames. Frame one is excluded. [All 100-frame windows](../.zig-cache/bench/ant-profile/windows.log)
+
+| Frames from boot | Zaza CPU ms | mGBA detect CPU ms | mGBA ignore CPU ms | Zaza throughput vs mGBA detect |
+| --- | ---: | ---: | ---: | ---: |
+| 2–100 | 39.07 | 23.26 | 37.14 | 59.5% |
+| 101–200 | 21.19 | 11.40 | 36.35 | 53.8% |
+| 1,401–1,500 | 49.19 | 34.15 | 54.29 | 69.4% |
+| 2–3,000 | 1,110.38 | 769.94 | 1,410.33 | 69.3% |
+
+mGBA identified the same Thumb loop at frames 100, 200, 1,500 and 3,000. At `0x08044088` the game loads the word at `0x0201146C`, masks off all but the low two bits, and branches back until those bits equal one. In the slowest relative window (101–200), 36 of 169 Zaza host samples landed in `runThumbBatch`. Later, in frames 1,401–1,500, indexed-effects composition accounted for 80 of 505 Zaza samples and Thumb batching for 58. mGBA's Mode 0 background renderer took 53 of 207 samples there. [Detected loop and registers](../.zig-cache/bench/ant-profile/loop.log) · [Early host profiles](../.zig-cache/bench/ant-profile/worst.log) · [Later host profiles](../.zig-cache/bench/ant-profile/later.log)
+
+Zaza already skips settled loop iterations up to the next device deadline. Its Thumb polling cache can reuse the verified loop on the next interval when it watches a word in internal work RAM. A scratch build extended that check to external work RAM, re-reading the live aligned word on each cache hit and retaining the existing deadline. Across ten alternating boot pairs this saved a median 9.8% CPU in frames 101–200 (21.47 to 19.30 ms), 2.1% in frames 1,401–1,500, and 4.3% over frames 2–3,000. Every pair improved in the early window and over the full opening. [Polling implementation](../src/core/thumb.zig) · [Paired timings](../.zig-cache/bench/ant-profile/pair.json)
+
+Stock and scratch Zaza framebuffers matched at all 30 checkpoints spaced 100 frames apart. Stock Zaza and mGBA matched at GBA color precision at 29 of those checkpoints. Frame 1,600 differed at 7,049 of 38,400 pixels. The cause is open. Before adopting the cache change, compare serialized machine state through writes to the watched word, including DMA and interrupt-handler writes, and measure other titles with and without sustained polling. [Scratch comparison](../.zig-cache/bench/ant-profile/pixels.log) · [Cross-core captures](../.zig-cache/bench/ant-profile/captures.log)
+
+#### Shared Thumb idle-loop detection in cartridge ROM
+
+The runner executes a complete read-only iteration and compares the live registers, flags, instruction queue and fetch timing at the back edge. A verified iteration can watch up to two aligned work RAM words or LCD registers in any combination. Loads can use immediate or low-register offsets, including signed byte and halfword loads. A third independent operand leaves the loop eligible for repetition only within the current device interval. Stores and other device reads return to ordinary execution. The cache accounts for the guest instructions and cycles it repeats and stops before the next device event. [Detector](../src/core/thumb.zig) · [Live operand reads](../src/core/bus.zig)
+
+Checking the entire DISPSTAT/VCOUNT word on reuse produced zero display cache hits in 3,000 frames of ziggba's objAffine and keydemo. HBlank changes DISPSTAT while the line number stays constant. Watching the register the guest reads let cached iterations cover 97.7 million guest cycles in objAffine and 96.6 million in keydemo. The Ant Bully reused external work RAM polls for 538.6 million cycles. WarioWare and Yu-Gi-Oh! reused internal work RAM polls for 491.9 million and 782.1 million. These counters cover cache hits across batches. The interpreter also collapses stable iterations within a batch. [Commercial counters](../.zig-cache/bench/shared-poll/filtered-hits.log) · [Homebrew counters](../.zig-cache/bench/shared-poll/filtered-hits-demos.log)
+
+All 237 tests passed. Differential tests compared the batched CPU, bus and elapsed cycles with timed single stepping across HBlank DMA, display edges and an IRQ handler writing to a mirrored external RAM address. Ten serialized state checkpoints per ROM matched the baseline byte for byte across the ten commercial openings and three ziggba demos. The state checks used a diagnostic CLI build. A session command to export a state would make this comparison possible with release binaries. [Machine tests](../src/core/machine.zig) · [Commercial checkpoints](../.zig-cache/bench/shared-poll/filtered-states.log) · [Homebrew checkpoints](../.zig-cache/bench/shared-poll/filtered-demos-states.log)
+
+Six alternating pairs of fresh no-input boots per title compared ReleaseFast builds against `57ac305` using the same emibios. Each entry is the median paired change in process CPU time. Negative values are faster. Both builds ran the same frame counts. The cache checks opcode eligibility before collecting a loop's register and timing snapshots. [Commercial timings](../.zig-cache/bench/shared-poll/filtered.log) · [Homebrew timings](../.zig-cache/bench/shared-poll/filtered-demos.log)
+
+| ROM | Frames 2–3,000 | Frames 101–200 |
+| --- | ---: | ---: |
+| Bratz - The Movie | +1.4% | +1.1% |
+| WarioWare, Inc. - Mega Microgame$! | +0.5% | +0.9% |
+| Dora the Explorer - Dora's World Adventure! | +1.0% | +0.9% |
+| Bubble Bobble - Old & New | +0.0% | +1.9% |
+| Disney Sports - Motocross | +1.0% | -0.8% |
+| Crash Bandicoot - The Huge Adventure | +0.1% | +1.5% |
+| Cartoon Network Speedway | +0.8% | +1.5% |
+| Ant Bully, The | -3.7% | -10.0% |
+| Van Helsing | +1.6% | +0.9% |
+| Yu-Gi-Oh! - Dungeon Dice Monsters | +1.0% | -1.1% |
+| objAffine | -0.1% | -5.2% |
+| keydemo | -5.8% | -5.7% |
+| interrupts | +4.1% | -0.1% |
+
+Nine additional fresh boots per condition rotated stock Zaza, the new build and mGBA with idle detection. The Ant Bully used 10.6% less CPU in frames 101–200 and 2.7% less across frames 2–3,000. Those windows reached 58.6% and 70.7% of mGBA throughput respectively (median paired ratios). The interrupts demo used 1.9% more CPU over the opening and recorded zero polling-cache hits. Measure the cost of unsuccessful loop recognition on that control before extending the detector to ARM or additional device registers. [Interleaved confirmation](../.zig-cache/bench/shared-poll/confirm.log)
