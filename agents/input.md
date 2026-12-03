@@ -77,6 +77,19 @@ Connect a controller before or during play. Its buttons work alongside the
 keyboard and are included in gameplay input recordings. The player reads
 one controller. Unplugging it releases its buttons.
 
+Choose **Zaza → Settings… → Input → Configure Controller…** to see the
+connected controller and test its bindings. Pressing a physical button
+highlights its assigned action. To remap it, select the GBA action, release
+the controls, then press the desired button or direction. Confirm a swap
+if another action already uses that input. **Restore Defaults** restores
+the layout in the table below.
+
+Choose **Defaults for all games** or **This game** before editing. A game
+inherits the default layout until you customize it. **Done** returns the
+draft to Settings. **Save Changes** applies it, and **Cancel** discards it.
+Choose **Use default layout** in the Controller row to resume inheritance.
+The carousel uses its default browse and confirm controls across games.
+
 | Action | Apple extended gamepad | Generic USB gamepad (HID) |
 | --- | --- | --- |
 | Move | D-pad or left stick | D-pad, hat switch, or X/Y axes |

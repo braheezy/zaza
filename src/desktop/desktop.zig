@@ -10,6 +10,7 @@ const Source = @import("../library/library_archive.zig").Source;
 const LibraryPreferences = @import("../library/library_preferences.zig");
 const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
+const Controller = @import("windows/controller_settings.zig");
 const Gamepad = @import("gamepad.zig");
 const objc = @import("objc");
 const Keyboard = @import("windows/keyboard_window.zig");
@@ -319,6 +320,7 @@ const App = struct {
     controller_buttons: std.atomic.Value(u16) = .init(0),
     controller_armed: bool = false,
     gamepad: Gamepad = .{},
+    controller_layout: Gamepad.Layout = .{},
     rewind_key: ?mach.Core.KeyButtonID = null,
     fast_forward_key: ?mach.Core.KeyButtonID = null,
     next_frame_ns: ?i96 = null,
@@ -379,7 +381,7 @@ const App = struct {
             app.releaseController();
             return;
         }
-        const state = app.gamepad.read();
+        const state = app.controller_layout.map(app.gamepad.physical().held);
         if (!app.controller_armed) {
             app.controller_armed = state.buttons == 0 and !state.library;
             return;
@@ -425,6 +427,11 @@ const App = struct {
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
         app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
         app.applyAudioLocked(settings.playback(app.launch_audio));
+        const controller_layout = Controller.effective(app.settingsRom());
+        if (!std.meta.eql(controller_layout, app.controller_layout)) {
+            app.controller_layout = controller_layout;
+            app.releaseController();
+        }
         const layout = Keyboard.effective(app.settingsRom());
         if (!std.meta.eql(layout, app.bindings)) {
             app.bindings = layout;
@@ -502,7 +509,9 @@ const App = struct {
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings => {
-                @import("windows/settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, &app.config) catch |err| {
+                app.releaseController();
+                defer app.releaseController();
+                @import("windows/settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, &app.config, &app.gamepad) catch |err| {
                     Menu.showError("Couldn’t save settings", "Settings", err);
                     return;
                 };

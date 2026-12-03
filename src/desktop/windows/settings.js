@@ -1,4 +1,4 @@
-const {settings, layouts, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
+const {settings, layouts, controllers, factory_controller, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -39,6 +39,7 @@ function overrideValue(field, value) {
 }
 function resetOverride(field) {
   if (field === 'keyboard') layouts.overrides = null;
+  else if (field === 'controller') controllers.overrides = null;
   else settings.overrides[field] = null;
 }
 function renderOverrides() {
@@ -50,6 +51,11 @@ function renderOverrides() {
     const defaults = layouts.defaults.split(',');
     const count = layouts.overrides.split(',').filter((key, i) => key !== defaults[i]).length;
     items.push(['keyboard', 'Keyboard layout', count === 0 ? 'Matches the default layout' :
+      count + (count === 1 ? ' binding differs' : ' bindings differ') + ' from the default layout']);
+  }
+  if (controllers.overrides !== null) {
+    const count = controllers.overrides.filter((mask, i) => mask !== controllers.defaults[i]).length;
+    items.push(['controller', 'Controller layout', count === 0 ? 'Matches the default layout' :
       count + (count === 1 ? ' binding differs' : ' bindings differ') + ' from the default layout']);
   }
   list.replaceChildren();
@@ -79,6 +85,7 @@ function renderOverrides() {
 document.querySelector('#reset-all').onclick = () => {
   for (const field of Object.keys(settings.overrides)) resetOverride(field);
   resetOverride('keyboard');
+  resetOverride('controller');
   render();
   document.querySelector('#save').focus();
 };
@@ -105,6 +112,8 @@ function render() {
   layoutMode.hidden = !perGame;
   layoutMode.value = layouts.overrides === null ? '' : 'custom';
   keyboard.disabled = perGame && layouts.overrides === null;
+  controllerMode.hidden = !perGame;
+  controllerMode.value = controllers.overrides === null ? '' : 'custom';
   volume.value = effective('volume');
   document.querySelector('#level').value = volume.value + '%';
   volume.disabled = perGame && settings.overrides.volume === null;
@@ -141,9 +150,15 @@ layoutMode.onchange = () => {
   layouts.overrides = layoutMode.value === '' ? null : layouts.defaults;
   render();
 };
+const controllerMode = document.querySelector('#controller-mode');
+const controllerButton = document.querySelector('#controller');
+controllerMode.onchange = () => {
+  controllers.overrides = controllerMode.value === '' ? null : controllers.defaults.slice();
+  render();
+};
 scope.onchange = render;
 render();
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts}); };
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers}); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {

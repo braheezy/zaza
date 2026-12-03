@@ -1,14 +1,26 @@
 const std = @import("std");
 const Settings = @import("../scoped_settings.zig");
 
+const Controller = @import("controller_settings.zig");
+const Gamepad = @import("../gamepad.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Config = @import("../desktop_config.zig");
 const objc = @import("objc");
 const Layouts = struct { defaults: []const u8, overrides: ?[]const u8 };
 
-fn configureKeyboard(config: *const Config, request: []const u8, web: *objc.objc.Id) !void {
+const ControllerLayouts = struct { defaults: Gamepad.Layout.Masks, overrides: ?Gamepad.Layout.Masks };
+const Context = struct {
+    config: *const Config,
+    live: Controller.Live,
+
+    fn update(self: *@This(), session: u32, focused: bool, web: *objc.objc.Id) !void {
+        try self.live.update(session, focused, web);
+    }
+};
+
+fn configureKeyboard(context: *Context, request: []const u8, web: *objc.objc.Id) !void {
     const original = try Keyboard.Bindings.decode(request);
-    const edited = try Keyboard.edit(original, config, true) orelse return;
+    const edited = try Keyboard.edit(original, context.config, true) orelse return;
     var buf: [512]u8 = undefined;
     var script: [560]u8 = undefined;
     // The encoded values are validated Key enum names.
@@ -16,28 +28,39 @@ fn configureKeyboard(config: *const Config, request: []const u8, web: *objc.objc
     objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(js), @as(?*anyopaque, null) });
 }
 
-pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config) !void {
+pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad) !void {
     const before = Settings.load(rom);
     const global = Keyboard.effective(null);
     const local = if (rom != null) Keyboard.load(rom) else null;
     var global_buf: [512]u8 = undefined;
     var local_buf: [512]u8 = undefined;
     const layouts: Layouts = .{ .defaults = global.encode(&global_buf), .overrides = if (local) |v| v.encode(&local_buf) else null };
+    const global_controller = Controller.effective(null);
+    const local_controller = if (rom != null) Controller.load(rom) else null;
+    const controllers: ControllerLayouts = .{ .defaults = global_controller.masks, .overrides = if (local_controller) |v| v.masks else null };
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
     try html.writer.writeAll(@embedFile("settings.html") ++ "<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .settings = before, .layouts = layouts, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .settings = before, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
-    try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "</script>\x00");
-    const reply = try @import("web_dialog.zig").runWithAction(a, "Settings", .{ .width = 520, .height = 520 }, @ptrCast(html.written().ptr), "settings:", config, configureKeyboard) orelse return;
+    try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
+    var context = Context{ .config = config, .live = .{ .pad = gamepad } };
+    const reply = try @import("web_dialog.zig").runWithAction(a, "Settings", .{ .width = 520, .height = 520 }, @ptrCast(html.written().ptr), "settings:", &context, configureKeyboard, Context.update) orelse return;
     defer a.free(reply);
-    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts }, a, reply, .{});
+    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts }, a, reply, .{});
     defer parsed.deinit();
     const after = parsed.value;
     const new_global = try Keyboard.Bindings.decode(after.layouts.defaults);
     const new_local = if (after.layouts.overrides) |encoded| try Keyboard.Bindings.decode(encoded) else null;
+    const next = after.controllers;
+    if (!(Gamepad.Layout{ .masks = next.defaults }).valid()) return error.InvalidControllerLayout;
+    if (next.overrides) |masks| {
+        if (!(Gamepad.Layout{ .masks = masks }).valid()) return error.InvalidControllerLayout;
+    }
     try before.commit(after.settings, rom, launch);
+    if (!std.meta.eql(controllers.defaults, next.defaults)) Controller.store(null, next.defaults);
+    if (rom != null and !std.meta.eql(controllers.overrides, next.overrides)) Controller.store(rom, next.overrides);
     if (!std.meta.eql(global, new_global)) Keyboard.store(null, new_global);
     if (rom != null and !std.meta.eql(local, new_local)) Keyboard.store(rom, new_local);
 }

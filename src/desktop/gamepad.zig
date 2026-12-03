@@ -5,9 +5,17 @@ const Id = objc.objc.Id;
 const send = objc.objc.msgSend;
 hid: @import("hid_gamepad.zig") = .{},
 
-pub const State = struct {
-    buttons: input.Buttons = 0,
-    library: bool = false,
+pub const Layout = @import("controller_layout.zig");
+pub const Physical = struct {
+    held: u32 = 0,
+    device: ?*Id = null,
+    apple: bool = false,
+
+    pub fn name(self: Physical) ?*objc.foundation.String {
+        const device = self.device orelse return null;
+        if (self.apple) return send(device, "vendorName", ?*objc.foundation.String, .{});
+        return @import("hid_gamepad.zig").productName(device);
+    }
 };
 
 fn pressed(owner: *Id, comptime name: [:0]const u8) bool {
@@ -15,36 +23,34 @@ fn pressed(owner: *Id, comptime name: [:0]const u8) bool {
     return send(button, "isPressed", bool, .{});
 }
 
-pub fn readProfile(profile: *Id) State {
-    var state: State = .{ .library = pressed(profile, "buttonY") };
+fn profileButtons(profile: *Id) u32 {
+    var held: u32 = 0;
     inline for (.{
-        .{ "buttonA", .a },      .{ "buttonB", .b },       .{ "buttonMenu", .start },
-        .{ "leftShoulder", .l }, .{ "rightShoulder", .r },
-    }) |mapping| {
-        const button: input.Button = mapping[1];
-        if (pressed(profile, mapping[0])) state.buttons |= button.mask();
+        "buttonA",     "buttonB",      "buttonX",       "buttonY",    "leftShoulder",         "rightShoulder",
+        "leftTrigger", "rightTrigger", "buttonOptions", "buttonMenu", "leftThumbstickButton", "rightThumbstickButton",
+    }, 1..) |name, number| {
+        if (pressed(profile, name)) held |= Layout.face(number);
     }
-    if (pressed(profile, "buttonOptions") or pressed(profile, "buttonX"))
-        state.buttons |= input.Button.select.mask();
     const dpad = send(profile, "dpad", *Id, .{});
     const stick = send(profile, "leftThumbstick", *Id, .{});
     inline for ([_]input.Button{ .left, .right, .up, .down }) |button| {
+        if (pressed(dpad, @tagName(button))) held |= Layout.directionBits(button.mask(), false);
         const direction = send(stick, @tagName(button), *Id, .{});
-        if (pressed(dpad, @tagName(button)) or send(direction, "value", f32, .{}) >= 0.5)
-            state.buttons |= button.mask();
+        if (send(direction, "value", f32, .{}) >= 0.5) held |= Layout.directionBits(button.mask(), true);
     }
-    return state;
+    return held;
 }
 
-pub fn read(self: *const @This()) State {
+pub fn physical(self: *const @This()) Physical {
     const Controllers = objc.objc.ExternClass("GCController", Id, objc.foundation.ObjectInterface, &.{});
     const pads = send(Controllers.class(), "controllers", *Id, .{});
     const count = send(pads, "count", usize, .{});
     for (0..count) |i| {
         const controller = send(pads, "objectAtIndex:", *Id, .{i});
-        if (send(controller, "extendedGamepad", ?*Id, .{})) |profile| return readProfile(profile);
+        if (send(controller, "extendedGamepad", ?*Id, .{})) |profile|
+            return .{ .held = profileButtons(profile), .device = controller, .apple = true };
     }
-    return self.hid.state();
+    return .{ .held = self.hid.physical(), .device = @ptrCast(self.hid.device) };
 }
 
 pub fn focused(window: anytype) bool {

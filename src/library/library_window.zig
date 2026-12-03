@@ -138,14 +138,14 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     var entries: ?[]index.Entry = null;
     var selecting: ?usize = null;
     var dirty = true;
-    var previous = gamepad.read().buttons;
+    var previous = (Gamepad.Layout{}).map(gamepad.physical().held).buttons;
     while (true) {
         const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
         defer send(pool, "drain", void, .{});
         if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) return .close;
         const until = send(class("NSDate"), "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, 1.0 / 60.0)});
         send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
-        const buttons = gamepad.read().buttons;
+        const buttons = (Gamepad.Layout{}).map(gamepad.physical().held).buttons;
         const pressed = buttons & ~previous;
         previous = buttons;
         if (pressed != 0 and Gamepad.focused(panel)) {

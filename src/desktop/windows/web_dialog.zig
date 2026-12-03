@@ -8,12 +8,12 @@ fn class(comptime name: []const u8) *objc.objc.Class {
 }
 
 pub fn run(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
-    return runWithAction(allocator, title, size, html, prefix, {}, null);
+    return runWithAction(allocator, title, size, html, prefix, {}, null, null);
 }
 
 /// A page can request a secondary modal without closing or reloading its draft.
 /// Each click sets the title to "action:" followed by an increasing sequence number.
-pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context), []const u8, *Id) anyerror!void) !?[:0]u8 {
+pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context), []const u8, *Id) anyerror!void, comptime on_live: ?fn (@TypeOf(context), u32, bool, *Id) anyerror!void) !?[:0]u8 {
     var last_action: u32 = 0;
     const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = size };
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ frame, @as(usize, 3), @as(usize, 2), false });
@@ -40,6 +40,13 @@ pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: ob
         send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
         const page_title = send(web, "title", ?*Id, .{}) orelse continue;
         const command = std.mem.span(send(page_title, "UTF8String", [*:0]const u8, .{}));
+        if (on_live) |update| {
+            if (std.mem.startsWith(u8, command, "live:")) {
+                const session_id = std.fmt.parseInt(u32, command["live:".len..], 10) catch continue;
+                try update(context, session_id, @import("../gamepad.zig").focused(panel), web);
+                continue;
+            }
+        }
         if (on_action) |invoke| {
             if (std.mem.startsWith(u8, command, "action:")) {
                 const request = command["action:".len..];

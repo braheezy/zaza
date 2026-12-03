@@ -17,6 +17,16 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 #override-list{max-height:270px;overflow:auto}
 #override-list small{display:block;margin-top:3px;color:color-mix(in srgb,CanvasText 72%,Canvas)}
 #overrides button{flex-shrink:0}#overrides{margin-bottom:18px}
+#controller-editor{color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:12px;padding:18px;width:min(440px,88vw)}
+#controller-editor::backdrop{background:#1116}
+#controller-editor h2{margin:0;font-size:18px}
+#controller-name,#capture-status{margin:6px 0 12px;font-size:13px}
+#controller-bindings{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#controller-bindings button{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;padding:6px 8px}
+#controller-bindings small{font-size:11px}
+#controller-bindings .held{background:Highlight;color:HighlightText}
+#controller-bindings [aria-pressed=true]{outline:2px solid Highlight}
+#controller-editor footer{flex-wrap:wrap;margin-top:10px}
 </style>
 <nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
 <header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
@@ -24,7 +34,14 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <label class="row">Display profile<select data-field="profile"></select></label>
 <label class="row">Scaling<select data-field="scaling"></select></label>
 <label class="row">Filtering<select data-field="filtering"></select></label></section>
-<section id="input" class="card" hidden><div class="row"><div><strong>Keyboard</strong><p><select id="layout-mode" aria-label="Keyboard layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="keyboard">Configure Keyboard…</button></div></section>
+<section id="input" class="card" hidden><div class="row"><div><strong>Keyboard</strong><p><select id="layout-mode" aria-label="Keyboard layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="keyboard">Configure Keyboard…</button></div>
+<div class="row"><div><strong>Controller</strong><p><select id="controller-mode" aria-label="Controller layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="controller">Configure Controller…</button></div></section>
+<dialog id="controller-editor" aria-labelledby="controller-heading">
+<h2 id="controller-heading">Controller bindings</h2>
+<p id="controller-name" role="status"></p><div id="controller-bindings"></div>
+<p id="capture-status" role="status"></p>
+<footer><button id="controller-restore">Restore Defaults</button><button id="controller-swap" hidden></button><button id="controller-cancel">Cancel</button><button id="controller-done">Done</button></footer>
+</dialog>
 <section id="audio" hidden><p id="no-audio" hidden>Audio playback is unavailable.</p>
 <p id="launch" hidden></p><div id="audio-controls" class="card">
 <div class="row stacked"><div class="row-head"><label for="volume">Volume</label> <select data-mode="volume" aria-label="Volume inheritance"></select></div><div class="control"><input id="volume" type="range" min="0" max="100"><output id="level" for="volume"></output></div></div>

@@ -4,6 +4,7 @@ const input = @import("libzaza").input;
 const Button = input.Button;
 const Buttons = input.Buttons;
 const Hid = @This();
+const Layout = @import("controller_layout.zig");
 const Ref = *anyopaque;
 const Callback = *const fn (*Hid, i32, Ref, Ref) callconv(.c) void;
 const send = objc.objc.msgSend;
@@ -12,6 +13,8 @@ const ns = objc.foundation;
 extern "IOKit" fn IOHIDManagerCreate(?Ref, u32) ?Ref;
 extern "IOKit" fn IOHIDManagerSetDeviceMatchingMultiple(Ref, Ref) void;
 extern "IOKit" fn IOHIDManagerRegisterInputValueCallback(Ref, Callback, *Hid) void;
+extern "IOKit" fn IOHIDManagerRegisterDeviceMatchingCallback(Ref, Callback, *Hid) void;
+extern "IOKit" fn IOHIDDeviceGetProperty(Ref, *ns.String) ?*ns.String;
 extern "IOKit" fn IOHIDManagerRegisterDeviceRemovalCallback(Ref, Callback, *Hid) void;
 extern "IOKit" fn IOHIDManagerScheduleWithRunLoop(Ref, Ref, Ref) void;
 extern "IOKit" fn IOHIDManagerUnscheduleFromRunLoop(Ref, Ref, Ref) void;
@@ -31,7 +34,7 @@ extern "CoreFoundation" fn CFRelease(Ref) void;
 
 manager: ?Ref = null,
 device: ?Ref = null,
-face: u16 = 0,
+face: u32 = 0,
 hat: Buttons = 0,
 x: Buttons = 0,
 y: Buttons = 0,
@@ -50,6 +53,7 @@ pub fn start(self: *Hid) void {
     }
     IOHIDManagerSetDeviceMatchingMultiple(manager, @ptrCast(matches));
     IOHIDManagerRegisterInputValueCallback(manager, changed, self);
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, connected, self);
     IOHIDManagerRegisterDeviceRemovalCallback(manager, removed, self);
     IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
     self.manager = manager;
@@ -62,6 +66,14 @@ pub fn stop(self: *Hid) void {
     _ = IOHIDManagerClose(manager, 0);
     CFRelease(manager);
     self.* = .{};
+}
+
+pub fn productName(device: Ref) ?*ns.String {
+    return IOHIDDeviceGetProperty(device, ns.String.stringWithUTF8String("Product"));
+}
+
+fn connected(self: *Hid, result: i32, _: Ref, device: Ref) callconv(.c) void {
+    if (result == 0 and self.device == null) self.device = device;
 }
 
 fn removed(self: *Hid, _: i32, _: Ref, device: Ref) callconv(.c) void {
@@ -89,8 +101,8 @@ fn axis(value: isize, min: isize, max: isize, low: Button, high: Button) Buttons
 }
 
 pub fn apply(self: *Hid, page: u32, usage: u32, value: isize, min: isize, max: isize) bool {
-    if (page == 9 and usage >= 1 and usage <= 10) {
-        const bit = @as(u16, 1) << @intCast(usage - 1);
+    if (page == 9 and usage >= 1 and usage <= 24) {
+        const bit = Layout.face(usage);
         if (value != 0) self.face |= bit else self.face &= ~bit;
         return true;
     }
@@ -118,15 +130,8 @@ pub fn apply(self: *Hid, page: u32, usage: u32, value: isize, min: isize, max: i
     return true;
 }
 
-pub fn state(self: *const Hid) @import("gamepad.zig").State {
-    var buttons = self.x | self.y | self.hat | self.dpad;
-    const layout = [_]?Button{ .a, .b, .select, null, .l, .r, null, null, .select, .start };
-    for (layout, 0..) |button, i| {
-        if (button) |b| {
-            if (self.face & (@as(u16, 1) << @intCast(i)) != 0) buttons |= b.mask();
-        }
-    }
-    return .{ .buttons = buttons, .library = self.face & (1 << 3) != 0 };
+pub fn physical(self: *const Hid) u32 {
+    return self.face | Layout.directionBits(self.dpad | self.hat, false) | Layout.directionBits(self.x | self.y, true);
 }
 
 test "USB gamepad releases independent direction sources and clears held buttons on unplug" {
@@ -137,11 +142,11 @@ test "USB gamepad releases independent direction sources and clears held buttons
     _ = hid.apply(1, 0x30, 255, 0, 255); // Stick right.
     _ = hid.apply(1, 0x39, 1, 0, 7); // Hat up-right.
     _ = hid.apply(9, 1, 1, 0, 1);
-    try expectEqual(Button.up.mask() | Button.right.mask() | Button.a.mask(), hid.state().buttons);
+    try expectEqual(Button.up.mask() | Button.right.mask() | Button.a.mask(), (Layout{}).map(hid.physical()).buttons);
     _ = hid.apply(1, 0x39, 8, 0, 7); // Hat neutral.
     removed(&hid, 0, &other, &other);
-    try expectEqual(Button.right.mask() | Button.a.mask(), hid.state().buttons);
+    try expectEqual(Button.right.mask() | Button.a.mask(), (Layout{}).map(hid.physical()).buttons);
     removed(&hid, 0, &device, &device);
-    try expectEqual(@as(Buttons, 0), hid.state().buttons);
+    try expectEqual(@as(Buttons, 0), (Layout{}).map(hid.physical()).buttons);
     try expectEqual(@as(?Ref, null), hid.device);
 }
