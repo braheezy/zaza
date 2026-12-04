@@ -75,7 +75,8 @@ main>p {padding:6vw}
 #cart[data-art=label] .shell b,#cart[data-art=scan] .shell {visibility:hidden}
 #cart[data-art=scan] .cart-art {inset:0}
 #cart[data-art=scan] .cart-lip>.cart-front {visibility:hidden}
-.details {padding:clamp(14px,3vh,28px) 5vw;display:grid;grid-template-columns:1fr auto;gap:7px 20px;align-items:center}
+.identity {min-width:0;overflow-wrap:anywhere}
+.details {padding:clamp(14px,3vh,28px) 5vw;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:7px 20px;align-items:center}
 h2 {font:normal clamp(20px,3vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;margin:0}
 #description {margin:6px 0 0;color:#b8b0be;font-size:12px;overflow-wrap:anywhere}
 .controls {gap:7px;flex-wrap:wrap}
@@ -91,7 +92,7 @@ h2 {font:normal clamp(20px,3vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;m
 
 #search {min-width:8em;width:min(30vw,22em);border:1px solid #514c5c;border-radius:8px;padding:7px 10px;background:#292631;color:inherit;font:inherit}
 header div {min-width:0} header nav {flex-shrink:0}
-@media(max-width:600px){header{flex-wrap:wrap}#search{order:1;width:100%}}
+@media(max-width:600px){header,header nav{flex-wrap:wrap}header nav{max-width:100%}#search{order:1;width:100%}}
 
 #family {grid-column:1/-1;gap:0;align-items:stretch;overflow-x:auto;padding:5px 0}
 #family button {position:relative;flex:none;padding:7px 12px;text-align:left;background:#302d39;border-radius:7px;color:#ded9e2;max-width:24em}

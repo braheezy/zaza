@@ -4,6 +4,7 @@ const objc = @import("objc");
 const ns = objc.foundation;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
+const InterfaceSize = @import("interface_size.zig");
 const Selector = *opaque {};
 const send = objc.objc.msgSend;
 const string = ns.String.stringWithUTF8String;
@@ -22,6 +23,7 @@ pub const Action = enum(isize) {
     configure_keyboard,
     dock_icon,
     display_profile,
+    interface_size,
     remember_game_profile,
     use_global_profile,
     toggle_fractional_scaling,
@@ -61,6 +63,7 @@ const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
 fractional_scaling_item: *Id,
 bicubic_item: *Id,
 profile_items: [3]*Id,
+interface_size_items: [InterfaceSize.percentages.len]*Id,
 remember_profile_item: *Id,
 use_global_profile_item: *Id,
 icon_items: [3]*Id,
@@ -161,6 +164,15 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "]",
     );
     const display_menu = addSubmenu(bar, "Display");
+    const sizes = addSubmenu(display_menu, "Interface Size");
+    var interface_size_items: [InterfaceSize.percentages.len]*Id = undefined;
+    inline for (InterfaceSize.percentages, 0..) |percent, i| {
+        const title = std.fmt.comptimePrint("{d}%", .{percent});
+        const item = addCommand(sizes, target, action, .interface_size, title, "");
+        const number = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{@as(usize, percent)});
+        send(item, "setRepresentedObject:", void, .{number});
+        interface_size_items[i] = item;
+    }
     const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
     const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
     const profiles = addSubmenu(display_menu, "Display Profile");
@@ -210,6 +222,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .fractional_scaling_item = fractional_scaling_item,
         .bicubic_item = bicubic_item,
         .profile_items = profile_items,
+        .interface_size_items = interface_size_items,
         .remember_profile_item = remember_profile_item,
         .use_global_profile_item = use_global_profile_item,
         .icon_items = icon_items,
@@ -234,9 +247,17 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .channel_items = channel_items,
     };
     const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
+    menu.checkInterfaceSize();
     menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
     return menu;
+}
+
+pub fn checkInterfaceSize(menu: @This()) void {
+    const current = InterfaceSize.load();
+    for (menu.interface_size_items, InterfaceSize.percentages) |item, percent| {
+        send(item, "setState:", void, .{@as(isize, @intFromBool(current == percent))});
+    }
 }
 
 pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
@@ -290,6 +311,7 @@ fn recentDefaults() *Id {
 }
 
 pub fn refreshShared(menu: @This(), has_session: bool) void {
+    menu.checkInterfaceSize();
     menu.enableResume(has_session);
     send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
     menu.refreshRecent();

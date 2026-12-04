@@ -541,7 +541,9 @@ Choose **Display → Display Profile** to preview the current frame, even while 
 
 ### Window scaling
 
-Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). The Mac remembers the choice.
+Choose **Display → Interface Size** in the player to set the size of the game library, Settings, and the keyboard, cheat, and save-state editors. **100%** is the default. **125%** and **150%** enlarge text and controls together. Dialogs grow to fit the active display’s available space. Newly opened dialogs use the selected size across games and launches.
+
+Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). Zaza measures the game viewport in backing pixels. On a 2× Retina display, a 720×480-point player has a 1440×960-pixel viewport. When even one GBA frame cannot fit at native resolution, either mode scales it down to keep the game visible. The Mac remembers the choice.
 
 Enable **Display → Bicubic Filtering** for smoother edges when resizing. It works with either scaling mode and all display profiles. Turn it off to restore nearest-neighbor sampling. The preference persists across launches.
 

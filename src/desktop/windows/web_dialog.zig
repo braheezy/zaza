@@ -20,10 +20,10 @@ pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: ob
     defer panel.release();
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string(title)});
-    send(panel, "center", void, .{});
     const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame});
     defer web.release();
     send(panel, "setContentView:", void, .{web});
+    @import("../interface_size.zig").sizePanel(panel, web);
     _ = send(panel, "makeFirstResponder:", bool, .{web});
     _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(html), @as(?*Id, null) });
     const app = objc.app_kit.Application.sharedApplication();

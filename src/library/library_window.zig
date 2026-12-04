@@ -97,7 +97,6 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer panel.release();
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Game Library")});
-    send(panel, "center", void, .{});
     const content = send(panel, "contentView", *Id, .{});
     var bridge: Bridge = .{ .io = io };
     const config = send(class("WKWebViewConfiguration"), "new", *Id, .{});
@@ -108,6 +107,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer web.release();
     send(web, "setAutoresizingMask:", void, .{@as(usize, 18)});
     send(content, "addSubview:", void, .{web});
+    @import("../desktop/interface_size.zig").sizePanel(panel, web);
     load(web, "<body style='background:#191b20;color:#eee;font:18px -apple-system;padding:32px'>Scanning your game folder…</body>");
     const app = objc.app_kit.Application.sharedApplication();
     const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});

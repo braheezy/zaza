@@ -401,9 +401,11 @@ Core gameplay and library operations shall remain usable with a controller witho
 
 On macOS a controller can open the library, choose or change its folder, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. [Controller controls](./input.md#game-controllers-on-macos)
 
-- [ ] **REQ-082 — High-DPI UI**
+- [x] **REQ-082 — High-DPI UI**
 
 The interface shall remain sharp and readable on Retina and other high-density displays, with scalable interface elements.
+
+The macOS player uses the display’s backing pixels for game rendering. The library and desktop dialogs offer 100%, 125%, and 150% interface sizes and fit their initial windows to the active screen. [Window scaling](./input.md#window-scaling)
 
 - [ ] **REQ-083 — Accessibility**
 

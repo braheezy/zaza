@@ -603,6 +603,10 @@ const App = struct {
                 }
                 app.syncSettingsLocked();
             },
+            .interface_size => {
+                @import("interface_size.zig").store(slot);
+                app.menu.checkInterfaceSize();
+            },
             .dock_icon => app.menu.selectIcon(slot),
             .configure_keyboard => app.configureKeyboard(),
             .library => app.openLibrary(.desktop),
@@ -1312,7 +1316,8 @@ const Viewport = struct {
         const w: f32 = @floatFromInt(window_w);
         const h: f32 = @floatFromInt(window_h);
         const maximum = @min(w / video.width, h / video.height);
-        const scale = if (fractional) maximum else @floor(maximum);
+        // Sub-native windows still need a visible picture on a lower-density screen.
+        const scale = if (fractional or maximum < 1) maximum else @floor(maximum);
         const width = @min(w, scale * video.width);
         const height = @min(h, scale * video.height);
         return .{ .x = @floor((w - width) / 2), .y = @floor((h - height) / 2), .width = width, .height = height };
