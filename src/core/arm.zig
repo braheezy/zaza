@@ -594,7 +594,16 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
     const alu = ArmAlu.init(self, unbanked);
+    const jit = @import("jit/cache.zig");
+    const cache = if (@import("jit/target.zig").supported and region == .iwram and unbanked) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        if (cache) |native| {
+            if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
+                run.steps += part.steps;
+                run.cycles += part.cycles;
+                continue;
+            }
+        }
         // The indexed-jump runner handles short, frequently redirected sequences itself.
         if (sequential and unbanked) {
             const straight = runArmSequential(self, bus, code, &queue, limit - run.steps, budget - run.cycles);
@@ -1583,4 +1592,22 @@ test "ARM step executes the queued MOV and fetches the next word" {
     try std.testing.expectEqual(@as(?u32, 0x0800_0008), bus.fetched_address);
     try std.testing.expectEqual(@as(u32, 0x0800_0004), cpu.instruction_address);
     try std.testing.expectEqual([2]u32{ 0xE3A0_1000, 0xE3A0_2000 }, cpu.pipeline.?);
+}
+
+/// Accept a final ALU instruction that cannot redirect execution.
+pub fn nativeAluTail(word: u32) bool {
+    const decoded = (decodeArmDataProcessing(word) catch return false) orelse return false;
+    return !decoded.registerShift() and decoded.destination != program_counter;
+}
+pub fn nativeCondition(cpu: *const Cpu, word: u32) bool {
+    const cond: u4 = @truncate(word >> 28);
+    return cond == 14 or conditionPassed(cond, cpu.readFlags());
+}
+pub fn nativeAlu(cpu: *Cpu, word: u32) void {
+    if (nativeCondition(cpu, word)) ArmAlu.init(cpu, true).run(cpu, word);
+}
+pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
+    if (!nativeCondition(cpu, word)) return 0;
+    if (word & 0x0c000000 != 0) return runArmRamTransfer(cpu, bus, word, false, budget);
+    return runArmRamTransfer(cpu, bus, word, true, budget);
 }

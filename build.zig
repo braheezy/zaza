@@ -13,6 +13,7 @@ pub fn build(b: *Build) void {
         .target = target,
         .optimize = optimize,
     });
+    addNativeBackend(b, lib, target);
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
 
     addWeb(b, optimize, bios);
@@ -147,6 +148,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    addNativeBackend(b, module, target);
     module.linkSystemLibrary("sqlite3", .{});
     if (target.result.os.tag == .macos) module.linkSystemLibrary("archive", .{});
     module.addImport("libzaza", module);
@@ -188,4 +190,11 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
 fn runStep(b: *Build, name: []const u8, description: []const u8, run: *Build.Step.Run) void {
     if (b.args) |args| run.addArgs(args);
     b.step(name, description).dependOn(&run.step);
+}
+
+fn addNativeBackend(b: *Build, module: *Module, target: Build.ResolvedTarget) void {
+    if (@import("src/core/jit/target.zig").supports(target.result)) {
+        module.link_libc = true;
+        module.addCSourceFile(.{ .file = b.path("src/core/jit/platform.c") });
+    }
 }

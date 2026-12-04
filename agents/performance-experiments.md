@@ -2438,3 +2438,52 @@ Fresh-boot comparisons used uninstrumented ReleaseFast CLIs from stock and the c
 | Fire Emblem: The Sacred Stones, 2–3,000 | 226.27 | 228.70 | −0.31% | |
 
 Keep the shared runner. Both target windows beat stock in every triplet and cleared the 20% throughput goal. The much smaller gain on the original interrupt demo is consistent with its less repetitive foreground context. The next target is the code after Van Helsing's changing RAM read. The cache reused an average of 45.3 instructions per accepted entry in its slow window. Measure the remaining callback and return costs there before extending replay.
+
+#### Van Helsing after shared IRQ replay
+
+Ten alternating fresh boots per core ran the USA ROM (SHA-256 `183bcd7ba276d457fd7d315957008daf19475006546d9823609864056859918f`) through frame 3,000 with emibios and no input. Zaza used the current ReleaseFast frame runner with IRQ replay. mGBA used idle detection. The first frame was excluded. Times are median process CPU milliseconds and throughput is the ratio of those medians. [All 30 windows](../.zig-cache/bench/van-after-replay/windows.log)
+
+| Frames from boot | Zaza CPU ms | mGBA CPU ms | Zaza throughput vs mGBA |
+| --- | ---: | ---: | ---: |
+| 2–3,000 | 701.23 | 439.31 | 62.6% |
+| 701–800, lowest ratio | 27.13 | 16.36 | 60.3% |
+| 2,701–2,800, previous target | 22.49 | 14.09 | 62.6% |
+
+A separate statistical profile used six processes per core and 50 repetitions of each 100-frame window per process, restoring the warm checkpoint before each repetition. Samples recorded host stack addresses and the live guest PC. Replay, display, audio and device service were attributed separately from ordinary guest execution. Sample shares multiplied by the uninstrumented times estimate the cost below. Zaza/mGBA sample counts were 2,321/1,332 in the early window and 4,298/2,081 in the late window. PC attribution around instruction boundaries is approximate. [Samples, top symbols and per-process ranges](../.zig-cache/bench/van-after-replay/profile.log)
+
+| Selected work | Zaza / mGBA ms, 701–800 | Zaza / mGBA ms, 2,701–2,800 |
+| --- | ---: | ---: |
+| IWRAM handler return, 0x0300134C–0x03001370 | 3.61 / 1.14 | 3.49 / 1.02 |
+| Thumb HBlank callback, 0x08000938–0x08000968 | 3.33 / 2.15 | 3.64 / 2.42 |
+| IWRAM dispatch before the callback | 0.70 / 3.23 | 0.76 / 3.26 |
+| Zaza replay checks, learning and application | 2.57 / — | 2.06 / — |
+| BIOS wait code | 2.68 / 1.28 | 2.46 / 1.27 |
+| Display rendering | 4.18 / 2.33 | 0.05 / 0.07 |
+
+The ARM return restores the register banks and interrupt enables before returning to BIOS. It accounts for an estimated 2.47 ms of excess CPU time per 100 frames in both windows. Rendering also costs more in the early window, where the emulators differ visually at native GBA color precision on frames 701–763. Frames 764–800 matched, as did both late-window endpoints. Zaza's pre-replay and current builds produced identical BMPs at all 202 checkpoints in the two windows. The early rendering figures therefore include a pre-existing output difference. [Pixel comparison](../.zig-cache/bench/van-after-replay/alignment.log) · [Late endpoints](../.zig-cache/bench/van-after-replay/screens.log) · [Pre-replay control](../.zig-cache/bench/van-after-replay/stock-screens.log)
+
+In the late window, 19,600 of 20,600 replay hits handed control to the load at 0x08000942. It reads 0x030014B0, then the next two Thumb instructions increment the counter and store it. On 18,000 hits a longer recorded prefix fit before the next deadline and the counter was its only mismatching RAM input. In the early window that was true on 19,491 of 20,814 hits. Replaying the old result there would overwrite the live increment. [Handoff counts and input checks](../.zig-cache/bench/van-after-replay/counts.log)
+
+A diagnostic on a private machine copy stepped past that store and tested selected re-entry PCs with the production CPU, fetch, RAM and deadline guards. At 0x08000948 the old or incremented counter was still in registers and neither window had a match. At 0x08000954 the callback had overwritten those registers. Guards matched on 18,660 of 19,260 visits in the early window and 18,200 of 18,800 in the late window. Those matches covered 390,160 and 380,700 additional instructions respectively, about 21 per hit. Most ended at the BIOS register pop at 0x00000138. All four native endpoint states matched the ordinary runner. [Re-entry probe](../.zig-cache/bench/van-after-replay/suffix.log)
+
+Test a general continuation that executes the changing operation normally and can rejoin a recorded path after its live inputs match again. The fixed addresses above measure the opportunity in this ROM. End-to-end timing must include the cost of finding and checking a continuation.
+
+### Default ARM64 IWRAM JIT
+
+Four alternating fresh-process pairs on Apple Silicon compared ReleaseFast builds of
+the interpreter at `fb64128` and the default JIT. Each ran 3,000 frames from boot
+with emibios and no input. FPS is frames per process CPU second including startup.
+The mGBA column uses four separate fresh runs with idle detection. Zaza framebuffer
+captures matched the interpreter at frames 800 and 3,000 on all four workloads.
+
+| ROM | Interpreter FPS | JIT FPS | mGBA FPS | JIT vs interpreter |
+| --- | ---: | ---: | ---: | ---: |
+| Advance Wars 2 | 3,770 | 4,041 | 4,425 | +7.2% |
+| Pokémon LeafGreen | 3,132 | 3,307 | 3,326 | +5.6% |
+| Van Helsing | 3,978 | 3,897 | 6,375 | −2.0% |
+| ziggba interrupts | 3,204 | 3,177 | 4,529 | −0.8% |
+
+The backend translates unbanked ARM code in IWRAM. IRQ-mode ARM, BIOS, cartridge
+code and Thumb still use the existing execution paths. For broader coverage,
+measure the cost and hit rate of native blocks in immutable ARM code in BIOS
+and cartridge ROM on the interrupt workloads. [Benchmark harness](../.zig-cache/bench/jit-default/bench.py) · [Raw paired timings](../.zig-cache/bench/jit-default/results.log)

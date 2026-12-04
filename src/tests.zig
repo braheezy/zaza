@@ -30,3 +30,7 @@ test {
     _ = @import("library/library_page.zig");
     _ = @import("library/library_action.zig");
 }
+
+test {
+    _ = @import("core/jit/tests.zig");
+}

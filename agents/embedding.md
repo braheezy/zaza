@@ -36,6 +36,13 @@ audio clocks stay frozen until an enabled wake interrupt arrives. The host contr
 can combine two rows of the 240 × 160 frame per row of half-block characters.
 To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
 
+ARM64 macOS and Linux builds automatically translate hot ARM sequences in internal
+work RAM. The library owns one lazily allocated code cache per execution thread
+and releases it on thread exit. Its entries are checked against the guest
+pipeline and live code before execution, so a thread can run different consoles
+or restore checkpoints. Hosts that disallow executable mappings and targets
+without a native backend use the interpreter. WebAssembly uses the interpreter.
+
 Audio is optional. Attach a `gba.AudioCapture{ .writer = writer }` with
 `setAudioCapture(&capture)`. The writer receives interleaved left and right
 signed 16-bit little-endian samples at `gba.sample_rate` during emulation.
