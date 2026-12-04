@@ -5,6 +5,7 @@ const Catalog = @This();
 const Database = opaque {};
 const Statement = opaque {};
 extern "c" fn sqlite3_open(name: [*:0]const u8, db: *?*Database) c_int;
+extern "c" fn sqlite3_open_v2(name: [*:0]const u8, db: *?*Database, flags: c_int, vfs: ?[*:0]const u8) c_int;
 extern "c" fn sqlite3_close(db: *Database) c_int;
 extern "c" fn sqlite3_deserialize(db: *Database, schema: [*:0]const u8, data: [*]u8, size: i64, capacity: i64, flags: c_uint) c_int;
 extern "c" fn sqlite3_prepare_v2(db: *Database, sql: [*:0]const u8, len: c_int, stmt: *?*Statement, tail: ?*anyopaque) c_int;
@@ -17,7 +18,42 @@ const row = 100;
 const done = 101;
 db: *Database,
 
+// Set once during desktop startup, before library workers are started.
+pub var local_path: ?[:0]const u8 = null;
+
 pub fn open() !Catalog {
+    const bundled = try openBundled();
+    errdefer bundled.close();
+    const path = local_path orelse return bundled;
+    if (openUpdate(path, try bundled.scalar("SELECT revision FROM release"))) |update| {
+        bundled.close();
+        return update;
+    } else |_| return bundled;
+}
+
+fn openUpdate(path: [:0]const u8, minimum_revision: c_int) !Catalog {
+    var handle: ?*Database = null;
+    errdefer if (handle) |db| {
+        _ = sqlite3_close(db);
+    };
+    if (sqlite3_open_v2(path.ptr, &handle, 1, null) != 0) return error.CatalogOpen;
+    const candidate: Catalog = .{ .db = handle.? };
+    if (try candidate.scalar("PRAGMA application_id") != 1514232385 or
+        try candidate.scalar("PRAGMA user_version") != 2 or
+        try candidate.scalar("SELECT revision FROM release") < minimum_revision) return error.IncompatibleCatalog;
+    return candidate;
+}
+
+fn scalar(self: Catalog, sql: [:0]const u8) !c_int {
+    const stmt = try self.query(sql, null);
+    defer _ = sqlite3_finalize(stmt);
+    if (sqlite3_step(stmt) != row) return error.CatalogQuery;
+    const value = sqlite3_column_int(stmt, 0);
+    if (sqlite3_step(stmt) != done) return error.CatalogQuery;
+    return value;
+}
+
+fn openBundled() !Catalog {
     var db: ?*Database = null;
     const rc = sqlite3_open(":memory:", &db);
     errdefer if (db) |handle| {
@@ -143,4 +179,23 @@ test "catalog resolves the exact revision and restores cheat selections alongsid
     try std.testing.expectEqual(30, machine.machine.bus.ewram[0x3a04c]);
     try std.testing.expectEqual(3, machine.machine.bus.ewram[0]);
     try std.testing.expectEqual(0, machine.machine.bus.ewram[0x38c00]);
+}
+
+test "local catalog update accepts a compatible snapshot and rejects stale or invalid files" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(std.testing.allocator, ".zig-cache/tmp/{s}/catalog.sqlite", .{tmp.sub_path}, 0);
+    defer std.testing.allocator.free(path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "catalog.sqlite", .data = @embedFile("catalog.sqlite") });
+    const bundled = try openBundled();
+    defer bundled.close();
+    const revision = try bundled.scalar("SELECT revision FROM release");
+    const local = try openUpdate(path, revision);
+    defer local.close();
+    try std.testing.expectEqual(revision, try local.scalar("SELECT revision FROM release"));
+    try std.testing.expectError(error.IncompatibleCatalog, openUpdate(path, revision + 1));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "invalid.sqlite", .data = "invalid" });
+    const invalid = try std.fmt.allocPrintSentinel(std.testing.allocator, ".zig-cache/tmp/{s}/invalid.sqlite", .{tmp.sub_path}, 0);
+    defer std.testing.allocator.free(invalid);
+    try std.testing.expectError(error.CatalogQuery, openUpdate(invalid, revision));
 }

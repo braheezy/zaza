@@ -1,9 +1,9 @@
 # Bundled catalog
 
 Run `python3 scripts/build_catalog.py` from the checkout to regenerate
-`src/catalog.sqlite`. The generator uses the Python standard library and
+`src/library/catalog.sqlite`. The generator uses the Python standard library and
 local inputs. Commit the generated snapshot with the source changes.
-The desktop executable embeds that single snapshot and opens it read-only.
+Run `python3 scripts/build_catalog.py --install-local` to atomically publish the current sources beside your `zaza.ini`. Reopen the library to pick up the update. The desktop client opens a compatible snapshot read-only and falls back to its embedded copy if the update is missing, unreadable, incompatible or older.
 
 `PRAGMA user_version` identifies the schema. The `release` table identifies
 the content revision. Increment the revision in `cheats.json` when changing

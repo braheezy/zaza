@@ -206,7 +206,9 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
         if (cache) |c| c.checkpoint(io) catch |err| std.log.warn("saving partial library index: {s}", .{@errorName(err)});
         return error.Canceled;
     }
-    for (entries.items) |entry| {
+    var archived_patches: std.StringHashMapUnmanaged(*const Entry) = .empty;
+    for (entries.items) |*entry| {
+        if (entry.kind == .patch and entry.member != null) try archived_patches.put(arena, entry.content_hash, entry);
         if (entry.kind == .patch and entry.member == null) {
             if (groups.getPtr(std.fs.path.dirname(entry.path) orelse "")) |group| group.patches += 1;
         }
@@ -215,6 +217,10 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
         if (entry.kind == .patch and entry.member == null) {
             if (groups.get(std.fs.path.dirname(entry.path) orelse "")) |group|
                 entry.cover_images = try Cover.ranked(arena, group.images.items, entry.path, group.patches > 1);
+            if (archived_patches.get(entry.content_hash)) |original| {
+                if (entry.screenshot == null) entry.screenshot = original.screenshot;
+                if (entry.cover_images.len == 0) entry.cover_images = original.cover_images;
+            }
         }
         if (art.get(entry.path)) |overrides| entry.overrides = overrides;
     }
@@ -328,6 +334,27 @@ fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     gba.validateRom(rom) catch return "";
     if (!hasHeader(rom) and rom[3] != 0xea) return "";
     return fingerprint(rom, hex);
+}
+
+pub fn extractPatch(a: std.mem.Allocator, io: std.Io, source: @import("library_archive.zig").Source, hash: []const u8) !void {
+    if (source.member == null or Format.from(source.name()) == null) return error.InvalidPatch;
+    const bytes = try source.read(io, a, 64 * 1024 * 1024);
+    var hex: [40]u8 = undefined;
+    if (!std.mem.eql(u8, hash, fingerprint(bytes, &hex))) return error.PatchChanged;
+    const directory = try std.fmt.allocPrint(a, "{s}.patches/{s}", .{ source.path, hash });
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, directory);
+    const path = try std.fs.path.join(a, &.{ directory, source.name() });
+    var output = try cwd.createFileAtomic(io, path, .{ .replace = false });
+    defer output.deinit(io);
+    try output.file.writeStreamingAll(io, bytes);
+    output.link(io) catch |err| switch (err) {
+        error.PathAlreadyExists => {
+            const old = try cwd.readFileAlloc(io, path, a, .limited(bytes.len + 1));
+            if (!std.mem.eql(u8, old, bytes)) return error.DestinationOccupied;
+        },
+        else => return err,
+    };
 }
 
 pub fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
@@ -492,6 +519,16 @@ test "library discovers and applies a nested 7-Zip hack with its artwork on cold
         const patch: Cover.Source = .{ .path = try std.fs.path.join(a, &.{ folder, hack.archive_path.? }), .member = hack.member };
         const image = try @import("../patches/ips.zig").apply(a, "\xfe\xff\xff\xea" ** 2, try patch.read(io, a, 1024));
         try std.testing.expectEqual(@as(u8, 42), image[0]);
-        if (pass == 1) try std.testing.expect(cache.hits > 0);
+        if (pass == 1) {
+            try std.testing.expect(cache.hits > 0);
+            try extractPatch(a, io, patch, hack.content_hash);
+            try extractPatch(a, io, patch, hack.content_hash);
+            const updated = try scan(a, io, folder, &cancel, null);
+            try std.testing.expectEqual(2, updated.len);
+            const loose = if (updated[0].member == null) updated[0] else updated[1];
+            try std.testing.expect(loose.member == null);
+            try std.testing.expectEqualStrings(hack.content_hash, loose.content_hash);
+            try std.testing.expectEqual(1, loose.cover_images.len);
+        }
     }
 }

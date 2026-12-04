@@ -1,4 +1,11 @@
 <section id="carousel" aria-label="Game carousel">
+  <section id="archive-nav" hidden aria-labelledby="archive-name">
+    <button id="archive-back">← Library</button>
+    <h2 id="archive-name"></h2>
+    <p>Choose a patch to extract into your game library.</p>
+    <select id="archive-members" size="11" aria-label="Patch files"></select>
+    <div class="controls"><button class="game" id="extract-patch" data-action="extract_patch">Extract patch</button><span id="extract-status" role="status"></span></div>
+  </section>
   <div class="showcase">
     <button class="neighbor previous" aria-label="Previous game"><span></span></button>
     <button class="neighbor next" aria-label="Next game"><span></span></button>
@@ -27,7 +34,7 @@
   </div>
   <div class="details">
     <div class="identity" aria-live="polite"><h2></h2><p id="description"></p></div>
-    <div class="controls"><button id="game-details" data-action="game_details">Game Details…</button><button id="favorite" aria-pressed="false">Favorite</button><button id="flip">Flip box</button><button id="inspect">View cartridge</button><button class="game" id="open-archive" hidden>Open folder</button><button class="game" id="play">Play game</button></div>
+    <div class="controls"><button id="game-details" data-action="game_details">Game Details…</button><button id="favorite" aria-pressed="false">Favorite</button><button id="flip">Flip box</button><button id="inspect">View cartridge</button><button class="game" id="open-archive" hidden>Browse patches</button><button class="game" id="play">Play game</button></div>
     <nav id="family" aria-label="Base game and ROM hacks" hidden></nav>
     <button id="choose-cover" hidden>Choose cover…</button>
     <dialog id="cover-picker" aria-labelledby="cover-heading">

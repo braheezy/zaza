@@ -26,7 +26,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 globalThis.libraryController('back');
             }
         } else if (event.key === 'Enter' && (event.target === document.body || event.target === search)) {
-            const play = document.querySelector('#carousel:not([hidden]) .game:not([hidden])');
+            const play = document.querySelector('#archive-nav:not([hidden]) #extract-patch') ?? document.querySelector('.details .controls .game:not([hidden])');
             event.preventDefault();
             if (!event.repeat) play?.click();
         }
@@ -58,14 +58,33 @@ if (location.origin === 'https://library.zaza.invalid') {
         const shelfTitle = entry => folderFor(entry) ? archiveTitle(entry.dataset.archive) : names.get(entry);
         const memberMenu = document.querySelector('#archive-members');
         const archiveNav = document.querySelector('#archive-nav');
+        let extracted = new Set();
+        let loose = new Set();
+        function selectPatch() {
+            const entry = byRow.get(memberMenu.value);
+            index = entries.indexOf(entry);
+            const button = get('#extract-patch');
+            button.dataset.row = memberMenu.value;
+            const present = entry && (loose.has(entry.dataset.hash) || extracted.has(entry.dataset.hash));
+            button.disabled = !entry || present || scanning;
+            get('#extract-status').textContent = present ? 'Already in your library' : scanning ? 'Finishing library scan…' : '';
+        }
+        globalThis.libraryExtracted = row => {
+            extracted.add(byRow.get(String(row)).dataset.hash);
+            selectPatch();
+        };
         function enterArchive(entry) {
             openArchive = entry.dataset.archive;
             refresh(entry);
             memberMenu.focus();
         }
         if (memberMenu) {
-            memberMenu.onchange = () => show(entries.indexOf(byRow.get(memberMenu.value)));
+            memberMenu.onchange = selectPatch;
             document.querySelector('#archive-back').onclick = () => {
+                if (extracted.size) {
+                    window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'rescan'}));
+                    return;
+                }
                 const selected = entries[index] ?? groups.get(openArchive)?.[0];
                 openArchive = null;
                 refresh(selected);
@@ -403,6 +422,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         const sort = document.querySelector('#sort');
         function refresh(selected, incremental = false) {
             const query = searchKey(search.value.trim());
+            loose = new Set(allEntries.filter(e => e.dataset.patch === "yes" && !e.dataset.archive).map(e => e.dataset.hash));
             groups = new Map();
             for (const entry of allEntries) {
                 const key = entry.dataset.archive;
@@ -451,7 +471,13 @@ if (location.origin === 'https://library.zaza.invalid') {
                     }
                     (directories.get(dir) ?? memberMenu).append(new Option(name, entry.dataset.row));
                 }
-                if (selected) memberMenu.value = selected.dataset.row;
+                memberMenu.selectedIndex = 0;
+                if (selected && entries.includes(selected)) memberMenu.value = selected.dataset.row;
+                clearTimeout(preloadTimer);
+                root.hidden = false;
+                document.querySelector('#no-matches').hidden = true;
+                selectPatch();
+                return;
             }
             root.hidden = !entries.length;
             const empty = document.querySelector('#no-matches');
@@ -515,7 +541,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (document.querySelector('dialog[open]') || event.target.matches('input,select') || !entries.length) return;
+            if (openArchive || document.querySelector('dialog[open]') || event.target.matches('input,select') || !entries.length) return;
             if (event.altKey || event.metaKey || event.ctrlKey) return;
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();

@@ -43,9 +43,6 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
             \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
             \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label>
         );
-        if (selecting == null) try w.writeAll(
-            \\<div id="archive-nav" hidden><button id="archive-back">← Library</button><label><span id="archive-name"></span> <select id="archive-members" aria-label="Patch file"></select></label></div>
-        );
         try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
         if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite");
         try w.writeAll("</small></div><p id=no-matches hidden>No matching games.</p>" ++

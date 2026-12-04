@@ -46,6 +46,7 @@ const Storage = struct { root: []const u8, cheats: []const u8, states: []const u
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
     const arena = init.arena.allocator();
     Prefs.user = .{ .io = init.io, .allocator = init.gpa, .path = try Prefs.userPath(init) };
+    @import("../library/catalog.zig").local_path = try init.arena.allocator().dupeZ(u8, try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(Prefs.user.path).?, "catalog.sqlite" }));
     try Prefs.user.reload();
     defer init.gpa.free(Prefs.user.text);
     try @import("../cli/logging.zig").loadLayered(init.io, arena, Prefs.user.text);

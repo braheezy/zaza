@@ -73,6 +73,16 @@ if (location.origin === 'https://library.zaza.invalid') {
             else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'close' }));
             return;
         }
+        const list = document.querySelector('#archive-nav:not([hidden]) #archive-members');
+        if (list) {
+            if (['up','down','previous','next'].includes(command)) {
+                const step = command === 'up' || command === 'previous' ? -1 : 1;
+                list.selectedIndex = Math.max(0, Math.min(list.length - 1, list.selectedIndex + step));
+                list.dispatchEvent(new Event('change'));
+                list.focus();
+            } else if (command === 'play' || command === 'start') document.querySelector('#extract-patch').click();
+            return;
+        }
         if (command === 'down') {
             if (document.querySelector('button[data-action=choose_folder]'))
                 window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'choose_folder_controller' }));
@@ -92,7 +102,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             return;
         }
         const shelf = document.querySelector('#carousel:not([hidden])');
-        const selector = { previous: '#prev', next: '#next', play: '.controls .game:not([hidden])', start: '.controls .game:not([hidden])', favorite: '#favorite:not([hidden])' }[command];
+        const selector = { previous: '#prev', next: '#next', play: '.details .controls .game:not([hidden])', start: '.details .controls .game:not([hidden])', favorite: '#favorite:not([hidden])' }[command];
         if (selector) shelf?.querySelector(selector)?.click();
     };
 }

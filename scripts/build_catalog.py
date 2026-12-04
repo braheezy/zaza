@@ -1,4 +1,7 @@
 """Build Zaza's offline catalog from checked-in sources using Python's SQLite."""
+import argparse
+import os
+import sys
 import json
 from pathlib import Path
 import re
@@ -67,8 +70,24 @@ def build(output):
     db.close()
 
 
+def local_output():
+    if sys.platform == "win32":
+        return Path(os.environ["APPDATA"]) / "Zaza/catalog.sqlite"
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if config.is_absolute():
+        return config / "zaza/catalog.sqlite"
+    directory = "Library/Application Support/Zaza" if sys.platform == "darwin" else ".config/zaza"
+    return Path.home() / directory / "catalog.sqlite"
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as tmp:
-        generated = Path(tmp) / OUTPUT.name
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install-local", action="store_true", help="publish the snapshot beside the current user's zaza.ini")
+    args = parser.parse_args()
+    output = local_output() if args.install_local else OUTPUT
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        generated = Path(tmp) / output.name
         build(generated)
-        generated.replace(OUTPUT)
+        generated.replace(output)
+    print(output)

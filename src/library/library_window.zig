@@ -199,12 +199,27 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 dirty = true;
                 continue;
             },
-            .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
+            .extract_patch, .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
             .select_base => |i| if (selecting != null) i else continue,
         };
         if (entries == null or row >= entries.?.len) continue;
         const selected = entries.?[row];
         if (!finished and selected.kind == .patch) continue;
+        if (action == .extract_patch) {
+            if (selected.kind != .patch or selected.member == null) continue;
+            var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer scratch.deinit();
+            const a = scratch.allocator();
+            const source = try sourceFor(a, folder, selected);
+            index.extractPatch(a, io, source, selected.content_hash) catch |err| {
+                @import("../desktop/macos_menu.zig").showError("Couldn’t extract patch", selected.path, err);
+                continue;
+            };
+            const script = try std.fmt.allocPrintSentinel(a, "globalThis.libraryExtracted({d})", .{row}, 0);
+            const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+            send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(script), @as(?*Id, null), world, @as(?*Id, null) });
+            continue;
+        }
         if (action == .game_details) {
             var detail_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer detail_arena.deinit();
@@ -279,6 +294,7 @@ const ShelfStream = struct {
                 const entry = &self.rows.items[i];
                 entry.overrides = complete.overrides;
                 entry.cover_images = complete.cover_images;
+                entry.screenshot = complete.screenshot;
                 if (entry.kind == .patch) {
                     try resolvePatch(temp, job.folder, self.rows.items, entry);
                 } else if (std.meta.eql(entry.overrides, index.Overrides.initFill(null))) continue;

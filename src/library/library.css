@@ -124,10 +124,13 @@ header div {min-width:0} header nav {flex-shrink:0}
 
 #scan-status {padding:0 5vw;color:#b6b0b7;font-size:12px}
 
-#archive-nav {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.shelf-tools:has(#archive-nav:not([hidden])) {flex-wrap:wrap}
-#archive-nav button {color:#ffdb95}
-#archive-members {max-width:min(58vw,420px)}
+#archive-nav {max-width:820px;margin:auto;padding:24px 5vw 32px}
+#archive-back {color:#ffdb95}
+#archive-name {margin:18px 0 4px;font:600 26px Georgia,serif}
+#archive-nav p,#extract-status {color:#c6bdca}
+#archive-members {width:100%;border:1px solid #504958;border-radius:6px;background:#22212b;color:inherit;font:inherit;margin:4px 0 16px}
+#archive-members option,#archive-members optgroup {padding:5px 10px}
+#carousel:has(#archive-nav:not([hidden])) > :is(.showcase,.details) {display:none}
 .archive-folder #object {height:calc(var(--size)*.75);cursor:pointer}
 .archive-folder #box::before {content:"";position:absolute;bottom:100%;left:0;width:38%;height:7%;border-radius:5px 8px 0 0;background:#ad905b}
 .archive-folder .front {background:linear-gradient(155deg,#67573f,#493e32);border-top:4px solid #ad905b;border-radius:0 5px 5px 5px}
