@@ -68,7 +68,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             return;
         }
         if (command === 'back') {
-            const back = document.querySelector('button[data-action=back]');
+            const back = document.querySelector('#archive-nav:not([hidden]) #archive-back, button[data-action=back]');
             if (back) back.click();
             else window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({ action: 'close' }));
             return;
@@ -92,7 +92,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             return;
         }
         const shelf = document.querySelector('#carousel:not([hidden])');
-        const selector = { previous: '#prev', next: '#next', play: '#play', start: '#play', favorite: '#favorite:not([hidden])' }[command];
+        const selector = { previous: '#prev', next: '#next', play: '.controls .game:not([hidden])', start: '.controls .game:not([hidden])', favorite: '#favorite:not([hidden])' }[command];
         if (selector) shelf?.querySelector(selector)?.click();
     };
 }

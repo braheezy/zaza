@@ -26,7 +26,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 globalThis.libraryController('back');
             }
         } else if (event.key === 'Enter' && (event.target === document.body || event.target === search)) {
-            const play = document.querySelector('#carousel:not([hidden]) #play');
+            const play = document.querySelector('#carousel:not([hidden]) .game:not([hidden])');
             event.preventDefault();
             if (!event.repeat) play?.click();
         }
@@ -51,20 +51,52 @@ if (location.origin === 'https://library.zaza.invalid') {
             if (!patches.has(base)) patches.set(base, []);
             patches.get(base).push(entry);
         }
+        let openArchive = null;
+        let groups = new Map();
+        const folderFor = entry => !openArchive && groups.get(entry?.dataset.archive)?.length > 1;
+        const archiveTitle = path => path.split('/').pop().replace(/\.(7z|zip|rar)$/i, '');
+        const shelfTitle = entry => folderFor(entry) ? archiveTitle(entry.dataset.archive) : names.get(entry);
+        const memberMenu = document.querySelector('#archive-members');
+        const archiveNav = document.querySelector('#archive-nav');
+        function enterArchive(entry) {
+            openArchive = entry.dataset.archive;
+            refresh(entry);
+            memberMenu.focus();
+        }
+        if (memberMenu) {
+            memberMenu.onchange = () => show(entries.indexOf(byRow.get(memberMenu.value)));
+            document.querySelector('#archive-back').onclick = () => {
+                const selected = entries[index] ?? groups.get(openArchive)?.[0];
+                openArchive = null;
+                refresh(selected);
+                get('#open-archive').focus();
+            };
+        }
         function showFamily(entry) {
             const family = get('#family');
             const base = entry.dataset.base ?? entry.dataset.row;
             const hacks = patches.get(base);
             family.replaceChildren();
-            family.hidden = !hacks;
-            if (!hacks) return;
+            family.hidden = !hacks || folderFor(entry) || !!openArchive;
+            if (family.hidden) return;
+            const seen = new Set();
             for (const member of [byRow.get(base), ...hacks]) {
+                if (folderFor(member)) {
+                    if (seen.has(member.dataset.archive)) continue;
+                    seen.add(member.dataset.archive);
+                }
                 const button = document.createElement('button');
                 const label = document.createElement('small');
                 label.textContent = member.dataset.patch === 'yes' ? 'ROM hack' : 'Base game';
-                button.append(label, member.querySelector('strong').textContent);
+                button.append(label, shelfTitle(member));
                 button.setAttribute('aria-current', String(member === entry));
                 button.onclick = () => {
+                    if (folderFor(member)) {
+                        search.value = '';
+                        if (collection) collection.value = 'all';
+                        enterArchive(member);
+                        return;
+                    }
                     if (!entries.includes(member)) {
                         search.value = '';
                         if (collection) collection.value = 'all';
@@ -266,24 +298,40 @@ if (location.origin === 'https://library.zaza.invalid') {
             pose(false);
         }
 
+        function screenshotFor(data) {
+            const assigned = catalogById.get(data.rhdn);
+            return assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
+        }
+        function coverData(entry) {
+            if (!folderFor(entry)) return entry.dataset;
+            const members = groups.get(entry.dataset.archive);
+            return (members.find(e => e.dataset.chosen || e.dataset.localFront || e.dataset.covers) ??
+                members.find(e => screenshotFor(e.dataset)) ?? entry).dataset;
+        }
         function show(i, direction = 0) {
             index = (i + entries.length) % entries.length;
             const entry = entries[index], data = entry.dataset;
+            const folder = folderFor(entry);
+            root.classList.toggle('archive-folder', folder);
+            get('#open-archive').hidden = !folder;
+            get('#play').hidden = get('#flip').hidden = get('#inspect').hidden = folder;
+            if (openArchive) memberMenu.value = data.row;
             showFamily(entry);
-            get('#choose-cover').hidden = !data.covers;
+            get('#choose-cover').hidden = folder || !data.covers;
             const assigned = catalogById.get(data.rhdn);
-            const screenshot = assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
+            const artwork = coverData(entry);
+            const screenshot = screenshotFor(artwork);
             const matchButton = get('#match-hack');
-            matchButton.hidden = data.patch !== 'yes';
+            matchButton.hidden = folder || data.patch !== 'yes';
             matchButton.textContent = assigned ? 'Change RHDN match · ' + assigned[1] : 'Match RHDN entry…';
-            const title = entry.querySelector('strong').textContent;
+            const title = shelfTitle(entry);
             const tags = title.match(/(?: \([^()]*\))+$/);
             const displayTitle = tags ? title.slice(0, tags.index) : title;
             get('h2').textContent = displayTitle;
             get('.edge.right b').textContent = get('.flap.top b').textContent = displayTitle;
             const path = entry.querySelector('small').textContent;
             const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
-            get('#description').textContent = data.patch === 'yes' || path.includes('/') ? path :
+            get('#description').textContent = folder ? groups.get(data.archive).length + ' patch files' : data.patch === 'yes' || path.includes('/') ? path :
                 ['Game Boy Advance', ...metadata].join(' · ');
             get('h2').title = path;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
@@ -291,17 +339,17 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#play').dataset.action = data.action;
             get('#play').dataset.row = data.row;
             get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';
-            get('#game-details').hidden = data.action === 'select_base';
+            get('#game-details').hidden = folder || data.action === 'select_base';
             get('#game-details').dataset.row = data.row;
-            get('#favorite').hidden = data.action === 'select_base';
+            get('#favorite').hidden = folder || data.action === 'select_base';
             get('#favorite').setAttribute('aria-pressed', String(entry.hasAttribute('data-favorite')));
             const pair = get('.pair');
-            pair.hidden = data.patch !== 'yes';
+            pair.hidden = folder || data.patch !== 'yes';
             pair.dataset.row = data.row;
             pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
             box.style.width = box.style.height = '100%';
             box.style.removeProperty('--cover-ink');
-            const displayFront = () => images(get('.front'), coverSources(data, screenshot), img => {
+            const displayFront = () => images(get('.front'), coverSources(artwork, screenshot), img => {
                 // Reuse the decoded front artwork as a soft ink wash behind the fold labels.
                 box.style.setProperty('--cover-ink', 'url("' + img.src + '")');
                 const aspect = img.naturalWidth / img.naturalHeight;
@@ -328,6 +376,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const waitingForBase = scanning && data.patch === 'yes';
             get('#play').disabled = pair.disabled = get('#game-details').disabled = waitingForBase;
             inspect(false);
+            if (folder) object.setAttribute('aria-label', 'Open ' + title);
             if (direction && !reducedMotion.matches) object.animate([
                 { translate: (direction * 36) + 'px', opacity: .65 }, { translate: '0px', opacity: 1 }
             ], { duration: 200, easing: 'ease-out' });
@@ -340,10 +389,11 @@ if (location.origin === 'https://library.zaza.invalid') {
                 button.hidden = entries.length === 1 || (entries.length === 2 && step === -1);
                 if (button.hidden) continue;
                 const neighbor = entries[(index + step + entries.length) % entries.length];
-                const name = neighbor.querySelector('strong').textContent;
+                const name = shelfTitle(neighbor);
                 button.querySelector('span').textContent = name;
                 button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
-                images(button, coverSources(neighbor.dataset));
+                const art = coverData(neighbor);
+                images(button, coverSources(art, screenshotFor(art)));
             }
             get('#prev').disabled = get('#next').disabled = entries.length === 1;
         }
@@ -353,15 +403,55 @@ if (location.origin === 'https://library.zaza.invalid') {
         const sort = document.querySelector('#sort');
         function refresh(selected, incremental = false) {
             const query = searchKey(search.value.trim());
-            entries = allEntries.filter((entry, i) => {
+            groups = new Map();
+            for (const entry of allEntries) {
+                const key = entry.dataset.archive;
+                if (!key) continue;
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(entry);
+            }
+            entries = allEntries.filter(entry => {
+                if (openArchive && entry.dataset.archive !== openArchive) return false;
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
                 return searchText.get(entry).includes(query);
             });
-            entries.sort((a, b) => collator.compare(names.get(a), names.get(b)) || Number(a.dataset.row) - Number(b.dataset.row));
+            entries.sort((a, b) => collator.compare(shelfTitle(a), shelfTitle(b)) || Number(a.dataset.row) - Number(b.dataset.row));
             if (sort?.value === 'reverse') entries.reverse();
             if (sort?.value === 'recent') {
                 entries.sort((a, b) => Number(b.dataset.played) - Number(a.dataset.played));
+            }
+            if (!openArchive) {
+                const representatives = new Map();
+                entries = entries.filter(entry => {
+                    if (!folderFor(entry)) return true;
+                    if (representatives.has(entry.dataset.archive)) return false;
+                    representatives.set(entry.dataset.archive, entry);
+                    return true;
+                });
+                selected = representatives.get(selected?.dataset.archive) ?? selected;
+            }
+            if (archiveNav) archiveNav.hidden = !openArchive;
+            if (openArchive) {
+                document.querySelector('#archive-name').textContent = archiveTitle(openArchive);
+                const paths = entries.slice().sort((a,b) => {
+                    const pathA = a.dataset.member, pathB = b.dataset.member;
+                    return pathA.includes('/') - pathB.includes('/') || collator.compare(pathA, pathB);
+                });
+                const directories = new Map();
+                memberMenu.replaceChildren();
+                for (const entry of paths) {
+                    const parts = entry.dataset.member.split('/');
+                    const name = parts.pop(), dir = parts.join('/');
+                    if (dir && !directories.has(dir)) {
+                        const group = document.createElement('optgroup');
+                        group.label = dir;
+                        memberMenu.append(group);
+                        directories.set(dir, group);
+                    }
+                    (directories.get(dir) ?? memberMenu).append(new Option(name, entry.dataset.row));
+                }
+                if (selected) memberMenu.value = selected.dataset.row;
             }
             root.hidden = !entries.length;
             const empty = document.querySelector('#no-matches');
@@ -371,7 +461,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 : collection?.value === 'played' ? 'Games appear here after you open them.'
                 : 'No matching games.';
             const at = entries.indexOf(selected);
-            if (incremental && at >= 0) {
+            if (incremental && at >= 0 && !folderFor(selected) && !root.classList.contains('archive-folder')) {
                 index = at;
                 updateNavigation();
             } else if (entries.length) show(Math.max(0, at));
@@ -400,7 +490,14 @@ if (location.origin === 'https://library.zaza.invalid') {
         get('#next').onclick = get('.next').onclick = () => show(index + 1, 1);
         get('#flip').onclick = () => { yaw += 180; pose(true); };
         get('#inspect').onclick = () => inspect(!cartridge);
-        object.onclick = event => { if (!dragged || event.detail === 0) inspect(!cartridge); dragged = false; };
+        get('#open-archive').onclick = () => enterArchive(entries[index]);
+        object.onclick = event => {
+            if (!dragged || event.detail === 0) {
+                if (folderFor(entries[index])) enterArchive(entries[index]);
+                else inspect(!cartridge);
+            }
+            dragged = false;
+        };
         object.onpointerdown = event => {
             if (!event.isPrimary || event.button !== 0) return;
             drag = { x: event.clientX, y: event.clientY, yaw, pitch };

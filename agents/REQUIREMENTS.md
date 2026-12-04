@@ -59,9 +59,11 @@ All first-party application code, including emulation, rendering orchestration, 
 
 All bundled third-party source dependencies, including transitive dependencies, shall be written in Zig. C, C++, Rust, and other native-language runtime libraries shall not be bundled.
 
-- [x] **REQ-008 — System library exception**
+- [ ] **REQ-008 — Platform integration and portable features**
 
-Native operating-system APIs, frameworks, graphics drivers, and system-provided libraries may be used through Zig interfaces. These do not violate the Zig-only source requirement.
+Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
+
+Known gaps: replace system libarchive for ZIP, RAR, and 7-Zip reading, system SQLite for catalog queries and game-file tracking, and CommonCrypto for ROM fingerprinting. Preserve existing archive support, catalog lookups, game-file associations, and fingerprint values when replacing them.
 
 - [x] **REQ-009 — Mach graphics stack**
 
@@ -82,6 +84,8 @@ The application shall produce native executables without requiring a language ru
 - [ ] **REQ-013 — Dependency transparency**
 
 The project shall maintain an auditable inventory of dependencies, their source languages, licenses, and platform requirements.
+
+CI shall check changes to foreign symbol imports, dynamic library loading, and build linkage, including dependencies introduced transitively. New system dependencies shall require a documented platform-integration purpose under REQ-008. CI shall reject new or expanded uses for shared features, including additions to an existing migration gap.
 
 ## 3. CPU and Hardware Emulation
 
@@ -386,6 +390,10 @@ The application shall support light and dark themes, automatic system-theme sele
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
 The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP, RAR, and 7-Zip archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
+
+- [ ] **REQ-139 — Single-window library settings**
+
+All settings opened from the game library, including global preferences, per-game overrides, and their nested editors, shall appear as views within the library window. Back navigation shall return to the previous view and preserve the selected game, search, filters, and sort order.
 
 - [x] **REQ-079 — Game management**
 

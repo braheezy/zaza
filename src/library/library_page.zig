@@ -43,6 +43,9 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
             \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
             \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label>
         );
+        if (selecting == null) try w.writeAll(
+            \\<div id="archive-nav" hidden><button id="archive-back">← Library</button><label><span id="archive-name"></span> <select id="archive-members" aria-label="Patch file"></select></label></div>
+        );
         try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
         if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite");
         try w.writeAll("</small></div><p id=no-matches hidden>No matching games.</p>" ++
@@ -58,6 +61,13 @@ pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: b
         i, if (selecting) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
     });
     try w.print(" data-hash='{s}' data-played='{d}'", .{ entry.content_hash, entry.last_played });
+    if (entry.kind == .patch and entry.archive_path != null and entry.member != null) {
+        try w.writeAll(" data-archive='");
+        try escaped(w, entry.archive_path.?);
+        try w.writeAll("' data-member='");
+        try escaped(w, entry.member.?);
+        try w.writeByte(39);
+    }
     if (entry.favorite) try w.writeAll(" data-favorite");
     if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
     if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
@@ -115,6 +125,7 @@ pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: b
 
 pub fn escaped(w: *std.Io.Writer, value: []const u8) !void {
     for (value) |c| switch (c) {
+        39 => try w.writeAll("&#39;"),
         '&' => try w.writeAll("&amp;"),
         '<' => try w.writeAll("&lt;"),
         '>' => try w.writeAll("&gt;"),

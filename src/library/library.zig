@@ -135,6 +135,8 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
             defer if (archive) |reader| reader.close();
             var inventory: std.ArrayList(Archive.Member) = .empty;
             var cacheable = cache != null and members == null;
+            var release_art: ?[]const u8 = null;
+            var checked_release = false;
             var position: usize = 0;
             const first = entries.items.len;
             var images: std.ArrayList(Cover.Source) = .empty;
@@ -167,6 +169,13 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
                 }
                 const entry = found orelse continue;
                 var archived = entry;
+                if (archived.kind == .patch and archived.screenshot == null) {
+                    if (!checked_release) {
+                        release_art = try hackScreenshot(catalog, arena, std.fs.path.stem(file.basename));
+                        checked_release = true;
+                    }
+                    archived.screenshot = release_art;
+                }
                 archived.archive_path = try arena.dupe(u8, file.path);
                 archived.member = try arena.dupe(u8, member.name);
                 try entries.append(arena, archived);
