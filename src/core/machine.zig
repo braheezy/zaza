@@ -3213,3 +3213,42 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
     try std.testing.expectEqualDeep(trained.bus, replayed.bus);
     try std.testing.expectEqual(trained.elapsed_cycles, replayed.elapsed_cycles);
 }
+
+test "IRQ template replays live foreground registers across different return addresses" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    const words = [_]u32{
+        0xe92d_500f, // PUSH {r0-r3,r12,lr}
+        0xe3a0_0007, // MOV r0,#7
+        0xe280_1005, // ADD r1,r0,#5
+        0xe3a0_2001, // MOV r2,#1
+        0xe3a0_3009, // MOV r3,#9
+        0xe3a0_c00a, // MOV r12,#10
+        0xe59d_0000, // Re-read the parameterized save of r0.
+    };
+    for (words, 0..) |word, i| std.mem.writeInt(u32, bios[0x18 + 4 * i ..][0..4], word, .little);
+    var vector: Machine = undefined;
+    const rom: [64]u8 = @splat(0);
+    vector.initCartridgeWithBios(&rom, &bios);
+    vector.bus.irq_enable = 2;
+    vector.bus.ime_enabled = true;
+    vector.bus.requestInterrupt(2);
+    try vector.stepTimed();
+    vector.cpu.banked.irq[0] = Bus.iwram_base + 64;
+    var cache: BatchCache(.standard) = .{};
+    cache.irq.last_return = 0;
+    var training = vector;
+    try std.testing.expectEqual(@as(usize, 7), try training.stepBatchCached(16, .standard, &cache));
+    try std.testing.expectEqual(@as(usize, 1), cache.irq.template_count);
+    var live = vector;
+    for (&live.cpu.registers, 0..) |*reg, i| reg.* = @intCast(32 + i);
+    live.cpu.cpsr ^= 0xa0000000;
+    live.cpu.banked.irq[1] += 8;
+    live.cpu.spsr[3] ^= 0x20000020;
+    var reference = live;
+    try std.testing.expectEqual(@as(usize, 6), try live.stepBatchCached(16, .standard, &cache));
+    for (0..6) |_| try reference.stepTimed();
+    try std.testing.expectEqualDeep(reference.cpu, live.cpu);
+    try std.testing.expectEqualDeep(reference.bus, live.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
+}

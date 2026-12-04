@@ -101,19 +101,33 @@ pub const Cache = struct {
     len: usize = 0,
     last_return: ?u32 = null,
     attempts: u8 = 0,
+    templates: [2]Template = undefined,
+    template_count: usize = 0,
+    template_attempts: u8 = 0,
 
     pub fn run(self: *Cache, m: anytype, budget: usize, interval: u64) !usize {
         const b = &m.bus;
-        // IRQs that interrupt changing foreground code seldom share register inputs.
+        // A changing return PC selects templates that preserve live foreground inputs.
         const return_link = m.cpu.banked.irq[1];
-        if (self.last_return != return_link) {
-            self.last_return = return_link;
-            return 0;
-        }
+        const different = self.last_return != return_link;
+        const seen = self.last_return != null;
+        self.last_return = return_link;
         if (m.cpu.mode() != .irq or !m.cpu.inArmState() or !m.cpu.irqMasked() or b.bios == null or
             b.matrix != null or b.rtc != null or b.dma_active or b.sound_dma_requests != 0 or
             b.timer_elapsed != 0 or b.observed_read != null) return 0;
         const initial = BusState.get(b);
+        if (different) {
+            if (!seen) return 0;
+            for (self.templates[0..self.template_count]) |*template| {
+                if (template.replay(m, initial, budget, interval)) return template.entry.steps;
+            }
+            if (self.template_count == self.templates.len or self.template_attempts >= 4 or budget < minimum) return 0;
+            self.template_attempts += 1;
+            const template = &self.templates[self.template_count];
+            const retired = try template.train(m, budget, interval);
+            if (template.entry.steps >= minimum) self.template_count += 1;
+            return retired;
+        }
         var cap: usize = @min(maximum, budget);
         for (self.entries[0..self.len]) |*e| {
             if (e.waitcnt != b.waitcnt or !std.meta.eql(e.initial, initial) or !sameCpu(&m.cpu, &e.before)) continue;
@@ -172,3 +186,60 @@ fn learn(e: *Entry, m: anytype, cap: usize, interval: u64) !usize {
     if (e.steps >= minimum and !e.ram.compile(rec.log[0..valid_log])) e.steps = 0;
     return retired;
 }
+
+const Template = struct {
+    entry: Entry,
+    parameters: @import("irq_parameters.zig").Plan,
+
+    fn replay(self: *Template, m: anytype, initial: BusState, budget: usize, interval: u64) bool {
+        const e = &self.entry;
+        if (e.steps > budget or e.cycles >= interval or e.waitcnt != m.bus.waitcnt or
+            e.before.banked.irq[0] != m.cpu.banked.irq[0] or !std.meta.eql(e.initial, initial) or
+            !std.meta.eql(e.before.pipeline, m.cpu.pipeline) or e.ram.mismatch(&m.bus) != null) return false;
+        e.ram.apply(&m.bus);
+        self.parameters.apply(&m.cpu, &m.bus, &e.after);
+        m.cpu.internal_cycles += e.costs.internal;
+        e.final.apply(&m.bus);
+        e.costs.apply(&m.bus);
+        m.elapsed_cycles += e.cycles;
+        m.bus.deferred_cycles = e.cycles;
+        return true;
+    }
+
+    fn train(self: *Template, m: anytype, budget: usize, interval: u64) !usize {
+        const e = &self.entry;
+        const b = &m.bus;
+        const start = m.elapsed_cycles;
+        const counters = Counters.get(b);
+        var rec: memory.Recorder = .{ .bus = b };
+        e.before = m.cpu;
+        e.initial = BusState.get(b);
+        e.waitcnt = b.waitcnt;
+        e.steps = 0;
+        self.parameters = .{};
+        var valid: usize = 0;
+        var retired: usize = 0;
+        const deadline = b.batch_deadline;
+        while (retired < @min(budget, maximum)) {
+            const pc = m.cpu.instruction_address;
+            const region = b.codeRegion(pc);
+            if (region != .bios and region != .rom) break;
+            const step = self.parameters.decode(&m.cpu) orelse break;
+            b.batch_deadline = 0;
+            rec.step = @intCast(retired);
+            const first = rec.len;
+            try m.recordIrqInstruction(&rec);
+            retired += 1;
+            if (!rec.eligible or m.elapsed_cycles - start >= interval or !self.parameters.record(step, &rec, first)) break;
+            e.steps = @intCast(retired);
+            e.cycles = m.elapsed_cycles - start;
+            e.after = m.cpu;
+            e.final = BusState.get(b);
+            e.costs = Counters.get(b).since(counters);
+            valid = rec.len;
+        }
+        if (retired == 0) b.batch_deadline = deadline;
+        if (e.steps >= minimum and !e.ram.compile(rec.log[0..valid])) e.steps = 0;
+        return retired;
+    }
+};

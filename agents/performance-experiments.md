@@ -2693,3 +2693,48 @@ IWRAM mirrors. All 65 serialized reference states matched on five ROMs.
 [Van Helsing](../.zig-cache/bench/arm-interpreter/stack-ordered-van.log) ·
 [Golden Sun](../.zig-cache/bench/arm-interpreter/stack-ordered-gold.log) ·
 [State comparisons](../.zig-cache/bench/arm-interpreter/armstack-ordered-states.log)
+
+### Parameterized IRQ execution across changing foreground contexts
+
+At `7e15cdd`, an exact IRQ prefix depended on the incoming registers and
+return address, even when the handler only saved those values to the stack.
+The new frame-local cache learns up to two parameterized prefixes from live
+execution when the interrupted PC changes. Its training pass follows supported
+unconditional ARM instructions in immutable BIOS and cartridge code, tracking
+which incoming registers are overwritten and which are saved. Replay writes
+the interrupted program's actual registers into the saved stack slots, leaves
+untouched registers and flags live, and applies the verified results for the
+rest. A read or overwrite of a parameterized RAM slot ends the prefix. The
+cache guards the pipeline, IRQ SP, bus inputs, RAM dependencies and remaining
+time before the next device event. The exact-context cache continues to serve
+recurring waits.
+
+On the original 3,000-frame interrupt demo the new path replayed 595,333
+prefixes covering 10,120,641 guest instructions. An instrumented build
+executed 1,879 sampled hits from the same entry state with ordinary timed
+instructions. Every comparison matched CPU, bus, elapsed time, next display
+edge, pending DMA cycles and framebuffer. Separately, all 246 tests passed
+and 65 serialized reference checkpoints matched across five ROMs with input
+and restore. [Exit audit](../.zig-cache/bench/arm-interpreter/param-audit.log) ·
+[Frame checkpoints](../.zig-cache/bench/arm-interpreter/param-final-states.log)
+
+Fresh release processes rendered 3,000 frames from boot. The original IRQ
+demo used ten order-rotated rounds with mGBA at 4,633 FPS. Zaza reached
+86.6% of mGBA and closed about 46% of the previous CPU-time gap.
+Other titles used five paired rounds.
+
+| ROM | Previous FPS | Parameterized IRQ FPS | Median paired change |
+| --- | ---: | ---: | ---: |
+| Original interrupts | 3,594 | 4,012 | +11.45% |
+| Van Helsing | 4,047 | 3,975 | −3.12% |
+| Advance Wars 2 | 4,324 | 4,215 | +0.63% |
+| Golden Sun | 3,709 | 3,715 | +0.15% |
+| Shrek video | 6,535 | 6,520 | −0.61% |
+
+The IRQ demo improved in all ten rounds. Van Helsing had zero parameterized
+hits in its first 3,000 frames. An eight-pair repeat measured −0.94% there.
+The original IRQ demo reused 17 instructions per hit; the next guest
+instruction reads SPSR. Extending parameter tracking to saved status and
+bank changes would carry the execution model farther into this handler.
+[IRQ timings](../.zig-cache/bench/arm-interpreter/param-final-irq.log) ·
+[Van Helsing repeat](../.zig-cache/bench/arm-interpreter/param-confirm-van.log)
