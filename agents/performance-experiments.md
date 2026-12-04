@@ -2487,3 +2487,92 @@ The backend translates unbanked ARM code in IWRAM. IRQ-mode ARM, BIOS, cartridge
 code and Thumb still use the existing execution paths. For broader coverage,
 measure the cost and hit rate of native blocks in immutable ARM code in BIOS
 and cartridge ROM on the interrupt workloads. [Benchmark harness](../.zig-cache/bench/jit-default/bench.py) · [Raw paired timings](../.zig-cache/bench/jit-default/results.log)
+
+### Translating cartridge code on the stock ziggba interrupt demo
+
+At `dc1b236`, the stock ROM (SHA-256
+`5ad10cf351d9d2e9a1b8560faff3cb1bf8f28493a08f568b3683cc78846e3b88`)
+spent all ten sampled frames, 701–710, executing from BIOS and cartridge ROM.
+An instrumented mGBA counted 358,389 Thumb and 99,622 ARM instructions. The
+cartridge IRQ wrapper ran 2,301 times. The Thumb redraw loop at
+0x08000AFC–0x08000B28 alone accounted for 110,526 guest instructions.
+These are execution counts. The time attributed to an instruction can differ
+between the two emulators. [Guest PC census](../.zig-cache/bench/irq-jit-rom/hot-pcs.log)
+
+A scratch ARM64 JIT discovered straight-line Thumb code in cartridge ROM.
+It generated native arithmetic, shifts, flag updates and checked IWRAM stack
+loads. Each block used the live registers and returned before its device
+deadline. Over 3,000 frames, a separate counter build recorded 33.83 million
+lookup attempts, 6.50 million native calls and 35.42 million guest instructions
+retired in those calls, including 8.72 million stack loads. Every accepted
+block ran with Game Pak prefetch disabled. [Counters](../.zig-cache/bench/irq-jit-rom/counts.log)
+
+Eight order-rotated fresh boots per build ran 3,000 rendered frames with
+emibios and no input. FPS uses median process CPU time including startup.
+Percent changes use the median of within-round throughput ratios. In the
+first series stock ran at 3,067 FPS and mGBA at 4,199 FPS.
+
+| First comparison | FPS | Throughput change from stock |
+| --- | ---: | ---: |
+| Individually specialize 53 hot BIOS and cartridge ARM instructions offline | 3,054 | −0.1% |
+| Also compile 69 Thumb blocks offline, including branches and memory transfers | 3,278 | +6.1% |
+| Discover and compile Thumb arithmetic and stack loads at runtime | 2,820 | −8.9% |
+
+The offline builds used the measured instruction addresses and omitted runtime
+compilation costs. They are diagnostic controls. The runtime build discovered
+code from live ROM bytes. Charging predictable fetch costs as a group still
+gave −8.5%. Inlining lookup, reserving the exact cost with prefetch off and
+handling a terminal conditional branch reduced the loss to −2.2%.
+[First comparison](../.zig-cache/bench/irq-jit-rom/trials.log) ·
+[Grouped timing](../.zig-cache/bench/irq-jit-rom/fast.log) ·
+[Branch exits](../.zig-cache/bench/irq-jit-rom/linked.log)
+
+A final series compared stock (3,237 FPS), the runtime JIT with frame-local
+validation (3,033), a mixed offline build (3,535) and mGBA (4,391). The mixed
+build also grouped stack transfers, status changes and IRQ-register accesses in
+eight ARM blocks covering 41 instructions. It retained bus timing and checked for
+a device deadline after each instruction. It gained 8.98% against stock, winning
+all eight rounds and reaching 80.5% of mGBA. The frame-local runtime variant lost
+6.37% against stock. In a separate three-way test of the same binary, enabling
+lookup and compilation while continuing to interpret lost 11.61% against
+bypassing the experiment. Enabling native execution recovered that loss to
+within 0.1% in the median paired comparison. Lookup-only execution visits a
+different sequence of potential block starts, so subtraction does not isolate
+the cost of a single lookup. [Mixed blocks](../.zig-cache/bench/irq-jit-rom/final.log) ·
+[Same-binary controls](../.zig-cache/bench/irq-jit-rom/ablation.log)
+
+Keep these prototypes in the benchmark cache. The next on-demand design to
+measure is direct linking between hot Thumb blocks in the redraw loop, with
+generated code for aligned stack loads and the tile-data halfword read/write.
+Measure returns to the interpreter per pixel along with full-ROM throughput.
+The current conditional-branch variant still performs another lookup after a
+taken branch. [On-demand emitter](../.zig-cache/bench/irq-jit-rom/frame/src/core/jit/thumb_rom.zig) ·
+[Mixed offline execution](../.zig-cache/bench/irq-jit-rom/mixed/src/core/machine.zig)
+
+Both final candidates matched stock at seven framebuffer checkpoints and
+102 serialized state checkpoints, including keypad changes and restoring a
+warm checkpoint. CLI feature idea: a session command to hash the serialized
+guest state would remove the need for private state-export builds in these
+comparisons. [State comparisons](../.zig-cache/bench/irq-jit-rom/state.log)
+
+### Interpreting mixed ARM code across BIOS and cartridge ROM
+
+The machine now keeps ordinary ARM instructions in one timed interpreter across
+ROM and BIOS branches. Instruction retirement is shared with the Thumb fallback.
+The BIOS arithmetic span must be retried after scalar memory operations for
+decompression-heavy software. Trying it only on entry cost Shrek video 11%.
+
+Median frames per process CPU second over 3,000 frames from boot, alternating
+release binaries, with eight runs per engine for interrupts and four elsewhere:
+
+| ROM | Stock | Shared interpreter | mGBA |
+| --- | ---: | ---: | ---: |
+| interrupts.gba | 3364 | 3336 | 4529 |
+| Van Helsing | 3911 | 3959 | |
+| Advance Wars 2 | 4202 | 4117 | |
+| Golden Sun | 3588 | 3568 | |
+| Shrek video | 6424 | 6460 | |
+
+Removing mapping handoffs alone left the interrupt throughput gap intact.
+The next interpreter experiment should target the Thumb redraw loop and measure
+the cost of fetch, decode and retirement per guest iteration. [IRQ runs](../.zig-cache/bench/arm-interpreter/irq-release.log)
