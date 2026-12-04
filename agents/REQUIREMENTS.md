@@ -385,7 +385,7 @@ The application shall support light and dark themes, automatic system-theme sele
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
-The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
+The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP, RAR, and 7-Zip archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
 
 - [x] **REQ-079 — Game management**
 

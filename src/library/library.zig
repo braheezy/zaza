@@ -124,7 +124,7 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
         }
         if (file.kind != .file or !std.unicode.utf8ValidateSlice(file.path)) continue;
         const ext = std.fs.path.extension(file.basename);
-        const is_archive = std.ascii.eqlIgnoreCase(ext, ".rar") or std.ascii.eqlIgnoreCase(ext, ".zip");
+        const is_archive = std.ascii.eqlIgnoreCase(ext, ".rar") or std.ascii.eqlIgnoreCase(ext, ".zip") or std.ascii.eqlIgnoreCase(ext, ".7z");
         if (!is_archive and Format.from(file.basename) == null and Cover.mime(file.basename) == null) continue;
         const stamp = Cache.Stamp.from(file.dir.statFile(io, file.basename, .{}) catch continue);
         if (is_archive) {
@@ -456,4 +456,33 @@ test "library preserves the chosen base revision after moving and prefers the se
     try std.testing.expectEqual(@as(?usize, 1), baseByFingerprint(&entries, hash ++ "\nold.gba"));
     try std.testing.expectEqual(@as(?usize, 2), baseByFingerprint(&entries, hash ++ "\ncopy.gba"));
     try std.testing.expectEqual(null, baseByFingerprint(entries[0..1], hash ++ "\nold.gba"));
+}
+
+test "library discovers and applies a nested 7-Zip hack with its artwork on cold and cached scans" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "Hack.7Z", .data = @embedFile("testdata/hack.7z") });
+    const folder = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const cache_root = try std.fs.path.join(a, &.{ folder, ".cache" });
+    var cancel = std.atomic.Value(bool).init(false);
+    for (0..2) |pass| {
+        var cache = try Cache.open(a, io, cache_root, folder);
+        const entries = try scan(a, io, folder, &cancel, &cache);
+        try std.testing.expectEqual(1, entries.len);
+        const hack = entries[0];
+        try std.testing.expectEqual(.ips, hack.format);
+        try std.testing.expectEqualStrings("Release/Hack.ips", hack.member.?);
+        try std.testing.expectEqual(1, hack.cover_images.len);
+        const art = try hack.cover_images[0].read(io, a, Cover.max_bytes);
+        try std.testing.expect(std.mem.startsWith(u8, art, "\x89PNG"));
+        const patch: Cover.Source = .{ .path = try std.fs.path.join(a, &.{ folder, hack.archive_path.? }), .member = hack.member };
+        const image = try @import("../patches/ips.zig").apply(a, "\xfe\xff\xff\xea" ** 2, try patch.read(io, a, 1024));
+        try std.testing.expectEqual(@as(u8, 42), image[0]);
+        if (pass == 1) try std.testing.expect(cache.hits > 0);
+    }
 }

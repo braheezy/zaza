@@ -3,6 +3,7 @@ const std = @import("std");
 const Handle = opaque {};
 const Entry = opaque {};
 extern "archive" fn archive_read_new() ?*Handle;
+extern "archive" fn archive_read_support_format_7zip(*Handle) c_int;
 extern "archive" fn archive_read_support_format_zip(*Handle) c_int;
 extern "archive" fn archive_read_support_format_rar(*Handle) c_int;
 extern "archive" fn archive_read_support_format_rar5(*Handle) c_int;
@@ -25,6 +26,7 @@ pub const Archive = struct {
         const h = archive_read_new() orelse return error.OutOfMemory;
         errdefer _ = archive_read_free(h);
         _ = archive_read_support_format_zip(h);
+        _ = archive_read_support_format_7zip(h);
         _ = archive_read_support_format_rar(h);
         _ = archive_read_support_format_rar5(h);
         if (archive_read_open_filename(h, name, 64 * 1024) != 0) return error.InvalidArchive;
