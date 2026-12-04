@@ -69,7 +69,10 @@ pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, mod
     }
 }
 
+extern "c" fn pthread_set_qos_class_self_np(c_uint, c_int) c_int;
+
 const Scan = struct {
+    discoveries: index.Discoveries = .{},
     arena: std.mem.Allocator,
     io: std.Io,
     folder: []const u8,
@@ -79,8 +82,9 @@ const Scan = struct {
     result: anyerror![]index.Entry = undefined,
 
     fn run(scan: *Scan) void {
+        _ = pthread_set_qos_class_self_np(0x11, 0); // QOS_CLASS_UTILITY
         var cache = if (scan.cache_root) |root| index.Cache.open(scan.arena, scan.io, root, scan.folder) catch null else null;
-        scan.result = index.scan(scan.arena, scan.io, scan.folder, &scan.cancel, if (cache) |*c| c else null);
+        scan.result = index.scanProgressively(scan.arena, scan.io, scan.folder, &scan.cancel, if (cache) |*c| c else null, &scan.discoveries);
         scan.done.store(true, .release);
     }
 };
@@ -110,7 +114,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     send(content, "addSubview:", void, .{web});
     _ = send(panel, "makeFirstResponder:", bool, .{web});
     @import("../desktop/interface_size.zig").sizePanel(panel, web);
-    load(web, "<body style='background:#191b20;color:#eee;font:18px -apple-system;padding:32px'>Scanning your game folder…</body>");
+    load(web, try page.renderShelf(temp, folder, &.{}, null, true));
     const app = objc.app_kit.Application.sharedApplication();
     const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});
     defer {
@@ -122,7 +126,9 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     const urls = send(manager, "URLsForDirectory:inDomains:", *Id, .{ @as(usize, 13), @as(usize, 1) }); // User caches directory.
     const cache_url = send(urls, "firstObject", ?*objc.foundation.URL, .{});
     const cache_root = if (cache_url) |url| try std.fs.path.join(temp, &.{ std.mem.span(url.fileSystemRepresentation()), "Zaza", "Library" }) else null;
-    var job: Scan = .{ .arena = temp, .io = io, .folder = folder, .cache_root = cache_root };
+    var worker_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer worker_arena.deinit();
+    var job: Scan = .{ .arena = worker_arena.allocator(), .io = io, .folder = folder, .cache_root = cache_root };
     const thread = try std.Thread.spawn(.{}, Scan.run, .{&job});
     defer {
         job.cancel.store(true, .release);
@@ -130,7 +136,9 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     }
     var entries: ?[]index.Entry = null;
     var selecting: ?usize = null;
-    var dirty = true;
+    var dirty = false;
+    var stream = ShelfStream{};
+    var finished = false;
     var previous = (Gamepad.Layout{}).map(gamepad.physical().held).buttons;
     while (true) {
         const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
@@ -156,41 +164,21 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 }
             }
         }
-        if (!job.done.load(.acquire)) {
-            if (bridge.pending) |action| {
-                if (action == .close) return .close;
-            }
-            continue;
-        }
-        if (entries == null) {
-            entries = job.result catch {
-                load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button> or press Down on your controller.</body>");
+        if (!finished and bridge.batch_ready) {
+            finished = stream.advance(temp, &job, &bridge, web) catch |err| {
+                std.log.warn("library scan: {s}", .{@errorName(err)});
+                load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button></body>");
                 entries = &.{};
-                dirty = false;
+                bridge.entries = &.{};
+                bridge.pending = null;
+                finished = true;
                 continue;
             };
-            for (entries.?) |*entry| {
-                @import("library_preferences.zig").load(entry);
-                if (entry.kind != .patch) continue;
-                var buf: [64]u8 = undefined;
-                const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{entry.content_hash});
-                entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
-                entry.setCover(pref(try std.fmt.bufPrintZ(&buf, "ZazaCover:{s}", .{entry.content_hash})));
-                const pair_key = try pairKey(temp, entry.content_hash);
-                if (pref(pair_key)) |saved| {
-                    entry.base_row = index.baseByFingerprint(entries.?, saved);
-                } else {
-                    const legacy = try std.fmt.allocPrintSentinel(temp, "ZazaLibraryBase:{s}/{s}", .{ folder, entry.path }, 0);
-                    const saved_path = pref(legacy);
-                    entry.base_row = index.pairedBase(entries.?, entry.*, saved_path);
-                    if (saved_path != null and entry.base_row != null) {
-                        setPref(pair_key, try pairValue(temp, entries.?[entry.base_row.?]));
-                        send(defaults(), "removeObjectForKey:", void, .{string(legacy)});
-                    }
-                }
+            entries = stream.rows.items;
+            if (stream.rows.items.len != 0 or finished) {
+                if (!stream.remembered_folder) setPref("ZazaLibraryFolder", folder);
+                stream.remembered_folder = true;
             }
-            bridge.entries = entries.?;
-            setPref("ZazaLibraryFolder", folder);
         }
         if (dirty) {
             const html = try page.render(std.heap.page_allocator, folder, entries.?, selecting);
@@ -214,8 +202,9 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
             .select_base => |i| if (selecting != null) i else continue,
         };
-        if (row >= entries.?.len) continue;
+        if (entries == null or row >= entries.?.len) continue;
         const selected = entries.?[row];
+        if (!finished and selected.kind == .patch) continue;
         if (action == .game_details) {
             var detail_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer detail_arena.deinit();
@@ -255,6 +244,70 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             .patch = if (patch) |i| try sourceFor(result, folder, entries.?[i]) else null,
             .pair_key = if (patch) |i| try pairKey(result, entries.?[i].content_hash) else null,
         } };
+    }
+}
+
+const ShelfStream = struct {
+    rows: std.ArrayList(index.Entry) = .empty,
+    enriched: usize = 0,
+    next_delivery: i96 = 0,
+    remembered_folder: bool = false,
+
+    fn advance(self: *ShelfStream, temp: std.mem.Allocator, job: *Scan, bridge: *Bridge, web: *Id) !bool {
+        const batch_size = 48;
+        var batch: [batch_size]index.Entry = undefined;
+        const done = job.done.load(.acquire);
+        const final = if (done) try job.result else null;
+        const now = std.Io.Clock.awake.now(job.io).nanoseconds;
+        if (!done and now < self.next_delivery) return false;
+        const first = self.rows.items.len;
+        const count = job.discoveries.copy(job.io, first, &batch);
+        var html: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+        defer html.deinit();
+        if (count != 0) {
+            self.next_delivery = now + 100 * std.time.ns_per_ms;
+            try self.rows.appendSlice(temp, batch[0..count]);
+            bridge.entries = self.rows.items;
+            for (self.rows.items[first..], first..) |*entry, i| {
+                @import("library_preferences.zig").load(entry);
+                try page.article(&html.writer, self.rows.items, i, false);
+            }
+        } else if (final) |all| {
+            // Keep discovery IDs stable. Only patches and custom art need a second delivery.
+            const end = @min(all.len, self.enriched + batch_size);
+            for (all[self.enriched..end], self.enriched..) |complete, i| {
+                const entry = &self.rows.items[i];
+                entry.overrides = complete.overrides;
+                entry.cover_images = complete.cover_images;
+                if (entry.kind == .patch) {
+                    try resolvePatch(temp, job.folder, self.rows.items, entry);
+                } else if (std.meta.eql(entry.overrides, index.Overrides.initFill(null))) continue;
+                try page.article(&html.writer, self.rows.items, i, false);
+            }
+            self.enriched = end;
+        }
+        const finished = if (final) |all| self.enriched == all.len else false;
+        if (finished or html.written().len != 0) try bridge.sendBatch(web, html.written(), finished);
+        return finished;
+    }
+};
+
+fn resolvePatch(temp: std.mem.Allocator, folder: []const u8, entries: []index.Entry, entry: *index.Entry) !void {
+    var buf: [64]u8 = undefined;
+    const key = try std.fmt.bufPrintZ(&buf, "ZazaRHDN:{s}", .{entry.content_hash});
+    entry.rhdn_id = std.math.cast(u32, send(defaults(), "integerForKey:", isize, .{string(key)})) orelse 0;
+    entry.setCover(pref(try std.fmt.bufPrintZ(&buf, "ZazaCover:{s}", .{entry.content_hash})));
+    const pair_key = try pairKey(temp, entry.content_hash);
+    if (pref(pair_key)) |saved| {
+        entry.base_row = index.baseByFingerprint(entries, saved);
+    } else {
+        const legacy = try std.fmt.allocPrintSentinel(temp, "ZazaLibraryBase:{s}/{s}", .{ folder, entry.path }, 0);
+        const saved_path = pref(legacy);
+        entry.base_row = index.pairedBase(entries, entry.*, saved_path);
+        if (saved_path != null and entry.base_row != null) {
+            setPref(pair_key, try pairValue(temp, entries[entry.base_row.?]));
+            send(defaults(), "removeObjectForKey:", void, .{string(legacy)});
+        }
     }
 }
 

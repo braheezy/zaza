@@ -18,8 +18,21 @@ pub fn controllerCommand(web: *Id, command: ControllerCommand) void {
     send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(source), @as(?*Id, null), world, @as(?*Id, null) });
 }
 
+pub fn sendBatch(self: *Bridge, web: *Id, html: []const u8, finished: bool) !void {
+    var js: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
+    defer js.deinit();
+    try js.writer.writeAll("globalThis.libraryBatch(");
+    try std.json.Stringify.value(html, .{}, &js.writer);
+    try js.writer.print(",{s})", .{if (finished) "true" else "false"});
+    try js.writer.writeByte(0);
+    const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+    self.batch_ready = false;
+    send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(@ptrCast(js.written().ptr)), @as(?*Id, null), world, @as(?*Id, null) });
+}
+
 io: std.Io,
 pending: ?Action = null,
+batch_ready: bool = false,
 entries: []@import("library.zig").Entry = &.{},
 
 extern "objc" fn sel_registerName([*:0]const u8) *anyopaque;
@@ -47,6 +60,10 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     const n = send(body, "lengthOfBytesUsingEncoding:", usize, .{@as(usize, 4)}); // UTF-8
     if (n > 128) return;
     const bytes = send(body, "UTF8String", ?[*]const u8, .{}) orelse return;
+    if (std.mem.eql(u8, bytes[0..n], "{\"action\":\"batch_ready\"}")) {
+        self.batch_ready = true;
+        return;
+    }
     const action = Action.decode(bytes[0..n]) orelse return;
     if (action == .add_favorite or action == .remove_favorite) {
         const favorite = action == .add_favorite;

@@ -59,15 +59,20 @@ pub const Archive = struct {
         if (member.size > limit) return error.StreamTooLong;
         const bytes = try allocator.alloc(u8, member.size);
         errdefer allocator.free(bytes);
+        try a.readInto(bytes, null);
+        return bytes;
+    }
+
+    pub fn readInto(a: Archive, bytes: []u8, cancel: ?*std.atomic.Value(bool)) !void {
         var pos: usize = 0;
         while (pos < bytes.len) {
-            const n = archive_read_data(a.handle, bytes[pos..].ptr, bytes.len - pos);
+            if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
+            const n = archive_read_data(a.handle, bytes[pos..].ptr, @min(bytes.len - pos, 256 * 1024));
             if (n <= 0) return error.InvalidArchive;
             pos += @intCast(n);
         }
         var tail: [1]u8 = undefined;
         if (archive_read_data(a.handle, &tail, 1) != 0) return error.InvalidArchive;
-        return bytes;
     }
 };
 

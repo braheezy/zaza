@@ -36,7 +36,13 @@ if (location.origin === 'https://library.zaza.invalid') {
         if (!root) return;
         const allEntries = [...document.querySelector('#entries').content.children];
         const searchKey = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-        const searchText = allEntries.map(entry => searchKey([...entry.children].map(child => child.textContent).join(' ')));
+        const searchable = entry => searchKey([...entry.children].map(child => child.textContent).join(' '));
+        const searchText = new Map(allEntries.map(entry => [entry, searchable(entry)]));
+        const title = entry => entry.firstElementChild.textContent;
+        const names = new Map(allEntries.map(entry => [entry, title(entry)]));
+        const collator = new Intl.Collator(undefined, {sensitivity: 'base', numeric: true});
+        const status = document.querySelector('#scan-status');
+        let scanning = !!status;
         const byRow = new Map(allEntries.map(entry => [entry.dataset.row, entry]));
         const patches = new Map();
         for (const entry of allEntries) {
@@ -318,6 +324,17 @@ if (location.origin === 'https://library.zaza.invalid') {
             image(get('.edge.left'), data.localLeft);
             image(get('.flap.top'), data.localTop);
             image(get('.flap.bottom'), data.localBottom);
+            updateNavigation();
+            const waitingForBase = scanning && data.patch === 'yes';
+            get('#play').disabled = pair.disabled = get('#game-details').disabled = waitingForBase;
+            inspect(false);
+            if (direction && !reducedMotion.matches) object.animate([
+                { translate: (direction * 36) + 'px', opacity: .65 }, { translate: '0px', opacity: 1 }
+            ], { duration: 200, easing: 'ease-out' });
+        }
+
+        function updateNavigation() {
+            get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             for (const [selector, step] of [['.previous', -1], ['.next', 1]]) {
                 const button = get(selector);
                 button.hidden = entries.length === 1 || (entries.length === 2 && step === -1);
@@ -329,22 +346,19 @@ if (location.origin === 'https://library.zaza.invalid') {
                 images(button, coverSources(neighbor.dataset));
             }
             get('#prev').disabled = get('#next').disabled = entries.length === 1;
-            inspect(false);
-            if (direction && !reducedMotion.matches) object.animate([
-                { translate: (direction * 36) + 'px', opacity: .65 }, { translate: '0px', opacity: 1 }
-            ], { duration: 200, easing: 'ease-out' });
         }
 
         const search = document.querySelector('#search');
         const collection = document.querySelector('#collection');
         const sort = document.querySelector('#sort');
-        function refresh(selected) {
+        function refresh(selected, incremental = false) {
             const query = searchKey(search.value.trim());
             entries = allEntries.filter((entry, i) => {
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
-                return searchText[i].includes(query);
+                return searchText.get(entry).includes(query);
             });
+            entries.sort((a, b) => collator.compare(names.get(a), names.get(b)) || Number(a.dataset.row) - Number(b.dataset.row));
             if (sort?.value === 'reverse') entries.reverse();
             if (sort?.value === 'recent') {
                 entries.sort((a, b) => Number(b.dataset.played) - Number(a.dataset.played));
@@ -356,7 +370,11 @@ if (location.origin === 'https://library.zaza.invalid') {
                 : collection?.value === 'favorites' ? 'Choose Favorite on a game to add it here.'
                 : collection?.value === 'played' ? 'Games appear here after you open them.'
                 : 'No matching games.';
-            if (entries.length) show(Math.max(0, entries.indexOf(selected)));
+            const at = entries.indexOf(selected);
+            if (incremental && at >= 0) {
+                index = at;
+                updateNavigation();
+            } else if (entries.length) show(Math.max(0, at));
             else clearTimeout(preloadTimer);
         }
         search.oninput = () => refresh(entries[index]);
@@ -410,6 +428,42 @@ if (location.origin === 'https://library.zaza.invalid') {
                 }
             }
         });
-        show(0);
+        if (scanning) {
+            const ready = () => window.webkit.messageHandlers.zaza.postMessage('{"action":"batch_ready"}');
+            globalThis.libraryBatch = (html, finished) => {
+                const current = entries[index];
+                const template = document.createElement('template');
+                template.innerHTML = html;
+                for (const entry of template.content.children) {
+                    const row = entry.dataset.row;
+                    const old = byRow.get(row);
+                    if (old) {
+                        allEntries[Number(row)] = entry;
+                        searchText.delete(old);
+                        names.delete(old);
+                    } else {
+                        allEntries.push(entry);
+                    }
+                    byRow.set(row, entry);
+                    searchText.set(entry, searchable(entry));
+                    names.set(entry, title(entry));
+                    if (entry.hasAttribute('data-base')) {
+                        const base = entry.dataset.base;
+                        if (!patches.has(base)) patches.set(base, []);
+                        patches.get(base).push(entry);
+                    }
+                }
+                scanning = !finished;
+                status.hidden = finished;
+                status.textContent = allEntries.length + ' found · Checking game folder…';
+                const selected = current && byRow.get(current.dataset.row);
+                refresh(selected, current === selected && !(finished && (selected?.dataset.patch === 'yes' || patches.has(selected?.dataset.row))));
+                if (scanning && !entries.length && !search.value && collection.value === 'all') document.querySelector('#no-matches').hidden = true;
+                if (finished && !allEntries.length) document.querySelector('#no-matches').textContent = 'No games found. Choose a folder containing GBA ROMs, patches, or archives.';
+                if (!finished) ready();
+            };
+            root.hidden = true;
+            ready();
+        } else refresh();
     }, { once: true });
 }

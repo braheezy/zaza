@@ -9,6 +9,10 @@ const preamble =
 ;
 
 pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize) ![:0]const u8 {
+    return renderShelf(arena, folder, entries, selecting, false);
+}
+
+pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize, scanning: bool) ![:0]const u8 {
     var output: std.Io.Writer.Allocating = .init(arena);
     defer output.deinit();
     const w = &output.writer;
@@ -27,66 +31,11 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
             if (entries[row].format.checksBase() and !std.meta.eql(entries[row].source_info, entry.source_info)) continue;
         }
         shown += 1;
-        try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
-            i, if (selecting != null) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
-        });
-        try w.print(" data-hash='{s}' data-played='{d}'", .{ entry.content_hash, entry.last_played });
-        if (entry.favorite) try w.writeAll(" data-favorite");
-        if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
-        if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
-        if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
-        if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
-        if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
-        inline for (.{ "front", "back", "cart", "spine" }) |face| {
-            const file = @field(entry.media, face);
-            if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
-        }
-        inline for (std.meta.tags(@import("library.zig").Face)) |key| {
-            if (entry.overrides.get(key) != null) {
-                const face = @tagName(key);
-                try w.print(" data-local-{s}='zaza-art://library/{d}/{s}'", .{ face, i, face });
-            }
-        }
-        if (entry.cover) |name| {
-            try w.writeAll(" data-fallback='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
-            try artName(w, name);
-            try w.writeAll(".png'");
-        }
-        try w.writeAll("><strong>");
-        try escaped(w, entry.title);
-        try w.writeAll("</strong><small>");
-        if (entry.kind == .patch) try w.writeAll(switch (entry.format) {
-            .bps => "BPS",
-            .ups => "UPS",
-            .xdelta => "xdelta",
-            else => "IPS",
-        });
-        if (entry.base_row) |base| {
-            try w.writeAll(" hack for ");
-            try escaped(w, entries[base].title);
-        } else {
-            if (entry.kind == .patch) try w.writeAll(" hack · ");
-            try escaped(w, entry.path);
-        }
-        try w.writeAll("</small>");
-        if (entry.base_row != null) {
-            try w.writeAll("<span hidden>");
-            try escaped(w, entry.path);
-            try w.writeAll("</span>");
-        }
-        if (entry.cover_images.len != 0) {
-            try w.writeAll("<template class=cover-names>");
-            for (entry.cover_images) |image| {
-                try w.writeAll("<span>");
-                try escaped(w, @import("library_cover.zig").imageName(image));
-                try w.writeAll("</span>");
-            }
-            try w.writeAll("</template>");
-        }
-        try w.writeAll("</article>");
+        try article(w, entries, i, selecting != null);
     }
     try w.writeAll("</template>");
-    if (shown == 0) {
+    if (scanning) try w.writeAll("<p id=scan-status>Checking game folder…</p>");
+    if (shown == 0 and !scanning) {
         try w.writeAll(if (selecting != null) "<p>Add the required base ROM to this folder, then rescan.</p>" else "<p>No games found. Choose a folder containing GBA ROMs, patches, or ZIP/RAR archives. Press Down on a controller to change folders.</p>");
     } else {
         try w.writeAll("<div class=shelf-tools>");
@@ -101,6 +50,67 @@ pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Ent
     }
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);
+}
+
+pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: bool) !void {
+    const entry = entries[i];
+    try w.print("<article data-row='{d}' data-action={s} data-patch={s} data-paired={s}", .{
+        i, if (selecting) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
+    });
+    try w.print(" data-hash='{s}' data-played='{d}'", .{ entry.content_hash, entry.last_played });
+    if (entry.favorite) try w.writeAll(" data-favorite");
+    if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
+    if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
+    if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
+    if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
+    if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
+    inline for (.{ "front", "back", "cart", "spine" }) |face| {
+        const file = @field(entry.media, face);
+        if (file.len != 0) try w.print(" data-{s}='https://images.launchbox-app.com/{s}'", .{ face, file });
+    }
+    inline for (std.meta.tags(@import("library.zig").Face)) |key| {
+        if (entry.overrides.get(key) != null) {
+            const face = @tagName(key);
+            try w.print(" data-local-{s}='zaza-art://library/{d}/{s}'", .{ face, i, face });
+        }
+    }
+    if (entry.cover) |name| {
+        try w.writeAll(" data-fallback='https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/");
+        try artName(w, name);
+        try w.writeAll(".png'");
+    }
+    try w.writeAll("><strong>");
+    try escaped(w, entry.title);
+    try w.writeAll("</strong><small>");
+    if (entry.kind == .patch) try w.writeAll(switch (entry.format) {
+        .bps => "BPS",
+        .ups => "UPS",
+        .xdelta => "xdelta",
+        else => "IPS",
+    });
+    if (entry.base_row) |base| {
+        try w.writeAll(" hack for ");
+        try escaped(w, entries[base].title);
+    } else {
+        if (entry.kind == .patch) try w.writeAll(" hack · ");
+        try escaped(w, entry.path);
+    }
+    try w.writeAll("</small>");
+    if (entry.base_row != null) {
+        try w.writeAll("<span hidden>");
+        try escaped(w, entry.path);
+        try w.writeAll("</span>");
+    }
+    if (entry.cover_images.len != 0) {
+        try w.writeAll("<template class=cover-names>");
+        for (entry.cover_images) |image| {
+            try w.writeAll("<span>");
+            try escaped(w, @import("library_cover.zig").imageName(image));
+            try w.writeAll("</span>");
+        }
+        try w.writeAll("</template>");
+    }
+    try w.writeAll("</article>");
 }
 
 pub fn escaped(w: *std.Io.Writer, value: []const u8) !void {

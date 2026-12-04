@@ -121,3 +121,5 @@ header div {min-width:0} header nav {flex-shrink:0}
 #pad-keys button {min-height:34px;padding:3px;background:#3a3440;border-radius:5px;color:inherit;font-size:13px}
 #pad-keys button:focus {outline:2px solid #f4db9f;outline-offset:1px;background:#514653}
 #pad-search p {margin:14px 0 0;font-size:12px;color:#d6cfdc}
+
+#scan-status {padding:0 5vw;color:#b6b0b7;font-size:12px}

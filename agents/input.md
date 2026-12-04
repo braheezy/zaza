@@ -181,9 +181,9 @@ renames, folder changes, and archive copies. Opening a game from the command
 line, Finder, or the File menu also updates its library history. Applying a
 patch records the patch as the played entry.
 Opening the library or choosing **Rescan** checks for added, changed, and removed
-files on a background thread. Zaza caches fingerprints in
+files on one background thread. Games appear in batches and can be searched, favorited, or launched while scanning continues. Your selected game stays in view as the shelf grows. Patch launching becomes available once the scanner has checked the possible base games. Zaza caches fingerprints and ZIP/RAR member lists in
 `~/Library/Caches/Zaza/Library/` so unchanged ROMs can be identified without
-reading them again. Search filters the open carousel as you type.
+reading their contents again. Opening a game early keeps completed fingerprint work for the next visit.
 Use **Change folder…** to switch collections.
 
 The scanner recognizes GBA headers and common headerless homebrew entry
