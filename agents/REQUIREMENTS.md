@@ -179,6 +179,8 @@ The macOS player supports integer and fractional scaling with selectable nearest
 
 The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.
 
+The desktop player supports Light and Strong LCD pixel grids with global and per-game settings. Sharpness enhancement and CRT filters remain open.
+
 - [x] **REQ-036 — Color reproduction**
 
 The application shall support selectable display profiles approximating original GBA and GBA SP screen characteristics, including appropriate color and gamma adjustments.
@@ -315,7 +317,7 @@ The desktop player supports named per-ROM groups of CodeBreaker cheats, includin
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 
@@ -417,9 +419,11 @@ The application shall support native file dialogs, drag-and-drop ROM loading, fi
 
 The macOS app declares the GBA document type in its [bundle manifest](../src/desktop/branding/Info.plist) and provides [AppKit menus and native file dialogs](../src/desktop/macos_menu.zig). The player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
 
-- [ ] **REQ-085 — Configuration persistence**
+- [x] **REQ-085 — Configuration persistence**
 
 Application and per-game preferences shall persist across sessions using a documented, portable configuration format.
+
+Desktop settings are saved to a user-level INI with global defaults and per-ROM overrides. [File location and format](./input.md#portable-desktop-settings)
 
 ## 10. Debugging and Developer Tools
 

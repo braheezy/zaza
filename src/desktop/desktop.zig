@@ -18,6 +18,7 @@ const objc = @import("objc");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
+const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
 const Players = @import("player_windows.zig");
 const Menu = @import("macos_menu.zig");
@@ -43,7 +44,11 @@ const Storage = struct { root: []const u8, cheats: []const u8, states: []const u
 
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
     const arena = init.arena.allocator();
-    const config = Config.load(init.io, arena) catch |err| {
+    Prefs.user = .{ .io = init.io, .allocator = init.gpa, .path = try Prefs.userPath(init) };
+    try Prefs.user.reload();
+    defer init.gpa.free(Prefs.user.text);
+    try @import("../cli/logging.zig").loadLayered(init.io, arena, Prefs.user.text);
+    const config = Config.load(init.io, arena, Prefs.user.text) catch |err| {
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
         return err;
     };
@@ -302,6 +307,7 @@ const App = struct {
     menu: Menu = undefined,
     bicubic: std.atomic.Value(bool) = .init(false),
     fractional_scaling: std.atomic.Value(bool) = .init(false),
+    pixel_grid: std.atomic.Value(u32) = .init(0),
     display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
     finder_ready: bool = false,
@@ -418,6 +424,7 @@ const App = struct {
         if (!app.player_focused) {
             // Another player may have saved a state, changed settings, or closed with a checkpoint.
             app.player_focused = true;
+            Prefs.user.reload() catch |err| std.log.warn("reading zaza.ini: {s}", .{@errorName(err)});
             app.menu.refreshShared(app.sessionAvailable());
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
@@ -471,6 +478,7 @@ const App = struct {
         app.menu.checkDisplay(settings, app.game != null);
         app.display_profile.store(settings.effective(.profile), .monotonic);
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
+        app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
         app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
         app.applyAudioLocked(settings.playback(app.launch_audio));
         const controller_layout = Controller.effective(app.settingsRom());
@@ -493,7 +501,10 @@ const App = struct {
             return;
         };
         if (edited) |layout| {
-            Keyboard.store(target, layout);
+            Keyboard.store(target, layout) catch |err| {
+                Menu.showError("Couldn’t save keyboard layout", "zaza.ini", err);
+                return;
+            };
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
             app.syncSettingsLocked();
@@ -532,6 +543,10 @@ const App = struct {
     }
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
+        app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
+    }
+
+    fn handleCommand(app: *App, action: Menu.Action, slot: usize) !void {
         switch (action) {
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
             .toggle_meters => {
@@ -554,7 +569,7 @@ const App = struct {
             .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
                 Menu.showError("Couldn’t open a player window", "Zaza", err),
             .resume_last => app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
-            .toggle_auto_resume => app.menu.toggleAutoResume(),
+            .toggle_auto_resume => try app.menu.toggleAutoResume(),
             .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
@@ -583,20 +598,21 @@ const App = struct {
                 app.editSettings(app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
-            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {
+            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .pixel_grid, .remember_game_profile, .use_global_profile => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
                 const settings = Settings.load(rom);
                 switch (action) {
-                    .remember_game_profile => if (rom != null) Settings.store(.profile, rom, settings.effective(.profile)),
-                    .use_global_profile => if (rom != null) Settings.store(.profile, rom, null),
-                    .display_profile => settings.storeEffective(.profile, rom, @intCast(slot)),
-                    .toggle_fractional_scaling => settings.storeEffective(.scaling, rom, 1 - settings.effective(.scaling)),
-                    .toggle_bicubic => settings.storeEffective(.filtering, rom, 1 - settings.effective(.filtering)),
-                    .toggle_channel => settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
+                    .remember_game_profile => if (rom != null) try Settings.store(.profile, rom, settings.effective(.profile)),
+                    .use_global_profile => if (rom != null) try Settings.store(.profile, rom, null),
+                    .pixel_grid => try settings.storeEffective(.pixel_grid, rom, @intCast(slot)),
+                    .display_profile => try settings.storeEffective(.profile, rom, @intCast(slot)),
+                    .toggle_fractional_scaling => try settings.storeEffective(.scaling, rom, 1 - settings.effective(.scaling)),
+                    .toggle_bicubic => try settings.storeEffective(.filtering, rom, 1 - settings.effective(.filtering)),
+                    .toggle_channel => try settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
                     .toggle_mute => {
-                        settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
+                        try settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
                         app.launch_audio.muted = null;
                     },
                     else => unreachable,
@@ -604,10 +620,10 @@ const App = struct {
                 app.syncSettingsLocked();
             },
             .interface_size => {
-                @import("interface_size.zig").store(slot);
+                try @import("interface_size.zig").store(slot);
                 app.menu.checkInterfaceSize();
             },
-            .dock_icon => app.menu.selectIcon(slot),
+            .dock_icon => try app.menu.selectIcon(slot),
             .configure_keyboard => app.configureKeyboard(),
             .library => app.openLibrary(.desktop),
             .open_rom, .open_recent => {
@@ -688,6 +704,7 @@ const App = struct {
             .height = @intFromFloat(@round(viewport.height)),
             .viewport_width = viewport.width,
             .viewport_height = viewport.height,
+            .pixel_grid = app.pixel_grid.load(.monotonic),
             .profile = app.display_profile.load(.monotonic),
             .bicubic = app.bicubic.load(.monotonic),
         };
@@ -1265,9 +1282,9 @@ const App = struct {
             pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setPipeline(renderer.pipeline);
             pass.setBindGroup(0, renderer.bind_group, &.{});
-            // The shader reads profile bits 0–1 and the bicubic flag in bit 2.
+            // Profile in bits 0–1, bicubic in bit 2, LCD grid strength in bits 3–4.
             const filter_bit: u32 = @intFromBool(app.bicubic.load(.monotonic));
-            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2));
+            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2) | (app.pixel_grid.load(.monotonic) << 3));
         }
         pass.end();
         const command = encoder.finish(&.{});

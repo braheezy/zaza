@@ -7,35 +7,14 @@ const Id = objc.objc.Id;
 const send = objc.objc.msgSend;
 const string = objc.foundation.String.stringWithUTF8String;
 
-fn defaults() *Id {
-    return send(objc.objc.ExternClass("NSUserDefaults", Id, objc.foundation.ObjectInterface, &.{}).class(), "standardUserDefaults", *Id, .{});
-}
-
-fn key(rom: ?[32]u8, buf: *[96]u8) *objc.foundation.String {
-    return string(@import("../scoped_settings.zig").preferenceKey("ZazaControllerBindings", rom, buf));
-}
-
 pub fn load(rom: ?[32]u8) ?Layout {
-    var buf: [96]u8 = undefined;
-    const value = send(defaults(), "stringForKey:", ?*Id, .{key(rom, &buf)}) orelse return null;
-    return Layout.decode(std.mem.span(send(value, "UTF8String", [*:0]const u8, .{}))) catch null;
+    const value = @import("../preferences.zig").user.get(rom, "controller") orelse return null;
+    return Layout.decode(value) catch null;
 }
 
 pub fn effective(rom: ?[32]u8) Layout {
     if (rom != null) if (load(rom)) |local| return local;
     return load(null) orelse .{};
-}
-
-pub fn store(rom: ?[32]u8, layout: ?Layout.Masks) void {
-    var buf: [96]u8 = undefined;
-    const name = key(rom, &buf);
-    if (layout) |masks| {
-        var storage: [160]u8 = undefined;
-        var writer = std.Io.Writer.fixed(&storage);
-        std.json.Stringify.value(masks, .{}, &writer) catch unreachable;
-        writer.writeByte(0) catch unreachable;
-        send(defaults(), "setObject:forKey:", void, .{ string(storage[0 .. writer.end - 1 :0]), name });
-    } else send(defaults(), "removeObjectForKey:", void, .{name});
 }
 
 pub const Live = struct {

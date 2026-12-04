@@ -67,8 +67,8 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 contains the game pixels without the FPS overlay or window scaling.
 
 Choose **File → Save Processed Screenshot…** to export the game at its current
-viewport size in backing pixels, including the active display profile and
-nearest-neighbor or bicubic filtering. Letterboxing and player overlays are
+viewport size in backing pixels, including the active display profile, filtering,
+and LCD pixel grid. Letterboxing and player overlays are
 excluded. Both screenshot commands capture the frame before the save dialog opens.
 
 Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Stop Gameplay Recording** finishes it. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
@@ -285,13 +285,42 @@ common machine state. A change to field order, width, or meaning requires a
 format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
 A cartridge with an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
+## Portable desktop settings
+
+**Zaza → Settings… → Save Changes** writes a plain UTF-8 INI file. On macOS its default path is `~/Library/Application Support/Zaza/zaza.ini`. An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/zaza/zaza.ini` on Unix. Copy that one file to carry your settings to another installation. A fresh file starts with factory defaults.
+
+```ini
+[defaults]
+volume=70
+profile=1
+interface_size=125
+
+[game.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef]
+volume=40
+```
+
+The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of the loaded ROM bytes, including any applied patch. A game inherits each key absent from its section. **Use default** removes that override on save. Quick display and audio menu edits write to the same file.
+
+| Key | Values |
+| --- | --- |
+| `profile` | 0 Raw, 1 Original GBA, 2 GBA SP |
+| `scaling`, `filtering` | 0 integer or nearest neighbor, respectively. 1 fractional or bicubic. |
+| `pixel_grid` | 0 Off (default), 1 Light, 2 Strong. |
+| `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
+| `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
+| `keyboard` | Ten comma-separated physical key names in A, B, Select, Start, Right, Left, Up, Down, R, L order. |
+| `controller` | A bracketed list of eleven decimal button masks in the same order, followed by Open library. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
+| `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |
+
+Use the input editors to generate binding lists. Desktop shortcuts, FPS, rewind and logging can also be specified in the user file. At launch, entries in the working directory’s `[ports.qt]` and `[shortcutKey]` sections override the corresponding user entries. Saved games, library history, and recent file paths are separate from these settings.
+
 ## FPS and emulator hotkeys
 
 Press **F3** to toggle FPS in the upper-right corner. The counter measures distinct
 game frames submitted for display over the last second. It updates in tenths of
 a frame per second. Headless screenshots contain only the GBA image.
 
-The desktop player reads `zaza.ini` from its working directory at launch.
+To override desktop startup settings for one working directory, place a `zaza.ini` there.
 For example, place this in the project root when running Zaza from there:
 
 ```ini
@@ -541,9 +570,11 @@ The local cable supports normal 8-bit and 32-bit transfers and two-player 16-bit
 
 ## Display profiles
 
-Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, and filtering together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.
+Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, filtering, and LCD pixel grid together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.
 
 Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. Profiles normally change the global default. To give one game its own profile, choose **Remember for This Game** first, then choose a profile. Zaza remembers the choice across launches and matches the loaded ROM by content, including the result of any patch. **Use Global Default** clears the override and immediately applies the current default. Native screenshots and replay hashes use the original framebuffer.
+
+Choose **Display → LCD Pixel Grid → Light** or **Strong** to darken the gaps between GBA pixels. The grid fades out at native resolution and below. Choose **Off** for a clean image. To set a different strength for one ROM, open **Settings → Display**, select **This game**, and change **LCD pixel grid**.
 
 ### Window scaling
 

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Settings = @import("../scoped_settings.zig");
 
+const Prefs = @import("../preferences.zig");
 const Controller = @import("controller_settings.zig");
 const Gamepad = @import("../gamepad.zig");
 const Keyboard = @import("keyboard_window.zig");
@@ -28,7 +29,11 @@ fn configureKeyboard(context: *Context, request: []const u8, web: *objc.objc.Id)
     objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(js), @as(?*anyopaque, null) });
 }
 
-pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad) !void {
+pub fn edit(allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try Prefs.user.reload();
     const before = Settings.load(rom);
     const global = Keyboard.effective(null);
     const local = if (rom != null) Keyboard.load(rom) else null;
@@ -51,16 +56,28 @@ pub fn edit(a: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_availa
     const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts }, a, reply, .{});
     defer parsed.deinit();
     const after = parsed.value;
-    const new_global = try Keyboard.Bindings.decode(after.layouts.defaults);
+    _ = try Keyboard.Bindings.decode(after.layouts.defaults);
     const new_local = if (after.layouts.overrides) |encoded| try Keyboard.Bindings.decode(encoded) else null;
     const next = after.controllers;
     if (!(Gamepad.Layout{ .masks = next.defaults }).valid()) return error.InvalidControllerLayout;
     if (next.overrides) |masks| {
         if (!(Gamepad.Layout{ .masks = masks }).valid()) return error.InvalidControllerLayout;
     }
-    try before.commit(after.settings, rom, launch);
-    if (!std.meta.eql(controllers.defaults, next.defaults)) Controller.store(null, next.defaults);
-    if (rom != null and !std.meta.eql(controllers.overrides, next.overrides)) Controller.store(rom, next.overrides);
-    if (!std.meta.eql(global, new_global)) Keyboard.store(null, new_global);
-    if (rom != null and !std.meta.eql(local, new_local)) Keyboard.store(rom, new_local);
+    var changes: std.ArrayList(Prefs.Change) = .empty;
+    var new_launch = launch.*;
+    try before.appendChanges(after.settings, rom, a, &changes, &new_launch);
+    if (!std.meta.eql(controllers.defaults, next.defaults)) {
+        try changes.append(a, .{ .rom = null, .key = "controller", .value = try std.json.Stringify.valueAlloc(a, next.defaults, .{}) });
+    }
+    if (rom != null and !std.meta.eql(controllers.overrides, next.overrides)) {
+        try changes.append(a, .{ .rom = rom, .key = "controller", .value = if (next.overrides) |masks| try std.json.Stringify.valueAlloc(a, masks, .{}) else null });
+    }
+    if (!std.mem.eql(u8, layouts.defaults, after.layouts.defaults)) {
+        try changes.append(a, .{ .rom = null, .key = "keyboard", .value = after.layouts.defaults });
+    }
+    if (rom != null and !std.meta.eql(local, new_local)) {
+        try changes.append(a, .{ .rom = rom, .key = "keyboard", .value = after.layouts.overrides });
+    }
+    try Prefs.user.save(changes.items);
+    launch.* = new_launch;
 }

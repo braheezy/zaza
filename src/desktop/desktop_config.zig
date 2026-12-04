@@ -198,21 +198,30 @@ pub fn action(self: *const Config, key: Key, held: Modifiers) ?Action {
     return null;
 }
 
-pub fn load(io: std.Io, allocator: std.mem.Allocator) !Config {
+pub fn load(io: std.Io, allocator: std.mem.Allocator, user_text: []const u8) !Config {
+    var config: Config = .{};
+    var user_reader = std.Io.Reader.fixed(user_text);
+    try config.apply(allocator, &user_reader);
     const file = std.Io.Dir.cwd().openFile(io, "zaza.ini", .{}) catch |err| switch (err) {
-        error.FileNotFound => return .{},
+        error.FileNotFound => return config.validated(),
         else => return err,
     };
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var reader = file.reader(io, &buffer);
-    return parse(allocator, &reader.interface);
+    try config.apply(allocator, &reader.interface);
+    return config.validated();
 }
 
 fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
+    var config: Config = .{};
+    try config.apply(allocator, reader);
+    return config.validated();
+}
+
+fn apply(config: *Config, allocator: std.mem.Allocator, reader: *std.Io.Reader) !void {
     var parser = ini.parse(allocator, reader, ";#");
     defer parser.deinit();
-    var config: Config = .{};
     var section: Section = .other;
     while (try parser.next()) |record| switch (record) {
         .section => |name| section = if (std.mem.eql(u8, name, "ports.qt")) .settings else if (std.mem.eql(u8, name, "shortcutKey")) .shortcuts else .other,
@@ -230,6 +239,9 @@ fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !Config {
         },
         .enumeration => {},
     };
+}
+
+fn validated(config: Config) !Config {
     const tags = std.meta.tags(Action);
     for (tags, 0..) |tag, index| {
         const binding = config.shortcuts.get(tag) orelse continue;

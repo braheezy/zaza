@@ -1,12 +1,8 @@
 const std = @import("std");
-const objc = @import("objc");
+const Prefs = @import("../preferences.zig");
 const Config = @import("../desktop_config.zig");
 const Button = @import("libzaza").input.Button;
 const Key = Config.Key;
-const Id = objc.objc.Id;
-const send = objc.objc.msgSend;
-const string = objc.foundation.String.stringWithUTF8String;
-const preference = "ZazaKeyboardBindings";
 const buttons = std.meta.tags(Button);
 
 pub const Bindings = struct {
@@ -53,19 +49,9 @@ pub const Bindings = struct {
     }
 };
 
-fn class(comptime name: []const u8) *objc.objc.Class {
-    return objc.objc.ExternClass(name, Id, objc.foundation.ObjectInterface, &.{}).class();
-}
-
-fn defaults() *Id {
-    return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
-}
-
 pub fn load(rom: ?[32]u8) ?Bindings {
-    var buf: [96]u8 = undefined;
-    const key = @import("../scoped_settings.zig").preferenceKey(preference, rom, &buf);
-    const value = send(defaults(), "stringForKey:", ?*Id, .{string(key)}) orelse return null;
-    return Bindings.decode(std.mem.span(send(value, "UTF8String", [*:0]const u8, .{}))) catch null;
+    const value = Prefs.user.get(rom, "keyboard") orelse return null;
+    return Bindings.decode(value) catch null;
 }
 
 pub fn effective(rom: ?[32]u8) Bindings {
@@ -73,13 +59,9 @@ pub fn effective(rom: ?[32]u8) Bindings {
     return load(null) orelse .{};
 }
 
-pub fn store(rom: ?[32]u8, layout: ?Bindings) void {
-    var buf: [96]u8 = undefined;
-    const name = string(@import("../scoped_settings.zig").preferenceKey(preference, rom, &buf));
-    if (layout) |bindings| {
-        var encoded: [512]u8 = undefined;
-        send(defaults(), "setObject:forKey:", void, .{ string(bindings.encode(&encoded)), name });
-    } else send(defaults(), "removeObjectForKey:", void, .{name});
+pub fn store(rom: ?[32]u8, layout: Bindings) !void {
+    var buf: [512]u8 = undefined;
+    try Prefs.user.save(&.{.{ .rom = rom, .key = "keyboard", .value = layout.encode(&buf) }});
 }
 
 pub fn edit(current: Bindings, config: *const Config, nested: bool) !?Bindings {

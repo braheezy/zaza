@@ -13,16 +13,30 @@ var active: Filter = .{};
 
 /// The allocator owns category names until process exit.
 pub fn load(io: std.Io, arena: std.mem.Allocator) !void {
+    try loadLayered(io, arena, "");
+}
+
+pub fn loadLayered(io: std.Io, arena: std.mem.Allocator, user_text: []const u8) !void {
+    var filter: Filter = .{};
+    var user_reader = std.Io.Reader.fixed(user_text);
+    try apply(&filter, arena, &user_reader);
     const file = std.Io.Dir.cwd().openFile(io, "zaza.ini", .{}) catch |err| switch (err) {
-        error.FileNotFound => return,
+        error.FileNotFound => {
+            active = filter;
+            return;
+        },
         else => return err,
     };
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var reader = file.reader(io, &buffer);
-    var parser = ini.parse(arena, &reader.interface, ";#");
+    try apply(&filter, arena, &reader.interface);
+    active = filter;
+}
+
+fn apply(filter: *Filter, arena: std.mem.Allocator, reader: *std.Io.Reader) !void {
+    var parser = ini.parse(arena, reader, ";#");
     defer parser.deinit();
-    var filter: Filter = .{};
     var settings = false;
     while (try parser.next()) |record| switch (record) {
         .section => |name| settings = std.mem.eql(u8, name, "ports.qt"),
@@ -38,7 +52,6 @@ pub fn load(io: std.Io, arena: std.mem.Allocator) !void {
         },
         .enumeration => {},
     };
-    active = filter;
 }
 
 fn parseMask(text: []const u8) !u7 {

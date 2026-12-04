@@ -4,6 +4,7 @@ const objc = @import("objc");
 const ns = objc.foundation;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
+const Prefs = @import("preferences.zig");
 const InterfaceSize = @import("interface_size.zig");
 const Selector = *opaque {};
 const send = objc.objc.msgSend;
@@ -28,6 +29,7 @@ pub const Action = enum(isize) {
     use_global_profile,
     toggle_fractional_scaling,
     toggle_bicubic,
+    pixel_grid,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -63,6 +65,7 @@ const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
 fractional_scaling_item: *Id,
 bicubic_item: *Id,
 profile_items: [3]*Id,
+pixel_grid_items: [3]*Id,
 interface_size_items: [InterfaceSize.percentages.len]*Id,
 remember_profile_item: *Id,
 use_global_profile_item: *Id,
@@ -177,6 +180,12 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
     const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
+    const grid = addSubmenu(display_menu, "LCD Pixel Grid");
+    var pixel_grid_items: [3]*Id = undefined;
+    for (&pixel_grid_items, [_][:0]const u8{ "Off", "Light", "Strong" }, 0..) |*item, title, i| {
+        item.* = addCommand(grid, target, action, .pixel_grid, title, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
     const profiles = addSubmenu(display_menu, "Display Profile");
     send(profiles, "setAutoenablesItems:", void, .{false});
     var profile_items: [3]*Id = undefined;
@@ -223,6 +232,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const menu: @This() = .{
         .fractional_scaling_item = fractional_scaling_item,
         .bicubic_item = bicubic_item,
+        .pixel_grid_items = pixel_grid_items,
         .profile_items = profile_items,
         .interface_size_items = interface_size_items,
         .remember_profile_item = remember_profile_item,
@@ -248,9 +258,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .meters_item = meters_item,
         .channel_items = channel_items,
     };
-    const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
+    const saved = Prefs.user.number(null, "dock_icon") orelse 0;
     menu.checkInterfaceSize();
-    menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
+    menu.applyIcon(if (saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
     return menu;
 }
@@ -264,6 +274,8 @@ pub fn checkInterfaceSize(menu: @This()) void {
 
 pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
     const profile = settings.effective(.profile);
+    const grid = settings.effective(.pixel_grid);
+    for (menu.pixel_grid_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == grid))});
     const local = settings.overrides.profile != null;
     for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
@@ -273,9 +285,9 @@ pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loa
     send(menu.bicubic_item, "setState:", void, .{@as(isize, settings.effective(.filtering))});
 }
 
-pub fn selectIcon(menu: @This(), index: usize) void {
+pub fn selectIcon(menu: @This(), index: usize) !void {
+    try Prefs.saveNumber(null, "dock_icon", @intCast(index));
     menu.applyIcon(index);
-    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intCast(index)), string("ZazaDockIcon") });
 }
 
 fn applyIcon(menu: @This(), index: usize) void {
@@ -298,13 +310,12 @@ pub fn enableResume(menu: @This(), available: bool) void {
 }
 
 pub fn resumeOnLaunch() bool {
-    const value = send(recentDefaults(), "objectForKey:", ?*Id, .{string("ZazaResumeOnLaunch")}) orelse return true;
-    return send(value, "boolValue", bool, .{});
+    return (Prefs.user.number(null, "resume_on_launch") orelse 1) != 0;
 }
 
-pub fn toggleAutoResume(menu: @This()) void {
+pub fn toggleAutoResume(menu: @This()) !void {
     const enabled = !resumeOnLaunch();
-    send(recentDefaults(), "setBool:forKey:", void, .{ enabled, string("ZazaResumeOnLaunch") });
+    try Prefs.saveNumber(null, "resume_on_launch", @intFromBool(enabled));
     send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
 }
 

@@ -3,28 +3,23 @@ const objc = @import("objc");
 const Id = objc.objc.Id;
 const Rect = objc.core_graphics.Rect;
 const send = objc.objc.msgSend;
-const string = objc.foundation.String.stringWithUTF8String;
+const Prefs = @import("preferences.zig");
 
 pub const percentages = [_]usize{ 100, 125, 150 };
-const key = "ZazaInterfaceSizePercent";
-
-fn defaults() *Id {
-    const Defaults = objc.objc.ExternClass("NSUserDefaults", Id, objc.foundation.ObjectInterface, &.{});
-    return send(Defaults.class(), "standardUserDefaults", *Id, .{});
-}
+const key = "interface_size";
 
 pub fn load() usize {
-    const saved = send(defaults(), "integerForKey:", isize, .{string(key)});
+    const saved = Prefs.user.number(null, key) orelse return 100;
     for (percentages) |percent| {
         if (saved == percent) return percent;
     }
     return 100;
 }
 
-pub fn store(percent: usize) void {
+pub fn store(percent: usize) !void {
     for (percentages) |allowed| {
         if (allowed == percent) {
-            send(defaults(), "setInteger:forKey:", void, .{ @as(isize, @intCast(percent)), string(key) });
+            try Prefs.saveNumber(null, key, @intCast(percent));
             return;
         }
     }
