@@ -826,6 +826,20 @@ pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
     return tail[0..length];
 }
 
+/// Charge a stack transfer and expose its words only within one physical IWRAM bank.
+pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
+    if (address >> 24 != 3 or self.immediate_dma_at != null or self.dma_active) return null;
+    const offset = (address & ~@as(u32, 3)) % self.iwram.len;
+    if (offset + count * 4 > self.iwram.len) return null;
+    const cycles = count * timing.ramAccessCycles(u32, 3);
+    self.next_fetch_nonsequential = true;
+    self.next_rom_data_address = null;
+    self.bus_cycles += cycles;
+    self.iwram_data_cycles += cycles;
+    self.cartridge_prefetch.advance(cycles);
+    return self.iwram[offset..][0 .. count * 4];
+}
+
 // A contiguous LDM/STM can share address decoding across its data beats. Keep
 // per-beat arbitration when DMA could become ready inside this instruction.
 pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool) bool {

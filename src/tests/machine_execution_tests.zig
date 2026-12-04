@@ -249,6 +249,32 @@ test "contiguous ARM register transfers match individual bus beats" {
     }
 }
 
+test "sparse ARM stack transfers preserve banked registers and mirrored IWRAM timing" {
+    var random = std.Random.DefaultPrng.init(740);
+    for ([_]u32{ 0xe92d_5109, 0xe8bd_5109 }) |instruction| { // r0, r3, r8, r12, lr
+        for ([_]u32{ 0x0300_0121, 0x0300_8003, 0x0300_fffd }) |stack| {
+            for ([_]u32{ 0x12, 0x11, 0x1f }) |mode| {
+                var actual: Machine = undefined;
+                var rom: [12]u8 = @splat(0);
+                std.mem.writeInt(u32, rom[0..4], instruction, .little);
+                actual.initCartridge(&rom);
+                random.random().bytes(&actual.bus.iwram);
+                actual.cpu.cpsr = mode;
+                for ([_]u4{ 0, 3, 8, 12, 14 }) |reg|
+                    actual.cpu.writeGeneralRegister(reg, random.random().int(u32));
+                actual.cpu.writeGeneralRegister(13, stack);
+                var reference = actual;
+                reference.bus.immediate_dma_at = std.math.maxInt(u64);
+                try reference.cpu.step(&reference.bus);
+                try actual.cpu.step(&actual.bus);
+                reference.bus.immediate_dma_at = null;
+                try std.testing.expectEqualDeep(reference.cpu, actual.cpu);
+                try std.testing.expectEqualDeep(reference.bus, actual.bus);
+            }
+        }
+    }
+}
+
 test "mapped ARM round trip redirects registers only when the refill fits" {
     for ([_]u32{ 0x112f_ff10, 0x11a0_f000 }) |word| { // BXNE r0, MOVNE pc, r0
         var initial: Machine = undefined;

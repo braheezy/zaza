@@ -2576,3 +2576,120 @@ release binaries, with eight runs per engine for interrupts and four elsewhere:
 Removing mapping handoffs alone left the interrupt throughput gap intact.
 The next interpreter experiment should target the Thumb redraw loop and measure
 the cost of fetch, decode and retirement per guest iteration. [IRQ runs](../.zig-cache/bench/arm-interpreter/irq-release.log)
+
+### Five interpreter experiments on the original interrupt demo
+
+At `eb5d101`, six rounds rotated independent ReleaseFast builds and mGBA
+through 3,000 rendered frames from boot with emibios and no input. FPS is
+frames per process CPU second. Changes are median within-round throughput
+ratios. All five prototypes matched the baseline BMPs at frames 300, 700 and
+3,000, including a checkpoint restore after the input segment.
+
+| Build | Median FPS | Paired change |
+| --- | ---: | ---: |
+| Current interpreter | 3,438 | |
+| Direct BIOS word fetch before the cartridge and RAM checks | 3,423 | +1.01% |
+| Select a Thumb loop specialized for the prefetch setting at entry | 3,452 | +0.64% |
+| Stream cartridge Thumb while an asserted IRQ is masked | 3,402 | +0.39% |
+| Bypass IRQ prefix replay | 3,326 | −2.55% |
+| Replace indirect Thumb handler calls with an inlined opcode-family switch | 2,423 | −29.57% |
+| mGBA | 4,597 | |
+
+Eight more rounds narrowed the BIOS fetch result to +0.28% (five wins)
+and the Thumb prefetch result to −0.17% (four wins). Keep all five builds
+as experiments. [Screening runs](../.zig-cache/bench/arm-interpreter/multi-irq.log) · [Confirmation](../.zig-cache/bench/arm-interpreter/multi-confirm.log)
+
+A separate counter build classified every call to the bus's scalar
+`fetch32` entry point. All 22,406,204 cartridge calls took the existing
+direct read. The remaining 4,861,978 calls fetched BIOS words through the
+fallback. Paired branch refills and streamed instructions have separate
+entry points. These counts describe call coverage rather than time.
+[Fetch counters](../.zig-cache/bench/arm-interpreter/fetchcounts.log)
+
+### A shared device deadline across ARM and Thumb
+
+Starting from `eb5d101`, standard BIOS and cartridge execution can change
+instruction set and instruction mapping within one scheduler interval. The
+ARM loop selects its IRQ sampling rule at entry. A register write that makes
+an IRQ visible, an unmask with a pending IRQ, and device deadlines still
+end execution before the next guest instruction. The regression test keeps
+an IRQ asserted across an ARM BIOS vector, a cartridge Thumb callback and
+an ARM exception return, then checks re-entry before foreground execution.
+
+Eight rotated ReleaseFast runs per build measured the full interrupt ROM
+with emibios, no input and 3,000 rendered frames from boot. Controls used
+four pairs each. Rates are median frames per process CPU second.
+
+| ROM | Previous | Shared interval | Shared interval without IRQ replay | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| interrupts.gba | 3,458 | 3,494 | 3,436 | 4,716 |
+| Van Helsing | 4,358 | 4,237 | | |
+| Shrek video | 6,582 | 6,586 | | |
+
+The shared interval gained 0.96% in the median paired IRQ comparison and
+won seven of eight rounds. Disabling IRQ replay exercised the full guest
+handler through ordinary execution and was within 0.02% of the previous
+production build in the paired comparison. An earlier version rechecked the
+mapping and used a runtime pending-IRQ flag inside ARM execution. It lost
+3.4% to the previous build. [Final IRQ runs](../.zig-cache/bench/arm-interpreter/interval-final-irq.log) · [First version](../.zig-cache/bench/arm-interpreter/code-interval.log)
+
+All 243 tests passed. The production build matched 65 serialized reference
+states across five ROMs. The ordinary-only IRQ build also matched the
+previous and production framebuffers at frames 300, 700 and 3,000 with a
+checkpoint restore. [State comparisons](../.zig-cache/bench/arm-interpreter/interval-final-states.log)
+
+### Host CPU time by active guest routine on the original interrupt demo
+
+Twelve fresh 3,000-frame boots per emulator sampled the host and guest PCs
+together with a process CPU timer. The ROM matches the local symbolized
+ELF build's accompanying GBA file by SHA-256. The probes used ordinary frame
+execution, including redraw, with six sampling intervals and alternating
+emulator order. There were 3,213 Zaza samples and 2,323 mGBA samples.
+Times below multiply each emulator's sample fractions by its uninstrumented
+median CPU time. They include device work while a guest PC is current.
+Pipeline conventions can also place a sample beside the executing instruction.
+Interpret the estimates at routine granularity.
+
+| Active guest code | Zaza ms | mGBA ms | Difference ms |
+| --- | ---: | ---: | ---: |
+| Cartridge ARM IRQ wrapper | 268 | 162 | +106 |
+| BIOS | 102 | 42 | +60 |
+| Thumb IRQ callback | 104 | 84 | +20 |
+| Label drawing | 341 | 310 | +31 |
+| Glyph layout | 51 | 40 | +11 |
+| Main and other | 0 | 14 | −14 |
+
+The ARM wrapper and BIOS together account for about 166 ms of the 213 ms
+difference. The redraw inner loop is a subset of label drawing. Its estimated
+147 vs 102 ms does not explain most of the full-ROM difference. The wrapper
+samples include ARM dispatch, register-list transfers, bus reads and writes.
+[Guest and host attribution](../.zig-cache/bench/arm-interpreter/guesttime/attribution.log)
+
+One prototype used an absolute bus-plus-internal cycle deadline during
+ordinary ARM execution, publishing elapsed and deferred cycles on exits and
+synchronized bus accesses. Nine rounds produced 3,469 FPS on the current
+build, 3,460 on the prototype and 4,602 on mGBA. Median paired throughput
+changed by +0.05%. Another prototype charged a multi-register IWRAM stack
+transfer once, including sparse lists with banked LR. Both passed all 243
+tests. [Clock experiment](../.zig-cache/bench/arm-interpreter/scalarclock.log) ·
+[Stack transfer timings](../.zig-cache/bench/arm-interpreter/armstack.log)
+
+The retained ARM implementation uses the existing contiguous-register path
+first. For remaining eligible SP-based transfers in IWRAM it selects the bank
+once and charges all data beats together. The register list still reads or
+writes the active CPU bank, including IRQ and FIQ registers. Transfers across
+a physical mirror boundary or with pending DMA use individual accesses.
+
+| Original ROM, 3,000 frames from boot | Before FPS | After FPS | Median paired throughput change | Faster rounds |
+| --- | ---: | ---: | ---: | ---: |
+| ziggba interrupts | 3,480 | 3,591 | +3.27% | 10/10 |
+| Van Helsing | 3,941 | 4,203 | +5.01% | 5/5 |
+| Golden Sun | 3,655 | 3,671 | +1.01% | 4/5 |
+
+mGBA ran the interrupt demo at 4,664 FPS in the same rotation. All 244 tests
+passed, including a per-beat comparison across IRQ, FIQ and system banks and
+IWRAM mirrors. All 65 serialized reference states matched on five ROMs.
+[IRQ timings](../.zig-cache/bench/arm-interpreter/stack-ordered-irq.log) ·
+[Van Helsing](../.zig-cache/bench/arm-interpreter/stack-ordered-van.log) ·
+[Golden Sun](../.zig-cache/bench/arm-interpreter/stack-ordered-gold.log) ·
+[State comparisons](../.zig-cache/bench/arm-interpreter/armstack-ordered-states.log)

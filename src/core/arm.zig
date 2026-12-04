@@ -250,6 +250,28 @@ fn executeArmBlockTransfer(
         }
     }
 
+    // The active bank supplies SP and LR for ordinary ARM stack saves and restores.
+    if (@hasDecl(@TypeOf(bus.*), "iwramRegisterBytes") and base_register == 13 and
+        !special and !base_in_list and registers & (1 << program_counter) == 0 and count >= 2)
+    {
+        if (bus.iwramRegisterBytes(address, count)) |bytes| {
+            var offset: usize = 0;
+            while (registers != 0) : (offset += 4) {
+                const reg: u4 = @intCast(@ctz(registers));
+                registers &= registers - 1;
+                const word = bytes[offset..][0..4];
+                if (load) {
+                    self.writeGeneralRegister(reg, std.mem.readInt(u32, word, .little));
+                } else {
+                    std.mem.writeInt(u32, word, self.readRegister(reg), .little);
+                }
+            }
+            if (load) self.internal_cycles += 1;
+            if (writeback) self.writeGeneralRegister(base_register, updated_base);
+            return;
+        }
+    }
+
     var target: ?u32 = null;
     while (registers != 0) {
         const register: u4 = @intCast(@ctz(registers));

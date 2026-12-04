@@ -284,7 +284,8 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
     // Take an enabled IRQ before choosing the runner for its vector.
     const mapping = bus.codeRegion(self.cpu.instruction_address);
     const arm = self.cpu.inArmState();
-    if (bus.irqLine()) {
+    const pending_irq = bus.irqLine();
+    if (pending_irq) {
         if (self.cpu.instruction_address == 0x18) {
             const steps = try cache.irq.run(self, limit, interval);
             if (steps != 0) return steps;
@@ -293,13 +294,12 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
             try self.stepTimed();
             return 1;
         }
-        if (arm) return self.runInterpreter(limit, true, mapping, true);
-        return self.runInterpreter(limit, false, mapping, true);
     }
-    const region = mapping orelse {
-        if (arm) return self.runInterpreter(limit, true, null, false);
-        return self.runInterpreter(limit, false, null, false);
-    };
+    const region = mapping orelse return if (arm) self.runArmForMapping(limit, null, pending_irq) else self.runScalarThumb(limit);
+    // RAM runners observe writable code and can consult the host JIT.
+    // A masked pending IRQ can become visible after a guest status change.
+    if (pending_irq and region != .bios and region != .rom)
+        return if (arm) self.runArmInterval(limit, region, true) else self.runScalarThumb(limit);
     return switch (region) {
         inline .ewram, .iwram, .vram => |ram| blk: {
             if (!arm) break :blk self.runBatch(limit, .{ .mapped_thumb = ram });
@@ -310,9 +310,9 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
                 break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, true);
             break :blk self.runBatchWithHint(limit, .{ .ram_arm = ram }, hint, false);
         },
-        .bios => if (arm) self.runInterpreter(limit, true, region, false) else self.runBatch(limit, .{ .mapped_thumb = .bios }),
-        .rom => blk: {
-            if (arm) break :blk self.runInterpreter(limit, true, region, false);
+        .bios, .rom => blk: {
+            if (profile == .standard or arm or region != .rom or pending_irq)
+                break :blk self.runCodeInterval(limit, region, pending_irq, &cache.thumb, profile == .standard);
             if (profile != .standard) {
                 if (try trace.run(self, next, limit, interval)) |run| {
                     if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
@@ -324,30 +324,47 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
             defer if (profile.observedRead() != null) {
                 bus.observed_read = null;
             };
-            break :blk self.runThumbBatch(limit, interval, &cache.thumb);
+            break :blk self.runThumbInterval(.rom, limit, interval, &cache.thumb);
         },
     };
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.
 // The ordinary handler executes any instruction that needs the full bus.
-fn runThumbBatch(self: *Machine, limit: usize, interval: u64, cache: *Cpu.PollCache) !usize {
+fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usize, interval: u64, cache: *Cpu.PollCache) !usize {
     const bus = &self.bus;
-    const code = bus.codeMapping(.rom);
-    const prefix = self.cpu.runReadOnlyThumbUntil(bus, code, limit, interval, cache);
-    var count = prefix.instructions;
-    if (self.retireStream(prefix.cycles, prefix.edge_cycles)) return count;
+    const code = bus.codeMapping(mapping);
+    var count: usize = 0;
+    if (mapping == .rom) {
+        const prefix = self.cpu.runReadOnlyThumbUntil(bus, code, limit, interval, cache);
+        count = prefix.instructions;
+        if (self.retireStream(prefix.cycles, prefix.edge_cycles)) return count;
+    }
     while (count < limit) {
         const remaining = bus.batch_deadline - self.elapsed_cycles;
-        const run = self.cpu.runRomThumb(bus, code, limit - count, remaining);
-        count += run.steps;
-        if (self.retireStream(run.cycles, run.edge_cycles) or count == limit) break;
-
-        const cycles = try self.stepInstruction(.thumb, bus);
+        if (mapping == .rom) {
+            const run = self.cpu.runRomThumb(bus, code, limit - count, remaining);
+            count += run.steps;
+            if (self.retireStream(run.cycles, run.edge_cycles)) break;
+        } else {
+            const run = self.cpu.runMappedThumb(bus, code, limit - count, remaining -| 1);
+            self.elapsed_cycles += run.cycles;
+            bus.deferred_cycles += run.cycles;
+            count += run.steps;
+        }
+        if (count == limit) break;
+        const cycles = blk: {
+            bus.executing_bios = mapping == .bios;
+            defer bus.executing_bios = false;
+            break :blk try self.stepInstruction(.thumb, bus);
+        };
         count += 1;
         if (self.retireTimedInstruction(cycles)) break;
         const region = self.cpu.instruction_address >> 24;
-        if (region < 0x08 or region > 0x0D or self.cpu.inArmState()) break;
+        if (self.cpu.inArmState()) break;
+        if (mapping == .rom) {
+            if (region < 0x08 or region > 0x0D) break;
+        } else if (self.cpu.instruction_address >= Bus.bios_size_bytes) break;
     }
     return count;
 }
@@ -363,50 +380,81 @@ inline fn retireStream(self: *Machine, cycles: u64, edge_cycles: u64) bool {
     return true;
 }
 
-/// Run the interpreter to a device deadline, an ISA switch or an accelerated mapping.
-fn runInterpreter(self: *Machine, limit: usize, comptime arm: bool, mapping: ?Bus.CodeRegion, comptime pending_irq: bool) !usize {
+/// Execute BIOS and cartridge code against one device deadline, including ISA exchanges.
+fn runCodeInterval(self: *Machine, limit: usize, entry_mapping: Bus.CodeRegion, entry_irq: bool, poll: *Cpu.PollCache, comptime follow: bool) !usize {
+    var count: usize = 0;
+    var mapping = entry_mapping;
+    var pending_irq = entry_irq;
+    while (count < limit) {
+        const remaining = self.bus.batch_deadline - self.elapsed_cycles;
+        if (self.cpu.inArmState()) {
+            count += try self.runArmForMapping(limit - count, mapping, pending_irq);
+        } else if (mapping == .rom) {
+            count += try self.runThumbInterval(.rom, limit - count, remaining, poll);
+        } else {
+            count += try self.runThumbInterval(.bios, limit - count, remaining, poll);
+        }
+        if (!follow or count == limit or self.elapsed_cycles >= self.bus.batch_deadline) break;
+        pending_irq = self.bus.irqLine();
+        if (pending_irq and !self.cpu.irqMasked()) break;
+        mapping = self.bus.codeRegion(self.cpu.instruction_address) orelse break;
+        if (mapping != .bios and mapping != .rom) break;
+    }
+    return count;
+}
+
+/// Select the IRQ sampling rule once for this stretch of ARM code.
+inline fn runArmForMapping(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, pending_irq: bool) !usize {
+    if (pending_irq) return self.runArmInterval(limit, mapping, true);
+    return self.runArmInterval(limit, mapping, false);
+}
+
+/// Retire ordinary ARM instructions until the device, mapping, or CPU mode needs attention.
+fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, comptime pending_irq: bool) !usize {
     const bus = &self.bus;
-    if (arm) bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles + (bus.batch_deadline - self.elapsed_cycles);
-    defer if (arm) {
-        bus.irq_access_deadline = 0;
-    };
-    var retired: usize = 0;
-    // A ROM arithmetic span is profitable at entry. BIOS decompressors interleave
-    // spans with scalar memory operations, so resume their span after a handoff.
-    if (arm and !pending_irq and mapping == .rom) {
-        const budget = bus.batch_deadline - self.elapsed_cycles -| 1;
-        const span = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit, budget);
-        retired = span.steps;
+    bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles + (bus.batch_deadline - self.elapsed_cycles);
+    defer bus.irq_access_deadline = 0;
+    var count: usize = 0;
+    if (!pending_irq and mapping == .rom) {
+        const span = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit, bus.batch_deadline - self.elapsed_cycles -| 1);
+        count = span.steps;
         self.elapsed_cycles += span.cycles;
         bus.deferred_cycles += span.cycles;
     }
-    while (retired < limit) {
-        if (arm and !pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
-            const budget = bus.batch_deadline - self.elapsed_cycles -| 1;
-            const span = self.cpu.runBiosArm(bus, bus.codeMapping(.bios), limit - retired, budget);
-            retired += span.steps;
+    while (count < limit) {
+        if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
+            const span = self.cpu.runBiosArm(bus, bus.codeMapping(.bios), limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
+            count += span.steps;
             self.elapsed_cycles += span.cycles;
             bus.deferred_cycles += span.cycles;
-            if (retired == limit) break;
+            if (count == limit) break;
         }
-        const address = self.cpu.instruction_address;
-        const cycles = if (arm) blk: {
-            bus.executing_bios = address < Bus.bios_size_bytes;
+        const pc = self.cpu.instruction_address;
+        bus.executing_bios = pc < Bus.bios_size_bytes;
+        const cycles = blk: {
             defer bus.executing_bios = false;
             break :blk try self.stepInstruction(.arm, bus);
-        } else try self.stepInstruction(.sample_irq, bus);
-        retired += 1;
-        if (self.retireTimedInstruction(cycles)) break;
-        if (self.cpu.inArmState() != arm or (pending_irq and !self.cpu.irqMasked())) break;
-        if ((address ^ self.cpu.instruction_address) >> 24 != 0) {
-            if (!arm) break;
-            switch (self.cpu.instruction_address >> 24) {
-                2, 3, 6 => break,
-                else => {},
-            }
-        }
+        };
+        count += 1;
+        if (self.retireTimedInstruction(cycles) or !self.cpu.inArmState()) break;
+        if (pending_irq and !self.cpu.irqMasked()) break;
+        if ((pc ^ self.cpu.instruction_address) >> 24 != 0) break;
     }
-    return retired;
+    return count;
+}
+
+/// Execute Thumb through the live bus when a direct instruction mapping is unavailable.
+fn runScalarThumb(self: *Machine, limit: usize) !usize {
+    const region = self.cpu.instruction_address >> 24;
+    var count: usize = 0;
+    while (count < limit) {
+        const cycles = try self.stepInstruction(.sample_irq, &self.bus);
+        count += 1;
+        if (self.retireTimedInstruction(cycles)) break;
+        if (self.cpu.inArmState() or self.cpu.instruction_address >> 24 != region) break;
+        if (self.bus.irqLine() and !self.cpu.irqMasked()) break;
+    }
+    return count;
 }
 
 const BatchMode = union(enum) {
@@ -608,7 +656,7 @@ test "an uninterrupted CPU batch stops at the first display edge" {
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
 }
 
-test "BIOS batch hands off to the Thumb cartridge runner" {
+test "one device interval follows BIOS ARM into cartridge Thumb" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);
     bios[0..4].* = .{ 0x10, 0xFF, 0x2F, 0xE1 }; // BX r0.
@@ -618,16 +666,43 @@ test "BIOS batch hands off to the Thumb cartridge runner" {
     batched.cpu.registers[0] = Bus.rom_base | 1;
     var reference = batched;
 
-    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(32));
-    try reference.stepTimed();
-    try std.testing.expectEqual(Bus.rom_base, batched.cpu.instruction_address);
-    try std.testing.expect(!batched.cpu.inArmState());
     const count = try batched.stepBatch(32);
+    try std.testing.expectEqual(@as(usize, 32), count);
     for (0..count) |_| try reference.stepTimed();
     try std.testing.expectEqual(@as(u32, 42), batched.cpu.registers[1]);
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqualDeep(reference.bus, batched.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+}
+
+test "an IRQ interval crosses the Thumb callback and ARM return before resampling the IRQ" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0x18..0x1c], 0xe12fff10, .little); // BX r0
+    std.mem.writeInt(u32, bios[0x30..0x34], 0xe25ef004, .little); // SUBS pc,lr,#4
+    var rom: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, rom[0..4], 0xe2855001, .little); // foreground ADD r5,r5,#1
+    std.mem.writeInt(u16, rom[16..18], 0x3401, .little); // callback ADD r4,#1
+    std.mem.writeInt(u16, rom[18..20], 0x4708, .little); // BX r1
+    var machine: Machine = undefined;
+    machine.initCartridgeWithBios(&rom, &bios);
+    machine.cpu.registers[0] = Bus.rom_base + 17;
+    machine.cpu.registers[1] = 0x30;
+    machine.bus.irq_enable = 2;
+    machine.bus.ime_enabled = true;
+    machine.bus.requestInterrupt(2);
+    var reference = machine;
+    for ([_]usize{ 1, 4, 1 }) |expected| {
+        const count = try machine.stepBatch(if (expected == 4) 16 else 1);
+        try std.testing.expectEqual(expected, count);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    }
+    try std.testing.expectEqual(@as(u32, 0x18), machine.cpu.instruction_address);
+    try std.testing.expectEqual(@as(u32, 1), machine.cpu.registers[4]);
+    try std.testing.expectEqual(@as(u32, 0), machine.cpu.registers[5]);
 }
 
 test "mixed ARM execution keeps BIOS visibility correct across cartridge branches" {
@@ -2307,7 +2382,7 @@ test "masked ARM batches preserve BIOS read protection and sample IRQ on unmask"
             batched.bus.requestInterrupt(2);
 
             var reference = batched;
-            try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(6));
+            try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(if (acknowledge) 3 else 6));
             for (0..3) |_| try reference.stepTimed();
             try std.testing.expectEqual(@as(u32, if (entry == 0x100) 0x12345678 else 0), batched.cpu.registers[6]);
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
