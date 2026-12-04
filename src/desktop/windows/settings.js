@@ -11,6 +11,7 @@ const choices = {
   scaling: ['Integer', 'Fractional'],
   filtering: ['Nearest neighbor', 'Bicubic'],
   pixel_grid: ['Off', 'Light', 'Strong'],
+  sharpness: ['Off', 'Light', 'Strong'],
   muted: ['Off', 'On']
 };
 const channelNames = ['Square 1', 'Square 2', 'Wave', 'Noise', 'Direct Sound A', 'Direct Sound B'];
@@ -31,7 +32,7 @@ function describe(field, value) {
   return choices[field][value];
 }
 const settingNames = {
-  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid',
+  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
   volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
 };
 function overrideValue(field, value) {

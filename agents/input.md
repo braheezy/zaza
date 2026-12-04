@@ -67,7 +67,7 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 contains the game pixels without the FPS overlay or window scaling.
 
 Choose **File → Save Processed Screenshot…** to export the game at its current
-viewport size in backing pixels, including the active display profile, filtering,
+viewport size in backing pixels, including the active display profile, filtering, sharpness,
 and LCD pixel grid. Letterboxing and player overlays are
 excluded. Both screenshot commands capture the frame before the save dialog opens.
 
@@ -305,7 +305,7 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | --- | --- |
 | `profile` | 0 Raw, 1 Original GBA, 2 GBA SP |
 | `scaling`, `filtering` | 0 integer or nearest neighbor, respectively. 1 fractional or bicubic. |
-| `pixel_grid` | 0 Off (default), 1 Light, 2 Strong. |
+| `pixel_grid`, `sharpness` | 0 Off (default), 1 Light, 2 Strong. |
 | `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
 | `keyboard` | Ten comma-separated physical key names in A, B, Select, Start, Right, Left, Up, Down, R, L order. |
@@ -570,11 +570,13 @@ The local cable supports normal 8-bit and 32-bit transfers and two-player 16-bit
 
 ## Display profiles
 
-Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, filtering, and LCD pixel grid together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.
+Open **Zaza → Settings…** (⌘,) to edit the display profile, scaling, filtering, sharpness, and LCD pixel grid together. Choose **Defaults for all games** or **This game**. Each game setting can inherit its displayed default or use a specific value. You can switch scopes before choosing **Save Changes**. **Cancel** discards the draft. Display, Input, and Audio share the scope selector. With a ROM loaded, open **Overrides** to review its custom values across all three panes. **Use default** clears one override and **Use all defaults** clears them together. Both take effect on **Save Changes**. The quick menus change the game override for a setting that has one, or the global default otherwise.
 
 Choose **Display → Display Profile** to preview the current frame, even while paused. **Raw** is the default. **Original GBA** approximates the reflective screen with muted primaries and lower contrast. **GBA SP (AGS-101)** approximates the backlit screen with brighter whites and deeper blacks. These are visual approximations. Profiles normally change the global default. To give one game its own profile, choose **Remember for This Game** first, then choose a profile. Zaza remembers the choice across launches and matches the loaded ROM by content, including the result of any patch. **Use Global Default** clears the override and immediately applies the current default. Native screenshots and replay hashes use the original framebuffer.
 
 Choose **Display → LCD Pixel Grid → Light** or **Strong** to darken the gaps between GBA pixels. The grid fades out at native resolution and below. Choose **Off** for a clean image. To set a different strength for one ROM, open **Settings → Display**, select **This game**, and change **LCD pixel grid**.
+
+Choose **Display → Sharpness → Light** or **Strong** to increase contrast along sprite, text, and background edges. **Off** is the default. Sharpness applies before scaling, color correction, and the LCD grid. Choose **Settings → Display → This game → Sharpness** to save a different strength for one ROM.
 
 ### Window scaling
 

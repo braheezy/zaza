@@ -30,6 +30,7 @@ pub const Action = enum(isize) {
     toggle_fractional_scaling,
     toggle_bicubic,
     pixel_grid,
+    sharpness,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -66,6 +67,7 @@ fractional_scaling_item: *Id,
 bicubic_item: *Id,
 profile_items: [3]*Id,
 pixel_grid_items: [3]*Id,
+sharpness_items: [3]*Id,
 interface_size_items: [InterfaceSize.percentages.len]*Id,
 remember_profile_item: *Id,
 use_global_profile_item: *Id,
@@ -180,12 +182,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
     const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
-    const grid = addSubmenu(display_menu, "LCD Pixel Grid");
-    var pixel_grid_items: [3]*Id = undefined;
-    for (&pixel_grid_items, [_][:0]const u8{ "Off", "Light", "Strong" }, 0..) |*item, title, i| {
-        item.* = addCommand(grid, target, action, .pixel_grid, title, "");
-        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
-    }
+    const pixel_grid_items = addStrengthMenu(display_menu, target, action, .pixel_grid, "LCD Pixel Grid");
+    const sharpness_items = addStrengthMenu(display_menu, target, action, .sharpness, "Sharpness");
     const profiles = addSubmenu(display_menu, "Display Profile");
     send(profiles, "setAutoenablesItems:", void, .{false});
     var profile_items: [3]*Id = undefined;
@@ -233,6 +231,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .fractional_scaling_item = fractional_scaling_item,
         .bicubic_item = bicubic_item,
         .pixel_grid_items = pixel_grid_items,
+        .sharpness_items = sharpness_items,
         .profile_items = profile_items,
         .interface_size_items = interface_size_items,
         .remember_profile_item = remember_profile_item,
@@ -276,6 +275,8 @@ pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loa
     const profile = settings.effective(.profile);
     const grid = settings.effective(.pixel_grid);
     for (menu.pixel_grid_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == grid))});
+    const sharpness = settings.effective(.sharpness);
+    for (menu.sharpness_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == sharpness))});
     const local = settings.overrides.profile != null;
     for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
@@ -447,6 +448,16 @@ fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
     defer menu.release();
     send(item, "setSubmenu:", void, .{menu});
     return menu;
+}
+
+fn addStrengthMenu(parent: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8) [3]*Id {
+    const menu = addSubmenu(parent, title);
+    var items: [3]*Id = undefined;
+    for (&items, [_][:0]const u8{ "Off", "Light", "Strong" }, 0..) |*item, label, i| {
+        item.* = addCommand(menu, target, selector, action, label, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    return items;
 }
 
 fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8, key: [:0]const u8) *Id {

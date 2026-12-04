@@ -20,6 +20,7 @@ test {
     _ = @import("desktop/desktop_config.zig");
     _ = @import("desktop/preferences.zig");
     _ = @import("media/processed_screenshot.zig");
+    _ = @import("media/sharpness.zig");
     _ = @import("desktop/hid_gamepad.zig");
     _ = @import("state/state_file.zig");
     _ = @import("state/mgba_state.zig");

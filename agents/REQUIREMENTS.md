@@ -179,7 +179,7 @@ The macOS player supports integer and fractional scaling with selectable nearest
 
 The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.
 
-The desktop player supports Light and Strong LCD pixel grids with global and per-game settings. Sharpness enhancement and CRT filters remain open.
+The desktop player supports adjustable sharpness and LCD pixel grids with global and per-game settings. CRT filters remain open.
 
 - [x] **REQ-036 — Color reproduction**
 
@@ -317,7 +317,7 @@ The desktop player supports named per-ROM groups of CodeBreaker cheats, includin
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, sharpness, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 

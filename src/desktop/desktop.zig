@@ -30,6 +30,7 @@ const History = @import("../state/rewind.zig");
 const Movie = @import("desktop_movie.zig");
 const LastSession = @import("last_session.zig");
 const Recording = @import("desktop_recording.zig");
+const Sharpness = @import("../media/sharpness.zig");
 const screenshot = @import("../media/screenshot.zig");
 
 const frame_period_ns = @import("libzaza").frame_period_ns;
@@ -307,6 +308,7 @@ const App = struct {
     menu: Menu = undefined,
     bicubic: std.atomic.Value(bool) = .init(false),
     fractional_scaling: std.atomic.Value(bool) = .init(false),
+    sharpness: std.atomic.Value(u8) = .init(0),
     pixel_grid: std.atomic.Value(u32) = .init(0),
     display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
@@ -478,6 +480,7 @@ const App = struct {
         app.menu.checkDisplay(settings, app.game != null);
         app.display_profile.store(settings.effective(.profile), .monotonic);
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
+        app.sharpness.store(settings.effective(.sharpness), .monotonic);
         app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
         app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
         app.applyAudioLocked(settings.playback(app.launch_audio));
@@ -598,7 +601,7 @@ const App = struct {
                 app.editSettings(app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
-            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .pixel_grid, .remember_game_profile, .use_global_profile => {
+            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
@@ -606,6 +609,7 @@ const App = struct {
                 switch (action) {
                     .remember_game_profile => if (rom != null) try Settings.store(.profile, rom, settings.effective(.profile)),
                     .use_global_profile => if (rom != null) try Settings.store(.profile, rom, null),
+                    .sharpness => try settings.storeEffective(.sharpness, rom, @intCast(slot)),
                     .pixel_grid => try settings.storeEffective(.pixel_grid, rom, @intCast(slot)),
                     .display_profile => try settings.storeEffective(.profile, rom, @intCast(slot)),
                     .toggle_fractional_scaling => try settings.storeEffective(.scaling, rom, 1 - settings.effective(.scaling)),
@@ -698,8 +702,9 @@ const App = struct {
             const window = app.core.windows.getValue(app.window_id);
             break :blk Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
         };
+        var sharpened: video.Frame = undefined;
         const image: @import("../media/processed_screenshot.zig") = .{
-            .frame = &frame,
+            .frame = Sharpness.apply(&frame, app.sharpness.load(.monotonic), &sharpened),
             .width = @intFromFloat(@round(viewport.width)),
             .height = @intFromFloat(@round(viewport.height)),
             .viewport_width = viewport.width,
@@ -1256,10 +1261,12 @@ const App = struct {
         defer target.release();
         const new_frame = renderer.uploaded_revision != app.frame_revision;
         renderer.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, new_frame and app.frame_revision != 0);
-        if (new_frame or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
+        const sharpness = app.sharpness.load(.monotonic);
+        if (new_frame or sharpness != renderer.uploaded_sharpness or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
             (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
-            renderer.upload(window.queue, &app.frame, app.display_fps, app.display_speed_notice, app.display_meters);
+            renderer.upload(window.queue, &app.frame, sharpness, app.display_fps, app.display_speed_notice, app.display_meters);
+            renderer.uploaded_sharpness = sharpness;
             renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
             renderer.uploaded_revision = app.frame_revision;
@@ -1358,6 +1365,7 @@ const Renderer = struct {
     fps: Fps = .{},
     overlay_enabled: bool = false,
     uploaded_fps: ?u16 = null,
+    uploaded_sharpness: u8 = 0,
     uploaded_revision: ?u64 = null,
     uploaded_meters: ?Fps.Meters = null,
     uploaded_speed: ?Config.Speed = null,
@@ -1405,9 +1413,10 @@ const Renderer = struct {
         return .{ .pipeline = pipeline, .bind_group = bind_group, .texture = texture };
     }
 
-    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters) void {
+    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters) void {
         var pixels: [video.height][video.width][4]u8 = undefined;
-        for (&pixels, pixels_rgb) |*target_row, *source_row| {
+        var sharpened: video.Frame = undefined;
+        for (&pixels, Sharpness.apply(pixels_rgb, sharpness, &sharpened)) |*target_row, *source_row| {
             for (target_row, source_row) |*target, source| {
                 target.* = .{ source.red, source.green, source.blue, 255 };
             }

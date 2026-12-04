@@ -4,13 +4,14 @@ const AudioSettings = @import("audio_settings.zig");
 const Settings = @This();
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, scaling, filtering, pixel_grid, volume, muted, muted_channels };
+pub const Field = enum { profile, scaling, filtering, pixel_grid, sharpness, volume, muted, muted_channels };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
     .scaling = .{ .max = 1 },
     .filtering = .{ .max = 1 },
     .pixel_grid = .{ .max = 2 },
+    .sharpness = .{ .max = 2 },
     .volume = .{ .max = 100, .initial = 30 },
     .muted = .{ .max = 1 },
     .muted_channels = .{ .max = 63 },
