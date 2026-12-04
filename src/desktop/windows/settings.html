@@ -31,6 +31,7 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
 <header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
 <section id="display" class="card">
+<label class="row">Apply graphics preset<select id="graphics-preset"><option value="" disabled selected>Choose a preset…</option></select></label>
 <label class="row">Display profile<select data-field="profile"></select></label>
 <label class="row">Scaling<select data-field="scaling"></select></label>
 <label class="row">Filtering<select data-field="filtering"></select></label>

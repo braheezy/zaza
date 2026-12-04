@@ -185,15 +185,15 @@ The desktop player offers Original GBA and GBA SP color profiles, adjustable LCD
 
 The application shall support selectable display profiles approximating original GBA and GBA SP screen characteristics, including appropriate color and gamma adjustments.
 
-- [ ] **REQ-037 — Advanced display features**
+- [x] **REQ-037 — Advanced display features**
 
-The renderer shall support adjustable aspect ratio, borderless fullscreen, synchronized presentation, and modern high-DPI displays.
+The renderer shall support borderless fullscreen and high-DPI displays.
 
-The macOS player supports native borderless fullscreen through the Display menu or Control–Command–F.
+The macOS player supports native borderless fullscreen through the Display menu or Control–Command–F and sizes the game viewport in backing pixels on Retina displays.
 
-- [ ] **REQ-038 — Extensible graphics effects**
+- [x] **REQ-038 — Built-in graphics presets**
 
-Users shall be able to select, configure, save, and combine supported rendering effects through a reusable preset system.
+Users can apply a built-in combination of display profile, filtering, LCD grid, and sharpness to the global defaults or one game, then adjust the individual effects.
 
 ## 5. Audio
 

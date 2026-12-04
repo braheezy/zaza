@@ -580,6 +580,8 @@ Choose **Display → Sharpness → Light** or **Strong** to increase contrast al
 
 ### Window scaling
 
+In **Settings → Display**, choose the scope, then use **Apply graphics preset**. **Clean pixels** uses raw colors with no grid or sharpening. **Original handheld** pairs the Original GBA profile with a light grid. **Backlit SP** pairs the GBA SP profile with a light grid and light sharpening. All three use nearest-neighbor filtering and preserve your window scaling. You can adjust the individual effects before choosing **Save Changes**.
+
 Choose **Display → Enter Full Screen** or press **Control–Command–F** to play borderless on the current display. Press the shortcut again to return to the previous window size and position. The game keeps its 3:2 aspect ratio and uses the selected integer or fractional scaling mode.
 
 Choose **Display → Interface Size** in the player to set the size of the game library, Settings, and the keyboard, cheat, and save-state editors. **100%** is the default. **125%** and **150%** enlarge text and controls together. Dialogs grow to fit the active display’s available space. Newly opened dialogs use the selected size across games and launches.

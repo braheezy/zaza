@@ -15,6 +15,18 @@ const choices = {
   muted: ['Off', 'On']
 };
 const channelNames = ['Square 1', 'Square 2', 'Wave', 'Noise', 'Direct Sound A', 'Direct Sound B'];
+const graphicsPresets = new Map([
+  ['Clean pixels', {profile: 0, filtering: 0, pixel_grid: 0, sharpness: 0}],
+  ['Original handheld', {profile: 1, filtering: 0, pixel_grid: 1, sharpness: 0}],
+  ['Backlit SP', {profile: 2, filtering: 0, pixel_grid: 1, sharpness: 1}]
+]);
+const preset = document.querySelector('#graphics-preset');
+for (const name of graphicsPresets.keys()) preset.add(new Option(name, name));
+preset.onchange = () => {
+  Object.assign(settings[scope.value], graphicsPresets.get(preset.value));
+  preset.value = '';
+  render();
+};
 const volume = document.querySelector('#volume');
 const channels = document.querySelector('#channels');
 function effective(field) {
