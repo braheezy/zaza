@@ -25,6 +25,7 @@ pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: ob
     const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = size };
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ frame, @as(usize, 3), @as(usize, 2), false });
     defer panel.release();
+    @import("../player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string(title)});
     const config = newConfiguration();

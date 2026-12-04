@@ -95,6 +95,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         rect(0, 0, 820, 560), @as(usize, 11), @as(usize, 2), false,
     });
     defer panel.release();
+    @import("../desktop/player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Game Library")});
     const content = send(panel, "contentView", *Id, .{});

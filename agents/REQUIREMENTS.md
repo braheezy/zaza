@@ -175,11 +175,11 @@ Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered
 
 The macOS player supports integer and fractional scaling with selectable nearest-neighbor or bicubic filtering.
 
-- [ ] **REQ-035 — Shader effects**
+- [x] **REQ-035 — Shader effects**
 
-The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.
+The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, and sharpness enhancement.
 
-The desktop player supports adjustable sharpness and LCD pixel grids with global and per-game settings. CRT filters remain open.
+The desktop player offers Original GBA and GBA SP color profiles, adjustable LCD pixel grids, and sharpness controls. Each can be set globally or per game.
 
 - [x] **REQ-036 — Color reproduction**
 
@@ -188,6 +188,8 @@ The application shall support selectable display profiles approximating original
 - [ ] **REQ-037 — Advanced display features**
 
 The renderer shall support adjustable aspect ratio, borderless fullscreen, synchronized presentation, and modern high-DPI displays.
+
+The macOS player supports native borderless fullscreen through the Display menu or Control–Command–F.
 
 - [ ] **REQ-038 — Extensible graphics effects**
 

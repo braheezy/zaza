@@ -92,7 +92,7 @@ recent_menu_item: *Id,
 resume_item: *Id,
 auto_resume_item: *Id,
 
-pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void) !@This() {
+pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void, window: *objc.app_kit.Window) !@This() {
     // Register one target for the application's lifetime. Each item's tag selects its action.
     const Target = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
@@ -171,6 +171,11 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "]",
     );
     const display_menu = addSubmenu(bar, "Display");
+    const full_screen = send(display_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
+        string("Enter Full Screen"), sel_registerName("toggleFullScreen:"), string("f"),
+    });
+    send(full_screen, "setTarget:", void, .{window});
+    send(full_screen, "setKeyEquivalentModifierMask:", void, .{objc.app_kit.EventModifierFlagControl | objc.app_kit.EventModifierFlagCommand});
     const sizes = addSubmenu(display_menu, "Interface Size");
     var interface_size_items: [InterfaceSize.percentages.len]*Id = undefined;
     inline for (InterfaceSize.percentages, 0..) |percent, i| {

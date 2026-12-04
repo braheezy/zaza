@@ -580,6 +580,8 @@ Choose **Display → Sharpness → Light** or **Strong** to increase contrast al
 
 ### Window scaling
 
+Choose **Display → Enter Full Screen** or press **Control–Command–F** to play borderless on the current display. Press the shortcut again to return to the previous window size and position. The game keeps its 3:2 aspect ratio and uses the selected integer or fractional scaling mode.
+
 Choose **Display → Interface Size** in the player to set the size of the game library, Settings, and the keyboard, cheat, and save-state editors. **100%** is the default. **125%** and **150%** enlarge text and controls together. Dialogs grow to fit the active display’s available space. Newly opened dialogs use the selected size across games and launches.
 
 Enable **Display → Fractional Scaling** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). Zaza measures the game viewport in backing pixels. On a 2× Retina display, a 720×480-point player has a 1440×960-pixel viewport. When even one GBA frame cannot fit at native resolution, either mode scales it down to keep the game visible. The Mac remembers the choice.

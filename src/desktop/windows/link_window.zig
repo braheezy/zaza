@@ -121,6 +121,7 @@ fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback) !void {
     const rect = Rect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 960, .height = 320 } };
     const panel = send(send(objc_getClass("NSPanel").?, "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ rect, @as(usize, 3), @as(usize, 2), false });
     defer panel.release();
+    @import("../player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Local Link Cable")});
     send(panel, "setSubtitle:", void, .{string("Player 1: arrows · Z/X · A/S · Return/Delete     |     Player 2: T/F/G/H · J/K · P/O · I/U")});

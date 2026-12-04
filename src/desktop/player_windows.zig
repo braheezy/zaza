@@ -46,6 +46,15 @@ pub fn bringForward() void {
     send(app, "activateIgnoringOtherApps:", void, .{true});
 }
 
+// NSWindowCollectionBehavior's fullscreen roles are mutually exclusive.
+const FullScreenRole = enum(usize) { primary = 1 << 7, auxiliary = 1 << 8, none = 1 << 9 };
+
+pub fn setFullScreenRole(window: anytype, role: FullScreenRole) void {
+    const role_mask = @intFromEnum(FullScreenRole.primary) | @intFromEnum(FullScreenRole.auxiliary) | @intFromEnum(FullScreenRole.none);
+    const behavior = send(window, "collectionBehavior", usize, .{});
+    send(window, "setCollectionBehavior:", void, .{(behavior & ~role_mask) | @intFromEnum(role)});
+}
+
 // Launch Services owns liveness. The temporary label only supplies the game title.
 fn labelPath(player: *Id) *Id {
     const pid = send(player, "processIdentifier", i32, .{});

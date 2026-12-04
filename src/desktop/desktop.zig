@@ -379,7 +379,8 @@ const App = struct {
         };
         app.window_id = window_id;
         app.player_window = window;
-        app.menu = try Menu.install(app, performCommand);
+        Players.setFullScreenRole(window, .primary);
+        app.menu = try Menu.install(app, performCommand, window);
         Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
         app.syncSettingsLocked();
         if (app.initial_rom) |path| {
