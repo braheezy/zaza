@@ -138,7 +138,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         send(item.*, "setRepresentedObject:", void, .{index});
     }
     _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
-    _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
+    const library = addCommand(file_menu, target, action, .library, "Game Library…", "l");
+    const command_shift = objc.app_kit.EventModifierFlagCommand | objc.app_kit.EventModifierFlagShift;
+    send(library, "setKeyEquivalentModifierMask:", void, .{command_shift});
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     const screenshot_item = addCommand(
         file_menu,

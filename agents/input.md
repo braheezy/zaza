@@ -144,6 +144,12 @@ games, Up reopens search and L still switches collections.
 Release the launch button before pressing it in the game. USB button numbers follow the device descriptor and can differ from
 the labels printed on the pad.
 
+## Keyboard navigation
+
+Press **⌘⇧L** to open the game library. Use **Left/Right** to browse and **Return** to play the displayed game or select a patch’s base. Press **/** to focus search, type a title, and press **Return** to launch the displayed match. While editing a search, the arrow keys move the caret and **Escape** clears the query. **Escape** also dismisses an open picker, returns from base selection, or closes the shelf.
+
+Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a focused button. In **Settings** (**⌘,**), the selected pane starts focused. Use the arrow keys to switch panes, then Tab to edit their controls. **⌘Return** saves changes and **Escape** discards them. In the keyboard editor, Escape cancels a binding in progress before it dismisses the editor.
+
 ## Game library
 
 Choose **File → Game Library…** and pick a folder. Zaza remembers the folder

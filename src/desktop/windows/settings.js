@@ -179,3 +179,25 @@ keyboard.onclick = () => {
 function acceptKeyboardLayout(encoded) {
   layouts[editingScope] = encoded;
 }
+
+document.querySelector('[name=pane]:checked').focus();
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.defaultPrevented) return;
+  if (event.altKey || event.ctrlKey || event.shiftKey) return;
+  if (controllerEditor.open) {
+    if (event.key === 'Escape' && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat && controllerEditor.dispatchEvent(new Event('cancel', {cancelable: true}))) {
+        controllerEditor.close();
+      }
+    }
+    return;
+  }
+  if (event.key === 'Escape' && !event.metaKey) {
+    event.preventDefault();
+    if (!event.repeat) document.querySelector('#cancel').click();
+  } else if (event.key === 'Enter' && event.metaKey) {
+    event.preventDefault();
+    if (!event.repeat) document.querySelector('#save').click();
+  }
+});

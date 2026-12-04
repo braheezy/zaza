@@ -7,6 +7,13 @@ fn class(comptime name: []const u8) *objc.objc.Class {
     return objc.objc.ExternClass(name, Id, objc.foundation.ObjectInterface, &.{}).class();
 }
 
+pub fn newConfiguration() *Id {
+    const config = send(class("WKWebViewConfiguration"), "new", *Id, .{});
+    const prefs = send(config, "preferences", *Id, .{});
+    send(prefs, "setTabFocusesLinks:", void, .{true});
+    return config;
+}
+
 pub fn run(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
     return runWithAction(allocator, title, size, html, prefix, {}, null, null);
 }
@@ -20,7 +27,9 @@ pub fn runWithAction(allocator: std.mem.Allocator, title: [:0]const u8, size: ob
     defer panel.release();
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string(title)});
-    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame});
+    const config = newConfiguration();
+    defer config.release();
+    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ frame, config });
     defer web.release();
     send(panel, "setContentView:", void, .{web});
     @import("../interface_size.zig").sizePanel(panel, web);

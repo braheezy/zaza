@@ -99,7 +99,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     send(panel, "setTitle:", void, .{string("Game Library")});
     const content = send(panel, "contentView", *Id, .{});
     var bridge: Bridge = .{ .io = io };
-    const config = send(class("WKWebViewConfiguration"), "new", *Id, .{});
+    const config = @import("../desktop/windows/web_dialog.zig").newConfiguration();
     defer config.release();
     try bridge.install(config);
     defer Bridge.uninstall(config);
@@ -107,6 +107,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer web.release();
     send(web, "setAutoresizingMask:", void, .{@as(usize, 18)});
     send(content, "addSubview:", void, .{web});
+    _ = send(panel, "makeFirstResponder:", bool, .{web});
     @import("../desktop/interface_size.zig").sizePanel(panel, web);
     load(web, "<body style='background:#191b20;color:#eee;font:18px -apple-system;padding:32px'>Scanning your game folder…</body>");
     const app = objc.app_kit.Application.sharedApplication();
@@ -154,7 +155,12 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 }
             }
         }
-        if (!job.done.load(.acquire)) continue;
+        if (!job.done.load(.acquire)) {
+            if (bridge.pending) |action| {
+                if (action == .close) return .close;
+            }
+            continue;
+        }
         if (entries == null) {
             entries = job.result catch {
                 load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button> or press Down on your controller.</body>");

@@ -52,6 +52,11 @@ document.addEventListener('keydown', event => {
   if (conflict && event.code === 'Escape') {
     event.preventDefault(); target.focus(); finish(); return;
   }
+  if (!target && event.code === 'Escape') {
+    event.preventDefault();
+    if (!event.repeat) cancel.click();
+    return;
+  }
   if (!target || conflict) return;
   event.preventDefault();
   if (event.repeat) return;

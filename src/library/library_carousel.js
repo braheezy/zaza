@@ -1,5 +1,36 @@
 // Presentation only. Native actions refer to the scan's original row, even after filtering.
 if (location.origin === 'https://library.zaza.invalid') {
+    document.addEventListener('keydown', event => {
+        if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey ||
+            event.altKey || event.shiftKey) return;
+        const dialog = document.querySelector('dialog[open]');
+        if (dialog) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                if (!event.repeat) dialog.close();
+            }
+            return;
+        }
+        const search = document.querySelector('#search');
+        if (event.key === '/' && !event.target.matches('input, select, textarea') && search) {
+            event.preventDefault();
+            search.focus();
+            search.select();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            if (event.repeat) return;
+            if (search && event.target === search && search.value) {
+                search.value = '';
+                search.dispatchEvent(new Event('input'));
+            } else {
+                globalThis.libraryController('back');
+            }
+        } else if (event.key === 'Enter' && (event.target === document.body || event.target === search)) {
+            const play = document.querySelector('#carousel:not([hidden]) #play');
+            event.preventDefault();
+            if (!event.repeat) play?.click();
+        }
+    });
     document.addEventListener('DOMContentLoaded', () => {
         const root = document.querySelector('#carousel');
         if (!root) return;

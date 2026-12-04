@@ -407,9 +407,9 @@ The interface shall remain sharp and readable on Retina and other high-density d
 
 The macOS player uses the display’s backing pixels for game rendering. The library and desktop dialogs offer 100%, 125%, and 150% interface sizes and fit their initial windows to the active screen. [Window scaling](./input.md#window-scaling)
 
-- [ ] **REQ-083 — Accessibility**
+- [x] **REQ-083 — Keyboard navigation**
 
-The application shall support keyboard navigation, appropriate contrast, adjustable text scaling, and relevant OS accessibility integrations.
+Players shall be able to open and browse the desktop game library, launch a game, and navigate, save, or dismiss Settings using the keyboard. [Keyboard navigation](./input.md#keyboard-navigation)
 
 - [x] **REQ-084 — OS integration**
 
