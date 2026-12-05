@@ -121,6 +121,16 @@ The carousel uses its default browse and confirm controls across games.
 | Start | Menu / Start | Button 10 |
 | Select | Options / Back or left face button | Button 9 or 3 |
 | Open game library | Top face button | Button 4 |
+| Hold fast-forward (4×) | Left trigger (ZL on Switch Pro) | Button 7 |
+| Quick save | Hold right trigger (ZR) for half a second, then release | Hold and release button 8 |
+| Quick load | Click the right stick | Button 12 |
+| Browse rewind checkpoints | Hold both triggers | Hold buttons 7 and 8 |
+
+With both triggers held, the player zooms out to show the selected frame above
+its checkpoint strip. Press or hold Left/Right on the D-pad or left stick to
+browse. Release either trigger to resume from that checkpoint. Adding the
+second trigger cancels the pending quick save. These shortcuts follow the
+bindings in Controller Settings, including per-game overrides.
 
 On your first visit, press the top face button (USB button 4) to open the
 library folder browser at your home folder. Use **Up/Down** to highlight a
@@ -319,7 +329,7 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
 | `keyboard` | Ten comma-separated physical key names in A, B, Select, Start, Right, Left, Up, Down, R, L order. |
-| `controller` | A bracketed list of eleven decimal button masks in the same order, followed by Open library. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
+| `controller` | A bracketed list of fourteen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, and Quick load. Older eleven-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |
 
 Use the input editors to generate binding lists. Desktop shortcuts, FPS, rewind and logging can also be specified in the user file. At launch, entries in the working directory’s `[ports.qt]` and `[shortcutKey]` sections override the corresponding user entries. Saved games, library history, and recent file paths are separate from these settings.

@@ -4,7 +4,7 @@ const padName = document.querySelector('#controller-name');
 const padStatus = document.querySelector('#capture-status');
 const swapButton = document.querySelector('#controller-swap');
 const padDone = document.querySelector('#controller-done');
-const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library'];
+const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load'];
 const profileLabels = ['Bottom face', 'Right face', 'Left face', 'Top face', 'L shoulder', 'R shoulder',
   'L trigger', 'R trigger', 'Options / −', 'Menu / +', 'Left stick click', 'Right stick click'];
 const directionLabels = ['right', 'left', 'up', 'down'];
@@ -20,7 +20,7 @@ function drawPad() {
     for (let bit = 0; bit < 32; bit++) {
       if (padDraft[i] & (1 << bit)) labels.push(inputLabel(bit));
     }
-    button.lastChild.textContent = labels.join(' / ');
+    button.lastChild.textContent = labels.join(' / ') || 'Unassigned';
     button.classList.toggle('held', Boolean(latest?.held & padDraft[i]));
     button.setAttribute('aria-pressed', String(i === selected));
   });
@@ -74,7 +74,9 @@ function updateController(sample) {
         padStatus.textContent = 'Release the controls and press one button or direction.';
       } else {
         const owner = padDraft.findIndex(mask => (mask & bit) !== 0);
-        if (owner >= 0 && owner !== selected) {
+        if (owner >= 0 && owner < 11 && owner !== selected && padDraft[owner] === bit && !padDraft[selected]) {
+          padStatus.textContent = 'That input is the only binding for ' + padActions[owner] + '. Choose another input or rebind that action first.';
+        } else if (owner >= 0 && owner !== selected) {
           conflict = {owner, bit};
           const swap = padDraft[owner] === bit;
           swapButton.textContent = swap ? 'Swap bindings' : 'Move input';

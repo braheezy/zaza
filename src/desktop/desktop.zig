@@ -15,6 +15,7 @@ const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
 const Controller = @import("windows/controller_settings.zig");
 const Gamepad = @import("gamepad.zig");
+const ControllerGestures = @import("controller_gestures.zig");
 const objc = @import("objc");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
@@ -120,6 +121,7 @@ const Game = struct {
     history: History,
     next_rewind_ns: ?i96 = null,
     rewind_strip: ?History.Strip = null,
+    controller_rewind: bool = false,
 
     const PatchBase = LastSession.PatchBase;
 
@@ -352,6 +354,10 @@ const App = struct {
     controller_timer: *objc.objc.Id = undefined,
     controller_buttons: std.atomic.Value(u16) = .init(0),
     controller_armed: bool = false,
+    cancel_controller_rewind: std.atomic.Value(bool) = .init(false),
+    controller_device: ?*objc.objc.Id = null,
+    controller_gestures: ControllerGestures = .{},
+    controller_fast: std.atomic.Value(bool) = .init(false),
     player_focused: bool = false,
     gamepad: Gamepad = .{},
     controller_layout: Gamepad.Layout = .{},
@@ -445,9 +451,25 @@ const App = struct {
             }
             app.syncSettingsLocked();
         }
-        const state = app.controller_layout.map(app.gamepad.physical().held);
+        const physical = app.gamepad.physical();
+        if (physical.device != app.controller_device) {
+            app.releaseController();
+            app.controller_device = physical.device;
+        }
+        if (physical.device == null) return;
+        const state = app.controller_layout.map(physical.held);
         if (!app.controller_armed) {
-            app.controller_armed = state.buttons == 0 and !state.library;
+            app.controller_armed = std.meta.eql(state, Gamepad.Layout.State{});
+            return;
+        }
+        const gesture = app.controller_gestures.sample(state, std.Io.Clock.awake.now(app.core.io).nanoseconds);
+        app.controller_fast.store(gesture.fast, .release);
+        if (gesture.capture_input) {
+            app.controller_buttons.store(0, .release);
+            app.controllerRewind(gesture.action) catch |err| {
+                app.releaseController();
+                Menu.showError("Couldn’t rewind", "Checkpoints", err);
+            };
             return;
         }
         if (state.library) {
@@ -455,9 +477,40 @@ const App = struct {
             return;
         }
         app.controller_buttons.store(state.buttons, .release);
+        switch (gesture.action) {
+            .save => app.performCommand(.save_state, 0),
+            .load => app.performCommand(.load_state, 0),
+            else => {},
+        }
+    }
+
+    fn controllerRewind(app: *App, action: ControllerGestures.Action) !void {
+        if (action == .none) return;
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        const game = if (app.game) |*current| current else return;
+        app.cancelControllerRewindLocked(game);
+        switch (action) {
+            .begin => game.controller_rewind = try app.beginRewindLocked(game, false),
+            .older, .newer => if (game.controller_rewind) {
+                app.moveRewindLocked(game, if (action == .older) .older else .newer);
+            },
+            .finish => if (game.controller_rewind) app.finishRewindLocked(game),
+            else => unreachable,
+        }
+    }
+
+    fn cancelControllerRewindLocked(app: *App, game: *Game) void {
+        if (!app.cancel_controller_rewind.swap(false, .acq_rel) or !game.controller_rewind) return;
+        // Restore the live position when the controller loses ownership during browsing.
+        _ = game.history.select(game.machine, game.history.count);
+        app.finishRewindLocked(game);
     }
 
     fn releaseController(app: *App) void {
+        if (app.controller_gestures.mode == .rewind) app.cancel_controller_rewind.store(true, .release);
+        app.controller_gestures = .{};
+        app.controller_fast.store(false, .release);
         app.controller_buttons.store(0, .release);
         app.controller_armed = false;
     }
@@ -778,6 +831,7 @@ const App = struct {
     fn didLoadState(app: *App, game: *Game) void {
         const was_rewinding = game.history.cursor != null;
         game.history.clear();
+        game.controller_rewind = false;
         if (was_rewinding) app.rewindTitle(game);
         game.rewind_strip = null;
         game.next_rewind_ns = null;
@@ -993,6 +1047,7 @@ const App = struct {
         }
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        app.releaseController();
         Players.publishTitle(next.title["Zaza — ".len..]);
         next.indexGame(core.io, app.storage, next.states.identity);
         app.menu.movieActive(false);
@@ -1049,15 +1104,20 @@ const App = struct {
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return;
-        if (game.history.count == 0 or game.history.cursor != null) return;
+        if (try app.beginRewindLocked(game, true)) app.rewind_key = key;
+    }
+
+    fn beginRewindLocked(app: *App, game: *Game, automatic: bool) !bool {
+        const io = app.core.io;
+        if (game.history.count == 0 or game.history.cursor != null) return false;
         try game.stopRecording(io);
         game.history.begin(game.machine);
-        game.next_rewind_ns = std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms;
+        game.next_rewind_ns = if (automatic) std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms else null;
         game.frames_to_advance = 0;
         game.refresh_frame = true;
         if (app.audio) |audio| audio.discardQueued();
-        app.rewind_key = key;
         app.rewindTitle(game);
+        return true;
     }
 
     fn endRewind(app: *App) void {
@@ -1066,12 +1126,16 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return;
-        if (game.history.cursor == null) return;
+        if (game.history.cursor == null or game.controller_rewind) return;
+        app.finishRewindLocked(game);
+    }
+
+    fn finishRewindLocked(app: *App, game: *Game) void {
+        game.controller_rewind = false;
         game.history.finish();
         game.rewind_strip = null;
         game.refresh_frame = true;
         game.next_rewind_ns = null;
-        app.keys.pressed_since_sample = 0;
         app.rewindTitle(game);
     }
 
@@ -1080,13 +1144,17 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return false;
-        if (game.history.cursor == null) return false;
+        if (game.history.cursor == null or game.controller_rewind) return false;
+        app.moveRewindLocked(game, if (key == .left) .older else .newer);
+        return true;
+    }
+
+    fn moveRewindLocked(app: *App, game: *Game, direction: History.Direction) void {
         game.next_rewind_ns = null;
-        if (game.history.move(game.machine, if (key == .left) .older else .newer)) {
+        if (game.history.move(game.machine, direction)) {
             game.refresh_frame = true;
             app.rewindTitle(game);
         }
-        return true;
     }
 
     fn clickRewind(app: *App, pos: mach.Core.Position) void {
@@ -1185,11 +1253,12 @@ const App = struct {
                 app.pending_meters = .{ .peaks = @splat(0), .muted = audio.capture.muted_channels };
         }
         app.pending_state_notice = null;
-        if (app.managing_states) return;
         const game = if (app.game) |*current| current else return;
+        if (game.controller_rewind) app.cancelControllerRewindLocked(game);
+        if (app.managing_states) return;
         app.pending_state_notice = game.state_notice.visible(now_ns);
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
-        const speed = game.speed.effective(app.fast_forward_key != null, game.paused);
+        const speed = game.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused);
         if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
         if (game.next_rewind_ns) |next| {
             if (now_ns >= next) {

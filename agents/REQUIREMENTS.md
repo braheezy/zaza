@@ -301,7 +301,7 @@ The emulator shall support configurable input-latency reduction through speculat
 
 Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
 
-The macOS keyboard and controller editors support remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering independent layouts per ROM. The controller editor identifies the active gamepad, highlights live input, and can also remap the open-library shortcut. Named profiles and turbo remain open. [Player controls](./input.md#game-controllers-on-macos)
+The macOS keyboard and controller editors support remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering independent layouts per ROM. The controller editor identifies the active gamepad, highlights live input, and can remap the library, fast-forward, quick save, and quick load shortcuts. Holding the fast-forward and quick save controls together opens the rewind strip. Named profiles and turbo remain open. [Player controls](./input.md#game-controllers-on-macos)
 
 - [x] **REQ-061 — Input recording**
 

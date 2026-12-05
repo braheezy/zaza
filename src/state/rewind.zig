@@ -105,6 +105,10 @@ pub const Strip = struct {
     const gap = 3;
     const stride = tile_width + gap;
     const top = video.height - tile_height - 4;
+    const preview_height = 112;
+    const preview_width = preview_height * video.width / video.height;
+    const preview_left = (video.width - preview_width) / 2;
+    const preview_top = (top - 8 - preview_height) / 2;
     const panel: video.Rgb = .{ .red = 17, .green = 20, .blue = 25 };
     const outline: video.Rgb = .{ .red = 98, .green = 105, .blue = 116 };
     const highlight: video.Rgb = .{ .red = 255, .green = 215, .blue = 83 };
@@ -128,8 +132,16 @@ pub const Strip = struct {
 
     fn draw(self: Strip, history: *History, frame: *video.Frame) void {
         const selected = history.cursor.?;
-        for (frame[top - 3 ..]) |*row| @memset(row, panel);
-        var source: video.Frame = undefined;
+        var source = frame.*;
+        for (frame) |*row| @memset(row, panel);
+        // Fit the whole selected frame above its timeline, preserving the GBA aspect ratio.
+        for (0..preview_height) |y| {
+            const source_y = (2 * y + 1) * video.height / (2 * preview_height);
+            for (0..preview_width) |x| {
+                const source_x = (2 * x + 1) * video.width / (2 * preview_width);
+                frame[preview_top + y][preview_left + x] = source[source_y][source_x];
+            }
+        }
         for (0..self.visible) |tile| {
             const position = self.first + tile;
             history.slot(position).state.state.snapshotFrame(&source) catch {
@@ -188,6 +200,9 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("-0.02s", history.offsetLabel(&buf));
     const strip = history.drawStrip(&screen).?;
+    try std.testing.expectEqual(Strip.panel, screen[0][0]);
+    try std.testing.expectEqual(screens[1][0][0], screen[Strip.preview_top][Strip.preview_left]);
+    try std.testing.expectEqual(screens[1][video.height - 1][video.width - 1], screen[Strip.preview_top + Strip.preview_height - 1][Strip.preview_left + Strip.preview_width - 1]);
     const x = strip.left();
     for (&screens, 0..) |*saved_frame, tile| {
         const tile_x = x + tile * Strip.stride;
