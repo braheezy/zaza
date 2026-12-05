@@ -1,5 +1,7 @@
 """Build Zaza's offline catalog from checked-in sources using Python's SQLite."""
 import argparse
+import base64
+import hashlib
 from collections import defaultdict
 import os
 import sys
@@ -10,7 +12,7 @@ import sqlite3
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "src/library/catalog.sqlite"
+OUTPUT = ROOT / "src/library/catalog.zcat"
 TITLE_BREAK = re.compile(r":|\s+[-–—]\s+")
 # These words alone describe a patch type or edition, regardless of game.
 GENERIC_WORDS = set("a the main base optional patch hack mod mode edition version "
@@ -70,7 +72,7 @@ def short_title_aliases(hacks, published):
 
 def build(output):
     source = json.loads((ROOT / "assets/catalog/cheats.json").read_text())
-    with sqlite3.connect(output) as db:
+    with sqlite3.connect(":memory:") as db:
         db.executescript("""
             PRAGMA application_id = 1514232385;
             PRAGMA user_version = 5;
@@ -145,17 +147,40 @@ def build(output):
             db.execute("INSERT INTO cheat VALUES (?,?,?,?,?,?)",
                        (item["id"], item["sha1"], item["name"], "codebreaker",
                         "\n".join(master), "\n".join(item["code"])))
-    db.close()
+        write_snapshot(db, output)
+
+
+def write_snapshot(db, output):
+    """Publish only the lookup data. The offline staging schema validates the inputs."""
+    snapshot = {
+        "revision": db.execute("SELECT revision FROM release").fetchone()[0],
+        "roms": {key: fields for key, *fields in db.execute(
+            "SELECT sha1,title,front,back,cart,spine FROM rom ORDER BY sha1")},
+        "hacks": list(db.execute(
+            "SELECT id,title,base_title,screenshot,title_image FROM hack ORDER BY display_order")),
+        "aliases": dict(db.execute(
+            "SELECT name,screenshot FROM hack_alias JOIN hack ON hack_id=id ORDER BY name")),
+        "bases": dict(db.execute("SELECT id,base_sha1 FROM hack WHERE base_sha1 IS NOT NULL")),
+        "images": {path: base64.b64encode(png).decode("ascii")
+                   for path, png in db.execute("SELECT path,png FROM title_art ORDER BY path")},
+        "cheats": {},
+    }
+    for sha, key, name, master, code in db.execute(
+        "SELECT rom_sha1,id,name,master,code FROM cheat ORDER BY rom_sha1,name,id"
+    ):
+        snapshot["cheats"].setdefault(sha, []).append([key, name, (master + "\n" + code) if master else code])
+    payload = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False).encode()
+    output.write_bytes(b"ZCAT1" + snapshot["revision"].to_bytes(4, "big") + hashlib.sha256(payload).digest() + payload)
 
 
 def local_output():
     if sys.platform == "win32":
-        return Path(os.environ["APPDATA"]) / "Zaza/catalog.sqlite"
+        return Path(os.environ["APPDATA"]) / "Zaza/catalog.zcat"
     config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     if config.is_absolute():
-        return config / "zaza/catalog.sqlite"
+        return config / "zaza/catalog.zcat"
     directory = "Library/Application Support/Zaza" if sys.platform == "darwin" else ".config/zaza"
-    return Path.home() / directory / "catalog.sqlite"
+    return Path.home() / directory / "catalog.zcat"
 
 
 if __name__ == "__main__":

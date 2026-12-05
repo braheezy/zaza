@@ -4,76 +4,6 @@ const std = @import("std");
 const zaza = @import("libzaza");
 const State = @import("../state/state_file.zig");
 const Source = @import("library_archive.zig").Source;
-const Database = opaque {};
-const Statement = opaque {};
-extern "c" fn sqlite3_open([*:0]const u8, *?*Database) c_int;
-extern "c" fn sqlite3_close(*Database) c_int;
-extern "c" fn sqlite3_busy_timeout(*Database, c_int) c_int;
-extern "c" fn sqlite3_exec(*Database, [*:0]const u8, ?*anyopaque, ?*anyopaque, ?*anyopaque) c_int;
-extern "c" fn sqlite3_prepare_v2(*Database, [*:0]const u8, c_int, *?*Statement, ?*anyopaque) c_int;
-extern "c" fn sqlite3_bind_text(*Statement, c_int, [*]const u8, c_int, ?*anyopaque) c_int;
-extern "c" fn sqlite3_step(*Statement) c_int;
-extern "c" fn sqlite3_finalize(*Statement) c_int;
-extern "c" fn sqlite3_column_text(*Statement, c_int) ?[*:0]const u8;
-
-const Index = struct {
-    db: *Database,
-
-    fn open(a: std.mem.Allocator, io: std.Io, root: []const u8) !Index {
-        try std.Io.Dir.cwd().createDirPath(io, root);
-        const path = try std.fmt.allocPrintSentinel(a, "{s}/Game Files.sqlite", .{root}, 0);
-        defer a.free(path);
-        var db: ?*Database = null;
-        const rc = sqlite3_open(path.ptr, &db);
-        const handle = db orelse return error.GameFileIndexUnavailable;
-        errdefer _ = sqlite3_close(handle);
-        if (rc != 0 or sqlite3_busy_timeout(handle, 1500) != 0) return error.GameFileIndexUnavailable;
-        const schema =
-            \\CREATE TABLE IF NOT EXISTS configuration (
-            \\ source TEXT, image TEXT, state TEXT, save TEXT, base TEXT,
-            \\ PRIMARY KEY(source,image,state,save));
-            \\CREATE INDEX IF NOT EXISTS configuration_image ON configuration(image);
-            \\CREATE TABLE IF NOT EXISTS capture (path TEXT PRIMARY KEY, image TEXT, kind TEXT);
-            \\CREATE INDEX IF NOT EXISTS capture_image ON capture(image);
-        ;
-        if (sqlite3_exec(handle, schema, null, null, null) != 0) return error.GameFileIndexUnavailable;
-        return .{ .db = handle };
-    }
-
-    fn close(self: Index) void {
-        _ = sqlite3_close(self.db);
-    }
-
-    fn query(self: Index, sql: [:0]const u8, values: []const []const u8) !*Statement {
-        var stmt: ?*Statement = null;
-        if (sqlite3_prepare_v2(self.db, sql, -1, &stmt, null) != 0) return error.GameFileIndexQuery;
-        errdefer _ = sqlite3_finalize(stmt.?);
-        for (values, 1..) |value, i| {
-            if (sqlite3_bind_text(stmt.?, @intCast(i), value.ptr, @intCast(value.len), null) != 0)
-                return error.GameFileIndexQuery;
-        }
-        return stmt.?;
-    }
-
-    fn put(self: Index, sql: [:0]const u8, values: []const []const u8) !void {
-        const stmt = try self.query(sql, values);
-        defer _ = sqlite3_finalize(stmt);
-        if (try next(stmt)) return error.GameFileIndexQuery;
-    }
-
-    fn next(stmt: *Statement) !bool {
-        return switch (sqlite3_step(stmt)) {
-            100 => true,
-            101 => false,
-            else => error.GameFileIndexQuery,
-        };
-    }
-
-    fn column(stmt: *Statement, i: c_int) ![]const u8 {
-        return std.mem.span(sqlite3_column_text(stmt, i) orelse return error.GameFileIndexQuery);
-    }
-};
-
 pub const Capture = enum { screenshot, movie };
 
 pub const Location = struct {
@@ -81,11 +11,10 @@ pub const Location = struct {
     image: [32]u8,
 
     pub fn rememberGame(self: Location, io: std.Io, source: []const u8, state: [32]u8, save: ?[]const u8, base: []const u8) !void {
-        const db = try Index.open(std.heap.page_allocator, io, self.root);
-        defer db.close();
         const image_hex = std.fmt.bytesToHex(self.image, .lower);
         const state_hex = std.fmt.bytesToHex(state, .lower);
-        try db.put("INSERT OR REPLACE INTO configuration VALUES (?,?,?,?,?)", &.{ source, &image_hex, &state_hex, save orelse "", base });
+        var games = [_]Inventory.Game{.{ .source = source, .image = &image_hex, .state = &state_hex, .save = save orelse "", .base = base }};
+        try (Inventory{ .games = &games }).update(io, self.root);
     }
 
     pub fn rememberCapture(self: Location, io: std.Io, kind: Capture, path: []const u8) void {
@@ -94,11 +23,9 @@ pub const Location = struct {
     }
 
     pub fn putCapture(self: Location, io: std.Io, kind: Capture, path: []const u8) !void {
-        const db = try Index.open(std.heap.page_allocator, io, self.root);
-        defer db.close();
         const hex = std.fmt.bytesToHex(self.image, .lower);
-        // Replacing an export at the same path transfers it to the game that wrote it.
-        try db.put("INSERT OR REPLACE INTO capture VALUES (?,?,?)", &.{ path, &hex, @tagName(kind) });
+        var media = [_]Inventory.Media{.{ .image = &hex, .kind = kind, .path = path }};
+        try (Inventory{ .media = &media }).update(io, self.root);
     }
 };
 
@@ -176,8 +103,7 @@ fn readImage(gpa: std.mem.Allocator, io: std.Io, base: Source, patch: ?Source, e
 
 pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: []const u8, rom: ?Source, patch: ?Source) !Collection {
     var variants: std.ArrayList(Variant) = .empty;
-    const db = try Index.open(a, io, root);
-    defer db.close();
+    const index = try Inventory.read(a, io, root);
     var source_error: ?anyerror = null;
     var default_hex: [64]u8 = undefined;
     const gpa = std.heap.page_allocator;
@@ -199,31 +125,24 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: 
             try v.configuration(a, io, root, &std.fmt.bytesToHex(state, .lower), default_save);
         }
     }
-    const configs = try db.query(
-        "SELECT image,state,save,base FROM configuration WHERE image=? OR image IN " ++
-            "(SELECT image FROM configuration WHERE source=?) ORDER BY rowid DESC",
-        &.{ if (current != null) &default_hex else "", source_hash },
-    );
-    defer _ = sqlite3_finalize(configs);
-    while (try Index.next(configs)) {
-        const hex = try Index.column(configs, 0);
+    var images: std.StringHashMapUnmanaged(void) = .empty;
+    if (current != null) try images.put(a, &default_hex, {});
+    for (index.games) |g| {
+        if (std.mem.eql(u8, g.source, source_hash)) try images.put(a, g.image, {});
+    }
+    for (index.games) |g| {
+        if (!images.contains(g.image)) continue;
         var hash: [32]u8 = undefined;
-        if (hex.len != 64) return error.InvalidCartridgeIdentity;
-        _ = try std.fmt.hexToBytes(&hash, hex);
-        const v = try variant(&variants, a, hash, try Index.column(configs, 3));
-        try v.configuration(a, io, root, try Index.column(configs, 1), try Index.column(configs, 2));
+        if (g.image.len != 64) return error.InvalidCartridgeIdentity;
+        _ = try std.fmt.hexToBytes(&hash, g.image);
+        const v = try variant(&variants, a, hash, g.base);
+        try v.configuration(a, io, root, g.state, g.save);
     }
     for (variants.items) |*v| {
         const hex = std.fmt.bytesToHex(v.hash, .lower);
-        const captures = try db.query("SELECT kind,path FROM capture WHERE image=? ORDER BY rowid DESC", &.{&hex});
-        defer _ = sqlite3_finalize(captures);
-        while (try Index.next(captures)) {
-            const path = try Index.column(captures, 1);
-            try v.add(a, io, .{
-                .kind = if (std.mem.eql(u8, try Index.column(captures, 0), "movie")) .recording else .screenshot,
-                .name = std.fs.path.basename(path),
-                .path = path,
-            });
+        for (index.media) |m| {
+            if (!std.mem.eql(u8, m.image, &hex)) continue;
+            try v.add(a, io, .{ .kind = if (m.kind == .movie) .recording else .screenshot, .name = std.fs.path.basename(m.path), .path = m.path });
         }
     }
     try findReplays(a, io, root, variants.items);
@@ -330,8 +249,6 @@ test "game details find existing states, saves and replays and keep exports with
     try std.testing.expectEqualSlices(u8, &hash, &changed.variants[0].hash);
 }
 
-/// Paths in these rows are handed to the backup writer for relocation. SQLite
-/// stays behind this index interface and never becomes part of the archive format.
 pub const Inventory = struct {
     pub const Game = struct { source: []const u8, image: []const u8, state: []const u8, save: []const u8, base: []const u8 };
     pub const Media = struct { image: []const u8, kind: Capture, path: []const u8 };
@@ -339,47 +256,64 @@ pub const Inventory = struct {
     media: []Media = &.{},
 
     pub fn read(a: std.mem.Allocator, io: std.Io, root: []const u8) !Inventory {
-        const path = try std.fs.path.join(a, &.{ root, "Game Files.sqlite" });
-        std.Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+        const path = try std.fs.path.join(a, &.{ root, filename });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_bytes)) catch |err| switch (err) {
             error.FileNotFound => return .{},
             else => return err,
         };
-        const db = try Index.open(a, io, root);
-        defer db.close();
-        const games = try db.query("SELECT source,image,state,save,base FROM configuration ORDER BY rowid DESC", &.{});
-        defer _ = sqlite3_finalize(games);
-        var rows: std.ArrayList(Game) = .empty;
-        while (try Index.next(games)) {
-            try rows.append(a, .{
-                .source = try a.dupe(u8, try Index.column(games, 0)),
-                .image = try a.dupe(u8, try Index.column(games, 1)),
-                .state = try a.dupe(u8, try Index.column(games, 2)),
-                .save = try a.dupe(u8, try Index.column(games, 3)),
-                .base = try a.dupe(u8, std.fs.path.basename(try Index.column(games, 4))),
-            });
+        const stored = std.json.parseFromSliceLeaky(Stored, a, bytes, .{}) catch return error.GameFileIndexUnavailable;
+        if (stored.version != 1) return error.GameFileIndexUnavailable;
+        return .{ .games = stored.games, .media = stored.media };
+    }
+
+    const filename = "Game Files.json";
+    const max_bytes = 32 * 1024 * 1024;
+    const Stored = struct { version: u32, games: []Game, media: []Media };
+
+    // Hold the lock on a separate inode while replacing the index. Readers see
+    // a complete snapshot and other players always merge with the latest one.
+    fn update(self: Inventory, io: std.Io, root: []const u8) !void {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const dir = try std.Io.Dir.cwd().createDirPathOpen(io, root, .{});
+        defer dir.close(io);
+        const lock = try dir.createFile(io, "Game Files.lock", .{ .truncate = false, .lock = .exclusive });
+        defer lock.close(io);
+        const old = try read(a, io, root);
+        var games: std.ArrayList(Game) = .empty;
+        var media: std.ArrayList(Media) = .empty;
+        // Both incoming and existing snapshots are newest first. The first
+        // occurrence wins when an export changes owner or a game is reopened.
+        var seen_games: std.StringHashMapUnmanaged(void) = .empty;
+        var seen_media: std.StringHashMapUnmanaged(void) = .empty;
+        for ([_]Inventory{ self, old }) |inventory| {
+            for (inventory.games) |g| {
+                const key = try std.json.Stringify.valueAlloc(a, .{ g.source, g.image, g.state, g.save }, .{});
+                if (!(try seen_games.getOrPut(a, key)).found_existing) try games.append(a, g);
+            }
+            for (inventory.media) |m| {
+                if (!(try seen_media.getOrPut(a, m.path)).found_existing) try media.append(a, m);
+            }
         }
-        const media = try db.query("SELECT image,kind,path FROM capture", &.{});
-        defer _ = sqlite3_finalize(media);
-        var captures: std.ArrayList(Media) = .empty;
-        while (try Index.next(media)) {
-            try captures.append(a, .{ .image = try a.dupe(u8, try Index.column(media, 0)), .kind = std.meta.stringToEnum(Capture, try Index.column(media, 1)) orelse return error.InvalidCapture, .path = try a.dupe(u8, try Index.column(media, 2)) });
-        }
-        return .{ .games = rows.items, .media = captures.items };
+        const bytes = try std.json.Stringify.valueAlloc(a, Stored{ .version = 1, .games = games.items, .media = media.items }, .{});
+        if (bytes.len > max_bytes) return error.GameFileIndexTooLarge;
+        var output = try dir.createFileAtomic(io, filename, .{ .replace = true });
+        defer output.deinit(io);
+        try output.file.writeStreamingAll(io, bytes);
+        try output.file.sync(io);
+        try output.replace(io);
     }
 
     pub fn merge(self: Inventory, a: std.mem.Allocator, io: std.Io, root: []const u8) !void {
         if (self.games.len == 0 and self.media.len == 0) return;
-        const db = try Index.open(a, io, root);
-        defer db.close();
-        try db.put("BEGIN IMMEDIATE", &.{});
-        errdefer db.put("ROLLBACK", &.{}) catch {};
-        for (self.games) |g| {
-            const save = if (g.save.len == 0) "" else try std.fs.path.join(a, &.{ root, g.save });
-            try db.put("INSERT OR REPLACE INTO configuration VALUES (?,?,?,?,?)", &.{ g.source, g.image, g.state, save, g.base });
+        const games = try a.dupe(Game, self.games);
+        const media = try a.dupe(Media, self.media);
+        for (games) |*g| {
+            if (g.save.len != 0) g.save = try std.fs.path.join(a, &.{ root, g.save });
+            g.base = std.fs.path.basename(g.base);
         }
-        for (self.media) |m| try db.put("INSERT OR REPLACE INTO capture VALUES (?,?,?)", &.{
-            try std.fs.path.join(a, &.{ root, m.path }), m.image, @tagName(m.kind),
-        });
-        try db.put("COMMIT", &.{});
+        for (media) |*m| m.path = try std.fs.path.join(a, &.{ root, m.path });
+        try (Inventory{ .games = games, .media = media }).update(io, root);
     }
 };

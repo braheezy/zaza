@@ -89,7 +89,7 @@ pub const Discoveries = struct {
 pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u8, cancel: *std.atomic.Value(bool), cache: ?*Cache, discoveries: ?*Discoveries) ![]Entry {
     var directory = try std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true });
     defer directory.close(io);
-    const catalog = try Catalog.open();
+    const catalog = try Catalog.open(io);
     defer catalog.close();
     var walker = try directory.walkSelectively(arena);
     defer walker.deinit();
@@ -484,7 +484,7 @@ test "library disk cache reuses unchanged ROMs and reconciles modified, added an
 }
 
 test "library matches archived hack screenshots by exact normalized release title" {
-    const db = try Catalog.open();
+    const db = try Catalog.open(std.testing.io);
     defer db.close();
     const a = std.testing.allocator;
     const match = (try hackScreenshot(db, a, "Final Fantasy VI Advance - Font Facelift v0.5")).?;

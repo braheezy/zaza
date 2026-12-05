@@ -1,12 +1,11 @@
 # Bundled catalog
 
 Run `python3 scripts/build_catalog.py` from the checkout to regenerate
-`src/library/catalog.sqlite`. The generator uses the Python standard library and
+`src/library/catalog.zcat`. The generator uses the Python standard library and
 local inputs. Commit the generated snapshot with the source changes.
 Run `python3 scripts/build_catalog.py --install-local` to atomically publish the current sources beside your `zaza.ini`. Reopen the library to pick up the update. The desktop client opens a compatible snapshot read-only and falls back to its embedded copy if the update is missing, unreadable, incompatible or older.
 
-`PRAGMA user_version` identifies the schema. The `release` table identifies
-the content revision. Increment the revision in `cheats.json` when changing
+The snapshot contains the ZCAT1 format identifier, a big-endian revision, a SHA-256 digest, and a UTF-8 JSON payload with a content revision. The generator uses SQLite in memory to validate the source relationships before writing the snapshot. Increment the revision in `cheats.json` when changing
 published content, including titles. Keep each published cheat ID stable.
 The optional `master` array precedes that entry's ordered `code` lines.
 Each catalog entry has its own CodeBreaker cipher context.

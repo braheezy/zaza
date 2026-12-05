@@ -168,6 +168,12 @@ Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a foc
 
 ## Game library
 
+For a profile created with the SQLite-backed library, quit all Zaza players and run
+`python3 -B scripts/migrate_library.py` once before launching the new build.
+It converts the local catalog update and game-file associations alongside the old files.
+Use `--profile PATH` for a custom profile location. Saves and state files keep their paths.
+
+
 Select a game to see its tracked playtime beneath the title, or choose **Sort by → Most played**. The total follows the ROM or primary patch fingerprint when files move. Zaza counts real time while the game is running in the focused desktop player, including fast-forward and half-speed. Pauses, rewind browsing, background windows, and replay viewing do not add time. Link play credits each distinct cartridge once.
 
 Tracking starts with this version. Switch it off in **Settings → Library → Track playtime for all games** to stop adding time. Existing totals stay visible and travel with a portable backup.

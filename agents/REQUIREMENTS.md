@@ -63,7 +63,7 @@ All bundled third-party source dependencies, including transitive dependencies, 
 
 Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
 
-The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. Remaining gaps are system libarchive for ZIP, RAR, and 7-Zip reading and system SQLite for catalog queries and game-file tracking. Their replacements must preserve archive support, catalog lookups, and game-file associations.
+The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. The library reads a versioned catalog snapshot and stores game-file associations in a locked, atomically replaced JSON file. System libarchive remains to be replaced for ZIP, RAR, and 7-Zip support.
 
 - [x] **REQ-009 — Mach graphics stack**
 
@@ -85,7 +85,7 @@ The application shall produce native executables without requiring a language ru
 
 The project shall maintain an auditable inventory of dependencies, their source languages, licenses, and platform requirements.
 
-CI shall check changes to foreign symbol imports, dynamic library loading, and build linkage, including dependencies introduced transitively. New system dependencies shall require a documented platform-integration purpose under REQ-008. CI shall reject new or expanded uses for shared features, including additions to an existing migration gap.
+Manually review changes to foreign symbol imports, dynamic library loading, and build linkage, including transitive dependencies. Document the platform-integration purpose of new system dependencies under REQ-008. Shared features must use portable Zig implementations, including when extending a feature with an existing migration gap.
 
 ## 3. CPU and Hardware Emulation
 
@@ -321,7 +321,7 @@ The macOS player saves native and display-processed PNG screenshots and lossless
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.
 
-The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled SQLite catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
+The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
 
 - [ ] **REQ-064 — Per-game configuration**
 

@@ -60,7 +60,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     const profile_lock = try profile_dir.createFile(init.io, "profile.lock", .{ .truncate = false, .lock = .shared });
     defer profile_lock.close(init.io);
     Prefs.user = .{ .io = init.io, .allocator = init.gpa, .path = try Prefs.userPath(init) };
-    @import("../library/catalog.zig").local_path = try init.arena.allocator().dupeZ(u8, try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(Prefs.user.path).?, "catalog.sqlite" }));
+    @import("../library/catalog.zig").local_path = try init.arena.allocator().dupeZ(u8, try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(Prefs.user.path).?, "catalog.zcat" }));
     try Prefs.user.reload();
     defer init.gpa.free(Prefs.user.text);
     try @import("../cli/logging.zig").loadLayered(init.io, arena, Prefs.user.text);
@@ -182,7 +182,7 @@ const Game = struct {
         std.crypto.hash.Blake3.hash(rom, &digest, .{});
         const cheat_path = try std.fmt.allocPrint(allocator, "{s}/{x}.json", .{ storage.cheats, &digest });
         const cheat_crc = @import("../cheats/codebreaker.zig").gameId(rom);
-        const catalog = try @import("../library/catalog.zig").open();
+        const catalog = try @import("../library/catalog.zig").open(io);
         defer catalog.close();
         var sha1: [40]u8 = undefined;
         const available = try catalog.available(allocator, fingerprint(rom, &sha1));

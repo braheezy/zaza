@@ -1,6 +1,7 @@
 """Coverage for offline RHDN title matching and base-ROM identification."""
 from io import StringIO
-import sqlite3
+import json
+import base64
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,38 +33,25 @@ class BaseChecksumsTest(unittest.TestCase):
 class HackAliasesTest(unittest.TestCase):
     def test_published_catalog_matches_archive_and_patch_stems(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "catalog.sqlite"
+            path = Path(tmp) / "catalog.zcat"
             build(path)
-            with sqlite3.connect(path) as db:
-                def match(filename):
-                    return db.execute(
-                        "SELECT hack_id FROM hack_alias WHERE name=?",
-                        (alias_key(Path(filename).stem),),
-                    ).fetchone()
-
-                for name in ("Spooky Mission.7z", "Spooky Mission 1.2.ips",
-                             "Metroid - Spooky Mission v1.2.ips"):
-                    self.assertEqual(match(name), (3900,))
-                self.assertEqual(db.execute(
-                    "SELECT title_image,screenshot FROM hack WHERE id=?", match("Spooky Mission.7z")
-                ).fetchone(), ("hacks/gba/images/titles/3900titlescreen.png", "3900screenshot1.png"))
-                self.assertEqual(match("Spooky Mission 2 - The Nightmare Before Christmas.ips"), (6320,))
-                self.assertIsNone(match("Spooky Mission 2.ips"))
-                self.assertIsNone(match("Sound Restoration.ips"))
-                for hack_id, base in [(2905, "Legend of Zelda, The - The Minish Cap (USA)"),
-                                      (7832, "Pokemon - Emerald Version (USA, Europe)")]:
-                    revision = db.execute(
-                        "SELECT rom.title FROM hack JOIN rom ON sha1=base_sha1 WHERE hack.id=?",
-                        (hack_id,),
-                    ).fetchone()
-                    self.assertEqual(revision, (base,))
-                for filename in ("FFTA Maeson 1.2.1.7z", "Final Fantasy Tactics Advance Maeson - Main Patch 1.2.1.bps"):
-                    row = db.execute(
-                        "SELECT png FROM hack JOIN title_art ON path=title_image WHERE id=?",
-                        match(filename),
-                    ).fetchone()
-                    expected = Path(__file__).resolve().parents[1] / "assets/catalog/titles/9373.png"
-                    self.assertEqual(row, (expected.read_bytes(),))
+            data = json.loads(path.read_bytes()[41:])
+            def match(filename):
+                return data["aliases"].get(alias_key(Path(filename).stem))
+            self.assertEqual(match("Spooky Mission.7z"), "3900screenshot1.png")
+            self.assertEqual(match("Spooky Mission 1.2.ips"), "3900screenshot1.png")
+            self.assertEqual(match("Metroid - Spooky Mission v1.2.ips"), "3900screenshot1.png")
+            self.assertEqual(match("Spooky Mission 2 - The Nightmare Before Christmas.ips"), "6320screenshot1.png")
+            self.assertIsNone(match("Spooky Mission 2.ips"))
+            self.assertIsNone(match("Sound Restoration.ips"))
+            for key, title in [("2905", "Legend of Zelda, The - The Minish Cap (USA)"),
+                               ("7832", "Pokemon - Emerald Version (USA, Europe)")]:
+                self.assertEqual(data["roms"][data["bases"][key]][0], title)
+            expected = Path(__file__).resolve().parents[1] / "assets/catalog/titles/9373.png"
+            self.assertEqual(base64.b64decode(data["images"]["titles/9373.png"]), expected.read_bytes())
+            self.assertIsNotNone(match("FFTA Maeson 1.2.1.7z"))
+            self.assertEqual(match("FFTA Maeson 1.2.1.7z"),
+                             match("Final Fantasy Tactics Advance Maeson - Main Patch 1.2.1.bps"))
 
     def test_collisions_and_unrelated_prefixes(self):
         releases = [

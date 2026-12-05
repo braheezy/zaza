@@ -118,6 +118,7 @@ const Attachments = struct {
         const a = self.archive.a;
         var index = try Inventory.read(a, self.archive.io, self.root);
         for (index.games) |*game| {
+            game.base = std.fs.path.basename(game.base);
             const source = game.save;
             game.save = try self.relocate(source, ".sav");
             if (!std.mem.startsWith(u8, game.save, "Files/")) continue;
@@ -397,7 +398,7 @@ test "portable backup relocates a profile and its indexed captures and merges in
     try std.testing.expectEqual(@as(usize, 1), repeated.games.len);
     // A failed index merge happens after publication of the files. Restore the
     // earlier settings and save, and remove a newly published replay.
-    try tmp.dir.writeFile(io, .{ .sub_path = "to/Game Files.sqlite", .data = "damaged index" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "to/Game Files.json", .data = "damaged index" });
     try tmp.dir.writeFile(io, .{ .sub_path = "to/" ++ save, .data = "progress made later" });
     try tmp.dir.writeFile(io, .{ .sub_path = "other/zaza.ini", .data = "later settings" });
     try tmp.dir.deleteFile(io, "to/" ++ replay);
