@@ -63,7 +63,7 @@ All bundled third-party source dependencies, including transitive dependencies, 
 
 Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
 
-The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. The library reads a versioned catalog snapshot and stores game-file associations in a locked, atomically replaced JSON file. System libarchive remains to be replaced for ZIP, RAR, and 7-Zip support.
+The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. The library reads a versioned catalog snapshot and stores game-file associations in a locked, atomically replaced JSON file. The library reads stored and Deflate ZIP members with the Zig standard library and 7-Zip members with z7z. RAR and RAR5 still use system libarchive on macOS.
 
 - [x] **REQ-009 — Mach graphics stack**
 

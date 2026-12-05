@@ -1,0 +1,82 @@
+--- metadata.zig
++++ metadata.zig
+@@ -317,6 +317,7 @@
+ fn parsePackInfo(r: *Reader, allocator: std.mem.Allocator) ParseError!PackInfo {
+     const pack_pos = r.readUint64() catch return ParseError.EndOfStream;
+     const num_pack_streams = r.readUint64() catch return ParseError.EndOfStream;
++    if (num_pack_streams > 16384) return ParseError.ResourceLimitExceeded;
+ 
+     var pack_sizes: []u64 = &.{};
+     var pack_crcs: ?[]?u32 = null;
+@@ -353,6 +354,7 @@
+     if (folder_tag != .folder) return ParseError.StructuralError;
+ 
+     const num_folders = r.readUint64() catch return ParseError.EndOfStream;
++    if (num_folders > 16384) return ParseError.ResourceLimitExceeded;
+     const external = r.readByte() catch return ParseError.EndOfStream;
+     if (external != 0) return ParseError.UnsupportedFeature;
+ 
+@@ -401,6 +403,7 @@
+ 
+ fn parseFolderRecord(r: *Reader, allocator: std.mem.Allocator) ParseError!Folder {
+     const num_coders = r.readUint64() catch return ParseError.EndOfStream;
++    if (num_coders == 0 or num_coders > 64) return ParseError.StructuralError;
+     const coders = try allocator.alloc(Coder, @intCast(num_coders));
+     var initialized: usize = 0;
+     errdefer {
+@@ -439,6 +442,8 @@
+             num_in = r.readUint64() catch return ParseError.EndOfStream;
+             num_out = r.readUint64() catch return ParseError.EndOfStream;
+         }
++
++        if (num_in == 0 or num_out == 0 or num_in > 64 or num_out > 64) return ParseError.UnsupportedFeature;
+ 
+         // Properties
+         var properties: []u8 = &.{};
+@@ -472,6 +477,7 @@
+     }
+ 
+     // Packed stream indices
++    if (num_bind_pairs >= total_in) return ParseError.StructuralError;
+     const num_packed = total_in - num_bind_pairs;
+     var packed_indices: []u64 = &.{};
+     errdefer allocator.free(packed_indices);
+@@ -512,6 +518,7 @@
+             .num_unpack_stream => {
+                 for (num_unpack_streams) |*n| {
+                     n.* = r.readUint64() catch return ParseError.EndOfStream;
++                    if (n.* > 16384) return ParseError.ResourceLimitExceeded;
+                 }
+             },
+             .size => {
+@@ -573,11 +580,13 @@
+             if (n == 0) continue;
+             var sum: u64 = 0;
+             for (0..n - 1) |_| {
+-                sum += all_sizes.items[size_idx];
++                if (size_idx >= all_sizes.items.len) return ParseError.StructuralError;
++                sum = std.math.add(u64, sum, all_sizes.items[size_idx]) catch return ParseError.StructuralError;
+                 size_idx += 1;
+             }
+             // Last size = folder final output size - sum of previous
+             const folder_size = result.folders[fi].getFinalUnpackSize();
++            if (size_idx >= all_sizes.items.len or sum > folder_size) return ParseError.StructuralError;
+             all_sizes.items[size_idx] = folder_size - sum;
+             size_idx += 1;
+         }
+@@ -597,6 +606,7 @@
+ 
+ fn parseFilesInfo(r: *Reader, result: *ArchiveMetadata, allocator: std.mem.Allocator) ParseError!void {
+     const num_files = r.readUint64() catch return ParseError.EndOfStream;
++    if (num_files > 16384) return ParseError.ResourceLimitExceeded;
+ 
+     result.files = try allocator.alloc(FileInfo, @intCast(num_files));
+     for (result.files) |*f| {
+@@ -623,6 +633,7 @@
+         if (prop_type == .end) return;
+ 
+         const prop_size = r.readUint64() catch return ParseError.EndOfStream;
++        if (prop_size > r.remaining()) return ParseError.EndOfStream;
+         const prop_start = r.pos;
+ 
+         switch (prop_type) {
