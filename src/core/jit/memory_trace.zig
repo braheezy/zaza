@@ -15,6 +15,7 @@ pub const Trace = struct {
     multiplies: u8 = 0,
     flags: bool = false,
     loop: ?Loop = null,
+    sample: ?@import("sample_loop.zig").Loop = null,
     fields: ?field_trace.Fields = null,
     function: Function = undefined,
 
@@ -26,6 +27,7 @@ pub const Trace = struct {
     }
 
     pub fn run(self: *const Trace, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64) ?Run {
+        if (self.sample) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
         if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.rtc != null))) return null;
         const data = @as(u32, self.reads) * timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
@@ -189,6 +191,7 @@ pub fn mayStart(word: u32) bool {
 /// Compile a fallthrough path with all conditional exits ahead of its first guest write.
 pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
     if (pc & 0x7fff > 0x7ff0) return null;
+    if (@import("sample_loop.zig").starts(queue)) return @import("sample_loop.zig").compile(e, bus, pc, queue);
     if (field_trace.listLoad(queue[0])) return field_trace.compileList(e, bus, pc, queue);
     if (field_trace.starts(queue)) return field_trace.compile(e, bus, pc, queue);
     var trace: Trace = .{};

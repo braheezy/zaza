@@ -60,7 +60,7 @@ pub const Cache = struct {
     }
 
     pub noinline fn discover(c: *Cache, bus: anytype, pc: u32, q: [2]u32, slot: usize) void {
-        if (trace.mayStart(q[0]) and c.discoverTrace(bus, pc, q, slot)) return;
+        if ((trace.mayStart(q[0]) or @import("sample_loop.zig").starts(q)) and c.discoverTrace(bus, pc, q, slot)) return;
         c.discoverOrdinary(bus, pc, q, slot);
     }
 
@@ -168,6 +168,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
     const off = pc & 0x7fff;
     const slot = off >> 2;
     const tag = c.tags[slot];
+    if (cpu.mode() == .irq and tag == Cache.compiled_tag) return null;
     if (tag != Cache.compiled_tag) {
         switch (tag) {
             0...Cache.warm_threshold - 1 => c.tags[slot] += 1,
@@ -220,6 +221,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
 noinline fn executeTrace(c: *Cache, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64, slot: usize) ?trace.Run {
     const following = bus.iwram[(cpu.instruction_address & 0x7fff) + 8 ..];
     for (&c.traces[slot % c.traces.len]) |*t| {
+        if (cpu.mode() == .irq and t.sample == null) continue;
         if (!t.matches(queue.*, following)) continue;
         if (t.run(cpu, bus, queue, limit, budget)) |run| {
             t.consecutive_misses = 0;

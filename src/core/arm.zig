@@ -617,9 +617,10 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const unbanked = self.mode() == .system or self.mode() == .user;
     const alu = ArmAlu.init(self, unbanked);
     const jit = @import("jit/cache.zig");
-    const cache = if (@import("jit/target.zig").supported and region == .iwram and unbanked) jit.current() else null;
+    const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
-        if (cache) |native| {
+        if ((unbanked or @import("jit/sample_loop.zig").starts(queue)) and cache != null) {
+            const native = cache.?;
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
                 run.steps += part.steps;
                 run.cycles += part.cycles;
