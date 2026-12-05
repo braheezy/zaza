@@ -8,23 +8,23 @@ const escaped = @import("library_page.zig").escaped;
 const Web = @import("../desktop/windows/web_dialog.zig");
 const Id = objc.objc.Id;
 
-pub fn show(gpa: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?[32]u8, ?[]const u8) anyerror!void) !void {
+pub fn show(gpa: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?*Web.Host, ?[32]u8, ?[]const u8) anyerror!void) !void {
     while (true) {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
-        if (!try view(arena.allocator(), io, root, entry, rom, patch, app, edit)) return;
+        if (!try view(arena.allocator(), io, host, root, entry, rom, patch, app, edit)) return;
     }
 }
 
-fn view(a: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?[32]u8, ?[]const u8) anyerror!void) !bool {
+fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?*Web.Host, ?[32]u8, ?[]const u8) anyerror!void) !bool {
     const collection = try Files.collect(a, io, root, entry.content_hash, rom, patch);
     const variants = collection.variants;
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
     const w = &html.writer;
-    try w.writeAll(@embedFile("game_details.html") ++ "<main><header><h1>");
+    try w.writeAll(@embedFile("game_details.html") ++ "<main><button id=done>← Library</button><header><h1>");
     try escaped(w, entry.title);
-    try w.writeAll("</h1><button id=done>Done</button></header><dl><dt>Library file</dt><dd>");
+    try w.writeAll("</h1></header><details><summary>File information</summary><dl><dt>Library file</dt><dd>");
     try escaped(w, entry.path);
     try w.writeAll("</dd><dt>Format</dt><dd>");
     try escaped(w, if (entry.kind == .rom) "Game Boy Advance ROM" else @tagName(entry.format));
@@ -34,7 +34,7 @@ fn view(a: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?
     if (entry.last_played > 0) {
         try w.print("<dt>Last played</dt><dd><time data-ms='{d}'></time></dd>", .{entry.last_played});
     }
-    try w.writeAll("</dl>");
+    try w.writeAll("</dl></details>");
     if (collection.source_error != null) {
         try w.writeAll("<p>The library file or its base could not be matched. Check its location and rescan the library.</p>");
     } else if (variants.len == 0) try w.writeAll("<p>Choose a base game for this patch to see its files and settings.</p>");
@@ -70,6 +70,7 @@ fn view(a: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?
     try w.writeAll("</main>\x00");
     const Context = struct {
         owner: @TypeOf(app),
+        host: *Web.Host,
         title: []const u8,
         variants: []const Files.Variant,
         allocator: std.mem.Allocator,
@@ -81,7 +82,7 @@ fn view(a: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?
             if (i >= self.variants.len) return;
             const v = self.variants[i];
             if (std.mem.eql(u8, verb, "settings")) {
-                if (parts.next() == null) try edit(self.owner, v.hash, self.title);
+                if (parts.next() == null) try edit(self.owner, self.host, v.hash, self.title);
             } else if (std.mem.eql(u8, verb, "file")) {
                 const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
                 if (j >= v.files.items.len or parts.next() != null) return;
@@ -96,8 +97,8 @@ fn view(a: std.mem.Allocator, io: std.Io, root: []const u8, entry: Entry, rom: ?
             }
         }
     };
-    var context = Context{ .owner = app, .title = entry.title, .variants = variants, .allocator = a };
-    const reply = try Web.runWithAction(a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "attach:", &context, Context.action, null) orelse return false;
+    var context = Context{ .owner = app, .host = host, .title = entry.title, .variants = variants, .allocator = a };
+    const reply = try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "attach:", &context, Context.action, null) orelse return false;
     var parts = std.mem.splitScalar(u8, reply, ':');
     const kind = std.meta.stringToEnum(Files.Capture, parts.next() orelse return false) orelse return false;
     const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;

@@ -31,7 +31,7 @@ pub fn choose(allocator: std.mem.Allocator, io: std.Io, pad: *const Gamepad, mod
         .previous = (Gamepad.Layout{}).map(pad.physical().held).buttons,
     };
     defer picker.listing.deinit();
-    _ = try dialog.runWithAction(picker.listing.allocator(), "Choose Library Folder", .{ .width = 590, .height = 440 }, @embedFile("folder_picker.html"), "use-folder", &picker, Picker.navigate, Picker.poll) orelse return null;
+    _ = try dialog.runWithAction(null, picker.listing.allocator(), "Choose Library Folder", .{ .width = 590, .height = 440 }, @embedFile("folder_picker.html"), "use-folder", &picker, Picker.navigate, Picker.poll) orelse return null;
     if (!picker.readable) return null;
     return try allocator.dupeZ(u8, picker.path);
 }

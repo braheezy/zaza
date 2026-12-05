@@ -41,7 +41,7 @@ for (const [i, label] of padActions.entries()) {
   button.onclick = () => {
     selected = i;
     conflict = null;
-    neutral = Boolean(latest?.focused && latest.name && latest.held === 0);
+    neutral = false;
     padStatus.textContent = 'Release the controls, then press one input for ' + label + '. Escape cancels.';
     drawPad();
   };

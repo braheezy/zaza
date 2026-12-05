@@ -8,7 +8,7 @@ const string = objc.foundation.String.stringWithUTF8String;
 const Action = @import("library_action.zig").Action;
 const Bridge = @This();
 
-pub const ControllerCommand = enum { previous, next, up, down, play, start, back, collection, sort, favorite };
+pub const ControllerCommand = enum { previous, next, up, down, play, start, back, collection, sort, favorite, menu };
 
 pub fn controllerCommand(web: *Id, command: ControllerCommand) void {
     const source = switch (command) {

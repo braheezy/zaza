@@ -64,7 +64,9 @@ pub fn store(rom: ?[32]u8, layout: Bindings) !void {
     try Prefs.user.save(&.{.{ .rom = rom, .key = "keyboard", .value = layout.encode(&buf) }});
 }
 
-pub fn edit(current: Bindings, config: *const Config, nested: bool) !?Bindings {
+const Web = @import("web_dialog.zig");
+
+pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: bool) !?Bindings {
     var html: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
     defer html.deinit();
     try html.writer.writeAll(@embedFile("keyboard.html"));
@@ -82,7 +84,7 @@ pub fn edit(current: Bindings, config: *const Config, nested: bool) !?Bindings {
     if (nested) try html.writer.writeAll("document.querySelector('#save').textContent='Done';\n");
     try html.writer.writeAll("" ++ @embedFile("keyboard.js") ++ "</script>\x00");
     const allocator = std.heap.page_allocator;
-    const value = try @import("web_dialog.zig").run(allocator, "Configure Keyboard", .{ .width = 660, .height = 370 }, @ptrCast(html.written().ptr), "save:") orelse return null;
+    const value = try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 370 }, @ptrCast(html.written().ptr), "save:", {}, null, null) orelse return null;
     defer allocator.free(value);
     return try Bindings.decode(value);
 }

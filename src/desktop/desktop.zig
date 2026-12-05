@@ -8,6 +8,7 @@ const Machine = @import("libzaza").Emulator;
 const input = @import("libzaza").input;
 const Source = @import("../library/library_archive.zig").Source;
 const GameFiles = @import("../library/game_files.zig");
+const DialogHost = @import("windows/web_dialog.zig").Host;
 const GameDetails = @import("../library/game_details.zig");
 const LibraryPreferences = @import("../library/library_preferences.zig");
 const fingerprint = @import("../library/library.zig").fingerprint;
@@ -501,7 +502,7 @@ const App = struct {
     fn configureKeyboard(app: *App) void {
         const rom = app.settingsRom();
         const target = if (rom != null and Keyboard.load(rom) != null) rom else null;
-        const edited = Keyboard.edit(Keyboard.effective(rom), &app.config, false) catch |err| {
+        const edited = Keyboard.edit(null, Keyboard.effective(rom), &app.config, false) catch |err| {
             Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
             return;
         };
@@ -533,7 +534,7 @@ const App = struct {
         defer app.releaseController();
         var arena = std.heap.ArenaAllocator.init(app.core.allocator);
         defer arena.deinit();
-        const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, mode, app, App.showGameDetails) catch |err| {
+        const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, mode, app, App.editSettings, App.showGameDetails) catch |err| {
             Menu.showError("Couldn’t open the library", "Game Library", err);
             return;
         };
@@ -600,7 +601,7 @@ const App = struct {
             .settings => {
                 app.releaseController();
                 defer app.releaseController();
-                app.editSettings(app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
+                app.editSettings(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
             .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
@@ -659,15 +660,15 @@ const App = struct {
         }
     }
 
-    fn editSettings(app: *App, rom: ?[32]u8, title: ?[]const u8) !void {
-        try @import("windows/settings_window.zig").edit(app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad);
+    fn editSettings(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8) !void {
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad);
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         app.syncSettingsLocked();
     }
 
-    fn showGameDetails(app: *App, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
-        try GameDetails.show(app.core.allocator, app.core.io, app.storage.root, entry, rom, patch, app, App.editSettings);
+    fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
+        try GameDetails.show(app.core.allocator, app.core.io, host, app.storage.root, entry, rom, patch, app, App.editSettings);
     }
 
     fn toggleMovie(app: *App) !void {

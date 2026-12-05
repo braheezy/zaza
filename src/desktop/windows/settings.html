@@ -1,14 +1,14 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <style>
-*{box-sizing:border-box}body{margin:24px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
+*{box-sizing:border-box}body{max-width:660px;margin:18px auto;padding:0 20px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
 header,footer,.row,.control{display:flex;align-items:center;justify-content:space-between;gap:12px}
-h1{font-size:23px;margin:0}select,button{font:inherit}header select{max-width:68%}
-.card{margin:18px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;overflow:hidden}
-.row{padding:12px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
+h1{font-size:18px;margin:0}select,button{font:inherit}header select{max-width:68%}
+.card{margin:14px 0;border-block:1px solid color-mix(in srgb,CanvasText 18%,transparent)}
+.row{padding:9px 0}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
 footer{justify-content:flex-end}button{padding:3px 14px}
 [hidden]{display:none!important}fieldset{border:0;margin:0;padding:0}
-nav{display:flex;gap:4px;margin-bottom:20px}nav label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
-nav label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
+nav{display:flex;gap:3px;padding:3px;border-radius:6px;background:color-mix(in srgb,CanvasText 7%,Canvas);margin:14px 0}nav label{flex:1;text-align:center;position:relative;cursor:pointer;padding:5px;border-radius:4px}
+nav label:has(:checked){background:Canvas;box-shadow:0 1px 3px #0002;font-weight:600}
 nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;opacity:0}
 #input p,#launch{font-size:13px;color:color-mix(in srgb,CanvasText 74%,Canvas)}
 .stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
@@ -28,8 +28,8 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 #controller-bindings [aria-pressed=true]{outline:2px solid Highlight}
 #controller-editor footer{flex-wrap:wrap;margin-top:10px}
 </style>
+<header><h1 >Settings</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
 <nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
-<header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
 <section id="display" class="card">
 <label class="row">Apply graphics preset<select id="graphics-preset"><option value="" disabled selected>Choose a preset…</option></select></label>
 <label class="row">Display profile<select data-field="profile"></select></label>

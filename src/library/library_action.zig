@@ -14,6 +14,7 @@ pub const Action = union(enum) {
     back,
     close,
     rescan,
+    settings,
     choose_folder,
     choose_folder_controller,
 
@@ -27,14 +28,15 @@ pub const Action = union(enum) {
         return switch (msg.action) {
             inline .choose_cover, .assign_rhdn => |tag| @unionInit(Action, @tagName(tag), .{ .row = msg.row orelse return null, .id = msg.id orelse return null }),
             inline .extract_patch, .game_details, .launch_game, .choose_patch_base, .select_base, .add_favorite, .remove_favorite => |tag| @unionInit(Action, @tagName(tag), msg.row orelse return null),
-            inline .back, .close, .rescan, .choose_folder, .choose_folder_controller => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
+            inline .back, .close, .rescan, .settings, .choose_folder, .choose_folder_controller => |tag| if (msg.row == null) @unionInit(Action, @tagName(tag), {}) else null,
         };
     }
 };
 
 test "library bridge decodes named actions with only their expected arguments" {
     try std.testing.expectEqual(Action{ .launch_game = 3 }, Action.decode("{\"action\":\"launch_game\",\"row\":3}").?);
+    try std.testing.expectEqual(Action.settings, Action.decode("{\"action\":\"settings\"}").?);
     try std.testing.expectEqual(Action.rescan, Action.decode("{\"action\":\"rescan\"}").?);
-    for ([_][]const u8{ "{}", "{\"action\":\"launch_game\"}", "{\"action\":\"unknown\"}", "{\"action\":\"select_base\",\"row\":-1}", "{\"action\":\"back\",\"row\":2}" }) |bad|
+    for ([_][]const u8{ "{}", "{\"action\":\"launch_game\"}", "{\"action\":\"unknown\"}", "{\"action\":\"select_base\",\"row\":-1}", "{\"action\":\"back\",\"row\":2}", "{\"action\":\"settings\",\"row\":2}" }) |bad|
         try std.testing.expectEqual(null, Action.decode(bad));
 }

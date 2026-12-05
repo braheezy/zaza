@@ -2,6 +2,7 @@
 const std = @import("std");
 const objc = @import("objc");
 const index = @import("library.zig");
+const Host = @import("../desktop/windows/web_dialog.zig").Host;
 const Bridge = @import("library_bridge.zig");
 const page = @import("library_page.zig");
 const Gamepad = @import("../desktop/gamepad.zig");
@@ -51,13 +52,13 @@ pub const Launch = struct {
 
 const Choice = union(enum) { close, folder: picker.Mode, rescan, launch: Launch };
 
-pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, mode: picker.Mode, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !?Launch {
+pub fn choose(arena: std.mem.Allocator, io: std.Io, gamepad: *const Gamepad, mode: picker.Mode, context: anytype, comptime settings: fn (@TypeOf(context), ?*Host, ?[32]u8, ?[]const u8) anyerror!void, comptime details: fn (@TypeOf(context), *Host, index.Entry, ?Source, ?Source) anyerror!void) !?Launch {
     const key = "ZazaLibraryFolder";
     var folder = if (pref(key)) |saved| try arena.dupeZ(u8, saved) else try picker.choose(arena, io, gamepad, mode, null) orelse return null;
     while (true) {
         var temp = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer temp.deinit();
-        const choice = try browse(temp.allocator(), arena, io, folder, gamepad, context, details);
+        const choice = try browse(temp.allocator(), arena, io, folder, gamepad, context, settings, details);
         switch (choice) {
             .close => return null,
             .launch => |launch| return launch,
@@ -94,7 +95,7 @@ fn load(web: *Id, html: [:0]const u8) void {
     _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(html), origin });
 }
 
-fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad, context: anytype, comptime details: fn (@TypeOf(context), index.Entry, ?Source, ?Source) anyerror!void) !Choice {
+fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad, context: anytype, comptime settings: fn (@TypeOf(context), ?*Host, ?[32]u8, ?[]const u8) anyerror!void, comptime details: fn (@TypeOf(context), *Host, index.Entry, ?Source, ?Source) anyerror!void) !Choice {
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{
         rect(0, 0, 820, 560), @as(usize, 11), @as(usize, 2), false,
     });
@@ -122,6 +123,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         send(panel, "orderOut:", void, .{@as(?*Id, null)});
     }
 
+    var host = Host{ .panel = panel, .web = web, .session = session, .pad = gamepad };
     const manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
     const urls = send(manager, "URLsForDirectory:inDomains:", *Id, .{ @as(usize, 13), @as(usize, 1) }); // User caches directory.
     const cache_url = send(urls, "firstObject", ?*objc.foundation.URL, .{});
@@ -139,16 +141,18 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     var dirty = false;
     var stream = ShelfStream{};
     var finished = false;
-    var previous = (Gamepad.Layout{}).map(gamepad.physical().held).buttons;
+    var previous = (Gamepad.Layout{}).map(gamepad.physical().held);
     while (true) {
         const pool = send(class("NSAutoreleasePool"), "new", *Id, .{});
         defer send(pool, "drain", void, .{});
-        if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) return .close;
+        if (host.closed or send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) return .close;
         const until = send(class("NSDate"), "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, 1.0 / 60.0)});
         send(send(class("NSRunLoop"), "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{until});
-        const buttons = (Gamepad.Layout{}).map(gamepad.physical().held).buttons;
-        const pressed = buttons & ~previous;
+        const buttons = (Gamepad.Layout{}).map(gamepad.physical().held);
+        const pressed = buttons.buttons & ~previous.buttons;
+        const menu = buttons.library and !previous.library;
         previous = buttons;
+        if (menu and pressed == 0 and Gamepad.focused(panel)) Bridge.controllerCommand(web, .menu);
         if (pressed != 0 and Gamepad.focused(panel)) {
             if (entries == null and pressed & input.Button.b.mask() != 0) return .close;
             // Back takes priority over a simultaneous confirmation.
@@ -194,6 +198,12 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             .choose_folder_controller => return .{ .folder = .controller },
             .close => return .close,
             .rescan => return .rescan,
+            .settings => {
+                settings(context, &host, null, null) catch |err|
+                    @import("../desktop/macos_menu.zig").showError("Couldn’t open settings", "Settings", err);
+                previous = (Gamepad.Layout{}).map(gamepad.physical().held);
+                continue;
+            },
             .back => {
                 selecting = null;
                 dirty = true;
@@ -229,9 +239,9 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 try sourceFor(a, folder, entries.?[i])
             else
                 null;
-            details(context, selected, rom, if (selected.kind == .patch) source else null) catch |err|
+            details(context, &host, selected, rom, if (selected.kind == .patch) source else null) catch |err|
                 @import("../desktop/macos_menu.zig").showError("Couldn’t open game details", selected.path, err);
-            send(panel, "makeKeyAndOrderFront:", void, .{@as(?*Id, null)});
+            previous = (Gamepad.Layout{}).map(gamepad.physical().held);
             continue;
         }
         if (action == .choose_patch_base and selected.kind != .patch) continue;

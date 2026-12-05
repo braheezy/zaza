@@ -60,11 +60,31 @@ if (location.origin === 'https://library.zaza.invalid') {
         buttons[next].focus();
     }
 
+    document.addEventListener('pointerdown', () => document.body.classList.remove('using-gamepad'));
     globalThis.libraryController = command => {
+        document.body.classList.add('using-gamepad');
         const modal = document.querySelector('dialog[open]');
         if (modal) {
-            if (modal.id === 'pad-search') keyboardCommand(command, modal);
+            if (modal.id === 'library-menu') {
+                const buttons = [...modal.querySelectorAll('button:not([disabled])')];
+                if (command === 'back' || command === 'menu') modal.close();
+                else if (command === 'play') document.activeElement.click();
+                else if (['up','down','previous','next'].includes(command))
+                    buttons[(buttons.indexOf(document.activeElement) + 1) % buttons.length].focus();
+            } else if (modal.id === 'pad-search') keyboardCommand(command, modal);
             else if (command === 'back') modal.close();
+            return;
+        }
+        if (command === 'menu') {
+            const menu = document.querySelector('#library-menu');
+            if (!menu || document.querySelector('#archive-nav:not([hidden])')) return;
+            const details = document.querySelector('#carousel:not([hidden]) #game-details:not([hidden]):enabled');
+            const detailButton = menu.querySelector('#menu-details');
+            detailButton.disabled = !details;
+            detailButton.onclick = () => { menu.close(); details.click(); };
+            menu.querySelector('#menu-settings').onclick = () => { menu.close(); document.querySelector('[data-action=settings]').click(); };
+            menu.showModal();
+            menu.querySelector('button:enabled').focus();
             return;
         }
         if (command === 'back') {

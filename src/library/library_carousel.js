@@ -1,6 +1,13 @@
 // Presentation only. Native actions refer to the scan's original row, even after filtering.
 if (location.origin === 'https://library.zaza.invalid') {
     document.addEventListener('keydown', event => {
+        const field = document.querySelector('#search');
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && field?.offsetWidth && !document.querySelector('dialog[open]')) {
+            event.preventDefault();
+            field.select();
+            field.focus();
+            return;
+        }
         if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey ||
             event.altKey || event.shiftKey) return;
         const dialog = document.querySelector('dialog[open]');
@@ -12,7 +19,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             return;
         }
         const search = document.querySelector('#search');
-        if (event.key === '/' && !event.target.matches('input, select, textarea') && search) {
+        if (event.key === '/' && !event.target.matches('input, select, textarea') && search?.offsetWidth) {
             event.preventDefault();
             search.focus();
             search.select();
@@ -26,7 +33,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 globalThis.libraryController('back');
             }
         } else if (event.key === 'Enter' && (event.target === document.body || event.target === search)) {
-            const play = document.querySelector('#archive-nav:not([hidden]) #extract-patch') ?? document.querySelector('.details .controls .game:not([hidden])');
+            const play = document.querySelector('#archive-nav:not([hidden]) #extract-patch') ?? document.querySelector('#carousel:not([hidden]) .details .controls .game:not([hidden])');
             event.preventDefault();
             if (!event.repeat) play?.click();
         }
@@ -130,6 +137,31 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
         let entries = allEntries;
         const get = selector => root.querySelector(selector);
+        const titleList = get('#title-list');
+        const actions = get('#game-actions');
+        const compact = matchMedia('(max-width: 650px)');
+        function fitTitles() { titleList.size = compact.matches ? 1 : 16; }
+        fitTitles();
+        compact.addEventListener('change', fitTitles);
+        titleList.onchange = () => show(titleList.selectedIndex);
+        const activateTitle = () => get('.main-actions .game:not([hidden])')?.click();
+        titleList.ondblclick = activateTitle;
+        titleList.onkeydown = event => {
+            if (event.key === 'Enter' && titleList.size > 1) {
+                event.preventDefault();
+                activateTitle();
+            }
+        };
+        document.addEventListener('click', event => {
+            if (!actions.contains(event.target) || event.target.closest('button')) actions.open = false;
+        });
+        actions.onkeydown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                actions.open = false;
+                actions.querySelector('summary').focus();
+            }
+        };
         const catalogById = new Map(rhdnCatalog.map(row => [String(row[0]), row]));
         const picker = get('#hack-picker'), query = get('#hack-query'), results = get('#hack-results');
         function filterHacks() {
@@ -330,7 +362,10 @@ if (location.origin === 'https://library.zaza.invalid') {
         function show(i, direction = 0) {
             index = (i + entries.length) % entries.length;
             const entry = entries[index], data = entry.dataset;
+            titleList.selectedIndex = index;
+            actions.open = false;
             const folder = folderFor(entry);
+            actions.hidden = folder;
             root.classList.toggle('archive-folder', folder);
             get('#open-archive').hidden = !folder;
             get('#play').hidden = get('#flip').hidden = get('#inspect').hidden = folder;
@@ -346,13 +381,13 @@ if (location.origin === 'https://library.zaza.invalid') {
             const title = shelfTitle(entry);
             const tags = title.match(/(?: \([^()]*\))+$/);
             const displayTitle = tags ? title.slice(0, tags.index) : title;
-            get('h2').textContent = displayTitle;
+            get('.identity h2').textContent = displayTitle;
             get('.edge.right b').textContent = get('.flap.top b').textContent = displayTitle;
             const path = entry.querySelector('small').textContent;
             const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
             get('#description').textContent = folder ? groups.get(data.archive).length + ' patch files' : data.patch === 'yes' || path.includes('/') ? path :
                 ['Game Boy Advance', ...metadata].join(' · ');
-            get('h2').title = path;
+            get('.identity h2').title = path;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             get('.front b').textContent = get('.shell b').textContent = title;
             get('#play').dataset.action = data.action;
@@ -431,7 +466,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 groups.get(key).push(entry);
             }
             entries = allEntries.filter(entry => {
-                if (openArchive && entry.dataset.archive !== openArchive) return false;
+                if (openArchive) return entry.dataset.archive === openArchive;
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
                 return searchText.get(entry).includes(query);
@@ -451,9 +486,10 @@ if (location.origin === 'https://library.zaza.invalid') {
                 });
                 selected = representatives.get(selected?.dataset.archive) ?? selected;
             }
-            if (archiveNav) archiveNav.hidden = !openArchive;
+            archiveNav.hidden = !openArchive;
             if (openArchive) {
                 document.querySelector('#archive-name').textContent = archiveTitle(openArchive);
+                get('#archive-count').textContent = entries.length + ' patch files';
                 const paths = entries.slice().sort((a,b) => {
                     const pathA = a.dataset.member, pathB = b.dataset.member;
                     return pathA.includes('/') - pathB.includes('/') || collator.compare(pathA, pathB);
@@ -479,6 +515,14 @@ if (location.origin === 'https://library.zaza.invalid') {
                 selectPatch();
                 return;
             }
+            // Reuse option nodes as progressive batches extend or reorder the title index.
+            for (let i = 0; i < entries.length; i++) {
+                const label = shelfTitle(entries[i]);
+                const option = titleList.options[i];
+                if (!option) titleList.add(new Option(label));
+                else if (option.text !== label) option.text = label;
+            }
+            titleList.options.length = entries.length;
             root.hidden = !entries.length;
             const empty = document.querySelector('#no-matches');
             empty.hidden = !!entries.length;
@@ -489,6 +533,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const at = entries.indexOf(selected);
             if (incremental && at >= 0 && !folderFor(selected) && !root.classList.contains('archive-folder')) {
                 index = at;
+                titleList.selectedIndex = at;
                 updateNavigation();
             } else if (entries.length) show(Math.max(0, at));
             else clearTimeout(preloadTimer);

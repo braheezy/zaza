@@ -20,8 +20,8 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
     try w.writeAll(if (selecting != null) "Choose a base game" else "Game library");
     try w.writeAll("</h1><p>");
     try escaped(w, if (selecting) |i| entries[i].path else folder);
-    try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search games and ROM hacks'><nav>");
-    try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button>");
+    try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search library'><nav>");
+    try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button><button data-action=settings>Settings…</button>");
     try w.writeAll("</nav></header><main>");
     try w.writeAll("<template id=entries>");
     var shown: usize = 0;
@@ -44,10 +44,13 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
             \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label>
         );
         try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
-        if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite");
+        if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite · Top button Menu");
         try w.writeAll("</small></div><p id=no-matches hidden>No matching games.</p>" ++
             @embedFile("library_carousel.html") ++ @embedFile("library_search.html"));
     }
+    if (selecting == null) try w.writeAll(
+        \\<dialog id="library-menu" aria-labelledby="menu-title"><h2 id="menu-title">Library menu</h2><button id="menu-details">Game details…</button><button id="menu-settings">Settings…</button></dialog>
+    );
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);
 }
@@ -150,8 +153,10 @@ test "library page preserves scan rows for search and restricts the base picker 
     try std.testing.expect(std.mem.indexOf(u8, html, "Named_Boxarts/Game%20%28USA%29.png") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-base='0'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "data-action=settings") != null);
     const filtered = try render(std.testing.allocator, "/games", &entries, 1);
     defer std.testing.allocator.free(filtered);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-action=settings") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") == null);
 }

@@ -180,7 +180,6 @@ for (const pane of document.querySelectorAll('[name=pane]')) {
     const reviewing = pane.value === 'overrides';
     scope.hidden = reviewing;
     document.querySelector('#game-name').hidden = !reviewing;
-    document.querySelector('#heading').textContent = reviewing ? 'Game overrides' : pane.parentElement.textContent;
     if (reviewing) renderOverrides();
   };
 }
