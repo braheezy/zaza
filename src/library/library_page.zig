@@ -8,11 +8,14 @@ const preamble =
     \\<meta name=referrer content=no-referrer><style>
 ;
 
-pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize) ![:0]const u8 {
-    return renderShelf(arena, folder, entries, selecting, false);
+pub const BasePicker = struct { row: usize, hint: ?@import("catalog.zig").HackBase = null };
+
+pub fn render(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, picker: ?BasePicker) ![:0]const u8 {
+    return renderShelf(arena, folder, entries, picker, false);
 }
 
-pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, selecting: ?usize, scanning: bool) ![:0]const u8 {
+pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []const Entry, picker: ?BasePicker, scanning: bool) ![:0]const u8 {
+    const selecting: ?usize = if (picker) |p| p.row else null;
     var output: std.Io.Writer.Allocating = .init(arena);
     defer output.deinit();
     const w = &output.writer;
@@ -23,7 +26,30 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
     try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search library'><nav>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button><button data-action=settings>Settings…</button>");
     try w.writeAll("</nav></header><main>");
-    try w.writeAll("<template id=entries>");
+    try w.writeAll("<template id=entries");
+    if (picker) |p| {
+        const patch = entries[p.row];
+        try w.writeAll(" data-patch-path='");
+        try escaped(w, patch.path);
+        try w.writeByte(39);
+        if (patch.archive_path) |archive| {
+            try w.writeAll(" data-release-path='");
+            try escaped(w, archive);
+            try w.writeByte(39);
+        }
+        if (patch.base_row) |base| try w.print(" data-current-base='{d}'", .{base});
+        if (patch.format.checksBase()) try w.writeAll(" data-checksum");
+        if (p.hint) |hint| {
+            try w.writeAll(" data-base-title='");
+            try escaped(w, hint.title);
+            try w.writeAll("' data-expected-revision='");
+            try escaped(w, hint.revision);
+            try w.writeAll("' data-base-sha1='");
+            try escaped(w, hint.sha1);
+            try w.writeByte(39);
+        }
+    }
+    try w.writeByte('>');
     var shown: usize = 0;
     for (entries, 0..) |entry, i| {
         if (selecting) |row| {
@@ -154,7 +180,7 @@ test "library page preserves scan rows for search and restricts the base picker 
     try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-base='0'") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-action=settings") != null);
-    const filtered = try render(std.testing.allocator, "/games", &entries, 1);
+    const filtered = try render(std.testing.allocator, "/games", &entries, .{ .row = 1 });
     defer std.testing.allocator.free(filtered);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-action=settings") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);

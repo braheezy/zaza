@@ -187,9 +187,14 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             }
         }
         if (dirty) {
-            const html = try page.render(std.heap.page_allocator, folder, entries.?, selecting);
-            defer std.heap.page_allocator.free(html);
-            load(web, html);
+            var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer scratch.deinit();
+            const a = scratch.allocator();
+            const base_picker: ?page.BasePicker = if (selecting) |row| .{
+                .row = row,
+                .hint = try bridge.catalog.hackBase(a, entries.?[row].rhdn_id, entries.?[row].screenshot),
+            } else null;
+            load(web, try page.render(a, folder, entries.?, base_picker));
             dirty = false;
         }
         const action = bridge.pending orelse continue;

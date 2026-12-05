@@ -31,3 +31,13 @@ For releases with expiring image links, save the verified title screen under
 `titles/<hack ID>.png`. The generator stores those bytes in the snapshot and the
 library reads them on demand. The Maeson PNG comes from the primary image on its
 [release page](https://romhack.ing/database/content/entry/d8Ib3giERbGsujajFlSmYw/final-fantasy-tactics-advance-maeson).
+
+
+The [base ROM index](../../src/library/gba_hack_bases.tsv) maps release IDs to the SHA-1 of the required unpatched cartridge. The archived rows come from the **ROM / ISO Information** field of the August 2024 RHDN backup where a single digest identifies a ROM in Zaza’s regional index. Maeson’s installation notes specify CRC32 `5645E56C`, verified against the indexed US release. For future updates, leave a digest unspecified when the source revision is ambiguous. The picker can still suggest a game by title.
+
+For CRC32 or MD5 sources, record the author's **unpatched** checksums in
+[`base_checksums.tsv`](base_checksums.tsv), using `-` for an unpublished value.
+Run `python3 scripts/resolve_base_checksums.py "/path/to/Nintendo - Game Boy Advance.dat"`
+with the [No-Intro GBA DAT used for this catalog](https://github.com/libretro/libretro-database/blob/c6f7d24ccfaa0c5b39014ba2bce9fb67ef3ae7e7/metadat/no-intro/Nintendo%20-%20Game%20Boy%20Advance.dat).
+It prints base-index rows when the supplied checksums together identify one indexed revision.
+Merge those rows by release ID into the base ROM index before rebuilding.

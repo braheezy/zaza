@@ -416,7 +416,8 @@ pub fn pairedBase(entries: []const Entry, patch: Entry, saved: ?[]const u8) ?usi
         }
         if (saved) |path| {
             if (std.mem.eql(u8, entry.path, path)) return i;
-        } else if (std.mem.eql(u8, std.fs.path.dirname(entry.path) orelse "", std.fs.path.dirname(patch.path) orelse "") and
+        } else if (patch.rhdn_id == 0 and patch.screenshot == null and
+            std.mem.eql(u8, std.fs.path.dirname(entry.path) orelse "", std.fs.path.dirname(patch.path) orelse "") and
             std.mem.eql(u8, std.fs.path.stem(entry.path), std.fs.path.stem(patch.path))) return i;
     }
     return null;
@@ -441,6 +442,9 @@ test "library scans nested cartridges, ignores unrelated files, and pairs IPS ha
     try std.testing.expectEqual(3, games.len);
     try std.testing.expectEqual(.rom, games[0].kind);
     try std.testing.expectEqual(@as(?usize, 0), pairedBase(games, games[1], null));
+    var catalog_patch = games[1];
+    catalog_patch.screenshot = "3900screenshot1.png";
+    try std.testing.expectEqual(null, pairedBase(games, catalog_patch, null));
     try std.testing.expectEqual(null, pairedBase(games, games[2], null));
     try std.testing.expectEqual(@as(?usize, 0), pairedBase(games, games[2], "Game.GBA"));
     try std.testing.expectEqual(null, pairedBase(games, games[2], "missing.gba"));

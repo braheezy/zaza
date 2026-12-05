@@ -73,7 +73,7 @@ def build(output):
     with sqlite3.connect(output) as db:
         db.executescript("""
             PRAGMA application_id = 1514232385;
-            PRAGMA user_version = 4;
+            PRAGMA user_version = 5;
             PRAGMA foreign_keys = ON;
             CREATE TABLE release(revision INTEGER PRIMARY KEY CHECK(revision > 0));
             CREATE TABLE rom(
@@ -84,7 +84,7 @@ def build(output):
             CREATE TABLE hack(
                 id INTEGER PRIMARY KEY, title TEXT NOT NULL, base_title TEXT NOT NULL,
                 screenshot TEXT NOT NULL UNIQUE, title_image TEXT NOT NULL,
-                display_order INTEGER NOT NULL UNIQUE
+                display_order INTEGER NOT NULL UNIQUE, base_sha1 TEXT REFERENCES rom(sha1)
             );
             CREATE TABLE hack_alias(
                 name TEXT PRIMARY KEY, hack_id INTEGER NOT NULL REFERENCES hack(id)
@@ -119,9 +119,15 @@ def build(output):
                 db.execute("INSERT INTO title_art VALUES (?,?)", (title_image, png))
             elif title_image and not re.fullmatch(r"(?:hacks|translations)/gba/images/titles/[\w.-]+", title_image):
                 raise ValueError(f"Invalid RHDN title image for {hack_id}: {title_image}")
-            db.execute("INSERT INTO hack VALUES (?,?,?,?,?,?)",
+            db.execute("INSERT INTO hack VALUES (?,?,?,?,?,?,NULL)",
                        (hack_id, title, base, screenshot, title_image, order))
             ids_by_image[screenshot] = hack_id
+        for line in (ROOT / "src/library/gba_hack_bases.tsv").read_text().splitlines():
+            hack_id, sha1 = line.split("\t")
+            updated = db.execute("UPDATE hack SET base_sha1=? WHERE id=? AND base_sha1 IS NULL",
+                                 (sha1, int(hack_id)))
+            if updated.rowcount != 1:
+                raise ValueError(f"Unknown or duplicate hack base: {hack_id}")
         published = {}
         for line in (ROOT / "src/library/gba_hack_screens.tsv").read_text().splitlines():
             name, screenshot = line.split("\t")

@@ -41,7 +41,7 @@ fn openUpdate(path: [:0]const u8, minimum_revision: c_int) !Catalog {
     if (sqlite3_open_v2(path.ptr, &handle, 1, null) != 0) return error.CatalogOpen;
     const candidate: Catalog = .{ .db = handle.? };
     if (try candidate.scalar("PRAGMA application_id") != 1514232385 or
-        try candidate.scalar("PRAGMA user_version") != 4 or
+        try candidate.scalar("PRAGMA user_version") != 5 or
         try candidate.scalar("SELECT revision FROM release") < minimum_revision) return error.IncompatibleCatalog;
     return candidate;
 }
@@ -113,6 +113,28 @@ pub fn screenshot(self: Catalog, a: std.mem.Allocator, alias: []const u8) !?[]co
     };
 }
 
+pub const HackBase = struct { title: []const u8, sha1: []const u8, revision: []const u8 };
+
+pub fn hackBase(self: Catalog, arena: std.mem.Allocator, id: u32, screenshot_file: ?[]const u8) !?HackBase {
+    const sql = "SELECT h.base_title,coalesce(h.base_sha1,''),coalesce(r.title,'') " ++
+        "FROM hack h LEFT JOIN rom r ON r.sha1=h.base_sha1 WHERE ";
+    var buf: [10]u8 = undefined;
+    const stmt = if (id != 0)
+        try self.query(sql ++ "h.id=?1", try std.fmt.bufPrint(&buf, "{d}", .{id}))
+    else
+        try self.query(sql ++ "h.screenshot=?1", screenshot_file orelse return null);
+    defer _ = sqlite3_finalize(stmt);
+    return switch (sqlite3_step(stmt)) {
+        row => .{
+            .title = try arena.dupe(u8, try column(stmt, 0)),
+            .sha1 = try arena.dupe(u8, try column(stmt, 1)),
+            .revision = try arena.dupe(u8, try column(stmt, 2)),
+        },
+        done => null,
+        else => error.CatalogQuery,
+    };
+}
+
 pub fn titlePng(self: Catalog, allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     const stmt = try self.query("SELECT png FROM title_art WHERE path=?1", path);
     defer _ = sqlite3_finalize(stmt);
@@ -167,6 +189,21 @@ pub fn available(self: Catalog, a: std.mem.Allocator, sha1: []const u8) ![]const
         done => return entries.items,
         else => return error.CatalogQuery,
     };
+}
+
+test "base picker resolves Spooky Mission by alias and honors manual catalog matches" {
+    const catalog = try openBundled();
+    defer catalog.close();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const image = (try catalog.screenshot(a, "spookymission12")).?;
+    const hint = (try catalog.hackBase(a, 0, image)).?;
+    try std.testing.expectEqualStrings("Metroid - Zero Mission (USA, Australia)", hint.revision);
+    try std.testing.expectEqualStrings("5de8536afe1f0078ee6fe1089f890e8c7aa0a6e8", hint.sha1);
+    const assigned = (try catalog.hackBase(a, 9373, image)).?;
+    try std.testing.expectEqualStrings("Final Fantasy Tactics Advance", assigned.title);
+    try std.testing.expectEqual(null, try catalog.hackBase(a, 0, null));
 }
 
 test "catalog serves the Maeson title PNG separately from the hack list" {

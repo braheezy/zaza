@@ -237,8 +237,7 @@ For a release with optional patches, select the main file and choose **Patch ord
 
 
 A UPS or BPS patch pairs with a base ROM by byte length and CRC32, including when the base is in another archive. Zaza checks the patch, base and final image checksums before starting the game. A patched `.gba`
-launches directly. An `.ips` entry pairs with a same-stem ROM in its directory
-or asks you to select the base game. After a successful launch, Zaza remembers both files by content. Rename either file or move them into a new library folder and rescan to restore the link. If the saved base revision is missing, choose a replacement. Older path-based pairings migrate when both files are scanned at their original paths.
+launches directly. When an IPS or xdelta hack needs a base, the picker puts a ROM with the published SHA-1 first, even if you renamed it. If the release only identifies the game, Zaza suggests matching titles and shows their regions and revisions. For an unlisted hack it can also suggest a game named in the patch or archive filename. An unlisted same-stem patch and ROM in the same directory can still pair directly. In the picker, choose **Use this base** to confirm, or search for another file. After a successful launch, Zaza remembers both files by content. Rename either file or move them into a new library folder and rescan to restore the link. If the saved base revision is missing, choose a replacement. Older path-based pairings migrate when both files are scanned at their original paths.
 Use **Change base game…** on a paired patch to change it. Launching applies the patch
 in memory and uses the resulting cartridge's saves and states. IPS files do
 not identify their required revision, so use the one named by the hack author.

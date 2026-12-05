@@ -41,13 +41,46 @@ if (location.origin === 'https://library.zaza.invalid') {
     document.addEventListener('DOMContentLoaded', () => {
         const root = document.querySelector('#carousel');
         if (!root) return;
-        const allEntries = [...document.querySelector('#entries').content.children];
+        const source = document.querySelector('#entries');
+        const allEntries = [...source.content.children];
         const searchKey = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
         const searchable = entry => searchKey([...entry.children].map(child => child.textContent).join(' '));
         const searchText = new Map(allEntries.map(entry => [entry, searchable(entry)]));
         const title = entry => entry.firstElementChild.textContent;
         const names = new Map(allEntries.map(entry => [entry, title(entry)]));
         const collator = new Intl.Collator(undefined, {sensitivity: 'base', numeric: true});
+        // Rank only when the player opens the base picker, using the fingerprints from the scan.
+        const basePicker = source.hasAttribute('data-patch-path') ? source.dataset : null;
+        if (basePicker) {
+            const titleKey = text => searchKey(text.replace(/(?: \([^()]*\))+$/, '')).replace(/[^\p{L}\p{N}]/gu, '');
+            const expectedTitle = titleKey(basePicker.baseTitle || '');
+            const filenameTitles = new Set();
+            for (const path of [basePicker.patchPath, basePicker.releasePath].filter(Boolean)) {
+                const stem = path.split('/').pop().replace(/\.[^.]+$/, '');
+                filenameTitles.add(titleKey(stem));
+                for (const separator of stem.matchAll(/\s+[-–—]\s+|:\s*/g)) {
+                    filenameTitles.add(titleKey(stem.slice(0, separator.index)));
+                }
+            }
+            function recommendation(entry) {
+                if (entry.dataset.row === basePicker.currentBase) return [5, 'Current base game'];
+                if (basePicker.checksum !== undefined) return [4, 'Matches the patch size and CRC32'];
+                const key = titleKey(title(entry));
+                const sameTitle = key && key === expectedTitle;
+                if (basePicker.baseSha1) {
+                    if (entry.dataset.hash === basePicker.baseSha1) return [4, 'Exact match for the published base ROM (SHA-1)'];
+                    return [sameTitle ? 2 : 0, 'Different fingerprint from the published base · ' + basePicker.expectedRevision];
+                }
+                if (sameTitle) return [3, 'Matches the published game title · Check the region and revision'];
+                if (basePicker.baseTitle) return [0, 'Release lists ' + basePicker.baseTitle];
+                if (key && filenameTitles.has(key)) return [2, 'Game title matches the patch or archive filename'];
+                if (allEntries.length === 1) return [1, 'Only base ROM in this library · Check compatibility'];
+                return [0, ''];
+            }
+            for (const entry of allEntries) {
+                [entry.dataset.basePriority, entry.dataset.baseReason] = recommendation(entry);
+            }
+        }
         const status = document.querySelector('#scan-status');
         let scanning = !!status;
         const byRow = new Map(allEntries.map(entry => [entry.dataset.row, entry]));
@@ -494,13 +527,14 @@ if (location.origin === 'https://library.zaza.invalid') {
             matchButton.title = matchButton.textContent;
             const title = shelfTitle(entry);
             const tags = title.match(/(?: \([^()]*\))+$/);
-            const displayTitle = tags ? title.slice(0, tags.index) : title;
+            const displayTitle = tags && !basePicker ? title.slice(0, tags.index) : title;
             get('.identity h2').textContent = displayTitle;
             get('.edge.right b').textContent = get('.flap.top b').textContent = displayTitle;
             const path = entry.querySelector('small').textContent;
             const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
             get('#description').textContent = folder ? groups.get(data.archive).length + ' patch files' : data.patch === 'yes' || path.includes('/') ? path :
                 ['Game Boy Advance', ...metadata].join(' · ');
+            if (basePicker) get('#description').textContent = [data.baseReason, path].filter(Boolean).join(' · ');
             if (outsideFilters && entry === revealed) get('#description').textContent += ' · Extracted patch outside current filters';
             get('.identity h2').title = title;
             get('#description').title = path;
@@ -592,7 +626,10 @@ if (location.origin === 'https://library.zaza.invalid') {
                 entries.push(revealed);
                 outsideFilters = true;
             }
-            entries.sort((a, b) => collator.compare(shelfTitle(a), shelfTitle(b)) || Number(a.dataset.row) - Number(b.dataset.row));
+            entries.sort((a, b) => (basePicker && (b.dataset.basePriority - a.dataset.basePriority)) ||
+                collator.compare(shelfTitle(a), shelfTitle(b)) ||
+                (basePicker && collator.compare(a.querySelector('small').textContent, b.querySelector('small').textContent)) ||
+                Number(a.dataset.row) - Number(b.dataset.row));
             if (sort?.value === 'reverse') entries.reverse();
             if (sort?.value === 'recent') {
                 entries.sort((a, b) => Number(b.dataset.played) - Number(a.dataset.played));
