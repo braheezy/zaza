@@ -3914,3 +3914,37 @@ Seed 20261205 sampled ten distinct paths from 952 eligible unpacked ROMs. ARM64 
 | Legends of Wrestling II (USA, Europe) | failed | 1,892 | — | — | `07ebf45c939725cbbc89d446c1a0a95f1456f305fb7b7e2de9ecd9b8d40d88aa` |
 
 Legends of Wrestling II first returned `UnsupportedInstruction` during frame 3 in fresh-process bisection. mGBA completed three runs. No cross-emulator output verification was performed.
+
+### Power Rangers Time Force opening
+
+At `52fb4fd` on ARM64 macOS, six rotated runs of the USA/Europe ROM from the second random sample used emibios, software video, no input and no save. Median process CPU time excludes launch and frame 1.
+
+| Frames | Zaza ms | mGBA ms | Zaza throughput relative to mGBA |
+| --- | ---: | ---: | ---: |
+| 2–3,000 | 966.2 | 632.6 | 65.5% |
+| 101–200 | 37.0 | 20.0 | 54.2% |
+| 2,501–2,600 | 37.1 | 19.7 | 52.9% |
+| 2,501–2,800 | 105.8 | 56.8 | 53.7% |
+
+Disabling mGBA idle detection raised its total to 638.1 ms. Guest-PC samples and host stacks placed both emulators in the IWRAM sample mixer at `0x03003D84–0x03003DFC`. The hot loop at `0x03003DC0` reads a signed byte using a fixed-point phase, multiplies by gain, adds the scaled result to a signed halfword destination and stores it back. Two comparisons check the destination and source bounds. Across frames 2,501–2,800, 88/259 Zaza and 54/152 mGBA samples had both a mixer PC and a CPU execution stack. Scaling by elapsed CPU time gives approximately 36 ms versus 20 ms. A separate Zaza host profile put 169/831 samples directly in scanline rendering.
+
+Of 30 framebuffer comparisons at 100-frame intervals, 19 matched at GBA color depth. Six more matched the preceding Zaza frame. Frames 500, 1,100, 1,600, 2,700 and 2,900 had no exact match within three frames. Compare mixer iteration counts and output samples before attributing its entire timing gap to execution overhead.
+
+### Translating bidirectional indexed audio mixing
+
+Against `52fb4fd` on ARM64 macOS, six rotated 3,000-frame boots used the shared emibios, software video, fresh saves and no input. FPS uses median process CPU time including startup. All six pairs improved for each game.
+
+| Opening | Stock Zaza FPS | Indexed mixer FPS | mGBA FPS |
+| --- | ---: | ---: | ---: |
+| Power Rangers: Time Force | 3,022 | 4,183 | 4,601 |
+| Crash Bandicoot: The Huge Adventure | 3,599 | 4,107 | 3,355 |
+
+Power Rangers patches the IWRAM mixer between voices. The forward loop adds the sample stride and branches on signed less-than. The reverse loop subtracts the stride and branches on signed greater-than. The destination advances through a separate byte offset. Recognizing only the forward form produced no gain. Retaining an IRQ mixer after short budgets alone also left the opening flat. The final translator accepts both directions, validates live code and guards each iteration.
+
+| Power Rangers frames | Stock Zaza CPU ms | Updated CPU ms | mGBA CPU ms |
+| --- | ---: | ---: | ---: |
+| 2–3,000 | 964.00 | 701.06 | 623.67 |
+| 1,001–2,000 | 376.94 | 261.88 | 260.14 |
+| 2,501–2,800 | 103.58 | 74.38 | 56.54 |
+
+In separate instruction-stepped diagnostics both cores executed the accumulator store at `0x03003DD8` 443,896 times across frames 2,501–2,800. For each game the old and updated Zaza replay produced byte-identical WAV files (1,645,711 stereo frames) and final framebuffer captures. The targeted differential test covers both exits, forward and reverse playback, guarded fallback, repeated short deadlines, cycle accounting and register state. Compare Mode 4 rendering costs next in the late Power Rangers interval, accounting for the previously observed frame alignment differences.

@@ -4,6 +4,8 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
+Measure Mode 4 rendering in Power Rangers: Time Force across frames 2,501–2,800. The indexed mixer cut the gap from 47.04 to 17.84 ms. [Mixer results](performance-experiments-archive.md#translating-bidirectional-indexed-audio-mixing)
+
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 
 ## Recent results on ARM64 macOS

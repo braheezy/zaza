@@ -229,6 +229,9 @@ noinline fn executeTrace(c: *Cache, cpu: anytype, bus: anytype, queue: *[2]u32, 
         }
         // The instruction pattern alone cannot tell whether its live addresses and
         // event budgets suit native execution. Reuse the ordinary block for this PC.
+        // IRQ code cannot use an ordinary compiled entry. Keep the validated
+        // mixer available when a later voice or device interval can use it.
+        if (cpu.mode() == .irq and t.sample != null) return null;
         t.consecutive_misses += 1;
         if (t.consecutive_misses == 32) {
             t.consecutive_misses = 0;
