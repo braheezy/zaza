@@ -65,6 +65,19 @@ if (location.origin === 'https://library.zaza.invalid') {
         const shelfTitle = entry => folderFor(entry) ? archiveTitle(entry.dataset.archive) : names.get(entry);
         const memberMenu = document.querySelector('#archive-members');
         const archiveNav = document.querySelector('#archive-nav');
+        // Patch variants often share a long prefix and differ only near the extension.
+        function patchOption(name, row, path = name) {
+            const option = new Option(name, row);
+            if (name.length > 64) {
+                const letters = Array.from(name);
+                if (letters.length > 64) {
+                    option.text = letters.slice(0, 36).join('') + '…' + letters.slice(-27).join('');
+                    option.setAttribute('aria-label', name);
+                }
+            }
+            option.title = path;
+            return option;
+        }
         let lastExtracted = null;
         let revealed = null;
         let outsideFilters = false;
@@ -72,6 +85,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         let loose = new Set();
         function selectPatch() {
             const entry = byRow.get(memberMenu.value);
+            memberMenu.title = entry?.dataset.member ?? '';
             index = entries.indexOf(entry);
             const button = get('#extract-patch');
             const present = entry && loose.has(entry.dataset.hash);
@@ -131,7 +145,9 @@ if (location.origin === 'https://library.zaza.invalid') {
                 const button = document.createElement('button');
                 const label = document.createElement('small');
                 label.textContent = member.dataset.patch === 'yes' ? 'ROM hack' : 'Base game';
-                button.append(label, shelfTitle(member));
+                const name = document.createElement('span');
+                name.textContent = button.title = shelfTitle(member);
+                button.append(label, name);
                 button.setAttribute('aria-current', String(member === entry));
                 button.onclick = () => {
                     if (folderFor(member)) {
@@ -200,11 +216,11 @@ if (location.origin === 'https://library.zaza.invalid') {
             available.replaceChildren(prompt);
             const used = new Set(sequence.map(entry => entry.dataset.hash));
             for (const entry of candidates) {
-                if (!used.has(entry.dataset.hash)) available.add(new Option(patchName(entry), entry.dataset.row));
+                if (!used.has(entry.dataset.hash)) available.add(patchOption(patchName(entry), entry.dataset.row));
             }
             available.selectedIndex = 0;
             ordered.replaceChildren();
-            sequence.forEach((entry, i) => ordered.add(new Option((i + 1) + '. ' + patchName(entry), entry.dataset.row)));
+            sequence.forEach((entry, i) => ordered.add(patchOption((i + 1) + '. ' + patchName(entry), entry.dataset.row)));
             ordered.selectedIndex = at;
             updateOrderButtons();
         }
@@ -264,7 +280,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const entry = entries[index];
             const current = catalogById.get(entry.dataset.rhdn);
             query.value = current ? String(current[0]) : '';
-            get('#picker-patch').textContent = entry.querySelector('strong').textContent;
+            get('#picker-patch').title = get('#picker-patch').textContent = entry.querySelector('strong').textContent;
             get('#clear-match').hidden = !current;
             filterHacks();
             if (current) results.value = String(current[0]);
@@ -307,7 +323,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
         get('#choose-cover').onclick = () => {
             const entry = entries[index];
-            get('#cover-title').textContent = entry.querySelector('strong').textContent;
+            get('#cover-title').title = get('#cover-title').textContent = entry.querySelector('strong').textContent;
             const options = get('#cover-options');
             options.replaceChildren();
             coverNames(entry).forEach((name, i) => {
@@ -316,7 +332,9 @@ if (location.origin === 'https://library.zaza.invalid') {
                 img.alt = '';
                 img.loading = 'lazy';
                 img.src = coverUrl(entry.dataset, i);
-                button.append(img, document.createTextNode(name));
+                const caption = document.createElement('span');
+                caption.textContent = button.title = name;
+                button.append(img, caption);
                 button.setAttribute('aria-pressed', String(entry.dataset.chosen === String(i)));
                 button.onclick = () => chooseCover(i);
                 options.append(button);
@@ -464,6 +482,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const matchButton = get('#match-hack');
             matchButton.hidden = folder || data.patch !== 'yes';
             matchButton.textContent = assigned ? 'Change RHDN match · ' + assigned[1] : 'Match RHDN entry…';
+            matchButton.title = matchButton.textContent;
             const title = shelfTitle(entry);
             const tags = title.match(/(?: \([^()]*\))+$/);
             const displayTitle = tags ? title.slice(0, tags.index) : title;
@@ -474,7 +493,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#description').textContent = folder ? groups.get(data.archive).length + ' patch files' : data.patch === 'yes' || path.includes('/') ? path :
                 ['Game Boy Advance', ...metadata].join(' · ');
             if (outsideFilters && entry === revealed) get('#description').textContent += ' · Extracted patch outside current filters';
-            get('.identity h2').title = path;
+            get('.identity h2').title = title;
+            get('#description').title = path;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             get('.front b').textContent = get('.shell b').textContent = title;
             get('#play').dataset.action = data.action;
@@ -531,7 +551,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 if (button.hidden) continue;
                 const neighbor = entries[(index + step + entries.length) % entries.length];
                 const name = shelfTitle(neighbor);
-                button.querySelector('span').textContent = name;
+                button.querySelector('span b').textContent = name;
                 button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
                 const art = coverData(neighbor);
                 images(button, coverSources(art, screenshotFor(art)));
@@ -580,7 +600,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             }
             archiveNav.hidden = !openArchive;
             if (openArchive) {
-                document.querySelector('#archive-name').textContent = archiveTitle(openArchive);
+                get('#archive-name').textContent = archiveTitle(openArchive);
+                get('#archive-name').title = openArchive;
                 get('#archive-count').textContent = entries.length + ' patch files';
                 const paths = entries.slice().sort((a,b) => {
                     const pathA = a.dataset.member, pathB = b.dataset.member;
@@ -593,11 +614,11 @@ if (location.origin === 'https://library.zaza.invalid') {
                     const name = parts.pop(), dir = parts.join('/');
                     if (dir && !directories.has(dir)) {
                         const group = document.createElement('optgroup');
-                        group.label = dir;
+                        group.title = group.label = dir;
                         memberMenu.append(group);
                         directories.set(dir, group);
                     }
-                    (directories.get(dir) ?? memberMenu).append(new Option(name, entry.dataset.row));
+                    (directories.get(dir) ?? memberMenu).append(patchOption(name, entry.dataset.row, entry.dataset.member));
                 }
                 memberMenu.selectedIndex = 0;
                 if (selected && entries.includes(selected)) memberMenu.value = selected.dataset.row;
@@ -611,8 +632,13 @@ if (location.origin === 'https://library.zaza.invalid') {
             for (let i = 0; i < entries.length; i++) {
                 const label = shelfTitle(entries[i]);
                 const option = titleList.options[i];
-                if (!option) titleList.add(new Option(label));
-                else if (option.text !== label) option.text = label;
+                if (!option) {
+                    const added = new Option(label);
+                    added.title = label;
+                    titleList.add(added);
+                } else if (option.text !== label) {
+                    option.title = option.text = label;
+                }
             }
             titleList.options.length = entries.length;
             root.hidden = !entries.length;

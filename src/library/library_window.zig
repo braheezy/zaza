@@ -95,8 +95,9 @@ fn load(web: *Id, html: [:0]const u8) void {
 }
 
 fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad, context: anytype, comptime settings: fn (@TypeOf(context), ?*Host, ?[32]u8, ?[]const u8) anyerror!void, comptime details: fn (@TypeOf(context), *Host, index.Entry, ?Source, ?Source) anyerror!void) !Choice {
+    const bounds = rect(0, 0, 1080, 720);
     const panel = send(send(class("NSPanel"), "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{
-        rect(0, 0, 820, 560), @as(usize, 11), @as(usize, 2), false,
+        bounds, @as(usize, 11), @as(usize, 2), false,
     });
     defer panel.release();
     @import("../desktop/player_windows.zig").setFullScreenRole(panel, .auxiliary);
@@ -108,7 +109,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer config.release();
     try bridge.install(config);
     defer Bridge.uninstall(config);
-    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ rect(0, 0, 820, 560), config });
+    const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ bounds, config });
     defer web.release();
     send(web, "setAutoresizingMask:", void, .{@as(usize, 18)});
     send(content, "addSubview:", void, .{web});

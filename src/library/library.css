@@ -1,6 +1,7 @@
 :root {color-scheme:dark;font:14px -apple-system,BlinkMacSystemFont,sans-serif;color:#f6f2e9;background:#171720}
 * {box-sizing:border-box}
-body {margin:0}
+body {margin:0;min-height:100vh;display:flex;flex-direction:column}
+main {flex:1;display:flex;flex-direction:column;min-width:0}
 button {font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 button:focus-visible {outline:3px solid #ffcb74;outline-offset:4px}
 button:disabled {opacity:.35;cursor:default}
@@ -90,12 +91,13 @@ h2 {font:normal 23px/1.18 Georgia,serif;letter-spacing:-.025em;margin:0}
 .neighbor {border-left:5px solid #282333;border-top:1px solid #8b78944a;box-shadow:5px 15px 17px #100b1990}
 .neighbor span {display:grid;align-content:center;min-height:100%;margin:0 9%;border-block:8px solid #e6c49433}
 
-#search {min-width:8em;width:min(30vw,22em);border:1px solid #514c5c;border-radius:8px;padding:7px 10px;background:#292631;color:inherit;font:inherit}
+#search {flex-shrink:0;min-width:8em;width:min(30vw,22em);border:1px solid #514c5c;border-radius:8px;padding:7px 10px;background:#292631;color:inherit;font:inherit}
 header div {min-width:0} header nav {flex-shrink:0}
 @media(max-width:600px){header,header nav{flex-wrap:wrap}header nav{max-width:100%}#search{order:1;width:100%}}
 
 #family {grid-column:1/-1;gap:0;align-items:stretch;overflow-x:auto;padding:5px 0}
-#family button {position:relative;flex:none;padding:7px 12px;text-align:left;background:#302d39;border-radius:7px;color:#ded9e2;max-width:24em}
+#family button {position:relative;flex:none;padding:7px 12px;text-align:left;background:#302d39;border-radius:7px;color:#ded9e2;max-width:min(18em,75%)}
+#family button span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #family button+button {margin-left:14px}
 #family button+button:before {content:"";position:absolute;right:100%;width:14px;top:50%;border-top:1px solid #867886}
 #family button[aria-current=true] {background:#514653;color:#fff3d9}
@@ -125,18 +127,18 @@ body.using-gamepad .pad-hint {display:inline}
 
 #scan-status {padding:0 5vw;color:#b6b0b7;font-size:12px}
 
-#archive-nav {max-width:820px;margin:auto;padding:24px 5vw 32px}
+#archive-nav {max-width:960px;margin:auto;padding:24px 5vw 32px}
 #archive-back {color:#ffdb95}
 #archive-name {margin:18px 0 4px;font:600 26px Georgia,serif}
 #archive-nav p,#extract-status {color:#c6bdca}
 #archive-members {width:100%;border:1px solid #504958;border-radius:6px;background:#22212b;color:inherit;font:inherit;margin:4px 0 16px}
 #archive-members option,#archive-members optgroup {padding:5px 10px}
-#carousel {display:grid;grid-template-columns:clamp(195px,26vw,340px) minmax(0,1fr);border-top:1px solid #393842}
-.preview {min-width:0}
-#title-list {width:100%;min-width:0;height:100%;min-height:260px;border:0;border-right:1px solid #393842;border-radius:0;background:#1e1d26;color:#e4dfe6;font:13px -apple-system,system-ui;padding:7px 0}
+#carousel {flex:1;display:grid;grid-template-columns:clamp(195px,26vw,340px) minmax(0,1fr);border-top:1px solid #393842}
+.preview {min-width:0;display:flex;flex-direction:column}
+#title-list {width:100%;min-width:0;height:auto;min-height:0;contain:size;overflow-x:hidden;border:0;border-right:1px solid #393842;border-radius:0;background:#1e1d26;color:#e4dfe6;font:13px -apple-system,system-ui;padding:7px 0}
 #title-list option {padding:7px 12px;overflow:hidden;text-overflow:ellipsis}
 #title-list option:checked,#archive-members option:checked {background:#584a61;color:#fff}
-.showcase {--size:clamp(120px,min(35vh,28vw),310px);height:clamp(190px,52vh,480px)}
+.showcase {--size:clamp(120px,min(35vh,28vw),310px);flex:1;height:auto;min-height:calc(var(--size) + 48px)}
 .details {padding:16px 20px;display:flex;flex-direction:column;align-items:stretch;gap:12px}
 #family {order:1}
 .main-actions {align-items:center}
@@ -152,8 +154,8 @@ body:has(#archive-nav:not([hidden])) > header,main:has(#archive-nav:not([hidden]
 #archive-nav {width:100%}
 #archive-nav select {height:clamp(160px,56vh,570px)}
 header p {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media(min-width:651px){#carousel:has(#archive-nav[hidden]) {min-height:calc(100vh - 108px)}}
-@media(max-width:650px){#carousel {display:block}#title-list {padding:6px 10px;height:auto;min-height:0;border-bottom:1px solid #393842}.details{padding:12px 16px}.showcase{--size:clamp(120px,min(34vh,38vw),250px)}}
+
+@media(max-width:650px){#carousel {display:block}#title-list {contain:none;padding:6px 10px;height:auto;min-height:0;border-bottom:1px solid #393842}.details{padding:12px 16px}.showcase{--size:clamp(120px,min(34vh,38vw),250px)}}
 
 .archive-folder #object {height:calc(var(--size)*.75);cursor:pointer}
 .archive-folder #box::before {content:"";position:absolute;bottom:100%;left:0;width:38%;height:7%;border-radius:5px 8px 0 0;background:#ad905b}
@@ -174,3 +176,22 @@ header p {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .order-add button {padding:3px 10px;background:#393541;border-radius:4px}
 #patch-order .controls {margin-top:8px}
 #patch-order .order-footer {justify-content:flex-end;margin-top:16px}
+
+/* Keep variable-length names within their part of the shelf. */
+.identity h2,#archive-name,#picker-patch,#cover-title {
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere
+}
+#description,#game-actions button,#cover-options button span {
+    display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+#game-actions>div {width:max-content;max-width:min(250px,54vw)}
+#archive-members {min-width:0;overflow-x:hidden}
+#title-list option,#archive-members option,#archive-members optgroup,#patch-order option {
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+}
+.front b,.shell b,.neighbor span b {
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;
+    max-width:100%;padding-block:0;overflow-wrap:anywhere
+}
+.shell b,.neighbor span b {-webkit-line-clamp:2}
+.neighbor span b {font:inherit}
