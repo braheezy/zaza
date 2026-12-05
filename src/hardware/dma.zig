@@ -39,6 +39,24 @@ pub fn write(self: *DMA, comptime T: type, address: u32, value: T) void {
     comptime std.debug.assert(T == u8 or T == u16 or T == u32);
     std.debug.assert(contains(address));
     std.debug.assert(address + @sizeOf(T) <= end);
+    // A word store programs a whole address or the count/control pair in one beat.
+    if (T == u32 and address & 3 == 0) {
+        const offset = address - base;
+        const index = offset / 12;
+        const channel = &self.channels[index];
+        switch (offset % 12) {
+            0 => channel.source = value & sourceMask(index),
+            4 => channel.destination = value & destinationMask(index),
+            8 => {
+                const was_enabled = channel.control & enable != 0;
+                channel.count = @truncate(value & countMask(index));
+                channel.control = @as(u16, @truncate(value >> 16)) & controlMask(index);
+                latchOnEnable(channel, was_enabled);
+            },
+            else => unreachable,
+        }
+        return;
+    }
     for (0..@sizeOf(T)) |index| {
         const offset = address - base + @as(u32, @intCast(index));
         const channel_index = offset / 12;
@@ -59,19 +77,29 @@ pub fn write(self: *DMA, comptime T: type, address: u32, value: T) void {
             const target = if (register_offset < 10) &channel.count else &channel.control;
             const was_enabled = channel.control & enable != 0;
             const mask: u16 = if (register_offset < 10)
-                (if (channel_index == 3) 0xFFFF else 0x3FFF)
+                countMask(channel_index)
             else
-                (if (channel_index == 3) 0xFFE0 else 0xF7E0);
+                controlMask(channel_index);
             target.* = ((target.* & ~(@as(u16, 0xFF) << shift)) |
                 (@as(u16, byte) << shift)) & mask;
-            if (register_offset == 11 and !was_enabled and channel.control & enable != 0) {
-                // Special-timing channels stay armed until their peripheral requests DMA.
-                channel.latched_count = channel.count;
-                channel.next_source = channel.source;
-                channel.next_destination = channel.destination;
-            }
+            if (register_offset == 11) latchOnEnable(channel, was_enabled);
         }
     }
+}
+
+fn countMask(index: usize) u16 {
+    return if (index == 3) 0xFFFF else 0x3FFF;
+}
+
+fn controlMask(index: usize) u16 {
+    return if (index == 3) 0xFFE0 else 0xF7E0;
+}
+
+fn latchOnEnable(channel: *Channel, was_enabled: bool) void {
+    if (was_enabled or channel.control & enable == 0) return;
+    channel.latched_count = channel.count;
+    channel.next_source = channel.source;
+    channel.next_destination = channel.destination;
 }
 
 pub fn read(self: *const DMA, comptime T: type, address: u32) T {

@@ -8,4 +8,6 @@ Keep this file as an index to more context deeper within the project.
 
 Run the smallest set of tests that covers the changed behavior through its normal entry point. Broaden coverage when the change crosses subsystems, affects shared behavior, or leaves a specific regression risk. Once those checks pass, stop unless a failure or further edit calls for another run. Documentation-only edits need a diff review.
 
+If using zaza on the command line and you need more functionality, flag it as a feature idea.
+
 After project edits, suggest a short commit message. Identify the next meaningful chunk of work.

@@ -13,6 +13,8 @@ pub fn build(b: *Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const block_jit = b.option(bool, "block-jit", "Use linked native blocks in BIOS and cartridge memory") orelse false;
+    addNativeBackend(b, lib, target, block_jit);
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
 
     addWeb(b, optimize, bios);
@@ -63,7 +65,7 @@ pub fn build(b: *Build) void {
     // sources on the host and compile the archive library for Zaza's target.
     const rar = b.lazyDependency("rarz", .{}) orelse return;
     const bindings = rarBindings(b, rar, target, optimize);
-    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings);
+    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings, block_jit);
     addCpuTests(b, optimize);
 
     // Desktop app
@@ -196,12 +198,13 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
-fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module) void {
+fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module, block_jit: bool) void {
     const rom = b.addWriteFiles().add("direct-sound.gba", &@import("test/direct_sound_rom.zig").rom);
     const install = b.addInstallFile(rom, "roms/direct-sound.gba");
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
+    addNativeBackend(b, module, target, block_jit);
     module.addImport("rarz", rar);
     module.addImport("z7z", archive);
     module.addImport("libzaza", module);
@@ -243,4 +246,14 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
 fn runStep(b: *Build, name: []const u8, description: []const u8, run: *Build.Step.Run) void {
     if (b.args) |args| run.addArgs(args);
     b.step(name, description).dependOn(&run.step);
+}
+
+fn addNativeBackend(b: *Build, module: *Module, target: Build.ResolvedTarget, block_jit: bool) void {
+    const options = b.addOptions();
+    options.addOption(bool, "linked_blocks", block_jit);
+    module.addOptions("jit_options", options);
+    if (@import("src/core/jit/target.zig").supports(target.result)) {
+        module.link_libc = true;
+        module.addCSourceFile(.{ .file = b.path("src/core/jit/platform.c") });
+    }
 }

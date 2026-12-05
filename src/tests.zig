@@ -16,6 +16,7 @@ pub const bundled_bios = api.bundled_bios;
 
 test {
     _ = @import("tests/machine_tests.zig");
+    _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
     _ = @import("desktop/desktop_config.zig");
     _ = @import("desktop/macos_audio_outputs.zig");
@@ -44,4 +45,8 @@ test {
     _ = @import("library/library_page.zig");
     _ = @import("library/collections.zig");
     _ = @import("library/library_action.zig");
+}
+
+test {
+    _ = @import("core/jit/tests.zig");
 }

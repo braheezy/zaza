@@ -15,19 +15,28 @@ const ShifterResult = Cpu.ShifterResult;
 const conditionPassed = Cpu.conditionPassed;
 
 const longMultiplyCarry = @import("multiply_carry.zig").longMultiplyCarry;
-pub fn stepArm(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedInstruction }!void {
+pub fn stepArm(self: *Cpu, bus: anytype) error{PipelineNotReady}!void {
     const queued = self.pipeline orelse return error.PipelineNotReady;
     const instruction = queued[0];
     const key: u8 = @truncate(instruction >> 20);
-    return ArmDispatch(@TypeOf(bus)).table[key](self, bus, instruction);
+    stepArmDecoded(self, bus, key, instruction);
+}
+
+/// Retire a rejected encoding with ARM7TDMI condition and exception semantics.
+pub inline fn stepArmDecoded(self: *Cpu, bus: anytype, key: u8, instruction: u32) void {
+    ArmDispatch(@TypeOf(bus)).table[key](self, bus, instruction) catch {
+        _ = advanceArmPipeline(self, bus);
+        if (conditionPassed(@truncate(instruction >> 28), self.readFlags()))
+            self.enterException(bus, .undefined_instruction, 0x04, self.instruction_address);
+    };
 }
 
 // Bits 27..20 encode the ALU operation and operand form. Other families
 // share a handler and use the full instruction for their addressing fields.
-fn ArmDispatch(comptime BusPtr: type) type {
+pub fn ArmDispatch(comptime BusPtr: type) type {
     return struct {
         const Handler = *const fn (*Cpu, BusPtr, u32) error{UnsupportedInstruction}!void;
-        const table = blk: {
+        pub const table = blk: {
             @setEvalBranchQuota(5000);
             var handlers: [256]Handler = undefined;
             for (&handlers, 0..) |*entry, key| {
@@ -244,6 +253,28 @@ fn executeArmBlockTransfer(
     {
         const words = self.registers[first_register..][0..count];
         if (bus.transferRegisterWords(range.address, words, load)) {
+            if (load) self.internal_cycles += 1;
+            if (writeback) self.writeGeneralRegister(base_register, updated_base);
+            return;
+        }
+    }
+
+    // The active bank supplies SP and LR for ordinary ARM stack saves and restores.
+    if (@hasDecl(@TypeOf(bus.*), "iwramRegisterBytes") and base_register == 13 and
+        !special and !base_in_list and registers & (1 << program_counter) == 0 and count >= 2)
+    {
+        if (bus.iwramRegisterBytes(address, count)) |bytes| {
+            var offset: usize = 0;
+            while (registers != 0) : (offset += 4) {
+                const reg: u4 = @intCast(@ctz(registers));
+                registers &= registers - 1;
+                const word = bytes[offset..][0..4];
+                if (load) {
+                    self.writeGeneralRegister(reg, std.mem.readInt(u32, word, .little));
+                } else {
+                    std.mem.writeInt(u32, word, self.readRegister(reg), .little);
+                }
+            }
             if (load) self.internal_cycles += 1;
             if (writeback) self.writeGeneralRegister(base_register, updated_base);
             return;
@@ -594,7 +625,17 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     // Instructions that switch modes leave the runner before changing CPSR.
     const unbanked = self.mode() == .system or self.mode() == .user;
     const alu = ArmAlu.init(self, unbanked);
+    const jit = @import("jit/cache.zig");
+    const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        if ((unbanked or @import("jit/sample_loop.zig").starts(queue)) and cache != null) {
+            const native = cache.?;
+            if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
+                run.steps += part.steps;
+                run.cycles += part.cycles;
+                continue;
+            }
+        }
         // The indexed-jump runner handles short, frequently redirected sequences itself.
         if (sequential and unbanked) {
             const straight = runArmSequential(self, bus, code, &queue, limit - run.steps, budget - run.cycles);
@@ -840,13 +881,12 @@ noinline fn loadMappedUnsignedByte(
     word: u32,
     budget: u64,
 ) ?MappedRomByte {
-    if (word & 0x0F70_0000 != 0x0550_0000) return null;
+    // Pre-indexed LDRB without writeback accepts an immediate or shifted register offset.
+    if (word & 0x0D70_0000 != 0x0550_0000) return null;
     const register: u4 = @truncate(word >> 12);
     if (register == program_counter) return null;
-    const base = self.readRegister(@truncate(word >> 16));
-    const offset = word & 0xFFF;
-    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
-    return loadMappedRomByte(self, bus, address, register, false, budget);
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, false }) catch return null;
+    return loadMappedRomByte(self, bus, transfer.address, register, false, budget);
 }
 
 // Decode LDRSB once for both sample ROM and work RAM.
@@ -1269,7 +1309,7 @@ fn executeArmBranch(self: *Cpu, bus: anytype, instruction: u32, condition: u4) v
     self.refillArmPipeline(bus);
 }
 
-fn armBranchTarget(address: u32, instruction: u32) u32 {
+pub fn armBranchTarget(address: u32, instruction: u32) u32 {
     const words: i24 = @bitCast(@as(u24, @truncate(instruction)));
     const offset: u32 = @bitCast(@as(i32, words) * 4);
     return address +% 8 +% offset;
@@ -1346,7 +1386,8 @@ const ArmDataProcessing = packed struct(u32) {
     }
 };
 
-inline fn armImmediateValue(operand: u12) u32 {
+/// Decode the rotated immediate operand used by ARM data-processing instructions.
+pub inline fn armImmediateValue(operand: u12) u32 {
     const rotation: u5 = @as(u5, @intCast(operand >> 8)) * 2;
     return std.math.rotr(u32, @as(u8, @truncate(operand)), rotation);
 }
@@ -1361,8 +1402,7 @@ pub inline fn decodeArmDataProcessing(instruction: u32) error{UnsupportedInstruc
     }
     if (decoded.registerShift() and decoded.operand & 0x80 != 0) return null; // Multiply or extra transfer.
     if (decoded.condition == 0xF) return error.UnsupportedInstruction;
-    if ((decoded.operation == .mov or decoded.operation == .mvn) and decoded.source != 0)
-        return error.UnsupportedInstruction;
+    // MOV and MVN ignore the Rn field.
     return decoded;
 }
 
@@ -1583,4 +1623,28 @@ test "ARM step executes the queued MOV and fetches the next word" {
     try std.testing.expectEqual(@as(?u32, 0x0800_0008), bus.fetched_address);
     try std.testing.expectEqual(@as(u32, 0x0800_0004), cpu.instruction_address);
     try std.testing.expectEqual([2]u32{ 0xE3A0_1000, 0xE3A0_2000 }, cpu.pipeline.?);
+}
+
+/// Accept a final ALU instruction that cannot redirect execution.
+pub fn nativeAluTail(word: u32) bool {
+    const decoded = (decodeArmDataProcessing(word) catch return false) orelse return false;
+    return !decoded.registerShift() and decoded.destination != program_counter;
+}
+pub fn nativeCondition(cpu: *const Cpu, word: u32) bool {
+    const cond: u4 = @truncate(word >> 28);
+    return cond == 14 or conditionPassed(cond, cpu.readFlags());
+}
+pub fn nativeAlu(cpu: *Cpu, word: u32) void {
+    if (nativeCondition(cpu, word)) ArmAlu.init(cpu, true).run(cpu, word);
+}
+pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
+    if (!nativeCondition(cpu, word)) return 0;
+    if (word & 0x0c000000 != 0) {
+        if (runArmRamTransfer(cpu, bus, word, false, budget)) |cycles| return cycles;
+        if (word & (1 << 25) == 0) return null;
+        // The next IWRAM instruction in this block ends the ROM data sequence.
+        const read = loadMappedUnsignedByte(cpu, bus, word, budget) orelse return null;
+        return read.cycles;
+    }
+    return runArmRamTransfer(cpu, bus, word, true, budget);
 }

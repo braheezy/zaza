@@ -37,8 +37,8 @@ The emulator shall reproduce observable GBA hardware behavior as accurately as p
 
 The emulator shall prioritize efficient execution, low latency, minimal memory overhead, and hardware-accelerated graphics.
 Hardware fidelity and deterministic replay take precedence over throughput.
-The current CPU performance work focuses on the portable interpreter.
-The long-term throughput goal is to match or exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
+ARM64 macOS and Linux builds enable native translation of hot ARM sequences in internal work RAM by default. The portable interpreter handles other targets and instructions outside JIT coverage.
+The long-term throughput goal is to exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
 Use stock Zaza as the baseline for individual optimization trials and mGBA for periodic corpus comparisons.
 
 - [ ] **REQ-004 — Complete desktop application**
@@ -658,3 +658,7 @@ A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advan
 - [x] **REQ-138 — Libretro core**
 
 The project shall provide a loadable libretro core backed by libzaza. A frontend such as RetroArch shall be able to load a GBA ROM, supply controller input, present video and audio, persist cartridge saves, and create and restore save states through the libretro API. Verified with a C frontend loading the macOS shared core. See the [build instructions](./embedding.md#libretro).
+
+- [ ] **REQ-140 — Render only the observation frame in headless sessions**
+
+Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.

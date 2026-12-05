@@ -202,13 +202,21 @@ inline fn chargeControlAccess(self: *Bus, comptime T: type, address: u32) void {
     // IRQ register accesses before the next device event can use the live flags.
     if (address & ~@as(u32, 3) != waitcnt_address and self.batch_deadline != 0 and
         self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
-    self.syncPeripheralAccess(address);
+    self.syncPeripheralAccess(address, false);
 }
 
-fn syncPeripheralAccess(self: *Bus, address: u32) void {
+fn syncPeripheralAccess(self: *Bus, address: u32, comptime halfword_read: bool) void {
     const region = address >> 24;
     if (region != 0x04 and region < 0x0D) return;
     self.flushDeferred();
+    // VCOUNT and EEPROM readiness can change as time passes. Catch them up for
+    // this read, then let instruction retirement check the existing deadline.
+    if (halfword_read and self.instruction_bus_origin != null and !self.dma_active and
+        (address == vcount_address or self.hasEepromAt(address)) and !self.readEndsBatch(address))
+    {
+        // The cartridge's minute IRQ has no entry in the CPU's device deadline.
+        if (self.rtc == null or !self.rtc.?.minuteIrqEnabled()) return;
+    }
     self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
     if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and (address < ie_address or address > ime_address + 3)) return;
@@ -351,6 +359,15 @@ pub fn readStableDisplay(self: *Bus, comptime T: type, address: u32) T {
     std.debug.assert(address == dispstat_address or address == vcount_address);
     self.chargeDataAccess(T, address);
     return wordLane(T, self.displayStatusAt(self.display_phase), address);
+}
+
+/// Sample a previously verified polling operand without charging a second bus access.
+pub inline fn peekPollOperand(self: *Bus, address: u32) u32 {
+    if (address == vcount_address or address == dispstat_address) {
+        return wordLane(u16, self.displayStatusAt(self.display_phase), address);
+    }
+    std.debug.assert(address & 3 == 0);
+    return std.mem.readInt(u32, self.workRamBytes(u32, address).?, .little);
 }
 
 fn displayStatusAt(self: *const Bus, phase: u64) u32 {
@@ -612,18 +629,13 @@ pub fn finishRamCodeRun(self: *Bus, cycles: u64, internal: u64, word: u32) void 
 }
 
 pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
-    // WAITCNT bits 2–4 select the first cartridge window's wait states.
-    const wait_mask = waitcnt_prefetch_enable | (0b111 << 2);
+    // Cartridge ARM streams keep fetching through loads, pixel stores and branches.
     if (access == .sequential and address >> 25 == rom_base >> 25 and
-        self.waitcnt & wait_mask == 0 and self.immediate_dma_at == null and self.matrix == null)
+        self.immediate_dma_at == null and self.matrix == null)
     {
         const offset = address - rom_base;
         if (offset + 4 <= self.rom.len) {
-            const nonsequential = self.next_fetch_nonsequential or address & 0x1_FFFF == 0;
-            const cycles = if (nonsequential)
-                timing.gamePakAccessCycles(u32, .nonsequential, 0, 0)
-            else
-                timing.gamePakAccessCycles(u32, .sequential, 0, 0);
+            const cycles = self.romFetchCycles(u32, address, access, 0);
             const value = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
             return self.finishRomFetch(u32, value, cycles);
         }
@@ -817,6 +829,20 @@ pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
     return tail[0..length];
 }
 
+/// Charge a stack transfer and expose its words only within one physical IWRAM bank.
+pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
+    if (address >> 24 != 3 or self.immediate_dma_at != null or self.dma_active) return null;
+    const offset = (address & ~@as(u32, 3)) % self.iwram.len;
+    if (offset + count * 4 > self.iwram.len) return null;
+    const cycles = count * timing.ramAccessCycles(u32, 3);
+    self.next_fetch_nonsequential = true;
+    self.next_rom_data_address = null;
+    self.bus_cycles += cycles;
+    self.iwram_data_cycles += cycles;
+    self.cartridge_prefetch.advance(cycles);
+    return self.iwram[offset..][0 .. count * 4];
+}
+
 // A contiguous LDM/STM can share address decoding across its data beats. Keep
 // per-beat arbitration when DMA could become ready inside this instruction.
 pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool) bool {
@@ -903,10 +929,10 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     }
     self.chargeDataAccess(T, aligned_address);
     if (self.readPassiveIo(T, aligned_address)) |value| {
-        if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address);
+        if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address, false);
         return value;
     }
-    self.syncPeripheralAccess(aligned_address);
+    self.syncPeripheralAccess(aligned_address, T == u16);
     if (self.debug_port.read(T, aligned_address)) |value| return value;
     // The no$gba identification probe sees open bus on a GBA without that extension.
     if (aligned_address >= 0x04FF_FA00 and aligned_address < 0x04FF_FA08) {
@@ -980,6 +1006,15 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     return self.readRom(T, aligned_address);
 }
 
+/// A disabled channel latches its source and destination only on the enable write.
+pub inline fn writeDisabledDmaAddress(self: *Bus, comptime T: type, address: u32, value: T) bool {
+    if (!DMA.contains(address)) return false;
+    const offset = address - DMA.base;
+    if (offset % 12 >= 8 or self.dma.channels[offset / 12].control & DMA.enable != 0) return false;
+    self.dma.write(T, address, value);
+    return true;
+}
+
 pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
@@ -990,7 +1025,8 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     self.chargeDataAccess(T, aligned_address);
-    self.syncPeripheralAccess(aligned_address);
+    if (self.writeDisabledDmaAddress(T, aligned_address, value)) return;
+    self.syncPeripheralAccess(aligned_address, false);
     if (self.debug_port.write(T, aligned_address, value)) return;
     if (SaveMemory.containsParallel(address)) {
         const shift: std.math.Log2Int(T) = @intCast((address - aligned_address) * 8);
