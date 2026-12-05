@@ -629,18 +629,13 @@ pub fn finishRamCodeRun(self: *Bus, cycles: u64, internal: u64, word: u32) void 
 }
 
 pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
-    // WAITCNT bits 2–4 select the first cartridge window's wait states.
-    const wait_mask = waitcnt_prefetch_enable | (0b111 << 2);
+    // Cartridge ARM streams keep fetching through loads, pixel stores and branches.
     if (access == .sequential and address >> 25 == rom_base >> 25 and
-        self.waitcnt & wait_mask == 0 and self.immediate_dma_at == null and self.matrix == null)
+        self.immediate_dma_at == null and self.matrix == null)
     {
         const offset = address - rom_base;
         if (offset + 4 <= self.rom.len) {
-            const nonsequential = self.next_fetch_nonsequential or address & 0x1_FFFF == 0;
-            const cycles = if (nonsequential)
-                timing.gamePakAccessCycles(u32, .nonsequential, 0, 0)
-            else
-                timing.gamePakAccessCycles(u32, .sequential, 0, 0);
+            const cycles = self.romFetchCycles(u32, address, access, 0);
             const value = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
             return self.finishRomFetch(u32, value, cycles);
         }

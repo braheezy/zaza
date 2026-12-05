@@ -3964,3 +3964,37 @@ On ARM64 macOS at `dd49346`, ten rotated runs used emibios, no input, fresh save
 Of the 47,999 rows, 31,840 qualified for the plain indexed row path. Another 15,199 rows used general composition with an active fade. The sampled control was 0x1444, and every general row had BLDCNT 0x00FF, zero sprite candidates, no windows and no per-pixel background mask. The existing uniform brightness path restricted active fades to Mode 1. Admitting Mode 4 under the same layer-target and blending guards saved a median paired 19.39 ms in the late interval and 70.96 ms across the opening. Both intervals improved in all ten pairs.
 
 The experimental renderer matched the current Zaza framebuffer byte for byte on all 300 consecutive frames in the late window (49 distinct images). This compares renderers at the same guest state. The earlier mGBA frame-alignment differences remain relevant for cross-emulator comparisons. The production renderer now enables this path for Mode 4. A scalar differential test covers transparent BG2 pixels, backdrop selection, semitransparent OBJ with a second blend target, full and partial windows, green swap, and all 17 brightness levels. The production CLI reproduced all 300 baseline captures. Across six rotated 3,000-frame boots, median process CPU throughput rose from 4,274 to 4,720 FPS against mGBA’s 4,702. All six Zaza pairs improved. The 0.4% lead over mGBA is too small to establish a repeatable advantage.
+
+### ARM cartridge polling and pixel copies in the board-game compilation
+
+At `6911941` the USA Rev 1 Risk + Battleship + Clue ROM from the second sample reached the shared title screen without input. Captures at frames 1,500 and 3,000 showed the compilation artwork. All 30 hundred-frame checkpoints matched mGBA at GBA color depth. These measurements cover the unattended opening. Six alternating 3,000-frame fresh boots including startup gave 2,158 CPU FPS for Zaza and 3,361 for mGBA.
+
+| Median process CPU ms, six rotated runs on ARM64 macOS | Default Zaza | Optional linked blocks | mGBA |
+| --- | ---: | ---: | ---: |
+| Frames 2–3,000 | 1,402.81 | 1,394.51 | 888.39 |
+| Frames 1,201–1,300 | 56.55 | 55.51 | 26.70 |
+| Frames 1,501–1,900 | 194.60 | 191.39 | 110.05 |
+| Frames 1,301–3,000 | 820.01 | 818.90 | 467.45 |
+
+In a separate six-run control, mGBA took 894.10 ms with idle detection and 901.69 ms with it disabled. The reported idle-loop address remained unset at four checkpoints. Default and linked Zaza matched on the final framebuffer and the entire 3,000-frame WAV.
+
+In mGBA instruction stepping over frames 1,501–1,504, 81,036 of 169,710 instruction steps belonged to the ARM cartridge loop at `0x08015A68–0x08015A70`. It loads a word from IWRAM at `0x030019C0`, compares it with zero and branches back on equality. A store just before the loop clears the word, and a store at `0x0801941C` incremented it during the observation. The second hot loop at `0x0801433C–0x0801438C` processed 4,219 source halfwords. Sampled source addresses were in EWRAM and destination addresses in VRAM. Its conditional stores preserve destination pixels for zero source bytes.
+
+Guest-PC and host-stack samples from frames 1,501–1,900 placed 147/372 Zaza samples in the poll and 132/372 in the pixel loop. For mGBA the corresponding counts were 145/701 and 117/701. These are sampled time shares. The largest individual Zaza host symbol in a separate profile was bus fetch (553/2,446 samples). Test generic deadline-bounded ARM cartridge RAM polling against the default build here, then measure the pixel loop independently.
+
+### Batching ARM RAM polls and streaming cartridge pixel-copy instructions
+
+On ARM64 macOS, eight rotated runs compared `6911941`, the RAM-poll change alone, both changes, and mGBA on the USA Rev 1 board-game compilation. All used emibios, software video, empty save memory and no input. The interval CPU timings exclude launch and frame 1.
+
+| Frames | Stock ms | ARM poll ms | Poll and instruction stream ms | mGBA ms |
+| --- | ---: | ---: | ---: | ---: |
+| 2–3,000 | 1,384.60 | 903.44 | 819.75 | 875.97 |
+| 1,501–1,900 | 190.06 | 132.45 | 118.36 | 108.90 |
+
+The poll path verifies a cartridge LDR from work RAM, an immediate CMP of the loaded register and a conditional branch back. It times a full iteration, checks that the branch returned and fetch timing repeated, and charges whole additional iterations up to the next device deadline or instruction limit. The pixel loop benefits from backed ARM word fetches at the cartridge's configured wait states and from restarting sequential arithmetic spans after intervening instructions. Loads, conditional VRAM stores and branch refills keep their ordinary semantics.
+
+An isolated 600-frame run of the cartridge's pixel-copy inner loop used a repeating mixture of zero and nonzero source bytes. At the game's WAITCNT of 0x4014 the poll-only build took 454.60 ms and the combined build took 387.97 ms. At WAITCNT zero the same comparison was 231.19 versus 237.46 ms. Each result is the median of eight alternating runs. The synthetic workload measures the copy loop at a fixed guest frame budget.
+
+Six-run fresh boots including startup for three controls gave stock and combined FPS of 4,727 and 4,713 in Power Rangers, 3,403 and 3,402 in WarioWare, and 4,715 and 4,700 in Sonic Advance 3. On all four ROMs, the two builds produced identical final framebuffer and WAV files across 3,000 frames (1,645,711 stereo frames per ROM). The machine differential test checks CPU and bus state, clock and destination pixels against timed stepping across multiple wait states and a change to the polled RAM word.
+
+Final production check with six alternating 3,000-frame boots including startup: 2,214 FPS before, 3,740 FPS after, and 3,424 FPS for mGBA. All six Zaza pairs improved. The final board-game replay matched the baseline WAV and framebuffer, and all 269 ReleaseFast tests passed.

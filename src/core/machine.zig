@@ -506,19 +506,68 @@ inline fn runArmForMapping(self: *Machine, limit: usize, mapping: ?Bus.CodeRegio
     return self.runArmInterval(limit, mapping, false);
 }
 
+/// Repeat a cartridge LDR/CMP/conditional-backedge after timing one live iteration.
+fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
+    const cpu = &self.cpu;
+    const bus = &self.bus;
+    const pc = cpu.instruction_address;
+    const q = cpu.pipeline.?;
+    // Positive immediate offset, no writeback. Keep the address independent of the load.
+    if (q[0] & 0xfff00000 != 0xe5900000 or q[1] & 0xfff0f000 != 0xe3500000) return 0;
+    const base: u4 = @truncate(q[0] >> 16);
+    const dest: u4 = @truncate(q[0] >> 12);
+    if (base == dest or base == 15 or dest == 15 or dest != @as(u4, @truncate(q[1] >> 16))) return 0;
+    const address = cpu.readRegister(base) +% (q[0] & 0xfff);
+    if (address >> 24 != 2 and address >> 24 != 3) return 0;
+    const offset = pc -% Bus.rom_base;
+    if (offset >= 0x02000000 or offset + 20 > bus.rom.len or bus.matrix != null or
+        bus.rtc != null or bus.dma_active or bus.immediate_dma_at != null) return 0;
+    const std = @import("std");
+    const code = bus.rom[offset..];
+    const branch = std.mem.readInt(u32, code[8..12], .little);
+    if (branch & 0x0fffffff != 0x0afffffc or branch >> 28 >= 14 or
+        std.mem.readInt(u32, code[0..4], .little) != q[0] or
+        std.mem.readInt(u32, code[4..8], .little) != q[1]) return 0;
+
+    // Five cartridge word fetches, a work RAM read and load completion fit in 128 cycles.
+    const budget = bus.batch_deadline - self.elapsed_cycles;
+    if (limit < 6 or budget <= 128) return 0;
+    const fifo = bus.cartridge_prefetch;
+    const nonsequential = bus.next_fetch_nonsequential;
+    const rom_before = bus.rom_fetch_cycles;
+    const iwram_before = bus.iwram_data_cycles;
+    var cycles: u64 = 0;
+    for (0..3) |_| cycles += try self.stepInstruction(.arm, bus);
+    var repeats: u64 = 0;
+    if (cpu.instruction_address == pc and nonsequential == bus.next_fetch_nonsequential and
+        std.meta.eql(fifo, bus.cartridge_prefetch))
+    {
+        repeats = @min((limit - 3) / 3, (budget - 1 - cycles) / cycles);
+        bus.bus_cycles += repeats * (cycles - 1);
+        bus.rom_fetch_cycles += repeats * (bus.rom_fetch_cycles - rom_before);
+        bus.iwram_data_cycles += repeats * (bus.iwram_data_cycles - iwram_before);
+        bus.cpu_internal_cycles += repeats;
+        cpu.internal_cycles += repeats;
+    }
+    self.elapsed_cycles += (1 + repeats) * cycles;
+    bus.deferred_cycles += (1 + repeats) * cycles;
+    return @intCast(3 * (1 + repeats));
+}
+
 /// Retire ordinary ARM instructions until the device, mapping, or CPU mode needs attention.
 fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, comptime pending_irq: bool) !usize {
     const bus = &self.bus;
     bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles + (bus.batch_deadline - self.elapsed_cycles);
     defer bus.irq_access_deadline = 0;
     var count: usize = 0;
-    if (!pending_irq and mapping == .rom) {
-        const span = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit, bus.batch_deadline - self.elapsed_cycles -| 1);
-        count = span.steps;
-        self.elapsed_cycles += span.cycles;
-        bus.deferred_cycles += span.cycles;
-    }
     while (count < limit) {
+        if (!pending_irq and mapping == .rom) {
+            const span = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
+            count += span.steps;
+            self.elapsed_cycles += span.cycles;
+            bus.deferred_cycles += span.cycles;
+            if (count == limit) break;
+        }
         if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
             const span = self.cpu.runBiosArm(bus, bus.codeMapping(.bios), limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
             count += span.steps;
@@ -536,6 +585,8 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         if (self.retireTimedInstruction(cycles) or !self.cpu.inArmState()) break;
         if (pending_irq and !self.cpu.irqMasked()) break;
         if ((pc ^ self.cpu.instruction_address) >> 24 != 0) break;
+        if (mapping == .rom and pc == self.cpu.instruction_address +% 8)
+            count += try self.repeatArmRamPoll(limit - count);
     }
     return count;
 }
@@ -734,6 +785,40 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
                 if (!tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
             }
         }
+    }
+}
+
+test "ARM cartridge loops preserve pixel writes and observe a changed RAM poll" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe5920004, 0xe3500000, 0x0afffffc, // LDR r0,[r2,#4]; CMP r0,#0; BEQ poll
+        0xe0d310b2, 0xe1b01801, 0xe1a01821, // LDRH r1,[r3],#2; LSLS; LSR
+        0x11c410b0, 0xe2844002, 0xe2555001, 0x1afffff8, // STRHNE; ADD; SUBS; BNE copy
+        0xeafffffe, 0,          0,          0,
+    };
+    for ([_]u16{ 0, 0x14, 0x4014 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(std.mem.asBytes(&words));
+        machine.bus.waitcnt = waitcnt;
+        machine.cpu.registers[2] = Bus.iwram_base;
+        machine.cpu.registers[3] = Bus.ewram_base;
+        machine.cpu.registers[4] = Bus.vram_base;
+        machine.cpu.registers[5] = 4;
+        machine.bus.ewram[0..8].* = .{ 1, 0, 0, 0, 0x22, 0xff, 0, 3 };
+        machine.bus.vram[0..8].* = @splat(0x80);
+        var reference = machine;
+        for (0..32) |batch| {
+            if (batch == 16) {
+                machine.bus.iwram[4] = 1;
+                reference.bus.iwram[4] = 1;
+            }
+            const steps = try machine.stepBatch(63);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        }
+        try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0x80, 0x80, 0x22, 0xff, 0, 3 }, machine.bus.vram[0..8]);
     }
 }
 

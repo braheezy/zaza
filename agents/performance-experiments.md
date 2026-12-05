@@ -4,7 +4,7 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-Profile the unattended Risk + Battleship + Clue opening. It had the largest absolute deficit in the [second random sample](performance-experiments-archive.md#second-random-commercial-opening-sample), at 368 ms over 3,000 frames. Power Rangers now reaches approximate parity with mGBA. [Mode 4 fade results](performance-experiments-archive.md#uniform-mode-4-fades-in-power-rangers-time-force)
+Profile Island Xtreme Stunts. It had the largest remaining absolute deficit among completing titles in the second random sample following the Power Rangers and board-game improvements. [Board-game optimization](performance-experiments-archive.md#batching-arm-ram-polls-and-streaming-cartridge-pixel-copy-instructions)
 
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 
