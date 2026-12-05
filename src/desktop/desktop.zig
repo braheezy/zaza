@@ -5,7 +5,6 @@ const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
 const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
-const input = @import("libzaza").input;
 const Source = @import("../library/library_archive.zig").Source;
 const GameFiles = @import("../library/game_files.zig");
 const DialogHost = @import("windows/web_dialog.zig").Host;
@@ -17,6 +16,7 @@ const Controller = @import("windows/controller_settings.zig");
 const Gamepad = @import("gamepad.zig");
 const ControllerGestures = @import("controller_gestures.zig");
 const objc = @import("objc");
+const GameplayInput = @import("gameplay_input.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
@@ -32,6 +32,9 @@ const History = @import("../state/rewind.zig");
 const Movie = @import("desktop_movie.zig");
 const LastSession = @import("last_session.zig");
 const Recording = @import("desktop_recording.zig");
+const ProcessedImage = @import("../media/processed_screenshot.zig");
+const Mmpx = @import("../media/mmpx.zig");
+const MmpxPass = @import("mmpx_pass.zig");
 const Sharpness = @import("../media/sharpness.zig");
 const screenshot = @import("../media/screenshot.zig");
 
@@ -313,7 +316,7 @@ const App = struct {
     });
 
     menu: Menu = undefined,
-    bicubic: std.atomic.Value(bool) = .init(false),
+    filtering: std.atomic.Value(ProcessedImage.Filter) = .init(.nearest),
     fractional_scaling: std.atomic.Value(bool) = .init(false),
     sharpness: std.atomic.Value(u8) = .init(0),
     pixel_grid: std.atomic.Value(u32) = .init(0),
@@ -349,7 +352,7 @@ const App = struct {
     frame: video.Frame = @splat(@splat(black)),
     app_thread: mach.Thread = undefined,
     renderer: ?Renderer = null,
-    keys: input.LiveKeys = .{},
+    keys: GameplayInput = .{},
     player_window: *objc.app_kit.Window = undefined,
     controller_timer: *objc.objc.Id = undefined,
     controller_buttons: std.atomic.Value(u16) = .init(0),
@@ -476,7 +479,8 @@ const App = struct {
             app.openLibrary(.controller);
             return;
         }
-        app.controller_buttons.store(state.buttons, .release);
+        const pad: GameplayInput.Pad = .{ .buttons = state.buttons, .turbo = state.turbo };
+        app.controller_buttons.store(@bitCast(pad), .release);
         switch (gesture.action) {
             .save => app.performCommand(.save_state, 0),
             .load => app.performCommand(.load_state, 0),
@@ -559,7 +563,7 @@ const App = struct {
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
         app.sharpness.store(settings.effective(.sharpness), .monotonic);
         app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
-        app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
+        app.filtering.store(@enumFromInt(settings.effective(.filtering)), .monotonic);
     }
 
     pub fn previewDisplay(app: *App, rom: ?[32]u8, draft: Settings) void {
@@ -811,18 +815,27 @@ const App = struct {
             break :blk Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
         };
         var sharpened: video.Frame = undefined;
-        const image: @import("../media/processed_screenshot.zig") = .{
-            .frame = Sharpness.apply(&frame, app.sharpness.load(.monotonic), &sharpened),
+        const source = Sharpness.apply(&frame, app.sharpness.load(.monotonic), &sharpened);
+        const filter = app.filtering.load(.monotonic).atViewport(viewport.width, viewport.height);
+        const enlarged = if (filter == .mmpx) try app.core.allocator.create(Mmpx.Frame) else null;
+        defer if (enlarged) |pixels| app.core.allocator.destroy(pixels);
+        const image: ProcessedImage = .{
+            .frame = source,
             .width = @intFromFloat(@round(viewport.width)),
             .height = @intFromFloat(@round(viewport.height)),
             .viewport_width = viewport.width,
             .viewport_height = viewport.height,
             .pixel_grid = app.pixel_grid.load(.monotonic),
             .profile = app.display_profile.load(.monotonic),
-            .bicubic = app.bicubic.load(.monotonic),
+            .sampling = switch (filter) {
+                .nearest => .nearest,
+                .bicubic => .bicubic,
+                .mmpx => .{ .mmpx = enlarged.? },
+            },
         };
         if (image.width == 0 or image.height == 0) return error.EmptyViewport;
         const path = Menu.chooseCapturePath(.processed) orelse return;
+        if (enlarged) |pixels| Mmpx.magnify(source, pixels);
         const io = app.core.io;
         var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
         defer file.deinit(io);
@@ -1243,13 +1256,16 @@ const App = struct {
                             .showFps => app.config.show_fps = !app.config.show_fps,
                         }
                     } else if (bindings.button(physicalKey(key.key))) |button| {
-                        app.keys.press(button);
+                        app.keys.buttons.press(button);
+                    } else if (bindings.turboButton(physicalKey(key.key))) |button| {
+                        app.keys.turbo_keys.press(button);
                     }
                 },
                 .key_release => |key| {
                     if (app.rewind_key == key.key) app.endRewind();
                     if (app.fast_forward_key == key.key) app.fast_forward_key = null;
-                    if (bindings.button(physicalKey(key.key))) |button| app.keys.release(button);
+                    if (bindings.button(physicalKey(key.key))) |button| app.keys.buttons.release(button);
+                    if (bindings.turboButton(physicalKey(key.key))) |button| app.keys.turbo_keys.release(button);
                 },
                 else => {},
             }
@@ -1296,7 +1312,7 @@ const App = struct {
         }
         if (game.refresh_frame) {
             game.refresh_frame = false;
-            app.keys.pressed_since_sample = 0;
+            app.keys.discardPending();
             var restored: video.Frame = undefined;
             game.machine.snapshotFrame(&restored) catch {
                 restored = @splat(@splat(black));
@@ -1332,7 +1348,7 @@ const App = struct {
             const offset = if (live) |audio| audio.pcm.written().len else 0;
             if (live == null) machine.setAudioCapture(if (game.movie != null and !game.movie_interrupted) &capture else null);
             game.history.beforeFrame(machine);
-            const buttons = app.keys.sample() | @as(input.Buttons, @intCast(app.controller_buttons.load(.acquire)));
+            const buttons = app.keys.sample(@bitCast(app.controller_buttons.load(.acquire)));
             Cheats.Operation.runFrame(game.cheats.active, machine, buttons) catch |err| {
                 std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
@@ -1403,6 +1419,7 @@ const App = struct {
             !std.meta.eql(renderer.uploaded_state_notice, app.display_state_notice) or (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
             renderer.upload(window.queue, &app.frame, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice);
+            if (renderer.mmpx) |*pass| pass.valid = false;
             renderer.uploaded_sharpness = sharpness;
             renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
@@ -1413,6 +1430,13 @@ const App = struct {
         }
         const encoder = window.device.createCommandEncoder(&.{});
         defer encoder.release();
+        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
+        const filter = app.filtering.load(.monotonic).atViewport(viewport.width, viewport.height);
+        const group = if (filter == .mmpx) blk: {
+            if (renderer.mmpx == null)
+                renderer.mmpx = MmpxPass.init(window.device, renderer.texture, renderer.bind_layout);
+            break :blk renderer.mmpx.?.prepare(encoder);
+        } else renderer.bind_group;
         const pass = encoder.beginRenderPass(&gpu.RenderPassDescriptor.init(.{
             .color_attachments = &.{.{
                 .view = target,
@@ -1422,13 +1446,12 @@ const App = struct {
             }},
         }));
         defer pass.release();
-        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
         if (viewport.width > 0 and viewport.height > 0) {
             pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setPipeline(renderer.pipeline);
-            pass.setBindGroup(0, renderer.bind_group, &.{});
+            pass.setBindGroup(0, group, &.{});
             // Profile in bits 0–1, bicubic in bit 2, LCD grid strength in bits 3–4.
-            const filter_bit: u32 = @intFromBool(app.bicubic.load(.monotonic));
+            const filter_bit: u32 = @intFromBool(filter == .bicubic);
             const grid = @import("../media/processed_screenshot.zig").gridStrength(viewport.width, viewport.height, app.pixel_grid.load(.monotonic));
             pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2) | (grid << 3));
         }
@@ -1462,6 +1485,8 @@ const App = struct {
             }
         }
         if (app.renderer) |renderer| {
+            if (renderer.mmpx) |mmpx| mmpx.deinit();
+            renderer.bind_layout.release();
             renderer.bind_group.release();
             renderer.pipeline.release();
             renderer.texture.release();
@@ -1498,6 +1523,8 @@ fn physicalKey(key: mach.Core.KeyButtonID) Config.Key {
 }
 
 const Renderer = struct {
+    bind_layout: *gpu.BindGroupLayout,
+    mmpx: ?MmpxPass = null,
     pipeline: *gpu.RenderPipeline,
     bind_group: *gpu.BindGroup,
     texture: *gpu.Texture,
@@ -1529,7 +1556,6 @@ const Renderer = struct {
                 false,
             )},
         }));
-        defer bind_layout.release();
         const bind_group = device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
             .layout = bind_layout,
             .entries = &.{gpu.BindGroup.Entry.initTextureView(0, view)},
@@ -1550,7 +1576,7 @@ const Renderer = struct {
             .vertex = .{ .module = shader, .entry_point = "vertex_main" },
             .fragment = &fragment,
         });
-        return .{ .pipeline = pipeline, .bind_group = bind_group, .texture = texture };
+        return .{ .pipeline = pipeline, .bind_layout = bind_layout, .bind_group = bind_group, .texture = texture };
     }
 
     fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice) void {

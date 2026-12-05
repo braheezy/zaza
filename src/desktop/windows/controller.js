@@ -3,8 +3,9 @@ const padGrid = document.querySelector('#controller-bindings');
 const padName = document.querySelector('#controller-name');
 const padStatus = document.querySelector('#capture-status');
 const swapButton = document.querySelector('#controller-swap');
+const clearButton = document.querySelector('#controller-clear');
 const padDone = document.querySelector('#controller-done');
-const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load'];
+const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load', 'Turbo A', 'Turbo B'];
 const profileLabels = ['Bottom face', 'Right face', 'Left face', 'Top face', 'L shoulder', 'R shoulder',
   'L trigger', 'R trigger', 'Options / −', 'Menu / +', 'Left stick click', 'Right stick click'];
 const directionLabels = ['right', 'left', 'up', 'down'];
@@ -24,6 +25,7 @@ function drawPad() {
     button.classList.toggle('held', Boolean(latest?.held & padDraft[i]));
     button.setAttribute('aria-pressed', String(i === selected));
   });
+  clearButton.hidden = selected < 14 || !padDraft[selected];
   swapButton.hidden = !conflict;
   padDone.disabled = selected >= 0;
 }
@@ -91,6 +93,10 @@ function updateController(sample) {
   }
   drawPad();
 }
+clearButton.onclick = () => {
+  padDraft[selected] = 0;
+  stopCapture();
+};
 swapButton.onclick = () => {
   if (!conflict) return;
   const {owner, bit} = conflict;

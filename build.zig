@@ -145,6 +145,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
+    desktop.dependOn(&b.addInstallFile(b.path("vendor/mmpx/LICENSE"), bundle ++ "Resources/licenses/mmpx/LICENSE").step);
+    desktop.dependOn(&b.addInstallFile(b.path("vendor/mmpx/LICENSE"), "share/licenses/mmpx/LICENSE").step);
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 

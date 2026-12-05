@@ -6,13 +6,13 @@ const Button = input.Button;
 const Layout = @This();
 
 const legacy_count = 11;
-pub const Masks = [14]u32;
-// GBA buttons, library, fast-forward, quick save, quick load.
+pub const Masks = [16]u32;
+// GBA buttons, library, fast-forward, quick save, quick load, turbo A, turbo B.
 masks: Masks = .{
     face(1),            face(2),           face(9) | face(3), face(10),
     directions(.right), directions(.left), directions(.up),   directions(.down),
     face(6),            face(5),           face(4),           face(7),
-    face(8),            face(12),
+    face(8),            face(12),          0,                 0,
 },
 
 pub fn face(number: u32) u32 {
@@ -40,6 +40,7 @@ pub fn valid(self: Layout) bool {
 
 pub const State = struct {
     buttons: input.Buttons = 0,
+    turbo: u2 = 0,
     library: bool = false,
     fast: bool = false,
     save: bool = false,
@@ -53,6 +54,8 @@ pub fn map(self: Layout, physical: u32) State {
     }
     return .{
         .buttons = buttons,
+        .turbo = @as(u2, @intFromBool(self.masks[14] & physical != 0)) |
+            (@as(u2, @intFromBool(self.masks[15] & physical != 0)) << 1),
         .library = self.masks[10] & physical != 0,
         .fast = self.masks[11] & physical != 0,
         .save = self.masks[12] & physical != 0,
@@ -72,6 +75,7 @@ pub fn decode(json: []const u8) !Layout {
             for (masks) |mask| used |= mask;
             for (layout.masks[legacy_count..]) |*shortcut| shortcut.* &= ~used;
         },
+        14 => @memcpy(layout.masks[0..14], masks),
         layout.masks.len => @memcpy(&layout.masks, masks),
         else => return error.InvalidControllerLayout,
     }
@@ -104,4 +108,24 @@ test "controller layout preserves legacy bindings when new shortcut buttons are 
     const encoded = try std.json.Stringify.valueAlloc(std.testing.allocator, layout.masks, .{});
     defer std.testing.allocator.free(encoded);
     try std.testing.expectEqual(layout, try decode(encoded));
+}
+
+test "turbo controller assignments round trip and existing layouts keep their shortcuts" {
+    var layout: Layout = .{};
+    layout.masks[13] = face(16);
+    const allocator = std.testing.allocator;
+    const previous = try std.json.Stringify.valueAlloc(allocator, layout.masks[0..14], .{});
+    defer allocator.free(previous);
+    try std.testing.expectEqual(layout, try decode(previous));
+    layout.masks[14] = face(11);
+    layout.masks[15] = face(12);
+    const current = try std.json.Stringify.valueAlloc(allocator, layout.masks, .{});
+    defer allocator.free(current);
+    const loaded = try decode(current);
+    try std.testing.expectEqual(layout, loaded);
+    try std.testing.expectEqual(1, loaded.map(face(11)).turbo);
+    try std.testing.expectEqual(2, loaded.map(face(12)).turbo);
+    const chord = loaded.map(face(1) | face(11) | face(12));
+    try std.testing.expectEqual(3, chord.turbo);
+    try std.testing.expectEqual(Button.a.mask(), chord.buttons);
 }

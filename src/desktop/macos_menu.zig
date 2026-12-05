@@ -68,7 +68,7 @@ fn class(comptime name: []const u8) *Class {
 const slots = @import("../state/state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
 scaling_items: [2]*Id,
-filtering_items: [2]*Id,
+filtering_items: [3]*Id,
 preset_items: [Settings.presets.len]*Id,
 profile_items: [3]*Id,
 pixel_grid_items: [3]*Id,
@@ -212,7 +212,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
     const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
     const scaling_items = addChoices(display_menu, target, action, .scaling, "Scaling", [_][:0]const u8{ "Integer", "Fractional" });
-    const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic" });
+    const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic", "MMPX (2×)" });
     const strengths = [_][:0]const u8{ "Off", "Light", "Strong" };
     const pixel_grid_items = addChoices(display_menu, target, action, .pixel_grid, "LCD Pixel Grid", strengths);
     const sharpness_items = addChoices(display_menu, target, action, .sharpness, "Sharpness", strengths);

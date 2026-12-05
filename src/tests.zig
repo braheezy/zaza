@@ -23,6 +23,8 @@ test {
     _ = @import("media/sharpness.zig");
     _ = @import("desktop/hid_gamepad.zig");
     _ = @import("desktop/controller_gestures.zig");
+    _ = @import("desktop/gameplay_input.zig");
+    _ = @import("desktop/windows/keyboard_window.zig");
     _ = @import("state/state_file.zig");
     _ = @import("state/mgba_state.zig");
     _ = @import("state/named_states.zig");

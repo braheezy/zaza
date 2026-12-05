@@ -19,6 +19,15 @@ pub const Bindings = struct {
         .right = .right,
     }),
 
+    turbo_keys: [2]?Key = .{ null, null },
+
+    pub fn turboButton(self: Bindings, key: Key) ?Button {
+        for (self.turbo_keys, [_]Button{ .a, .b }) |assigned, tag| {
+            if (assigned == key) return tag;
+        }
+        return null;
+    }
+
     pub fn button(self: Bindings, key: Key) ?Button {
         for (buttons) |tag| if (self.keys.get(tag) == key) return tag;
         return null;
@@ -29,6 +38,10 @@ pub const Bindings = struct {
         for (buttons, 0..) |tag, i| {
             if (i != 0) w.writeByte(',') catch unreachable;
             w.writeAll(@tagName(self.keys.get(tag))) catch unreachable;
+        }
+        for (self.turbo_keys) |key| {
+            w.writeByte(',') catch unreachable;
+            w.writeAll(if (key) |assigned| @tagName(assigned) else "none") catch unreachable;
         }
         w.writeByte(0) catch unreachable;
         return buf[0 .. w.end - 1 :0];
@@ -43,6 +56,16 @@ pub const Bindings = struct {
             if (key == .unknown or seen.contains(key)) return error.InvalidBindings;
             result.keys.set(tag, key);
             seen.insert(key);
+        }
+        // Older layouts end after the ten GBA buttons.
+        if (tokens.peek() == null) return result;
+        for (&result.turbo_keys) |*slot| {
+            const token = tokens.next() orelse return error.InvalidBindings;
+            if (std.mem.eql(u8, token, "none")) continue;
+            const key = std.meta.stringToEnum(Key, token) orelse return error.InvalidBindings;
+            if (key == .unknown or seen.contains(key)) return error.InvalidBindings;
+            seen.insert(key);
+            slot.* = key;
         }
         if (tokens.next() != null) return error.InvalidBindings;
         return result;
@@ -76,6 +99,12 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
             @tagName(tag), @tagName(tag), @tagName(current.keys.get(tag)), @tagName(original.keys.get(tag)),
         });
     }
+    try html.writer.writeAll("</div><div class='turbo-keys' role='group' aria-label='Turbo keys'>");
+    for (current.turbo_keys, [_][]const u8{ "Turbo A", "Turbo B" }) |key, name| {
+        try html.writer.print("<button class='control' data-turbo data-name='{s}' data-key='{s}' data-default='none'></button>", .{
+            name, if (key) |assigned| @tagName(assigned) else "none",
+        });
+    }
     try html.writer.writeAll("</div><script>const reserved = new Set([");
     for (std.enums.values(Key)) |key| {
         if (config.action(key, .{}) != null) try html.writer.print("'{s}',", .{@tagName(key)});
@@ -84,7 +113,22 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
     if (nested) try html.writer.writeAll("document.querySelector('#save').textContent='Done';\n");
     try html.writer.writeAll("" ++ @embedFile("keyboard.js") ++ "</script>\x00");
     const allocator = std.heap.page_allocator;
-    const value = try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 370 }, @ptrCast(html.written().ptr), "save:", {}, null, null) orelse return null;
+    const value = try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:", {}, null, null) orelse return null;
     defer allocator.free(value);
     return try Bindings.decode(value);
+}
+
+test "turbo keyboard layout accepts legacy and unassigned bindings and saves distinct keys" {
+    const old = "x,z,left_shift,enter,right,left,up,down,s,a";
+    var layout = try Bindings.decode(old);
+    try std.testing.expectEqual(Bindings{}, layout);
+    layout = try Bindings.decode(old ++ ",c,none");
+    try std.testing.expectEqual(Button.a, layout.turboButton(.c).?);
+    try std.testing.expectEqual(null, layout.button(.c));
+    try std.testing.expectEqual(null, layout.turboButton(.x));
+    var buf: [512]u8 = undefined;
+    try std.testing.expectEqual(layout, try Bindings.decode(layout.encode(&buf)));
+    try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",x,none"));
+    try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c,c"));
+    try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c"));
 }

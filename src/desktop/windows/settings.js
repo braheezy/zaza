@@ -9,7 +9,7 @@ if (game !== null) {
 const choices = {
   profile: ['Raw', 'Original GBA', 'GBA SP (AGS-101)'],
   scaling: ['Integer', 'Fractional'],
-  filtering: ['Nearest neighbor', 'Bicubic'],
+  filtering: ['Nearest neighbor', 'Bicubic', 'MMPX (2×)'],
   pixel_grid: ['Off', 'Light', 'Strong'],
   sharpness: ['Off', 'Light', 'Strong'],
   muted: ['Off', 'On']

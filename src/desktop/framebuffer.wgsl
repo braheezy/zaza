@@ -70,7 +70,8 @@ fn gapIntegral(p: vec2<f32>) -> vec2<f32> {
 @fragment fn fragment_main(input: Vertex) -> @location(0) vec4<f32> {
     let raw = sampleFrame(input.uv, (input.settings & 4u) != 0u);
     let color = display(raw, input.settings & 3u);
-    let pixel = input.uv * vec2<f32>(textureDimensions(framebuffer));
+    // The LCD lattice follows the original GBA cells, including when sampling the 2x MMPX texture.
+    let pixel = input.uv * vec2<f32>(240.0, 160.0);
     let footprint = fwidth(pixel);
     // Mach currently lowers WGSL right shifts to left shifts on Metal.
     let strength = input.settings / 8u;

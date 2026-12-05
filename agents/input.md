@@ -91,6 +91,8 @@ In **Zaza → Settings… → Input**, choose **Defaults for all games** to edit
 
 Choose **Configure Keyboard…** to see the current keys on a GBA diagram. Click a button, or use Tab and Return, then press its new key. If another button uses the key, choose **Swap keys** or press Escape. **Restore Defaults** puts the factory keys shown above back on the diagram. **Done** returns to Settings with the draft intact. Choose **Save Changes** to apply it, or **Cancel** to discard it. The direct **Zaza → Configure Keyboard…** command saves immediately to the active override, or to the shared layout when the game inherits it.
 
+**Turbo A** and **Turbo B** start unassigned in both editors. Assign a spare key or controller button, then hold it for about ten presses per second at normal speed. Each press lasts three emulated frames with three frames between presses. Regular A and B still work for taps and holds. To remove a turbo binding, select it and press Delete in the keyboard editor or choose **Clear binding** in the controller editor.
+
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
@@ -124,6 +126,7 @@ The carousel uses its default browse and confirm controls across games.
 | Hold fast-forward (4×) | Left trigger (ZL on Switch Pro) | Button 7 |
 | Quick save | Hold right trigger (ZR) for half a second | Hold button 8 for half a second |
 | Quick load | Click the right stick | Button 12 |
+| Turbo A, Turbo B | Unassigned | Unassigned |
 | Browse rewind checkpoints | Hold both triggers | Hold buttons 7 and 8 |
 
 With both triggers held, the player zooms out to show the selected frame above
@@ -325,12 +328,13 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | Key | Values |
 | --- | --- |
 | `profile` | 0 Raw, 1 Original GBA, 2 GBA SP |
-| `scaling`, `filtering` | 0 integer or nearest neighbor, respectively. 1 fractional or bicubic. |
+| `scaling` | 0 integer, 1 fractional. |
+| `filtering` | 0 nearest neighbor, 1 bicubic, 2 MMPX. |
 | `pixel_grid`, `sharpness` | 0 Off (default), 1 Light, 2 Strong. |
 | `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
-| `keyboard` | Ten comma-separated physical key names in A, B, Select, Start, Right, Left, Up, Down, R, L order. |
-| `controller` | A bracketed list of fourteen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, and Quick load. Older eleven-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
+| `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B order. Use `none` for an unassigned turbo key. Ten-key layouts load with both turbo keys unassigned. |
+| `controller` | A bracketed list of sixteen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, and Turbo B. A zero turbo mask is unassigned. Eleven- and fourteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |
 
 Use the input editors to generate binding lists. Desktop shortcuts, FPS, rewind and logging can also be specified in the user file. At launch, entries in the working directory’s `[ports.qt]` and `[shortcutKey]` sections override the corresponding user entries. Saved games, library history, and recent file paths are separate from these settings.
@@ -608,6 +612,8 @@ Choose **Display → Enter Full Screen** or press **Control–Command–F** to p
 Choose **Display → Interface Size** in the player to set the size of the game library, Settings, and the keyboard, cheat, and save-state editors. **100%** is the default. **125%** and **150%** enlarge text and controls together. Dialogs grow to fit the active display’s available space. Newly opened dialogs use the selected size across games and launches.
 
 Enable **Display → Scaling → Fractional** to fit the 3:2 picture inside the window, including at sizes below 240×160. Nearest-neighbor sampling keeps pixel edges sharp. At fractional sizes, adjacent source pixels can occupy different numbers of screen pixels. Turn the option off for whole-number scaling (the default). Zaza measures the game viewport in backing pixels. On a 2× Retina display, a 720×480-point player has a 1440×960-pixel viewport. When even one GBA frame cannot fit at native resolution, either mode scales it down to keep the game visible. The Mac remembers the choice.
+
+Choose **Display → Filtering → MMPX (2×)** to refine sprite outlines, corners, and diagonal strokes using colors from the source image. The player magnifies the 240×160 frame to 480×320 once, then uses nearest-neighbor sampling to fit that image to the viewport, including in fullscreen. Below 2× it uses the native frame. Sharpness applies before MMPX. Color profiles and the LCD grid apply afterward, with the grid aligned to the original GBA pixels. Processed PNGs use the same rules. [MMPX paper and reference implementation](https://casual-effects.com/research/McGuire2021PixelArt/index.html)
 
 Enable **Display → Filtering → Bicubic** for smoother edges when resizing. It works with either scaling mode and all display profiles. Choose **Nearest neighbor** to restore hard pixel edges. The LCD grid has its own independent setting. The preference persists across launches.
 
