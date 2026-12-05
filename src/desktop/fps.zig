@@ -51,8 +51,19 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
             'N' => 0b101_111_111_111_101,
             'A' => 0b010_101_111_101_101,
             'B' => 0b110_101_110_101_110,
+            'C' => 0b011_100_100_100_011,
+            'D' => 0b110_101_101_101_110,
+            'E' => 0b111_100_110_100_111,
             'F' => 0b111_100_110_100_100,
+            'I' => 0b111_010_010_010_111,
+            'K' => 0b101_101_110_101_101,
+            'L' => 0b100_100_100_100_111,
+            'O' => 0b010_101_101_101_010,
             'P' => 0b110_101_110_100_100,
+            'Q' => 0b010_101_101_111_011,
+            'T' => 0b111_010_010_010_010,
+            'U' => 0b101_101_101_101_111,
+            'V' => 0b101_101_101_101_010,
             '.' => 0b000_000_000_000_010,
             '-' => 0b000_000_111_000_000,
             else => 0,
@@ -60,6 +71,109 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
         for (0..15) |bit| {
             if (glyph & (@as(u15, 1) << @intCast(14 - bit)) != 0)
                 pixels[top + 1 + bit / 3][left + i * 4 + bit % 3] = ink;
+        }
+    }
+}
+
+pub const StateNotice = struct {
+    kind: enum { saved, loaded, deleted },
+    // Zero is the quick slot. Named and imported states have no slot number.
+    slot: ?usize = null,
+
+    pub fn draw(self: StateNotice, pixels: *[video.height][video.width][4]u8, top: usize) void {
+        var buf: [40]u8 = undefined;
+        const verb = switch (self.kind) {
+            .saved => "SAVED",
+            .loaded => "LOADED",
+            .deleted => "DELETED",
+        };
+        var slot_buf: [25]u8 = undefined;
+        const subject = if (self.slot) |slot| switch (slot) {
+            0 => "QUICK",
+            else => std.fmt.bufPrint(&slot_buf, "SLOT {d}", .{slot}) catch unreachable,
+        } else "STATE";
+        const label = std.fmt.bufPrint(&buf, "{s} {s}", .{ subject, verb }) catch unreachable;
+        const panel = [4]u8{ 35, 28, 48, 255 };
+        const ink = [4]u8{ 255, 247, 229, 255 };
+        const accent: [4]u8 = switch (self.kind) {
+            .saved => .{ 121, 238, 190, 255 },
+            .loaded => .{ 255, 205, 114, 255 },
+            .deleted => .{ 251, 157, 186, 255 },
+        };
+        const icon: [5]u5 = switch (self.kind) {
+            .saved => .{ 0b00100, 0b00100, 0b10101, 0b01110, 0b00100 },
+            .loaded => .{ 0b00100, 0b01110, 0b10101, 0b00100, 0b00100 },
+            .deleted => .{ 0, 0, 0b11111, 0, 0 },
+        };
+        const text_left = 12;
+        for (pixels[top..][0..9]) |*row| @memset(row[2 .. text_left + label.len * 4 + 1], panel);
+        drawLabelAt(pixels, label, text_left, top + 1, panel, ink);
+        for (icon, 0..) |bits, y| {
+            for (0..5) |x| {
+                if (bits & (@as(u5, 16) >> @intCast(x)) != 0) pixels[top + 2 + y][4 + x] = accent;
+            }
+        }
+    }
+
+    pub const Timer = struct {
+        notice: ?StateNotice = null,
+        until_ns: ?i96 = null,
+
+        pub fn show(self: *Timer, notice: StateNotice) void {
+            self.* = .{ .notice = notice };
+        }
+
+        pub fn visible(self: *Timer, now_ns: i96) ?StateNotice {
+            const notice = self.notice orelse return null;
+            // Start on the first player frame after any modal state manager closes.
+            const deadline = self.until_ns orelse now_ns + 2 * std.time.ns_per_s;
+            if (now_ns >= deadline) {
+                self.* = .{};
+                return null;
+            }
+            self.until_ns = deadline;
+            return notice;
+        }
+    };
+};
+
+test "state notice replaces previous feedback and expires on the player clock" {
+    var timer: StateNotice.Timer = .{};
+    const saved: StateNotice = .{ .kind = .saved, .slot = 0 };
+    const loaded: StateNotice = .{ .kind = .loaded, .slot = 3 };
+    const second = std.time.ns_per_s;
+    try std.testing.expect(timer.visible(0) == null);
+    timer.show(saved);
+    try std.testing.expectEqual(saved, timer.visible(10 * second).?);
+    timer.show(loaded);
+    try std.testing.expectEqual(loaded, timer.visible(11 * second).?);
+    try std.testing.expectEqual(loaded, timer.visible(13 * second - 1).?);
+    try std.testing.expect(timer.visible(13 * second) == null);
+}
+
+test "state notice keeps every glyph legible over light and dark game frames" {
+    const black = [4]u8{ 0, 0, 0, 255 };
+    const white = [4]u8{ 255, 255, 255, 255 };
+    const ink = [4]u8{ 255, 247, 229, 255 };
+    for ([_]StateNotice{
+        .{ .kind = .saved, .slot = 0 }, .{ .kind = .loaded, .slot = 3 }, .{ .kind = .deleted },
+    }, [_][]const u8{ "QUICK SAVED", "SLOT 3 LOADED", "STATE DELETED" }) |notice, label| {
+        var dark: [video.height][video.width][4]u8 = @splat(@splat(black));
+        var light: @TypeOf(dark) = @splat(@splat(white));
+        notice.draw(&dark, 2);
+        notice.draw(&light, 2);
+        const right = 13 + label.len * 4;
+        for (2..11) |y| {
+            try std.testing.expectEqualSlices([4]u8, dark[y][2..right], light[y][2..right]);
+            try std.testing.expectEqual(black, dark[y][right]);
+        }
+        for (label, 0..) |c, i| {
+            const left = 12 + i * 4;
+            var has_ink = false;
+            for (dark[4..9]) |row| {
+                for (row[left..][0..3]) |pixel| has_ink = has_ink or std.meta.eql(ink, pixel);
+            }
+            try std.testing.expectEqual(c != ' ', has_ink);
         }
     }
 }

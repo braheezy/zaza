@@ -264,8 +264,9 @@ repeat, and renaming keeps the original timestamp. Named states use the same
 cartridge, BIOS, and save-hardware identity as the quick and numbered slots.
 
 Press **⌘S** before a difficult section and **⌘L** to retry from that frame.
-Quick Save replaces the quick slot immediately. The window title confirms each
-operation. Loading while paused shows the restored frame and keeps the game paused.
+Quick Save replaces the quick slot immediately. A two-second pixel badge in the
+upper-left corner confirms the action and identifies the slot. Loading while
+paused shows the restored frame and keeps the game paused.
 
 Open **States → Slot 1**, **Slot 2**, or **Slot 3** to keep longer-lived
 checkpoints. Each slot shows **Empty** or **Saved** and has commands to save,
