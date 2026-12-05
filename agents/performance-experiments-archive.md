@@ -3827,3 +3827,52 @@ Six rotated comparisons per control, in whole-process CPU FPS. [Raw timings](../
 | WarioWare | 2,953 | 2,967 | 3,528 | +0.1% |
 | interrupts | 4,402 | 4,413 | 4,570 | +0.3% |
 | audio | 5,423 | 5,447 | 3,935 | +0.5% |
+
+### WarioWare’s interpolating mixer in frames 1,701–1,800
+
+Stock `a287ca8`, ARM64 macOS ReleaseFast, USA cartridge (SHA-256 `c09be39a09b37f6a84849dee0a6f4ce2bd0f2bc06cfe3a64ca8e7834eebb2724`), bundled BIOS, empty saves, software video and no input. The previous fresh-process comparison measured 2,967 CPU FPS against 3,528 for mGBA. Five rotations of 100-frame windows put the largest absolute difference in frames 1,701–1,800. At GBA color depth, the frames sampled every 100 frames through 2,900 matched exactly, including both ends of the profiled window. Frame 3,000 differed at 309 of 38,400 pixels. [Window scan](../.zig-cache/bench/wario-opening/timing.log) · [Framebuffer comparison](../.zig-cache/bench/wario-opening/pixels.log)
+
+Eight further rotations compared normal drawing with a diagnostic that skips Zaza’s pixel work while retaining display edges and OAM latching, and with mGBA’s no-video option. Median host CPU times:
+
+| Frames | Zaza ms | mGBA ms | Zaza without drawing ms | mGBA without drawing ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1,701–1,800 | 49.30 | 39.20 | 36.79 | 25.32 |
+| 1,501–1,800 | 127.85 | 102.77 | 92.83 | 65.73 |
+| 2–3,000 | 1,004.52 | 824.05 | 813.65 | 580.07 |
+
+Omitting drawing widened the 100-frame gap from 10.10 to 11.47 ms. Separately, mGBA’s idle detection saved 12.38 ms in that window (38.97 vs 51.35 ms). It recognized the halfword RAM poll at `0x08000F62`. Earlier Zaza counters already observed 491.9 million guest cycles skipped on WarioWare RAM polls over 3,000 frames. Charging all host time sampled at the waiting guest PC to poll detection would also charge scanline rendering there. [Drawing control](../.zig-cache/bench/wario-opening/video.log) · [mGBA idle loop](../.zig-cache/bench/wario-opening/idle.log)
+
+The system-mode ARM mixer at `0x03006C30–0x03006CF4` reads adjacent signed cartridge samples, interpolates between them and uses paired MLA instructions to mix into IWRAM accumulators. In the measured window, 1,006,823 of 1,539,697 mapped ARM dispatch visits fell in this loop. Its 249,730 native entries retired 809,350 guest instructions (3.24 per entry). All 249,260 observed signed sample loads addressed cartridge window 0x08, and all 61,948 observed block stores addressed IWRAM. The ordinary JIT supports MUL while MLA lowering already exists in the field trace. [Guest instructions and addresses](../.zig-cache/bench/wario-opening/guest/regions.log)
+
+Across 32 profiling replays per core, 98/555 Zaza samples and 51/410 mGBA samples were in the loop with an active ARM execution stack. Scaling those fractions by the uninstrumented window times estimates 8.7 vs 4.9 ms. Attribution uses sampled guest PCs, so these are approximate costs. First try a native segment spanning the two signed byte loads, interpolation and paired MLA updates. Check it against timed stepping at ROM bounds and device deadlines, and measure the 100-frame and whole-opening gains separately. [Sample attribution](../.zig-cache/bench/wario-opening/attribution.log)
+
+### Translating signed ROM reads and MLA in WarioWare
+
+Starting from `a287ca8`, ARM64 IWRAM traces accept unconditional immediate-offset signed byte reads from backed cartridge ROM, including post-increment, and non-flag-setting MLA with ordinary register operands. Both reads use the trace’s ROM bounds guard. Register writes remain local to the native call until the guards pass. Each MLA charges the ARM7’s operand-dependent multiply latency and one accumulation cycle. The existing interpreter handles a failed guard or a short device budget. [ROM trace](../src/core/jit/memory_trace.zig) · [MLA emission](../src/core/jit/aarch64.zig)
+
+In frames 1,701–1,800, a counter build recorded 1,106,156 guest instructions in 64,724 successful entries to memory traces containing MLA (17.1 instructions per entry). The corresponding counter was zero for the other nine games in the retail sample over the same window. All 266 ReleaseSafe tests passed with linked blocks enabled, including a differential test of signed interpolation, the second read failing at the ROM boundary after a post-increment, a short deadline and modified IWRAM code. All 140 serialized checkpoints across ten games matched stock. WarioWare and The Ant Bully each matched stock at the final framebuffer and all 1,645,711 stereo samples. [Counters and output checks](../.zig-cache/bench/wario-opening/mixer-checks.log)
+
+Nine rotations in already-running cores used the USA cartridge, bundled BIOS, no input and software video. Times are median process CPU milliseconds on ARM64 macOS:
+
+| WarioWare frames | Stock | Signed-read and MLA trace | mGBA |
+| --- | ---: | ---: | ---: |
+| 2–100 | 27.40 | 27.42 | 21.10 |
+| 1,501–1,800 | 127.93 | 113.01 | 102.73 |
+| 1,701–1,800 | 49.29 | 43.84 | 39.19 |
+| 2–3,000 | 1,009.25 | 890.50 | 823.46 |
+
+The build closed 54% of the targeted 100-frame gap and 64% of the frames 2–3,000 gap. Frames 2–100 were flat and now have the largest absolute difference among the measured windows. [Frame-window timings](../.zig-cache/bench/wario-opening/mixer-windows.json)
+
+Twelve fresh-process comparisons over 3,000 frames measured 2,933 CPU FPS for stock, 3,328 for the updated build and 3,518 for mGBA. All twelve pairs favored the update, with a median paired throughput gain of 13.2%. [Boot timings](../.zig-cache/bench/wario-opening/mixer-boot.json)
+
+Six rotated runs per control, in whole-process CPU FPS. [Control timings](../.zig-cache/bench/wario-opening/mixer-controls.json)
+
+| Opening | Stock | Updated | mGBA | Paired throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| Crash | 3,545 | 3,556 | 3,363 | +0.3% |
+| Ant Bully | 3,512 | 3,513 | 3,849 | -0.4% |
+| Yu-Gi-Oh! | 27,010 | 27,005 | 25,243 | -0.2% |
+| Bratz | 15,492 | 15,376 | 17,098 | -1.6% |
+| Dora | 17,815 | 17,793 | 19,860 | -0.3% |
+| interrupts | 4,463 | 4,442 | 4,592 | +1.1% |
+| audio | 5,352 | 5,347 | 3,805 | -0.3% |

@@ -13,6 +13,7 @@ pub const Trace = struct {
     consecutive_misses: u8 = 0,
     reads: u8 = 0,
     multiplies: u8 = 0,
+    accumulates: u8 = 0,
     flags: bool = false,
     loop: ?Loop = null,
     lookup: ?@import("lookup_loop.zig").Loop = null,
@@ -33,7 +34,7 @@ pub const Trace = struct {
         if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
         if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.rtc != null))) return null;
         const data = @as(u32, self.reads) * timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
-        const base = @as(u32, self.length) + data + self.reads;
+        const base = @as(u32, self.length) + data + self.reads + self.accumulates;
         if (budget < base + 4 * @as(u32, self.multiplies)) return null;
         const len = @min(bus.rom.len, 0x0200_0000);
         const start = cpu.instruction_address;
@@ -65,7 +66,7 @@ pub const Trace = struct {
             if (result == std.math.maxInt(u64)) break;
             const multiply: u32 = @truncate(result);
             const load_completion = @intFromBool(self.loop != null);
-            cpu.internal_cycles += multiply + self.reads + load_completion;
+            cpu.internal_cycles += multiply + self.reads + self.accumulates + load_completion;
             if (self.flags) cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | @as(u32, @truncate(result >> 32));
             bus.iwram_data_cycles += iwram_data;
             run_result.steps += self.length;
@@ -92,6 +93,14 @@ fn byteRead(word: u32) bool {
         (word >> 12) & 15 != 15 and word & 15 != 15 and (word >> 5) & 3 != 3;
 }
 
+// Positive immediate LDRSB, either pre-indexed or post-indexed with writeback.
+fn signedByteRead(word: u32) bool {
+    const op = word & 0xfff0_00f0;
+    const rn = (word >> 16) & 15;
+    const rd = (word >> 12) & 15;
+    return (op == 0xe1d0_00d0 or (op == 0xe0d0_00d0 and rd != rn)) and rn != 15 and rd != 15;
+}
+
 fn lowerRead(e: *Emitter, word: u32) void {
     const base = e.reg((word >> 16) & 15, true);
     const index = e.reg(word & 15, true);
@@ -103,12 +112,31 @@ fn lowerRead(e: *Emitter, word: u32) void {
     if (amount == 0 and shift == 2) amount = 31; // ASR #32 replicates the sign bit.
     const sub = word & (1 << 23) == 0;
     e.emit(0x0b000010 | (@as(u32, @intFromBool(sub)) << 30) | (shift << 22) | (operand << 16) | (amount << 10) | (base << 5));
+    checkedByte(e, dest, false);
+}
+
+fn checkedByte(e: *Emitter, dest: u32, signed: bool) void {
     // XOR the window base, then subtract the ROM size in 64 bits. A negative
     // offset indexes backwards from the end pointer. The bound check preserves NZCV.
     e.emit(0x52050210);
     e.emit(0xcb140210);
     e.emit(0xb6f80010); // TBZ x16,#63,fail
-    e.emit(0x38706a60 | dest); // LDRB Wd,[x19,x16]
+    e.emit(@as(u32, if (signed) 0x38f06a60 else 0x38706a60) | dest); // LDRSB/LDRB Wd,[x19,x16]
+}
+
+fn lowerSignedRead(e: *Emitter, word: u32) void {
+    const rn = (word >> 16) & 15;
+    const base = e.reg(rn, true);
+    const dest = e.reg((word >> 12) & 15, false);
+    const offset = ((word >> 4) & 0xf0) | (word & 15);
+    if (word & (1 << 24) == 0) {
+        e.emit(0x2a0003f0 | (base << 16)); // MOV w16,Wbase
+        _ = e.reg(rn, false);
+        e.emit(0x11000000 | (offset << 10) | (base << 5) | base);
+    } else {
+        e.emit(0x11000010 | (offset << 10) | (base << 5)); // ADD w16,Wbase,#offset
+    }
+    checkedByte(e, dest, true);
 }
 
 pub const Transfer = struct {
@@ -187,7 +215,7 @@ fn extendLoop(e: *Emitter, trace: *Trace, bus: anytype, pc: u32, queue: [2]u32) 
 }
 
 pub fn mayStart(word: u32) bool {
-    return field_trace.listLoad(word) or byteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
+    return field_trace.listLoad(word) or byteRead(word) or signedByteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
 }
 
 /// Compile a fallthrough path with all conditional exits ahead of its first guest write.
@@ -211,8 +239,8 @@ pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
     while (trace.length < max_words and offset + 4 * @as(u32, trace.length) + 8 < 0x8000) {
         const i = trace.length;
         const word = if (i < 2) queue[i] else bus.iwramWord(pc + 4 * @as(u32, i));
-        if (byteRead(word)) {
-            lowerRead(e, word);
+        if (byteRead(word) or signedByteRead(word)) {
+            if (signedByteRead(word)) lowerSignedRead(e, word) else lowerRead(e, word);
             guards[guard_count] = e.len - 2;
             guard_count += 1;
             trace.reads += 1;
@@ -220,13 +248,15 @@ pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
             guards[guard_count] = e.len;
             guard_count += 1;
             e.emit(0x54000000 | (word >> 28)); // B.cond fail, including conditional BL.
+        } else if (e.lowerAccumulate(word)) {
+            trace.accumulates += 1;
         } else if (!e.lower(word)) break;
         trace.words[i] = word;
         trace.length += 1;
     }
     extendLoop(e, &trace, bus, pc, queue);
     // A subsequent opcode fetch must have closed the data sequence of the last load.
-    if (trace.loop == null and (trace.reads < 2 or byteRead(trace.words[trace.length - 1]))) return null;
+    if (trace.loop == null and (trace.reads < 2 or byteRead(trace.words[trace.length - 1]) or signedByteRead(trace.words[trace.length - 1]))) return null;
     trace.flags = e.flags;
     trace.multiplies = @intCast(e.multiplies);
     e.finish();

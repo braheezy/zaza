@@ -600,3 +600,48 @@ test "native EWRAM lookup loop preserves store order and yields before unsafe it
         try std.testing.expectEqualSlices(u8, &reference_bus.ewram, &bus.ewram);
     }
 }
+
+test "native signed ROM interpolation preserves the deadline and rolls back a failed second load" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const words = [_]u32{
+        0xe0de40d1, // LDRSB r4,[lr],#1
+        0xe1de50d0, // LDRSB r5,[lr]
+        0xe0455004, // SUB r5,r5,r4
+        0xe005059e, // MUL r5,lr,r5
+        0xe0844745, // ADD r4,r4,r5,ASR #14
+        0xe0200994, // MLA r0,r4,r9,r0
+        0xe0211a94, // MLA r1,r4,r10,r1
+    };
+    const Case = enum { negative, swapped_signs, short_budget, short_limit, outside, modified };
+    for (std.enums.values(Case)) |case| {
+        bus.* = .{ .rom = &.{ 0xfe, 0x78, 0x81 }, .waitcnt = 0x4317 };
+        for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(4 * i)), w);
+        bus.writeData(u32, base + words.len * 4, 0xef000000);
+        var cpu = Cpu{ .instruction_address = base, .pipeline = words[0..2].*, .cpsr = 0xa000001f };
+        cpu.registers[0] = 0x45678;
+        cpu.registers[1] = 0x87654321;
+        cpu.registers[9] = 0x7fff;
+        cpu.registers[10] = 0x87654321;
+        cpu.registers[14] = Bus.rom_base + @as(u32, @intFromBool(case == .swapped_signs));
+        var q = cpu.pipeline.?;
+        cache.discover(bus, base, q, 32);
+        if (case == .outside) cpu.registers[14] = Bus.rom_base + 2;
+        if (case == .modified) bus.writeData(u32, base + 12, 0xe3a05000);
+        var ref = cpu;
+        const before = bus.bus_cycles;
+        const steps: usize = if (case == .negative or case == .swapped_signs) words.len else 0;
+        for (0..steps) |_| try ref.step(bus);
+        const result = Native.execute(cache, &cpu, bus, &q, if (case == .short_limit) words.len - 1 else words.len, if (case == .short_budget) 8 else 100);
+        try std.testing.expectEqual(steps, if (result) |r| r.steps else 0);
+        try std.testing.expectEqual(bus.bus_cycles - before + ref.internal_cycles, if (result) |r| r.cycles else 0);
+        cpu.pipeline = q;
+        try std.testing.expectEqualDeep(ref, cpu);
+    }
+}

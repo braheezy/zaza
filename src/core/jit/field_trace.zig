@@ -174,10 +174,7 @@ pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?native.Trace 
             const scale: u32 = if (store.half) 2 else 4;
             e.emit(op | ((store.offset / scale) << 10) | reg);
             stored = true;
-        } else if (word & 0xfff0_00f0 == 0xe020_0090) {
-            if (word & 15 == 15 or (word >> 8) & 15 == 15 or
-                (word >> 12) & 15 == 15 or (word >> 16) & 15 == 15) break;
-            e.multiply(word, true);
+        } else if (e.lowerAccumulate(word)) {
             fields.accumulates += 1;
         } else if (!e.lower(word)) break;
         trace.words[trace.length] = word;

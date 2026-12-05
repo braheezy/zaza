@@ -48,6 +48,16 @@ fn Builder(comptime max_words: usize) type {
             e.emit(0x1b000000 | (addend << 10) | (b << 16) | (a << 5) | dst);
         }
 
+        /// Lower an unconditional MLA when all four operands are ordinary registers.
+        pub fn lowerAccumulate(e: *Self, word: u32) bool {
+            if (word & 0xfff0_00f0 != 0xe020_0090) return false;
+            inline for (.{ 0, 8, 12, 16 }) |shift| {
+                if ((word >> shift) & 15 == 15) return false;
+            }
+            e.multiply(word, true);
+            return true;
+        }
+
         pub fn lower(e: *Self, w: u32) bool {
             const condition = w >> 28;
             // Predicated operations can use NZCV set earlier in this block.
