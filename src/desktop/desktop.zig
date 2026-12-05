@@ -116,6 +116,8 @@ const Game = struct {
     paused: bool = false,
     speed: Config.Speed = .normal,
     speed_notice_until_ns: i96 = 0,
+    input_indicator: Fps.Capture.Indicator = .{},
+    video_indicator: Fps.Capture.Indicator = .{},
     state_notice: Fps.StateNotice.Timer = .{},
     frames_to_advance: u32 = 0,
     states: Store,
@@ -295,7 +297,9 @@ const Game = struct {
                 recording.close(io);
                 self.recording = null;
             }
+            errdefer self.input_indicator.set(.failed);
             try recording.finish(io, self.machine);
+            self.input_indicator.set(.saved);
         }
     }
 
@@ -362,6 +366,8 @@ const App = struct {
     display_fps: bool = false,
     pending_speed_notice: ?Config.Speed = null,
     display_speed_notice: ?Config.Speed = null,
+    pending_capture: Fps.Capture = .{},
+    display_capture: Fps.Capture = .{},
     pending_state_notice: ?Fps.StateNotice = null,
     display_state_notice: ?Fps.StateNotice = null,
     audio: ?*Playback,
@@ -1067,7 +1073,13 @@ const App = struct {
             game.movie_interrupted = false;
             app.menu.movieActive(false);
             app.game_mutex.unlock(io);
-            return movie.stop();
+            const result = movie.stop();
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            if (app.game) |*current| {
+                if (std.mem.eql(u8, &current.rom_hash, &rom)) current.video_indicator.set(if (result) .saved else |_| .failed);
+            }
+            return result;
         }
         app.game_mutex.unlock(io);
         const path = Menu.chooseCapturePath(.movie) orelse return;
@@ -1075,7 +1087,9 @@ const App = struct {
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*g| g else return;
         if (game.movie != null or !std.mem.eql(u8, &game.rom_hash, &rom)) return;
+        errdefer game.video_indicator.set(.failed);
         game.movie = try Movie.start(io, app.core.allocator, path, game.files(app.storage));
+        game.video_indicator.set(.active);
         app.menu.movieActive(true);
     }
 
@@ -1128,16 +1142,6 @@ const App = struct {
         const game = if (app.game) |*current| current else return error.NoCartridge;
         try game.machine.snapshotFrame(frame);
         return game.files(app.storage);
-    }
-
-    fn stopStateRecording(app: *App, game: *Game) !void {
-        const core = app.core;
-        if (game.recording != null) {
-            try game.stopRecording(core.io);
-            core.windows.lock();
-            defer core.windows.unlock();
-            try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
-        }
     }
 
     fn didLoadState(app: *App, game: *Game) void {
@@ -1225,7 +1229,7 @@ const App = struct {
                     game.state_notice.show(.{ .kind = .deleted });
                 },
                 .load => {
-                    try app.stopStateRecording(game);
+                    try game.stopRecording(app.core.io);
                     try Named.load(allocator, core.io, game.states, entries[choice.row], game.machine);
                     app.didLoadState(game);
                     game.state_notice.show(.{ .kind = .loaded });
@@ -1246,7 +1250,7 @@ const App = struct {
         const game = if (app.game) |*g| g else return error.NoCartridge;
         const next = try mgba.decode(core.allocator, game.machine, data);
         defer core.allocator.destroy(next);
-        try app.stopStateRecording(game);
+        try game.stopRecording(app.core.io);
         game.machine.* = next.*;
         app.didLoadState(game);
         game.state_notice.show(.{ .kind = .loaded });
@@ -1263,7 +1267,7 @@ const App = struct {
                 game.state_notice.show(.{ .kind = .saved, .slot = slot });
             },
             .load_state => {
-                try app.stopStateRecording(game);
+                try game.stopRecording(app.core.io);
                 try game.states.load(core.allocator, core.io, slot, game.machine);
                 app.didLoadState(game);
                 game.state_notice.show(.{ .kind = .loaded, .slot = slot });
@@ -1344,12 +1348,19 @@ const App = struct {
             try core.fmtTitle(app.window_id, "{s}", .{next.title});
         }
         if (app.game) |*current| {
+            const had_input_recording = current.recording != null;
             try current.stopRecording(core.io);
+            if (had_input_recording) next.input_indicator.set(.saved);
             if (current.movie) |movie| {
                 current.movie = null;
                 current.movie_interrupted = false;
                 app.menu.movieActive(false);
-                movie.stop() catch |err| Menu.showError("Previous gameplay recording", current.rom_name, err);
+                if (movie.stop()) {
+                    next.video_indicator.set(.saved);
+                } else |err| {
+                    next.video_indicator.set(.failed);
+                    std.log.err("finishing previous video recording: {s}", .{@errorName(err)});
+                }
             }
         }
         if (loaded.reused_save) |battery| {
@@ -1380,8 +1391,8 @@ const App = struct {
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*current| current else return;
         if (game.history.cursor != null) return;
-        const stopping = game.recording != null;
-        if (stopping) {
+        errdefer game.input_indicator.set(.failed);
+        if (game.recording != null) {
             try game.stopRecording(core.io);
         } else {
             const directory = try std.fmt.allocPrint(game.arena.allocator(), "{s}/{d}", .{
@@ -1392,13 +1403,9 @@ const App = struct {
             const id = game.recording.?.state_identity;
             if (!std.mem.eql(u8, &id, &game.states.identity)) game.indexGame(core.io, app.storage, id);
             if (game.machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
+            game.input_indicator.set(.active);
             std.log.info("recording session to {s}", .{directory});
         }
-        core.windows.lock();
-        defer core.windows.unlock();
-        try core.fmtTitle(app.window_id, "{s} · {s}", .{
-            game.title, if (stopping) "Recording saved" else "Recording session",
-        });
     }
 
     fn rewindTitle(app: *App, game: *Game) void {
@@ -1530,9 +1537,6 @@ const App = struct {
                         switch (action) {
                             .recordSession => app.toggleRecording() catch |err| {
                                 std.log.err("session recording failed: {s}", .{@errorName(err)});
-                                core.windows.lock();
-                                defer core.windows.unlock();
-                                core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
                             },
                             .rewind => app.startRewind(key.key) catch |err| std.log.err("rewind failed: {s}", .{@errorName(err)}),
                             .fastForward => app.fast_forward_key = key.key,
@@ -1603,6 +1607,7 @@ const App = struct {
             if (app.show_meters and app.game != null)
                 app.pending_meters = .{ .peaks = @splat(0), .muted = audio.capture.muted_channels };
         }
+        app.pending_capture = .{};
         app.pending_state_notice = null;
         const game = if (app.game) |*current| current else return;
         const counting = app.track_playtime and app.playtime_focused.load(.monotonic) and
@@ -1610,6 +1615,7 @@ const App = struct {
         game.playtime.sample(now_ns, counting);
         if (game.controller_rewind) app.cancelControllerRewindLocked(game);
         if (app.managing_states) return;
+        defer app.pending_capture = .{ .input = game.input_indicator.visible(now_ns), .video = game.video_indicator.visible(now_ns) };
         app.pending_state_notice = game.state_notice.visible(now_ns);
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
         const speed = game.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused);
@@ -1677,9 +1683,8 @@ const App = struct {
             if (capture_movie) {
                 game.movie.?.submit(&next_frame, if (live) |audio| audio.pcm.written()[offset..] else pcm.buffered()) catch |err| {
                     game.movie_interrupted = true;
-                    core.windows.lock();
-                    defer core.windows.unlock();
-                    core.fmtTitle(app.window_id, "{s} · Recording stopped ({s})", .{ game.title, @errorName(err) }) catch {};
+                    game.video_indicator.set(.failed);
+                    std.log.err("video recording interrupted: {s}", .{@errorName(err)});
                 };
             }
             if (game.recording) |*recording| {
@@ -1687,9 +1692,7 @@ const App = struct {
                     std.log.err("recording input failed: {s}", .{@errorName(err)});
                     recording.close(io);
                     game.recording = null;
-                    core.windows.lock();
-                    defer core.windows.unlock();
-                    core.fmtTitle(app.window_id, "{s} · Recording failed", .{game.title}) catch {};
+                    game.input_indicator.set(.failed);
                 };
             }
         }
@@ -1709,6 +1712,7 @@ const App = struct {
         app.display_meters = app.pending_meters;
         app.display_fps = app.config.show_fps;
         app.display_speed_notice = app.pending_speed_notice;
+        app.display_capture = app.pending_capture;
         app.display_state_notice = app.pending_state_notice;
         if (app.pending) |next_frame| {
             app.frame = next_frame;
@@ -1729,13 +1733,14 @@ const App = struct {
         renderer.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, new_frame and app.frame_revision != 0);
         const sharpness = app.sharpness.load(.monotonic);
         if (new_frame or sharpness != renderer.uploaded_sharpness or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
-            !std.meta.eql(renderer.uploaded_state_notice, app.display_state_notice) or (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
+            !std.meta.eql(renderer.uploaded_capture, app.display_capture) or !std.meta.eql(renderer.uploaded_state_notice, app.display_state_notice) or (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
-            renderer.upload(window.queue, &app.frame, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice);
+            renderer.upload(window.queue, &app.frame, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice, app.display_capture);
             if (renderer.mmpx) |*pass| pass.valid = false;
             renderer.uploaded_sharpness = sharpness;
             renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
+            renderer.uploaded_capture = app.display_capture;
             renderer.uploaded_state_notice = app.display_state_notice;
             renderer.uploaded_revision = app.frame_revision;
             renderer.overlay_enabled = app.display_fps;
@@ -1851,6 +1856,7 @@ const Renderer = struct {
     uploaded_revision: ?u64 = null,
     uploaded_meters: ?Fps.Meters = null,
     uploaded_speed: ?Config.Speed = null,
+    uploaded_capture: Fps.Capture = .{},
     uploaded_state_notice: ?Fps.StateNotice = null,
 
     const size = gpu.Extent3D{ .width = video.width, .height = video.height };
@@ -1895,7 +1901,7 @@ const Renderer = struct {
         return .{ .pipeline = pipeline, .bind_layout = bind_layout, .bind_group = bind_group, .texture = texture };
     }
 
-    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice) void {
+    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice, capture: Fps.Capture) void {
         var pixels: [video.height][video.width][4]u8 = undefined;
         var sharpened: video.Frame = undefined;
         for (&pixels, Sharpness.apply(pixels_rgb, sharpness, &sharpened)) |*target_row, *source_row| {
@@ -1907,6 +1913,7 @@ const Renderer = struct {
         if (speed) |value| Fps.drawLabel(&pixels, value.label(), 3);
         if (state_notice) |notice| notice.draw(&pixels, if (speed != null) 11 else 2);
         if (meters) |levels| levels.draw(&pixels);
+        capture.draw(&pixels, show_fps);
         queue.writeTexture(&.{ .texture = self.texture }, &.{
             .bytes_per_row = video.width * 4,
             .rows_per_image = video.height,

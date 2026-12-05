@@ -71,7 +71,7 @@ viewport size in backing pixels, including the active display profile, filtering
 and LCD pixel grid. Letterboxing and player overlays are
 excluded. Both screenshot commands capture the frame before the save dialog opens.
 
-Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Stop Gameplay Recording** finishes it. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
+Choose **File → Record Video…** to save a QuickTime movie. **File → Stop Video Recording** finishes it. A coral dot and **VIDEO REC** appear in the player while capturing. **VIDEO SAVED** appears after the movie finishes writing. Switching games or quitting also finishes the current movie. It contains uncompressed 240×160 RGB frames and 32,768 Hz stereo PCM (about 420 MB per minute), with the selected channel mix at full recording volume. Window scaling, display effects, overlays, and playback volume apply only to the player. Pauses add no time, frame advance records one frame, and fast-forward records each emulated frame at its original speed.
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
@@ -397,8 +397,7 @@ Choose **Play Replay** to watch in a separate player window. Space pauses and re
 ## Recording desktop sessions for bug reports
 
 Press **backtick (`)**, the unshifted tilde key on a US keyboard, to start or
-stop recording the current game. The window title shows **Recording session**
-while active and **Recording saved** when stopped. No cartridge means no recording.
+stop recording the current game. A teal D-pad and **INPUT REC** appear in the top-right corner of the player while active. **INPUT SAVED** confirms the replay was written. Both indicators can appear together when also capturing video. No cartridge means no recording.
 To change or disable the binding, set `recordSession=Ctrl+R` or `recordSession=`
 in the `[shortcutKey]` section of `zaza.ini`. Key repeat does not toggle recording.
 

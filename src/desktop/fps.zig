@@ -60,6 +60,7 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
             'L' => 0b100_100_100_100_111,
             'O' => 0b010_101_101_101_010,
             'P' => 0b110_101_110_100_100,
+            'R' => 0b110_101_110_101_101,
             'Q' => 0b010_101_101_111_011,
             'T' => 0b111_010_010_010_010,
             'U' => 0b101_101_101_101_111,
@@ -73,6 +74,80 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
                 pixels[top + 1 + bit / 3][left + i * 4 + bit % 3] = ink;
         }
     }
+}
+
+pub const Capture = struct {
+    input: Status = .idle,
+    video: Status = .idle,
+
+    pub const Status = enum { idle, active, saved, failed };
+    pub const Indicator = struct {
+        status: Status = .idle,
+        deadline: ?i96 = null,
+
+        pub fn set(self: *Indicator, status: Status) void {
+            self.* = .{ .status = status };
+        }
+
+        pub fn visible(self: *Indicator, now: i96) Status {
+            if (self.status == .saved or self.status == .failed) {
+                const until = self.deadline orelse now + 2 * std.time.ns_per_s;
+                if (now >= until) self.set(.idle) else self.deadline = until;
+            }
+            return self.status;
+        }
+    };
+
+    pub fn draw(self: Capture, pixels: *[video.height][video.width][4]u8, fps: bool) void {
+        var top: usize = if (fps) 11 else 2;
+        inline for (.{ "input", "video" }) |kind| {
+            const status = @field(self, kind);
+            if (status != .idle) {
+                const input = comptime std.mem.eql(u8, kind, "input");
+                const subject = if (input) "INPUT " else "VIDEO ";
+                const label = switch (status) {
+                    .active => subject ++ "REC",
+                    .saved => subject ++ "SAVED",
+                    .failed => subject ++ "FAILED",
+                    .idle => unreachable,
+                };
+                const left = video.width - 3 - label.len * 4;
+                const panel = [4]u8{ 27, 24, 36, 255 };
+                const ink = if (input) [4]u8{ 122, 238, 225, 255 } else [4]u8{ 255, 160, 154, 255 };
+                const icon: [5]u5 = if (input) .{ 4, 4, 31, 4, 4 } else .{ 14, 31, 31, 31, 14 };
+                for (pixels[top..][0..7]) |*row| @memset(row[left - 8 .. left], panel);
+                drawLabelAt(pixels, label, left, top, panel, ink);
+                for (icon, 0..) |bits, y| {
+                    for (0..5) |x| {
+                        if (bits & (@as(u5, 16) >> @intCast(x)) != 0) pixels[top + y + 1][left - 7 + x] = ink;
+                    }
+                }
+                top += 9;
+            }
+        }
+    }
+};
+
+test "capture indicators distinguish concurrent recordings and expire independently" {
+    var input: Capture.Indicator = .{};
+    var movie: Capture.Indicator = .{};
+    input.set(.active);
+    movie.set(.active);
+    input.set(.saved);
+    const second = std.time.ns_per_s;
+    try std.testing.expectEqual(.saved, input.visible(5 * second));
+    try std.testing.expectEqual(.idle, input.visible(7 * second));
+    try std.testing.expectEqual(.active, movie.visible(7 * second));
+    movie.set(.failed);
+    try std.testing.expectEqual(.failed, movie.visible(9 * second));
+    movie.set(.active);
+    try std.testing.expectEqual(.active, movie.visible(12 * second));
+    var pixels: [video.height][video.width][4]u8 = @splat(@splat(@splat(0)));
+    (Capture{ .input = .active, .video = .active }).draw(&pixels, true);
+    const left = video.width - 3 - "INPUT REC".len * 4;
+    try std.testing.expectEqual([4]u8{ 122, 238, 225, 255 }, pixels[12][left - 5]);
+    try std.testing.expectEqual([4]u8{ 255, 160, 154, 255 }, pixels[21][left - 5]);
+    try std.testing.expectEqual(@as(u8, 0), pixels[2][left][3]);
 }
 
 pub const StateNotice = struct {

@@ -304,7 +304,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .half_speed_item = half_speed_item,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
-        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
+        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Video…", ""),
         .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
         .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
@@ -612,13 +612,13 @@ pub fn chooseExistingCapture(kind: @import("../library/game_files.zig").Capture)
 }
 
 pub fn movieActive(menu: @This(), active: bool) void {
-    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
+    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Video Recording" else "Record Video…")});
 }
 
 pub fn chooseCapturePath(kind: enum { native, processed, movie, backup }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
-        .movie => "Record Gameplay",
+        .movie => "Record Video",
         .backup => "Export Zaza Backup",
         .native => "Save Screenshot",
         .processed => "Save Processed Screenshot",
