@@ -83,6 +83,12 @@ if (location.origin === 'https://library.zaza.invalid') {
                     const step = ['up','previous'].includes(command) ? -1 : 1;
                     controls[(controls.indexOf(current) + step + controls.length) % controls.length].focus();
                 }
+            } else if (modal.id === 'collection-editor') {
+                const items = [...modal.querySelectorAll('input:enabled,button:enabled')].filter(el => el.getClientRects().length);
+                if (command === 'back' || command === 'start') modal.close();
+                else if (command === 'play') document.activeElement.click();
+                else if (items.length && ['up','down','previous','next'].includes(command))
+                    items[(items.indexOf(document.activeElement) + (['up','previous'].includes(command) ? -1 : 1) + items.length) % items.length].focus();
             } else if (modal.id === 'library-menu') {
                 const buttons = [...modal.querySelectorAll('button:enabled:not([hidden])')];
                 if (command === 'back' || command === 'menu') modal.close();
@@ -108,6 +114,9 @@ if (location.origin === 'https://library.zaza.invalid') {
             const detailButton = menu.querySelector('#menu-details');
             detailButton.disabled = !details;
             detailButton.onclick = () => { menu.close(); details.click(); };
+            const collections = menu.querySelector('#menu-collections');
+            collections.hidden = !details;
+            collections.onclick = () => { menu.close(); document.querySelector('#game-collections').click(); };
             menu.querySelector('#menu-settings').onclick = () => { menu.close(); document.querySelector('[data-action=settings]').click(); };
             menu.showModal();
             menu.querySelector('button:enabled:not([hidden])').focus();

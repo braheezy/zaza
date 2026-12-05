@@ -65,6 +65,11 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
         self.batch_ready = true;
         return;
     }
+    if (std.mem.startsWith(u8, bytes[0..n], "collections:")) {
+        const web = send(message, "webView", ?*Id, .{}) orelse return;
+        self.collections(web, bytes["collections:".len..n]);
+        return;
+    }
     const action = Action.decode(bytes[0..n]) orelse return;
     if (action == .add_favorite or action == .remove_favorite) {
         const favorite = action == .add_favorite;
@@ -112,6 +117,31 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
         return;
     }
     if (self.pending == null) self.pending = action;
+}
+
+fn collections(self: *Bridge, web: *Id, json: []const u8) void {
+    const Groups = @import("collections.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const req = std.json.parseFromSliceLeaky(Groups.Request, a, json, .{}) catch return;
+    const hash = if (req.row) |i| (if (i < self.entries.len) self.entries[i].content_hash else null) else null;
+    const store = &@import("../desktop/preferences.zig").user;
+    var message: ?[]const u8 = null;
+    const groups = Groups.apply(a, store, req, hash) catch |err| failed: {
+        message = switch (err) {
+            error.CollectionExists => "A collection with that name already exists.",
+            error.InvalidCollectionName => "Choose a shorter, nonempty collection name.",
+            error.CollectionMissing, error.PreferencesChanged => "Collections changed in another window. Try again.",
+            else => "Could not read or save collections.",
+        };
+        break :failed Groups.apply(a, store, .{ .op = .list }, null) catch null;
+    };
+    const js = std.fmt.allocPrintSentinel(a, "globalThis.libraryCollectionsReply?.({f},{f})", .{
+        std.json.fmt(groups, .{}), std.json.fmt(message, .{}),
+    }, 0) catch return;
+    const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+    send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(js), @as(?*Id, null), world, @as(?*Id, null) });
 }
 
 // Requests address a catalog asset or scanned face. The page cannot supply a filesystem path.
@@ -212,7 +242,7 @@ pub fn install(self: *Bridge, config: *Id) !void {
     defer source.deinit();
     try source.writer.writeAll(script ++ "\nconst rhdnCatalog = ");
     try self.catalog.writeHackList(&source.writer);
-    try source.writer.writeAll(";\n" ++ @embedFile("library_carousel.js") ++ "\n" ++
+    try source.writer.writeAll(";\n" ++ @embedFile("library_collections.js") ++ "\n" ++ @embedFile("library_carousel.js") ++ "\n" ++
         @embedFile("library_controller.js"));
     const js = try source.toOwnedSliceSentinel(0);
     defer std.heap.page_allocator.free(js);

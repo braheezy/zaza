@@ -189,6 +189,8 @@ choose **Favorites** or **Recently played** to narrow the carousel. Recently
 played starts with the most recently opened game. **Sort by** also offers
 both title orders. Search works within the selected collection.
 
+Choose **Actions → Collections…** on a game to add it to any number of collections. Type a name such as `Done` and choose **Create and add**, or check an existing collection. Uncheck it to remove the game. Choose the collection under **Show** to browse it. **Edit collection…** beside the filter lets you rename or delete the selected collection. Deleting a collection keeps its games and saves. Membership follows the content fingerprint across renames, folders, and archive copies and is included in portable backups.
+
 Choose **Settings…** in the library toolbar to edit defaults. Select a pane in the sidebar (across the top in a narrow window). **← Library** returns to the shelf, or **← Game Details** returns to the game that opened Settings. Back offers to discard unsaved edits or keep editing. **Actions → Game details…** opens the selected game in the same window. Choose **← Library** to return to the same search, sort order, selection, and scroll position. Settings and keyboard edits take effect when you save Settings. Cancel returns to the previous view and drops that editor’s draft.
 
 Open **File information** in Game Details to see its library path, format,

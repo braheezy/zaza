@@ -42,5 +42,6 @@ test {
     _ = @import("library/library.zig");
     _ = @import("library/game_files.zig");
     _ = @import("library/library_page.zig");
+    _ = @import("library/collections.zig");
     _ = @import("library/library_action.zig");
 }

@@ -373,6 +373,10 @@ test "portable backup relocates a profile and its indexed captures and merges in
     try loc.rememberGame(io, sha, image, try std.fs.path.join(a, &.{ base, "custom.sav" }), "Sample");
     var timer: Playtime.Timer = .{ .pending_ns = 42 * std.time.ns_per_s };
     try timer.flush(io, from.root, sha);
+    const Prefs = @import("preferences.zig");
+    const Groups = @import("../library/collections.zig");
+    var prefs: Prefs = .{ .io = io, .allocator = a, .path = from.config };
+    _ = try Groups.apply(a, &prefs, .{ .op = .create, .name = "Done" }, sha);
     const Inventory = @import("../library/game_files.zig").Inventory;
     try exportZip(std.testing.allocator, io, from, path, &.{.{ .game = sha, .kind = .favorite, .number = 1 }}, Inventory);
     try tmp.dir.createDirPath(io, "to/Saves");
@@ -387,7 +391,11 @@ test "portable backup relocates a profile and its indexed captures and merges in
     try std.testing.expectEqualStrings("preserved", try tmp.dir.readFileAlloc(io, "to/Saves/unrelated", a, .limited(1024)));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "to/Saves/private.gba", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "to/" ++ save ++ ".lock", .{}));
-    try std.testing.expectEqualStrings("[defaults]\nvolume=11\n", try Dir.cwd().readFileAlloc(io, to.config, a, .limited(1024)));
+    var restored_prefs: Prefs = .{ .io = io, .allocator = a, .path = to.config };
+    const collections = try Groups.apply(a, &restored_prefs, .{ .op = .list }, null);
+    try std.testing.expectEqualStrings("Done", collections[0].name);
+    try std.testing.expectEqualStrings(sha, collections[0].games[0]);
+    try std.testing.expectEqualStrings("11", restored_prefs.get(null, "volume").?);
     const index = try Inventory.read(a, io, to.root);
     try std.testing.expect(std.mem.startsWith(u8, index.media[0].path, to.root));
     try std.testing.expectEqualStrings("user video", try Dir.cwd().readFileAlloc(io, index.media[0].path, a, .limited(1024)));

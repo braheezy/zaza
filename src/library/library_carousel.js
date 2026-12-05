@@ -93,7 +93,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
         let openArchive = null;
         let groups = new Map();
-        const folderFor = entry => !openArchive && groups.get(entry?.dataset.archive)?.length > 1;
+        const folderFor = entry => !openArchive && !custom?.active() && groups.get(entry?.dataset.archive)?.length > 1;
         const archiveTitle = path => path.split('/').pop().replace(/\.(7z|zip|rar)$/i, '');
         const shelfTitle = entry => folderFor(entry) ? archiveTitle(entry.dataset.archive) : names.get(entry);
         const memberMenu = document.querySelector('#archive-members');
@@ -608,6 +608,10 @@ if (location.origin === 'https://library.zaza.invalid') {
         const search = document.querySelector('#search');
         const collection = document.querySelector('#collection');
         const sort = document.querySelector('#sort');
+        const custom = collection && setupCollections(collection, () => entries[index], () => {
+            revealed = null;
+            refresh(entries[index]);
+        });
         function refresh(selected, incremental = false) {
             const query = searchKey(search.value.trim());
             loose = new Set(allEntries.filter(e => e.dataset.patch === "yes" && !e.dataset.archive).map(e => e.dataset.hash));
@@ -621,6 +625,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             outsideFilters = false;
             entries = allEntries.filter(entry => {
                 if (openArchive) return entry.dataset.archive === openArchive;
+                if (custom && !custom.includes(entry.dataset.hash)) return false;
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
                 return searchText.get(entry).includes(query);
@@ -698,6 +703,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             empty.hidden = !!entries.length;
             empty.textContent = query ? 'No matching games.'
                 : collection?.value === 'favorites' ? 'Choose Favorite on a game to add it here.'
+                : custom?.active() ? 'Add games from Actions → Collections….'
                 : collection?.value === 'played' ? 'Games appear here after you open them.'
                 : 'No matching games.';
             const at = entries.indexOf(selected);
@@ -712,6 +718,7 @@ if (location.origin === 'https://library.zaza.invalid') {
         if (sort) sort.onchange = () => refresh();
         if (collection) collection.onchange = () => {
             revealed = null;
+            document.querySelector('#edit-collection').hidden = !custom.active();
             if (collection.value === 'played') sort.value = 'recent';
             refresh();
         };

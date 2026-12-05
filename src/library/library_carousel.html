@@ -5,7 +5,7 @@
     <h2 id="archive-name"></h2>
     <p id="archive-count"></p>
     <select id="archive-members" size="11" aria-label="Patch files"></select>
-    <div class="controls"><button class="game" id="extract-patch">Extract patch</button><button id="order-archive">Patch order…</button><span id="extract-status" role="status"></span></div>
+    <div class="controls"><button class="game" id="extract-patch">Extract patch</button><button id="archive-collections" hidden>Collections…</button><button id="order-archive">Patch order…</button><span id="extract-status" role="status"></span></div>
   </section>
   <dialog id="patch-order" aria-labelledby="order-heading">
     <h2 id="order-heading">Patch order</h2>
@@ -50,6 +50,7 @@
       <button id="favorite" aria-pressed="false">Favorite</button>
       <details id="game-actions"><summary>Actions</summary><div>
         <button id="game-details" data-action="game_details">Game details…</button>
+        <button id="game-collections" hidden>Collections…</button>
         <button id="flip">Flip box</button><button id="inspect">View cartridge</button>
         <button id="order-loose" hidden>Patch order…</button>
         <button id="choose-cover" hidden>Choose cover…</button>
@@ -73,3 +74,14 @@
     </dialog>
   </div></div>
 </section>
+
+<dialog id="collection-editor" aria-labelledby="collection-heading">
+  <h2 id="collection-heading">Collections</h2>
+  <p id="collection-game"></p>
+  <fieldset id="collection-members" aria-label="Game membership"></fieldset>
+  <form id="collection-form"><label for="collection-name">New collection</label>
+    <div><input id="collection-name" maxlength="80" required><button type="submit">Create and add</button></div>
+  </form>
+  <p id="collection-error" role="status"></p>
+  <footer><button id="delete-collection" hidden>Delete collection…</button><button id="collections-done">Done</button></footer>
+</dialog>

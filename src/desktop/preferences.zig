@@ -96,6 +96,7 @@ pub const Change = struct {
     rom: ?[32]u8,
     key: []const u8,
     value: ?[]const u8,
+    expected: ?struct { value: ?[]const u8 } = null,
 
     pub fn integer(a: Allocator, rom: ?[32]u8, key: []const u8, value: ?u8) !Change {
         return .{ .rom = rom, .key = key, .value = if (value) |v| try std.fmt.allocPrint(a, "{d}", .{v}) else null };
@@ -150,6 +151,13 @@ pub fn save(store: *Store, changes: []const Change) !void {
     var text = try store.read();
     errdefer store.allocator.free(text);
     for (changes) |change| {
+        if (change.expected) |expected| {
+            var latest = store.*;
+            latest.text = text;
+            const current = latest.get(change.rom, change.key);
+            if ((current == null) != (expected.value == null) or
+                (current != null and !std.mem.eql(u8, current.?, expected.value.?))) return error.PreferencesChanged;
+        }
         const next = try change.apply(store.allocator, text);
         store.allocator.free(text);
         text = next;

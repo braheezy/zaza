@@ -195,3 +195,16 @@ header p {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 .shell b,.neighbor span b {-webkit-line-clamp:2}
 .neighbor span b {font:inherit}
+#collection {max-width:min(220px,40vw);text-overflow:ellipsis}
+#edit-collection {color:#e4c796}
+#collection-editor {width:min(390px,90vw);max-height:85vh;overflow:auto;background:#24222e;color:#f6f2e9;border:1px solid #595361;border-radius:7px;padding:18px}
+#collection-editor::backdrop {background:#100e18aa}
+#collection-editor h2 {margin:0;font:500 20px Georgia,serif}
+#collection-game {overflow-wrap:anywhere;color:#cdc5ce}
+#collection-members {max-height:32vh;overflow:auto;margin:0 0 14px;padding:5px 0;border:0;border-block:1px solid #47434f}
+#collection-members label {display:flex;align-items:center;gap:8px;padding:5px;overflow-wrap:anywhere}
+#collection-form div,#collection-editor footer {display:flex;align-items:center;gap:8px;margin-top:6px}
+#collection-name {flex:1;min-width:0;font:inherit}
+#collection-editor button {background:#393541;padding:5px 10px;border-radius:4px}
+#collection-editor footer {justify-content:flex-end;margin-top:14px}
+#collection-error:empty,#collection-game:empty {display:none}

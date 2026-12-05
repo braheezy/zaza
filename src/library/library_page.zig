@@ -66,7 +66,7 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
     } else {
         try w.writeAll("<div class=shelf-tools>");
         if (selecting == null) try w.writeAll(
-            \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
+            \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option><optgroup id="custom-groups" label="My collections" hidden></optgroup></select></label><button id="edit-collection" hidden>Edit collection…</button>
             \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option><option value="time">Most played</option></select></label>
         );
         try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
@@ -75,7 +75,7 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
             @embedFile("library_carousel.html") ++ @embedFile("library_search.html"));
     }
     if (selecting == null) try w.writeAll(
-        \\<dialog id="library-menu" aria-labelledby="menu-title"><h2 id="menu-title">Library menu</h2><button id="menu-details">Game details…</button><button id="menu-order" hidden>Patch order…</button><button id="menu-settings">Settings…</button></dialog>
+        \\<dialog id="library-menu" aria-labelledby="menu-title"><h2 id="menu-title">Library menu</h2><button id="menu-details">Game details…</button><button id="menu-order" hidden>Patch order…</button><button id="menu-collections" hidden>Collections…</button><button id="menu-settings">Settings…</button></dialog>
     );
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);

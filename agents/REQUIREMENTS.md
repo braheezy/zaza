@@ -507,11 +507,11 @@ Users shall be able to compare two saved machine states and inspect differences 
 
 The application shall support exporting portable diagnostic bundles containing relevant settings, logs, input recordings, state captures, and execution metadata without automatically including copyrighted ROM or BIOS data.
 
-- [ ] **REQ-103 — Library analytics**
+- [x] **REQ-103 — Library activity and custom collections**
 
-The game library shall track optional local statistics including playtime, last played, and completion status.
+The game library shall show playtime and last played and allow players to organize games into named collections. A game may belong to multiple collections.
 
-The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Completion status remains open. [Game library](./input.md#game-library)
+The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Players can create, rename, delete, and filter custom collections. Membership follows each ROM or patch fingerprint and travels in portable backups. [Game library](./input.md#game-library)
 
 - [x] **REQ-104 — Extensible tooling**
 
