@@ -132,7 +132,7 @@ pub fn scanProgressively(arena: std.mem.Allocator, io: std.Io, folder: []const u
             const full = try std.fs.path.join(arena, &.{ folder, file.path });
             const cached = if (cache) |c| try c.lookup(file.path, stamp) else null;
             const members = if (cached) |record| record.members else null;
-            var archive: ?Archive = if (members == null) Archive.open(arena, io, full) catch continue else null;
+            var archive: ?Archive = if (members == null) Archive.open(io, full) catch continue else null;
             defer if (archive) |reader| reader.close();
             var inventory: std.ArrayList(Archive.Member) = .empty;
             var cacheable = cache != null and members == null;
@@ -505,7 +505,8 @@ test "library preserves the chosen base revision after moving and prefers the se
     try std.testing.expectEqual(null, baseByFingerprint(entries[0..1], hash ++ "\nold.gba"));
 }
 
-test "library discovers and applies nested ZIP and 7-Zip hacks on cold and cached scans" {
+test "library discovers and applies nested archive hacks on cold and cached scans" {
+    try checkPatchArchive("Hack.RAR", @embedFile("testdata/hack.rar"));
     try checkPatchArchive("Hack.7Z", @embedFile("testdata/hack.7z"));
     try checkPatchArchive("Hack.ZIP", @embedFile("testdata/hack.zip"));
 }

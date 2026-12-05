@@ -59,14 +59,18 @@ pub fn build(b: *Build) void {
     // Tests
     const desktop_supported = target.result.os.tag == .macos and b.dep_prefix.len == 0;
     const archive = archiveReader(b, target, optimize) orelse return;
-    addTests(b, target, optimize, bios, parser.module("ini"), archive);
+    // The upstream CLI's build script only accepts desktop targets. Resolve its
+    // sources on the host and compile the archive library for Zaza's target.
+    const rar = b.lazyDependency("rarz", .{}) orelse return;
+    const bindings = rarBindings(b, rar, target, optimize);
+    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings);
     addCpuTests(b, optimize);
 
     // Desktop app
     const desktop = b.step("desktop", "Install the macOS desktop player");
     if (desktop_supported) {
         desktop.dependOn(notices);
-        addDesktop(b, target, optimize, imports, check, desktop, parser, archive);
+        addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"));
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
@@ -144,7 +148,17 @@ fn archiveReader(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "bzip2z", .module = bz }} });
 }
 
-fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module) void {
+fn rarBindings(b: *Build, dep: *Build.Dependency, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *Module {
+    const core = b.createModule(.{ .root_source_file = dep.path("src/lib/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    if (target.result.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(target.result.cpu.features, .crc)) {
+        core.addCSourceFile(.{ .file = dep.path("src/lib/crc32_arm.c"), .flags = &.{ "-march=armv8-a+crc", "-O3" } });
+    }
+    const bindings = b.addTranslateC(.{ .root_source_file = dep.path("include/rarz.h"), .target = target, .optimize = optimize }).createModule();
+    bindings.linkLibrary(b.addLibrary(.{ .name = "rarz", .linkage = .static, .root_module = core }));
+    return bindings;
+}
+
+fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
         .optimize = optimize,
@@ -157,7 +171,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
-    app.linkSystemLibrary("archive", .{});
+    app.addImport("rarz", rar);
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
@@ -172,6 +186,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
+    desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
+    desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
     inline for (.{ "mmpx", "z7z", "bzip2z" }) |name| {
         const license = b.path("vendor/" ++ name ++ "/LICENSE");
         desktop.dependOn(&b.addInstallFile(license, bundle ++ "Resources/licenses/" ++ name ++ "/LICENSE").step);
@@ -180,13 +196,13 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
-fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module) void {
+fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module) void {
     const rom = b.addWriteFiles().add("direct-sound.gba", &@import("test/direct_sound_rom.zig").rom);
     const install = b.addInstallFile(rom, "roms/direct-sound.gba");
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
-    if (target.result.os.tag == .macos) module.linkSystemLibrary("archive", .{});
+    module.addImport("rarz", rar);
     module.addImport("z7z", archive);
     module.addImport("libzaza", module);
     module.addImport("ini", ini);

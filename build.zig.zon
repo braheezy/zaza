@@ -36,6 +36,11 @@
             .url = "https://github.com/coolbho3k/emibios/releases/download/0.2.2/emibios-artifacts.tar.gz",
             .hash = "emibios_artifacts-0.2.2-EqSm1HiAEADlX8mz2i64AqmLQQ64BIiUnXugljFF6zi5",
         },
+        .rarz = .{
+            .lazy = true,
+            .url = "https://codeload.github.com/pmarreck/rarz/tar.gz/0cb48e9d83ab8a105c57f952f563b37ec15b9efd",
+            .hash = "rarz-0.1.0-BNfrfv1ZDwCwSulUwoaXbGqGjhBfyrYkns7oQKaAqD6m",
+        },
     },
     .minimum_zig_version = "0.16.0-dev.3142+5ccfeb926",
     .mach_zig_version = "2026.4.10-mach",

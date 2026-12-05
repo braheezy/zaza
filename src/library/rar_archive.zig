@@ -1,66 +1,72 @@
 const std = @import("std");
-const Handle = opaque {};
-const Entry = opaque {};
-extern "archive" fn archive_read_new() ?*Handle;
-
-extern "archive" fn archive_read_support_format_rar(*Handle) c_int;
-extern "archive" fn archive_read_support_format_rar5(*Handle) c_int;
-extern "archive" fn archive_read_open_filename(*Handle, [*:0]const u8, usize) c_int;
-extern "archive" fn archive_read_next_header(*Handle, *?*Entry) c_int;
-extern "archive" fn archive_entry_pathname_utf8(*Entry) ?[*:0]const u8;
-extern "archive" fn archive_entry_size(*Entry) i64;
-extern "archive" fn archive_entry_filetype(*Entry) c_uint;
-extern "archive" fn archive_read_data(*Handle, [*]u8, usize) isize;
-extern "archive" fn archive_read_free(*Handle) c_int;
-
-const Archive = @This();
+const rar = @import("rarz");
+const Rar = @This();
 const Member = @import("library_archive.zig").Archive.Member;
-handle: *Handle,
-count: usize = 0,
+const pages = std.heap.page_allocator;
 
-pub fn open(allocator: std.mem.Allocator, path: []const u8) !Archive {
-    if (@import("builtin").os.tag != .macos) return error.UnsupportedArchive;
-    const name = try allocator.dupeZ(u8, path);
-    defer allocator.free(name);
-    const h = archive_read_new() orelse return error.OutOfMemory;
-    errdefer _ = archive_read_free(h);
+archive: *rar.rarz_archive,
+data: []u8,
+count: u32,
+legacy: bool,
+normalized: std.ArrayList(u8) = .empty,
+index: u32 = 0,
+crc: ?u32 = null,
 
-    _ = archive_read_support_format_rar(h);
-    _ = archive_read_support_format_rar5(h);
-    if (archive_read_open_filename(h, name, 64 * 1024) != 0) return error.InvalidArchive;
-    return .{ .handle = h };
+pub fn open(io: std.Io, path: []const u8) !Rar {
+    // rarz borrows the compressed bytes until the handle is closed. Keep them
+    // outside the library scan's arena so each archive is freed immediately.
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, pages, .limited(256 * 1024 * 1024));
+    errdefer pages.free(data);
+    const handle = rar.rarz_open(data.ptr, data.len) orelse return error.InvalidArchive;
+    errdefer rar.rarz_close(handle);
+    if (rar.rarz_header_encrypted(handle) != 0) return error.UnsupportedArchive;
+    const count = rar.rarz_file_count(handle);
+    if (count > 16384) return error.TooManyArchiveEntries;
+    if (rar.rarz_max_dictionary_size(handle) > 128 * 1024 * 1024) return error.StreamTooLong;
+    return .{ .archive = handle, .data = data, .count = count, .legacy = rar.rarz_archive_format(handle) == 15 };
 }
 
-pub fn close(a: Archive) void {
-    if (@import("builtin").os.tag == .macos) _ = archive_read_free(a.handle);
+pub fn close(self: Rar) void {
+    rar.rarz_close(self.archive);
+    pages.free(self.data);
+    var normalized = self.normalized;
+    normalized.deinit(pages);
 }
 
-pub fn next(a: *Archive) !?Member {
-    if (@import("builtin").os.tag != .macos) return error.UnsupportedArchive;
-    while (a.count < 16384) {
-        var entry: ?*Entry = null;
-        const rc = archive_read_next_header(a.handle, &entry);
-        if (rc == 1) return null;
-        if (rc != 0) return error.InvalidArchive;
-        a.count += 1;
-        const e = entry orelse return error.InvalidArchive;
-        if (archive_entry_filetype(e) != 0o100000) continue;
-        const name = std.mem.span(archive_entry_pathname_utf8(e) orelse continue);
-        const size = std.math.cast(usize, archive_entry_size(e)) orelse continue;
-        if (!std.unicode.utf8ValidateSlice(name)) continue;
-        return .{ .name = name, .size = size };
+pub fn next(self: *Rar) !?Member {
+    while (self.index < self.count) {
+        const i = self.index;
+        self.index += 1;
+        var entry: rar.rarz_file_entry = undefined;
+        if (rar.rarz_file_info(self.archive, i, &entry) != 0) return error.InvalidArchive;
+        if (entry.is_directory != 0 or entry.is_encrypted != 0 or entry.split_before != 0 or entry.split_after != 0) continue;
+        var meta: rar.rarz_metadata = undefined;
+        if (rar.rarz_file_metadata(self.archive, i, &meta) != 0) return error.InvalidArchive;
+        const kind = meta.attributes & 0o170000;
+        if (meta.has_posix_mode != 0 and kind != 0 and kind != 0o100000) continue;
+        if (entry.name_len == 0) continue;
+        var name: []const u8 = entry.name[0..entry.name_len];
+        if (self.legacy) {
+            // Older Windows archives can store a legacy name followed by an encoded Unicode suffix.
+            name = std.mem.sliceTo(name, 0);
+            if (std.mem.indexOfScalar(u8, name, '\\') != null) {
+                self.normalized.clearRetainingCapacity();
+                try self.normalized.appendSlice(pages, name);
+                std.mem.replaceScalar(u8, self.normalized.items, '\\', '/');
+                name = self.normalized.items;
+            }
+        }
+        if (name.len == 0 or !std.unicode.utf8ValidateSlice(name) or std.mem.indexOfScalar(u8, name, 0) != null) continue;
+        self.crc = if (entry.crc32 != 0 or self.legacy) entry.crc32 else null;
+        return .{ .name = name, .size = std.math.cast(usize, entry.unpacked_size) orelse return error.StreamTooLong };
     }
-    return error.TooManyArchiveEntries;
+    return null;
 }
 
-pub fn readInto(a: Archive, bytes: []u8, cancel: ?*std.atomic.Value(bool)) !void {
-    var pos: usize = 0;
-    while (pos < bytes.len) {
-        if (cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
-        const n = archive_read_data(a.handle, bytes[pos..].ptr, @min(bytes.len - pos, 256 * 1024));
-        if (n <= 0) return error.InvalidArchive;
-        pos += @intCast(n);
-    }
-    var tail: [1]u8 = undefined;
-    if (archive_read_data(a.handle, &tail, 1) != 0) return error.InvalidArchive;
+pub fn readInto(self: Rar, bytes: []u8, cancel: ?*std.atomic.Value(bool)) !void {
+    if (cancel) |c| if (c.load(.acquire)) return error.Canceled;
+    const written = rar.rarz_extract_to_buffer(self.archive, self.index - 1, bytes.ptr, bytes.len);
+    if (written < 0 or bytes.len != written) return error.InvalidArchive;
+    if (cancel) |c| if (c.load(.acquire)) return error.Canceled;
+    if (self.crc) |crc| if (std.hash.Crc32.hash(bytes) != crc) return error.ChecksumError;
 }

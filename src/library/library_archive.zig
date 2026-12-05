@@ -11,11 +11,11 @@ pub const Archive = union(enum) {
 
     pub const Member = struct { name: []const u8, size: usize };
 
-    pub fn open(a: std.mem.Allocator, io: std.Io, path: []const u8) !Archive {
+    pub fn open(io: std.Io, path: []const u8) !Archive {
         const ext = std.fs.path.extension(path);
         if (std.ascii.eqlIgnoreCase(ext, ".zip")) return .{ .zip = try Zip.open(io, path) };
         if (std.ascii.eqlIgnoreCase(ext, ".7z")) return .{ .seven = try Seven.open(io, path) };
-        return .{ .rar = try Rar.open(a, path) };
+        return .{ .rar = try Rar.open(io, path) };
     }
 
     pub fn close(self: Archive) void {
@@ -56,7 +56,7 @@ pub const Source = struct {
 
     pub fn read(s: Source, io: std.Io, allocator: std.mem.Allocator, limit: usize) ![]u8 {
         const wanted = s.member orelse return std.Io.Dir.cwd().readFileAlloc(io, s.path, allocator, .limited(limit));
-        var archive = try Archive.open(allocator, io, s.path);
+        var archive = try Archive.open(io, s.path);
         defer archive.close();
         while (try archive.next()) |member| {
             if (std.mem.eql(u8, member.name, wanted)) return archive.read(allocator, member, limit);
