@@ -672,7 +672,8 @@ pub const Display = struct {
         const brightness = mode >= 2 and effect.brightness != 0 and first != 0;
         // A uniform fade can follow front-layer composition when every possible
         // winner, including the backdrop, is a brightness target.
-        if (brightness and (self.control & 7 != 1 or first != visible)) return null;
+        const display_mode = self.control & 7;
+        if (brightness and ((display_mode != 1 and display_mode != 4) or first != visible)) return null;
         const front: FrontRow = .{ .mask = mask, .brightness = brightness };
         const second = (effect.control >> 8) & visible;
         // Even identity alpha takes precedence over brightness on a semitransparent OBJ.
@@ -963,6 +964,56 @@ test "indexed Mode 4 rows match per-pixel composition at both page and priority 
                 display.renderLine(7, &expected, &latch);
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xABCD), latch);
+            }
+        }
+    }
+}
+
+test "Mode 4 fades preserve backdrop, sprite alpha and window effects" {
+    var vram: [background_vram_size + object_vram_size]u8 = @splat(0);
+    var palette: [1024]u8 = @splat(0);
+    std.mem.writeInt(u16, palette[0..2], 0x41a3, .little);
+    std.mem.writeInt(u16, palette[2..4], 0x321f, .little);
+    std.mem.writeInt(u16, palette[514..516], 0x7e00, .little);
+    // Alternating transparent and opaque BG2 pixels also lie beneath OBJ.
+    for (0..video.width) |x| vram[x] = @intCast(x % 2);
+    @memset(vram[0x14000..][0..32], 0x11);
+    var oam: [1024]u8 = @splat(0);
+    for (0..128) |i| oam[8 * i + 1] = 2;
+    std.mem.writeInt(u16, oam[0..2], 0x0400, .little); // Semitransparent OBJ.
+    std.mem.writeInt(u16, oam[4..6], 512, .little);
+    var regs: DisplayRegisters = .{};
+    regs.write(0x0400_000C, 1); // BG2 behind OBJ.
+    regs.write(0x0400_0020, 256);
+    regs.write(0x0400_0052, 0x0808);
+    regs.write(0x0400_0048, 0x34); // Both layers and effects inside WIN0.
+    regs.write(0x0400_004A, 0x14); // Both layers outside, effects disabled.
+    var display: Display = .{
+        .control = 0x3404,
+        .green_swap = true,
+        .vertical_windows = .{ .active = .{ true, false } },
+        .registers = &regs,
+        .vram = &vram,
+        .palette = &palette,
+        .oam = &oam,
+    };
+    const visible: [video.width]u8 = @splat(0x0f);
+    // Full-width and partial windows exercise uniform and per-pixel masks.
+    for ([_]u16{ 240, 5 }) |end| {
+        regs.write(0x0400_0040, end);
+        for ([_]u16{ 0x00bf, 0x00ff, 0x24ff, 0x00c4 }) |targets| {
+            regs.write(0x0400_0050, targets);
+            for (0..17) |level| {
+                regs.write(0x0400_0054, @intCast(level));
+                display.bg_pixel_mask = null;
+                var actual: [video.width]video.Rgb = undefined;
+                var expected: @TypeOf(actual) = undefined;
+                var latch: u16 = 0xabcd;
+                display.renderLine(0, &actual, &latch);
+                display.bg_pixel_mask = &visible;
+                display.renderLine(0, &expected, &latch);
+                try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
+                try std.testing.expectEqual(@as(u16, 0xabcd), latch);
             }
         }
     }

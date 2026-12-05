@@ -628,3 +628,7 @@ A web application shall be able to embed Zaza, load a user-supplied ROM, deliver
 - [x] **REQ-137 — Native Zig embedding**
 
 A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advance frames from button state, consume RGB frames and PCM, and manage saves and in-process checkpoints. The CLI and desktop player use that interface. The host owns presentation, storage and pacing. See [Embedding libzaza](./embedding.md).
+
+- [ ] **REQ-138 — Render only the observation frame in headless sessions**
+
+Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.

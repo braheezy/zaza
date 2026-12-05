@@ -3948,3 +3948,19 @@ Power Rangers patches the IWRAM mixer between voices. The forward loop adds the 
 | 2,501–2,800 | 103.58 | 74.38 | 56.54 |
 
 In separate instruction-stepped diagnostics both cores executed the accumulator store at `0x03003DD8` 443,896 times across frames 2,501–2,800. For each game the old and updated Zaza replay produced byte-identical WAV files (1,645,711 stereo frames) and final framebuffer captures. The targeted differential test covers both exits, forward and reverse playback, guarded fallback, repeated short deadlines, cycle accounting and register state. Compare Mode 4 rendering costs next in the late Power Rangers interval, accounting for the previously observed frame alignment differences.
+
+### Uniform Mode 4 fades in Power Rangers Time Force
+
+On ARM64 macOS at `dd49346`, ten rotated runs used emibios, no input, fresh saves and the indexed audio mixer. The Zaza profiling binary could bypass Mode 4 pixel composition while continuing display edges and OAM latching. mGBA's diagnostic control disabled software video. All 47,999 rows inspected before the last visible line of frames 2,501–2,800 were Mode 4.
+
+| Median process CPU time | Frames 2,501–2,800 | Frames 2–3,000 |
+| --- | ---: | ---: |
+| Zaza, existing renderer | 74.57 ms | 705.38 ms |
+| Zaza, bypass Mode 4 drawing | 50.19 ms | 615.57 ms |
+| mGBA, software video | 56.82 ms | 634.00 ms |
+| mGBA, video disabled | 50.98 ms | 528.25 ms |
+| Zaza, experimental uniform Mode 4 fade | 55.73 ms | 637.20 ms |
+
+Of the 47,999 rows, 31,840 qualified for the plain indexed row path. Another 15,199 rows used general composition with an active fade. The sampled control was 0x1444, and every general row had BLDCNT 0x00FF, zero sprite candidates, no windows and no per-pixel background mask. The existing uniform brightness path restricted active fades to Mode 1. Admitting Mode 4 under the same layer-target and blending guards saved a median paired 19.39 ms in the late interval and 70.96 ms across the opening. Both intervals improved in all ten pairs.
+
+The experimental renderer matched the current Zaza framebuffer byte for byte on all 300 consecutive frames in the late window (49 distinct images). This compares renderers at the same guest state. The earlier mGBA frame-alignment differences remain relevant for cross-emulator comparisons. The production renderer now enables this path for Mode 4. A scalar differential test covers transparent BG2 pixels, backdrop selection, semitransparent OBJ with a second blend target, full and partial windows, green swap, and all 17 brightness levels. The production CLI reproduced all 300 baseline captures. Across six rotated 3,000-frame boots, median process CPU throughput rose from 4,274 to 4,720 FPS against mGBA’s 4,702. All six Zaza pairs improved. The 0.4% lead over mGBA is too small to establish a repeatable advantage.

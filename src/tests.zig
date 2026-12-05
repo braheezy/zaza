@@ -16,6 +16,7 @@ pub const bundled_bios = api.bundled_bios;
 
 test {
     _ = @import("tests/machine_tests.zig");
+    _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
     _ = @import("desktop/desktop_config.zig");
     _ = @import("state/state_file.zig");
