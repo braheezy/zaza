@@ -104,7 +104,8 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Game Library")});
     const content = send(panel, "contentView", *Id, .{});
-    var bridge: Bridge = .{ .io = io };
+    var bridge: Bridge = .{ .io = io, .catalog = try @import("catalog.zig").open() };
+    defer bridge.catalog.close();
     const config = @import("../desktop/windows/web_dialog.zig").newConfiguration();
     defer config.release();
     try bridge.install(config);

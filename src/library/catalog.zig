@@ -14,6 +14,8 @@ extern "c" fn sqlite3_step(stmt: *Statement) c_int;
 extern "c" fn sqlite3_finalize(stmt: *Statement) c_int;
 extern "c" fn sqlite3_column_int(stmt: *Statement, index: c_int) c_int;
 extern "c" fn sqlite3_column_text(stmt: *Statement, index: c_int) ?[*:0]const u8;
+extern "c" fn sqlite3_column_blob(stmt: *Statement, index: c_int) ?[*]const u8;
+extern "c" fn sqlite3_column_bytes(stmt: *Statement, index: c_int) c_int;
 const row = 100;
 const done = 101;
 db: *Database,
@@ -39,7 +41,7 @@ fn openUpdate(path: [:0]const u8, minimum_revision: c_int) !Catalog {
     if (sqlite3_open_v2(path.ptr, &handle, 1, null) != 0) return error.CatalogOpen;
     const candidate: Catalog = .{ .db = handle.? };
     if (try candidate.scalar("PRAGMA application_id") != 1514232385 or
-        try candidate.scalar("PRAGMA user_version") != 3 or
+        try candidate.scalar("PRAGMA user_version") != 4 or
         try candidate.scalar("SELECT revision FROM release") < minimum_revision) return error.IncompatibleCatalog;
     return candidate;
 }
@@ -111,6 +113,22 @@ pub fn screenshot(self: Catalog, a: std.mem.Allocator, alias: []const u8) !?[]co
     };
 }
 
+pub fn titlePng(self: Catalog, allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    const stmt = try self.query("SELECT png FROM title_art WHERE path=?1", path);
+    defer _ = sqlite3_finalize(stmt);
+    switch (sqlite3_step(stmt)) {
+        row => {
+            const data = sqlite3_column_blob(stmt, 0) orelse return error.MissingArt;
+            const len = std.math.cast(usize, sqlite3_column_bytes(stmt, 0)) orelse
+                return error.CatalogQuery;
+            if (len == 0 or len > @import("library_cover.zig").max_bytes) return error.BadArt;
+            return allocator.dupe(u8, data[0..len]);
+        },
+        done => return error.MissingArt,
+        else => return error.CatalogQuery,
+    }
+}
+
 // The library uses the same records for automatic artwork and manual matches.
 pub fn writeHackList(self: Catalog, w: *std.Io.Writer) !void {
     const stmt = try self.query(
@@ -149,6 +167,16 @@ pub fn available(self: Catalog, a: std.mem.Allocator, sha1: []const u8) ![]const
         done => return entries.items,
         else => return error.CatalogQuery,
     };
+}
+
+test "catalog serves the Maeson title PNG separately from the hack list" {
+    const catalog = try openBundled();
+    defer catalog.close();
+    const allocator = std.testing.allocator;
+    const png = try catalog.titlePng(allocator, "titles/9373.png");
+    defer allocator.free(png);
+    try std.testing.expect(std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n"));
+    try std.testing.expectError(error.MissingArt, catalog.titlePng(allocator, "titles/0.png"));
 }
 
 test "catalog resolves the exact revision and restores cheat selections alongside legacy custom codes" {

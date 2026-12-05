@@ -73,7 +73,7 @@ def build(output):
     with sqlite3.connect(output) as db:
         db.executescript("""
             PRAGMA application_id = 1514232385;
-            PRAGMA user_version = 3;
+            PRAGMA user_version = 4;
             PRAGMA foreign_keys = ON;
             CREATE TABLE release(revision INTEGER PRIMARY KEY CHECK(revision > 0));
             CREATE TABLE rom(
@@ -89,6 +89,7 @@ def build(output):
             CREATE TABLE hack_alias(
                 name TEXT PRIMARY KEY, hack_id INTEGER NOT NULL REFERENCES hack(id)
             ) WITHOUT ROWID;
+            CREATE TABLE title_art(path TEXT PRIMARY KEY, png BLOB NOT NULL) WITHOUT ROWID;
             CREATE TABLE cheat(
                 id TEXT PRIMARY KEY, rom_sha1 TEXT NOT NULL REFERENCES rom,
                 name TEXT NOT NULL, format TEXT NOT NULL CHECK(format='codebreaker'),
@@ -111,7 +112,12 @@ def build(output):
         hacks = json.loads((ROOT / "src/library/gba_hack_catalog.json").read_text())
         ids_by_image = {}
         for order, (hack_id, title, base, screenshot, title_image) in enumerate(hacks):
-            if title_image and not re.fullmatch(r"(?:hacks|translations)/gba/images/titles/[\w.-]+", title_image):
+            if title_image == f"titles/{hack_id}.png":
+                png = (ROOT / "assets/catalog" / title_image).read_bytes()
+                if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError(f"Invalid catalog title PNG: {title_image}")
+                db.execute("INSERT INTO title_art VALUES (?,?)", (title_image, png))
+            elif title_image and not re.fullmatch(r"(?:hacks|translations)/gba/images/titles/[\w.-]+", title_image):
                 raise ValueError(f"Invalid RHDN title image for {hack_id}: {title_image}")
             db.execute("INSERT INTO hack VALUES (?,?,?,?,?,?)",
                        (hack_id, title, base, screenshot, title_image, order))

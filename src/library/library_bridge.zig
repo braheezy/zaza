@@ -31,6 +31,7 @@ pub fn sendBatch(self: *Bridge, web: *Id, html: []const u8, finished: bool) !voi
 }
 
 io: std.Io,
+catalog: @import("catalog.zig"),
 pending: ?Action = null,
 batch_ready: bool = false,
 entries: []@import("library.zig").Entry = &.{},
@@ -113,7 +114,7 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     if (self.pending == null) self.pending = action;
 }
 
-// Requests address a scanned row and face. No filesystem paths come from the page.
+// Requests address a catalog asset or scanned face. The page cannot supply a filesystem path.
 fn startArt(handler: *Id, _: *anyopaque, _: *Id, task: *Id) callconv(.c) void {
     deliverArt(handler, task) catch {
         const failure = send(class("NSError"), "errorWithDomain:code:userInfo:", *Id, .{ string("NSURLErrorDomain"), @as(isize, -1100), @as(?*Id, null) });
@@ -128,6 +129,13 @@ fn deliverArt(handler: *Id, task: *Id) !void {
     const url = send(request, "URL", *Id, .{});
     const absolute = send(url, "absoluteString", *Id, .{});
     const address = std.mem.span(send(absolute, "UTF8String", [*:0]const u8, .{}));
+    const catalog_prefix = "zaza-art://catalog/";
+    if (std.mem.startsWith(u8, address, catalog_prefix)) {
+        const data = try self.catalog.titlePng(std.heap.page_allocator, address[catalog_prefix.len..]);
+        defer std.heap.page_allocator.free(data);
+        const bytes = send(class("NSData"), "dataWithBytes:length:", *Id, .{ data.ptr, data.len });
+        return finishArt(task, url, bytes, string("image/png"));
+    }
     const prefix = "zaza-art://library/";
     if (!std.mem.startsWith(u8, address, prefix)) return error.BadAddress;
     const route = address[prefix.len..];
@@ -153,6 +161,10 @@ fn deliverArt(handler: *Id, task: *Id) !void {
         bytes = send(class("NSData"), "dataWithContentsOfFile:options:error:", ?*Id, .{ string(path), @as(usize, 1), @as(?*Id, null) }) orelse return error.MissingArt;
         mime = string(cover.mime(path) orelse return error.MissingArt);
     }
+    finishArt(task, url, bytes, mime);
+}
+
+fn finishArt(task: *Id, url: *Id, bytes: *Id, mime: *objc.foundation.String) void {
     const length = send(bytes, "length", usize, .{});
     const response = send(send(class("NSURLResponse"), "alloc", *Id, .{}), "initWithURL:MIMEType:expectedContentLength:textEncodingName:", *Id, .{ url, mime, length, @as(?*Id, null) });
     defer response.release();
@@ -196,12 +208,10 @@ pub fn install(self: *Bridge, config: *Id) !void {
         \\  });
         \\}
     ;
-    const catalog = try @import("catalog.zig").open();
-    defer catalog.close();
     var source: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
     defer source.deinit();
     try source.writer.writeAll(script ++ "\nconst rhdnCatalog = ");
-    try catalog.writeHackList(&source.writer);
+    try self.catalog.writeHackList(&source.writer);
     try source.writer.writeAll(";\n" ++ @embedFile("library_carousel.js") ++ "\n" ++
         @embedFile("library_controller.js"));
     const js = try source.toOwnedSliceSentinel(0);

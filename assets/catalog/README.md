@@ -25,3 +25,9 @@ image. The [hack list](../../src/library/gba_hack_catalog.json) supplies the pic
 base titles, gallery screenshot filenames, and the title-image paths shown under Hack Information. Preserve the published path and extension, including shared base-game images in the translations directory. Leave the title-image field empty when its path is unknown. [Release aliases](../../src/library/gba_hack_screens.tsv)
 link normalized patch names to those same hack records. The generator also derives short titles by removing a base-game or series prefix at a title separator. It carries over indexed version spellings, preserves explicit aliases, and skips ambiguous short titles. Run `python3 -B scripts/test_build_catalog.py` to check the matching rules. The snapshot contains
 image references. Downloaded images live in the launcher's existing file cache.
+
+For releases with expiring image links, save the verified title screen under
+`assets/catalog/titles/<hack ID>.png` and set the release's title-image field to
+`titles/<hack ID>.png`. The generator stores those bytes in the snapshot and the
+library reads them on demand. The Maeson PNG comes from the primary image on its
+[release page](https://romhack.ing/database/content/entry/d8Ib3giERbGsujajFlSmYw/final-fantasy-tactics-advance-maeson).

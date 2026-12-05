@@ -415,7 +415,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             const sources = [data.chosen === undefined ? null : coverUrl(data, data.chosen), data.localFront, ...included, data.front, data.fallback];
             if (hack) {
                 const [, , , screenshot, titleImage] = hack;
-                if (titleImage) sources.push('https://www.romhacking.net/' + titleImage);
+                if (titleImage) {
+                    const origin = titleImage.startsWith('titles/') ? 'zaza-art://catalog/' : 'https://www.romhacking.net/';
+                    sources.push(origin + titleImage);
+                }
                 sources.push('https://www.romhacking.net/hacks/gba/images/' + screenshot);
             }
             return sources;

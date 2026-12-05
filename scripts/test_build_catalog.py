@@ -28,6 +28,13 @@ class HackAliasesTest(unittest.TestCase):
                 self.assertEqual(match("Spooky Mission 2 - The Nightmare Before Christmas.ips"), (6320,))
                 self.assertIsNone(match("Spooky Mission 2.ips"))
                 self.assertIsNone(match("Sound Restoration.ips"))
+                for filename in ("FFTA Maeson 1.2.1.7z", "Final Fantasy Tactics Advance Maeson - Main Patch 1.2.1.bps"):
+                    row = db.execute(
+                        "SELECT png FROM hack JOIN title_art ON path=title_image WHERE id=?",
+                        match(filename),
+                    ).fetchone()
+                    expected = Path(__file__).resolve().parents[1] / "assets/catalog/titles/9373.png"
+                    self.assertEqual(row, (expected.read_bytes(),))
 
     def test_collisions_and_unrelated_prefixes(self):
         releases = [
