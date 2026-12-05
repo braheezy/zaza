@@ -4,7 +4,7 @@ const Entry = @import("library.zig").Entry;
 const style = @embedFile("library.css");
 const preamble =
     \\<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://www.romhacking.net/hacks/gba/images/ zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
+    \\<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://www.romhacking.net/hacks/gba/images/ https://www.romhacking.net/translations/gba/images/titles/ zaza-art: https://raw.githubusercontent.com https://images.launchbox-app.com; style-src 'unsafe-inline'; base-uri 'none'">
     \\<meta name=referrer content=no-referrer><style>
 ;
 
@@ -72,7 +72,7 @@ pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: b
     if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
     if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
     if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
-    if (entry.screenshot) |file| try w.print(" data-screenshot='https://www.romhacking.net/hacks/gba/images/{s}'", .{file});
+    if (entry.screenshot) |file| try w.print(" data-screenshot='{s}'", .{file});
     if (entry.base_row) |base| try w.print(" data-base='{d}'", .{base});
     inline for (.{ "front", "back", "cart", "spine" }) |face| {
         const file = @field(entry.media, face);

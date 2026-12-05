@@ -39,7 +39,7 @@ fn openUpdate(path: [:0]const u8, minimum_revision: c_int) !Catalog {
     if (sqlite3_open_v2(path.ptr, &handle, 1, null) != 0) return error.CatalogOpen;
     const candidate: Catalog = .{ .db = handle.? };
     if (try candidate.scalar("PRAGMA application_id") != 1514232385 or
-        try candidate.scalar("PRAGMA user_version") != 2 or
+        try candidate.scalar("PRAGMA user_version") != 3 or
         try candidate.scalar("SELECT revision FROM release") < minimum_revision) return error.IncompatibleCatalog;
     return candidate;
 }
@@ -111,9 +111,12 @@ pub fn screenshot(self: Catalog, a: std.mem.Allocator, alias: []const u8) !?[]co
     };
 }
 
-// The launcher picker expects [numeric ID, hack title, base title, screenshot filename].
+// The library uses the same records for automatic artwork and manual matches.
 pub fn writeHackList(self: Catalog, w: *std.Io.Writer) !void {
-    const stmt = try self.query("SELECT id,title,base_title,screenshot FROM hack ORDER BY display_order", null);
+    const stmt = try self.query(
+        "SELECT id,title,base_title,screenshot,title_image FROM hack ORDER BY display_order",
+        null,
+    );
     defer _ = sqlite3_finalize(stmt);
     try w.writeByte('[');
     var first = true;
@@ -122,7 +125,10 @@ pub fn writeHackList(self: Catalog, w: *std.Io.Writer) !void {
             if (!first) try w.writeByte(',');
             first = false;
             const id = sqlite3_column_int(stmt, 0);
-            try std.json.Stringify.value(.{ id, try column(stmt, 1), try column(stmt, 2), try column(stmt, 3) }, .{}, w);
+            try std.json.Stringify.value(.{
+                id,                  try column(stmt, 1), try column(stmt, 2), try column(stmt, 3),
+                try column(stmt, 4),
+            }, .{}, w);
         },
         done => break,
         else => return error.CatalogQuery,

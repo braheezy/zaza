@@ -213,7 +213,7 @@ Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall 
 
 The application shall provide low-latency stereo output with configurable output devices, volume, and quality-preserving sample-rate conversion.
 
-The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. Sample-rate conversion quality and latency remain to be verified.
+The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. A [silent playback benchmark](./profiling.md#silent-desktop-audio-benchmark) measures queue delay, gaps under a producer stall, and resampling gain. End-to-end device latency and acceptance criteria for conversion quality remain open.
 
 - [ ] **REQ-042 — Audio synchronization**
 

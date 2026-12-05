@@ -408,7 +408,7 @@ const App = struct {
             LibraryPreferences.recordLaunch(io, &app.game.?.library_hash);
         }
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
-        app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
+        app.menu.updateMute(if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
         try Menu.installRomDrop(window, app, App.openFromFinder);
@@ -663,11 +663,11 @@ const App = struct {
             app.menu.updateMute(null);
             return;
         };
-        audio.volume.store(volume, .monotonic);
-        audio.muted.store(next.muted, .monotonic);
+        audio.buffer.volume.store(volume, .monotonic);
+        audio.buffer.muted.store(next.muted, .monotonic);
         if (audio.capture.muted_channels != next.muted_channels) {
             audio.capture.muted_channels = next.muted_channels;
-            audio.discardQueued();
+            audio.buffer.discardQueued();
         }
         app.menu.updateChannels(next.muted_channels);
         app.menu.updateMute(next.muted);
@@ -704,7 +704,7 @@ const App = struct {
                 const volume: u8 = @intCast(slot);
                 if (app.pending_volume == volume) return;
                 app.pending_volume = volume;
-                audio.volume.store(volume, .monotonic);
+                audio.buffer.volume.store(volume, .monotonic);
                 app.menu.updateVolume(volume);
             },
             .commit_volume => {
@@ -943,7 +943,7 @@ const App = struct {
         game.rewind_strip = null;
         game.next_rewind_ns = null;
         game.frames_to_advance = 0;
-        if (app.audio) |audio| audio.discardQueued();
+        if (app.audio) |audio| audio.buffer.discardQueued();
         game.refresh_frame = true;
     }
 
@@ -1159,7 +1159,7 @@ const App = struct {
         next.indexGame(core.io, app.storage, next.states.identity);
         app.menu.movieActive(false);
         app.syncSettingsLocked();
-        if (app.audio) |audio| audio.discardQueued();
+        if (app.audio) |audio| audio.buffer.discardQueued();
         if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, app.storage.root, source.path);
         LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.states.occupied);
@@ -1222,7 +1222,7 @@ const App = struct {
         game.next_rewind_ns = if (automatic) std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms else null;
         game.frames_to_advance = 0;
         game.refresh_frame = true;
-        if (app.audio) |audio| audio.discardQueued();
+        if (app.audio) |audio| audio.buffer.discardQueued();
         app.rewindTitle(game);
         return true;
     }
@@ -1402,7 +1402,7 @@ const App = struct {
         const machine = game.machine;
         if (game.clock_path != null and game.recording == null) Game.syncWallClock(machine, io);
         const frames = speed.framesPerTick();
-        if (app.audio) |audio| audio.setSourceRate(speed.audioRate());
+        if (app.audio) |audio| audio.buffer.setSourceRate(speed.audioRate());
 
         defer machine.setAudioCapture(if (app.audio) |audio| &audio.capture else null);
         var next_frame: video.Frame = undefined;

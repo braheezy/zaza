@@ -44,6 +44,14 @@ pub fn build(b: *Build) void {
     const branches = b.addExecutable(.{ .name = "zaza-bench-branches", .root_module = branch_module });
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
 
+    const audio_buffer = frontendModule(b, target, optimize, "src/desktop/playback_buffer.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const audio_bench = frontendModule(b, target, optimize, "test/bench_audio.zig", &.{
+        .{ .name = "playback_buffer", .module = audio_buffer },
+        .{ .name = "libzaza", .module = lib },
+    });
+    const audio = b.addExecutable(.{ .name = "zaza-bench-audio", .root_module = audio_bench });
+    runStep(b, "bench-audio", "Measure desktop audio buffering and resampling without an output device", b.addRunArtifact(audio));
+
     const navigation = frontendModule(b, target, optimize, "src/pallet_town_example.zig", &.{.{ .name = "libzaza", .module = lib }});
     const example = b.addExecutable(.{ .name = "pallet-town", .root_module = navigation });
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));

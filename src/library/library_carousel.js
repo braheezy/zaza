@@ -263,6 +263,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'launch_order', rows}));
         };
         const catalogById = new Map(rhdnCatalog.map(row => [String(row[0]), row]));
+        const catalogByScreenshot = new Map(rhdnCatalog.map(row => [row[3], row]));
         const picker = get('#hack-picker'), query = get('#hack-query'), results = get('#hack-results');
         function filterHacks() {
             const terms = query.value.toLowerCase().trim().split(/\s+/);
@@ -409,9 +410,15 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
 
         function coverUrl(data, i) { return 'zaza-art://library/' + data.row + '/cover-' + i; }
-        function coverSources(data, screenshot) {
+        function coverSources(data, hack) {
             const included = Array.from({length: Math.min(4, Number(data.covers || 0))}, (_, i) => coverUrl(data, i));
-            return [data.chosen === undefined ? null : coverUrl(data, data.chosen), data.localFront, ...included, data.front, data.fallback, screenshot];
+            const sources = [data.chosen === undefined ? null : coverUrl(data, data.chosen), data.localFront, ...included, data.front, data.fallback];
+            if (hack) {
+                const [, , , screenshot, titleImage] = hack;
+                if (titleImage) sources.push('https://www.romhacking.net/' + titleImage);
+                sources.push('https://www.romhacking.net/hacks/gba/images/' + screenshot);
+            }
+            return sources;
         }
 
         function pose(animate) {
@@ -451,15 +458,14 @@ if (location.origin === 'https://library.zaza.invalid') {
             pose(false);
         }
 
-        function screenshotFor(data) {
-            const assigned = catalogById.get(data.rhdn);
-            return assigned ? 'https://www.romhacking.net/hacks/gba/images/' + assigned[3] : data.screenshot;
+        function matchedHack(data) {
+            return catalogById.get(data.rhdn) ?? catalogByScreenshot.get(data.screenshot);
         }
         function coverData(entry) {
             if (!folderFor(entry)) return entry.dataset;
             const members = groups.get(entry.dataset.archive);
             return (members.find(e => e.dataset.chosen || e.dataset.localFront || e.dataset.covers) ??
-                members.find(e => screenshotFor(e.dataset)) ?? entry).dataset;
+                members.find(e => matchedHack(e.dataset)) ?? entry).dataset;
         }
         function show(i, direction = 0) {
             index = (i + entries.length) % entries.length;
@@ -478,7 +484,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             get('#choose-cover').hidden = folder || !data.covers;
             const assigned = catalogById.get(data.rhdn);
             const artwork = coverData(entry);
-            const screenshot = screenshotFor(artwork);
+            const hack = matchedHack(artwork);
             const matchButton = get('#match-hack');
             matchButton.hidden = folder || data.patch !== 'yes';
             matchButton.textContent = assigned ? 'Change RHDN match · ' + assigned[1] : 'Match RHDN entry…';
@@ -510,14 +516,14 @@ if (location.origin === 'https://library.zaza.invalid') {
             pair.textContent = data.paired === 'yes' ? 'Change base game…' : 'Choose base game…';
             box.style.width = box.style.height = '100%';
             box.style.removeProperty('--cover-ink');
-            const displayFront = () => images(get('.front'), coverSources(artwork, screenshot), img => {
+            const displayFront = () => images(get('.front'), coverSources(artwork, hack), img => {
                 // Reuse the decoded front artwork as a soft ink wash behind the fold labels.
                 box.style.setProperty('--cover-ink', 'url("' + img.src + '")');
                 const aspect = img.naturalWidth / img.naturalHeight;
                 box.style.width = Math.min(1, aspect) * 100 + '%';
                 box.style.height = Math.min(1, 1 / aspect) * 100 + '%';
             });
-            if (screenshot) image(get('.front'), null);
+            if (hack) image(get('.front'), null);
             else displayFront();
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
@@ -525,7 +531,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             delete cart.dataset.art;
             image(cartArt, null);
             preloadTimer = setTimeout(() => {
-                if (screenshot) displayFront();
+                if (hack) displayFront();
                 image(get('.rear'), data.back, null, null, data.localBack);
                 loadCart(data);
             }, 220);
@@ -554,7 +560,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 button.querySelector('span b').textContent = name;
                 button.setAttribute('aria-label', (step > 0 ? 'Next: ' : 'Previous: ') + name);
                 const art = coverData(neighbor);
-                images(button, coverSources(art, screenshotFor(art)));
+                images(button, coverSources(art, matchedHack(art)));
             }
             get('#prev').disabled = get('#next').disabled = entries.length === 1;
         }
