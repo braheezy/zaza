@@ -2949,3 +2949,63 @@ that produces it in frames 701–763.
 A CLI feature for future profiling would be a session command that exports
 the current native state. It would let a stock executable supply the same
 per-command evidence as the local diagnostic build.
+
+### ziggba corpus after live-word IRQ replay
+
+At `abc446b`, the default ARM64 build beat mGBA on 25 of 32 ROMs over
+3,000 frames from boot. None used the live-word IRQ update. The two busiest
+JIT workloads, audio and soundDemo, averaged 1.00 and 1.25 guest instructions
+per generated call. Five static demos ran at 71.6–72.5% of mGBA. In the last
+frame of imageAsset, Zaza re-entered its Thumb instruction stream for 455
+branches crossing a device edge while the guest remained at the same PC.
+Measure whether retiring that last branch inside the idle-loop path improves
+the group while preserving device timing. [Full corpus, controls and host profiles](./ziggba-profile-abc446b.md)
+
+### Retiring Thumb idle branches across quiet scanlines
+
+On five static ziggba demos the detector already recognized a cartridge Thumb
+branch back to itself. On `imageAsset`, retiring the branch that crosses each
+device deadline inside the polling runner raised throughput from 55,236 to
+67,234 FPS in a six-round pilot. The larger gain came from advancing the
+clock once across quiet scanlines. The CPU still pays for each branch fetch,
+and the renderer still visits each line. The scheduler can resume on the
+same instruction boundary for an IRQ or DMA transfer. Loops that read RAM or
+display status continue to recheck their operands.
+[Four-way pilot](../.zig-cache/bench/ziggba-abc446b/quiet-pilot.jsonl)
+
+Six order-rotated runs per ROM compared the default ReleaseFast ARM64 build
+at `abc446b`, the change, and mGBA with idle detection enabled. Each ran
+3,000 frames from boot with software rendering, no input and the same BIOS.
+Figures are median whole-process CPU FPS. Zaza went from beating mGBA on
+25 of 32 ROMs to beating it on 31. All 32 reached at least 90%.
+Summing median CPU time for the same 96,000 frames gave 5.185 seconds before,
+4.880 after and 10.949 for mGBA. [All 32 ROMs](../.zig-cache/bench/ziggba-abc446b/idle-corpus.jsonl)
+
+| ROM | Zaza before | Zaza after | mGBA |
+| --- | ---: | ---: | ---: |
+| first | 55,814 | 222,982 | 77,248 |
+| hello | 55,206 | 218,667 | 77,938 |
+| debugPrint | 55,412 | 218,214 | 77,044 |
+| imageAsset | 55,431 | 216,357 | 77,105 |
+| swiDemo | 53,966 | 199,534 | 75,391 |
+| audioSmoke | 36,106 | 56,542 | 43,373 |
+| interrupts | 4,255 | 4,418 | 4,724 |
+
+Across all 32 ROMs, serialized state matched the prior build byte for byte at
+frames 1, 10, 17, 100 and 3,000, including a button press and checkpoint
+restore. A separate 180-frame replay of imageAsset, audioSmoke and interrupts
+produced identical framebuffer and stereo WAV files. Timing tests compare a
+conditional self-branch across quiet scanlines and timer IRQ entry against
+individual instructions, and an unconditional self-branch across HBlank DMA
+and IRQ entry with two cartridge wait configurations.
+[State comparisons](../.zig-cache/bench/ziggba-abc446b/idle-states.log) ·
+[Framebuffer and audio hashes](../.zig-cache/bench/ziggba-abc446b/idle-outputs.log)
+
+In six paired runs per commercial ROM, median throughput changes were
+within about 0.1%. Van Helsing reached 6,732 FPS against mGBA's 6,745, Golden Sun
+3,765 against 3,904, and The Ant Bully 2,790 against 3,929. The Ant Bully
+waits on a word in external work RAM. For its frames 101–200, count how
+many display boundaries return to the polling runner while the watched word
+is unchanged, and how many actually run DMA or deliver an IRQ. That measures
+how many scheduler returns a similar optimization could remove.
+[Commercial controls](../.zig-cache/bench/ziggba-abc446b/idle-controls.jsonl)

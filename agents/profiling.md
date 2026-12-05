@@ -112,6 +112,8 @@ When IRQs return to different addresses, the frame runner can record a parameter
 
 For cartridge Thumb code, the runner learns read-only loops from live execution. When a loop returns to the same registers, flags, pipeline and fetch state, it can repeat whole iterations before the next device deadline. The frame-local cache watches up to two operands, each an aligned work RAM word, DISPSTAT or VCOUNT. It checks their live values on reuse, including after DMA or an IRQ handler. Stores, arbitrary MMIO and loops that keep changing registers still require instruction execution. [Thumb polling detector](../src/core/thumb.zig) · [Machine-level timing tests](../src/core/machine.zig)
 
+A verified Thumb branch back to itself has no data operand. The runner charges its repeated cartridge fetches, including the branch that reaches a device edge. When display IRQs are disabled and DMA cannot change a scanline, it can render several scanlines in order during one clock update. Timer overflows, serial completion, captured audio samples, frame end and the instruction budget bound the update. Cartridges with an RTC keep the ordinary display-edge schedule. [Idle branch scheduling](../src/core/machine.zig)
+
 ## Cartridge execution profiles
 
 The shared core identifies the cartridge at initialization and dispatches to its runner once per frame. Each entry identifies a measured ROM revision by size, header code and full SHA-256. Unrecognized images use the standard runners. A save state uses the profile selected for its loaded cartridge.

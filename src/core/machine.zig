@@ -6,6 +6,7 @@ const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const MatrixMemory = @import("../hardware/matrix_memory.zig");
 const Audio = @import("../audio/audio.zig");
+const Dma = @import("../hardware/dma.zig");
 const Machine = @This();
 const blocks = @import("jit/blocks.zig");
 const linked_blocks = if (@import("jit/target.zig").supported) @import("jit_options").linked_blocks else false;
@@ -228,6 +229,7 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
         timing.cycles_per_frame,
     );
     var cache: BatchCache(profile) = .{};
+    cache.thumb.frame_end = target;
     if (linked_blocks and profile == .standard) cache.block_epoch = blocks.beginFrame();
     var remaining = instruction_budget;
     while (remaining != 0) {
@@ -278,8 +280,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         }
         return 1;
     }
-    var interval = @min(self.next_display_edge - self.elapsed_cycles, bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
-    if (bus.audio.capture != null) interval = @min(interval, @as(u64, Audio.sample_period) - bus.audio.sample_phase);
+    const interval = @min(self.next_display_edge - self.elapsed_cycles, self.peripheralInterval());
     bus.batch_deadline = self.elapsed_cycles + interval;
     defer {
         bus.flushDeferred();
@@ -348,6 +349,10 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
     if (mapping == .rom) {
         const prefix = self.cpu.runReadOnlyThumbUntil(bus, code, limit, interval, cache);
         count = prefix.instructions;
+        if (prefix.repeating_branch and count < limit) {
+            const extra = self.extendIdleBranch(prefix.cycles, prefix.edge_cycles, limit - count, cache.frame_end);
+            if (extra != 0) return count + extra;
+        }
         if (self.retireStream(prefix.cycles, prefix.edge_cycles)) return count;
     }
     while (count < limit) {
@@ -387,6 +392,34 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
         } else if (self.cpu.instruction_address >= Bus.bios_size_bytes) break;
     }
     return count;
+}
+
+inline fn peripheralInterval(self: *const Machine) u64 {
+    const bus = &self.bus;
+    var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
+    if (bus.audio.capture != null) interval = @min(interval, @as(u64, Audio.sample_period) - bus.audio.sample_phase);
+    return interval;
+}
+
+/// Render quiet scanlines together while the CPU repeats a verified cartridge branch.
+fn extendIdleBranch(self: *Machine, retired_cycles: u64, period: u64, budget: usize, frame_end: u64) usize {
+    const bus = &self.bus;
+    if (frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or bus.dispstat & 0x38 != 0 or
+        bus.rtc != null or bus.sound_dma_requests != 0) return 0;
+    for (bus.dma.channels) |channel| {
+        if (channel.control & Dma.enable != 0 and channel.trigger() != .special) return 0;
+    }
+
+    // Leave the instruction reaching the next peripheral event to the regular scheduler.
+    const until_event = @min(frame_end - self.elapsed_cycles, self.peripheralInterval());
+    const extra = @min(budget, ((until_event - 1) -| retired_cycles) / period);
+    if (extra == 0) return 0;
+    // Every branch cycle is a cartridge fetch. advanceClock still renders each crossed line.
+    const extra_cycles = extra * period;
+    bus.bus_cycles += extra_cycles;
+    bus.rom_fetch_cycles += extra_cycles;
+    self.advanceClock(retired_cycles + extra_cycles);
+    return extra;
 }
 
 /// A stream can report its final instruction separately when it crosses a device edge.
@@ -1179,6 +1212,7 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
         };
         var reference = batched;
         var cache: BatchCache(.standard) = .{};
+        cache.thumb.frame_end = timing.vblank_start;
         const limits = [_]usize{ 32, 1, 17, 256 };
         for (0..16) |i| {
             const limit = limits[i % limits.len];
@@ -1195,6 +1229,45 @@ test "cached Thumb self-branches match single stepping through HBlank DMA and IR
         try std.testing.expectEqual(@as(u32, 0), cache.thumb.entries[0].addresses[0]);
         try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
     }
+}
+
+test "an idle Thumb branch spans quiet scanlines and resumes at the timer IRQ" {
+    const std = @import("std");
+    const rom = [_]u8{ 0xFE, 0xD0, 0, 0, 0, 0, 0, 0 }; // BEQ to self with Z set.
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    var batched: Machine = undefined;
+    batched.initCartridgeWithBios(&rom, &bios);
+    const bus = &batched.bus;
+    bus.writeData(u16, Bus.dispcnt_address, 0x0403);
+    bus.writeData(u32, Bus.vram_base + 2 * video.width * 2, 0x4321_1234);
+    bus.timers.write(u32, 0x0400_0100, 0x00C0_E000);
+    bus.writeData(u16, Bus.ie_address, 1 << 3);
+    bus.writeData(u16, Bus.ime_address, 1);
+    batched.cpu.cpsr |= (1 << 5) | (1 << 30);
+    batched.cpu.pipeline = .{
+        bus.fetch16(Bus.rom_base, .nonsequential),
+        bus.fetch16(Bus.rom_base + 2, .sequential),
+    };
+    var reference = batched;
+    var cache: BatchCache(.standard) = .{};
+    cache.thumb.frame_end = timing.vblank_start;
+    var spanned_lines = false;
+    for (0..16) |i| {
+        const start = batched.elapsed_cycles;
+        const limit: usize = if (i == 0) 32 else 4096;
+        const count = try batched.stepBatchCached(limit, .standard, &cache);
+        try std.testing.expect(count > 0 and count <= limit);
+        for (0..count) |_| try reference.stepTimed();
+        if (batched.elapsed_cycles - start > 2 * timing.cycles_per_line) spanned_lines = true;
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        try std.testing.expectEqual(reference.next_display_edge, batched.next_display_edge);
+        try std.testing.expectEqual(reference.rendered_lines, batched.rendered_lines);
+        if (batched.cpu.instruction_address == 0x18) break;
+    } else return error.TimerIrqNotObserved;
+    try std.testing.expect(spanned_lines);
+    try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
 }
 
 test "cartridge Thumb VRAM batches match single stepping through HBlank" {

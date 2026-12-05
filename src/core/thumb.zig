@@ -474,6 +474,8 @@ const PollOperands = struct {
 
 // Local to one frame run so the ROM and the watched RAM cannot be replaced.
 pub const PollCache = struct {
+    // The frame runner sets the VBlank boundary. An isolated batch stays within one edge.
+    frame_end: u64 = 0,
     // Most frames visit few slots. Only the PC tags need initialization.
     pcs: [8]u32 = @splat(0),
     entries: [8]Entry = undefined,
@@ -496,7 +498,12 @@ pub const PollCache = struct {
     };
 };
 
-const PollRun = struct { instructions: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+const PollRun = struct {
+    instructions: usize = 0,
+    cycles: u64 = 0,
+    edge_cycles: u64 = 0,
+    repeating_branch: bool = false,
+};
 
 /// Run Thumb arithmetic, stable reads and short branches up to a device event.
 /// The admitted instructions can change PC, the pipeline, flags and low registers.
@@ -511,7 +518,11 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
         (entry.addresses[0] == 0 or bus.peekPollOperand(entry.addresses[0]) == entry.values[0]) and
         (entry.addresses[1] == 0 or bus.peekPollOperand(entry.addresses[1]) == entry.values[1]))
     {
-        const n = @min(limit / entry.steps, (deadline - 1) / entry.cycles);
+        const before_edge = (deadline - 1) / entry.cycles;
+        // A one-instruction loop with no data reads can retire the crossing branch as well.
+        const crosses = entry.steps == 1 and entry.addresses[0] == 0 and limit > before_edge;
+        if (crosses) std.debug.assert(entry.rom == entry.cycles);
+        const n = @min(limit / entry.steps, before_edge + @intFromBool(crosses));
         if (n != 0) {
             const internal = entry.internal * n;
             self.internal_cycles += internal;
@@ -521,7 +532,12 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
             bus.iwram_data_cycles += entry.iwram * n;
             bus.dma_bus_word = null;
             bus.next_rom_data_address = null;
-            return .{ .instructions = entry.steps * n, .cycles = entry.cycles * n, .edge_cycles = 0 };
+            return .{
+                .instructions = entry.steps * n,
+                .cycles = entry.cycles * n,
+                .edge_cycles = if (crosses) entry.cycles else 0,
+                .repeating_branch = crosses,
+            };
         }
     }
     const queue = self.pipeline orelse return .{};
