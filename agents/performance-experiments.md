@@ -3452,3 +3452,95 @@ audio gave −0.43% and −0.42% respectively. [Window timings](../.zig-cache/be
 [State checks](../.zig-cache/bench/ant-status-cold/states.log) ·
 [Control runs](../.zig-cache/bench/ant-status-cold/controls.log) ·
 [Control recheck](../.zig-cache/bench/ant-status-cold/recheck.log)
+
+### Translating ARM memory loops in IWRAM
+
+The Ant Bully changes the condition on four calls in its sample mixer and
+usually falls through all four. Keeping the byte reads, arithmetic and
+condition checks in one AArch64 function lets guest registers stay in host
+registers. Each ROM read checks its live address against the backed
+cartridge window. If a conditional call is taken or a read leaves ROM,
+the function discards that iteration’s register changes. The CPU can
+resume at the start of the iteration with earlier iterations committed.
+
+A loop can also contain a load-multiple, arithmetic, a store-multiple and
+a branch back to its entry. The input and output spans must fit in work RAM.
+The scheduler's budget must cover a complete iteration, including the
+longest possible multiply and a taken branch refill. Each completed
+iteration charges its actual cycles. The dispatcher checks the live queue
+and writable instruction bytes, rejects an output span that aliases the
+code or its lookahead, and refetches the first two instructions on a
+backedge from a stale queue. The cache can hold two versions of patched
+code. Trace discovery has its own emitter buffer so ordinary arithmetic
+blocks keep their smaller stack frame. Selection uses the ARM instructions
+and live mappings across ROMs. If a trace executes no instructions on 32
+consecutive attempts, the dispatcher compiles an ordinary block for that PC.
+Any successful entry resets that count.
+[Memory traces](../src/core/jit/memory_trace.zig) ·
+[AArch64 arithmetic](../src/core/jit/aarch64.zig) ·
+[Differential tests](../src/core/jit/tests.zig)
+
+Twelve order-rotated fresh boots per executable compared the default
+ARM64 macOS ReleaseFast build with `b366c31` and mGBA with idle detection,
+emibios, software rendering, blank saves and no input. Times are median
+process CPU milliseconds. The last column is the median paired throughput
+change. The final comparison ran with compilation idle.
+
+| Frames from boot | Previous Zaza | Updated Zaza | mGBA | Throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| 10–40 | 13.62 | 13.75 | 8.88 | −0.4% |
+| 101–200 | 16.10 | 13.36 | 11.05 | +21.1% |
+| 501–600 | 16.71 | 13.56 | 11.40 | +22.4% |
+| 1,401–1,500 | 42.54 | 38.48 | 33.35 | +10.4% |
+| 2–3,000 | 926.33 | 830.25 | 741.57 | +11.6% |
+
+All twelve full-opening pairs improved. The median paired saving was
+96.38 ms. Relative throughput went from 80.1% to 89.3% of mGBA.
+An earlier build with the larger emitter on the discovery path measured
++11.3% in twelve pairs. Six-pair trials of translating
+the ROM reads alone and extending through the in-place output update
+gave +5.4% and +6.7% respectively. Predicated arithmetic also lets a
+second mixer variant run with its conditional subtracts intact.
+[Final windows](../.zig-cache/bench/ant-adaptive-loops/windows.log) ·
+[First release run](../.zig-cache/bench/ant-native/windows-first.log) ·
+[Partial implementations](../.zig-cache/bench/ant-native/loop-trial.log) ·
+[Predicated loop trial](../.zig-cache/bench/ant-native/pred-trial.log)
+
+Eight alternating diagnostic boots per core measured inclusive wall time
+inside the three guest routines across frames 2–3,000. Each core executed
+2,956 output conversions, 2,312 calls to the subtract-based mixer and
+9,908 calls to the mixer with conditional subroutine calls. Every entry had
+a matching exit. The updated Zaza timings were 6.21, 6.75 and 32.86 ms,
+respectively. mGBA took 18.33, 13.49 and 57.59 ms in the same trial.
+[Routine timings and counts](../.zig-cache/bench/ant-adaptive-loops/spans.log)
+
+Before adding the fallback, Bratz and Dora lost 5.06% and 5.24% in four
+paired release runs. Toggling memory traces in the same diagnostic executable
+reproduced losses of 3.38% and 4.25%. In both games six different blocks
+each reached 131,072 attempts without executing one instruction. The
+same probe measured +9.88% in Ant Bully. Its busiest 24-instruction block
+completed 387,904 iterations in 131,072 attempts. Cartoon Network Speedway
+never compiled a memory trace. [Same-executable toggle](../.zig-cache/bench/ant-memory-loops/toggle.log) ·
+[Attempts and executed iterations](../.zig-cache/bench/ant-memory-loops/counts.log)
+
+With the fallback, Bratz measured −0.74% and Dora −1.91%. Cartoon Network
+Speedway remained the largest retail regression at −4.07%. The other five
+sampled games ranged from −2.09% to +0.14% in four paired runs each.
+Eight paired control runs gave +0.75% on Van Helsing, −0.43% on Golden
+Sun, −1.18% on Minish Cap and −1.19% on Donkey Kong Country. The ziggba
+interrupts and audio ROMs measured −2.35% and −0.65%. Each run started
+with a fresh boot and rendered 3,000 frames.
+[Retail timings](../.zig-cache/bench/ant-adaptive-loops/sample.log) ·
+[Control timings](../.zig-cache/bench/ant-adaptive-loops/controls.log) ·
+[Retail timings before fallback](../.zig-cache/bench/ant-memory-loops/sample.log)
+
+All 228 Ant Bully state checkpoints matched the reference, as did ten
+checkpoints apiece in the other nine previously sampled commercial ROMs.
+The final framebuffer and all 1,645,711 stereo samples matched the previous
+build. The linked-block configuration passed all 260 tests, and the
+expanded randomized arithmetic test passed with conditional register
+writes and reverse subtracts. [Ant Bully checkpoints](../.zig-cache/bench/ant-adaptive-loops/states.log) ·
+[Other retail checkpoints](../.zig-cache/bench/ant-adaptive-loops/retail-states.log) ·
+[AV comparison](../.zig-cache/bench/ant-adaptive-loops/outputs.log) ·
+[Test results](../.zig-cache/bench/ant-adaptive-loops/tests.log) ·
+[Randomized arithmetic](../.zig-cache/bench/ant-native/predicate-test.log)
