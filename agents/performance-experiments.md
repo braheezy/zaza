@@ -3333,3 +3333,122 @@ untaken conditional branches in the ARM mixer and measure the cost of
 returning from a native block at each one. The IWRAM JIT ends a block at
 either outcome. [Control timings](../.zig-cache/bench/ant-iwram-thumb/controls.json) ·
 [Block discovery and execution](../src/core/jit/cache.zig)
+
+### Where The Ant Bully spends the remaining opening gap
+
+At `87541e0`, four conditional calls in the IWRAM sample mixer fell through
+123,258 times and were taken 40 times in frames 1,401–1,500. A scratch JIT
+continued directly into the next compiled block on fallthrough, including
+its usual code and timing validation. Twelve alternating fresh boots using
+the same executable gave a median paired throughput gain of 0.47% in that
+window and 0.26% across frames 2–3,000. This measures the cost of returning
+to the dispatcher between validated blocks. [Branch counts](../.zig-cache/bench/ant-branches/count.log) ·
+[Paired timings](../.zig-cache/bench/ant-branches/chain.log)
+
+Across the full opening, both emulators entered and returned from each
+of the three guest mixer routines the same number of times. Eight fresh
+boots per emulator timed the guest's entry stack save through its final
+stack restore, with sampling disabled. These are inclusive wall milliseconds
+for frames 2–3,000 on ARM64 macOS, with software rendering, emibios, a blank
+save and no input. Zaza used the EEPROM-gated diagnostic build.
+
+| Guest entry | Calls per core | Zaza ms | mGBA ms | Difference ms |
+| --- | ---: | ---: | ---: | ---: |
+| `0x030064C4` | 2,956 | 22.96 | 18.45 | 4.51 |
+| `0x030065E4` | 2,312 | 21.11 | 13.51 | 7.60 |
+| `0x03006658` | 9,908 | 98.44 | 57.65 | 40.79 |
+
+The middle routine received no calls in the earlier 100-frame profile.
+The largest individual mixer cost across the opening remains the inner
+routine at `0x03006658`. [Direct routine timings](../.zig-cache/bench/ant-branches/spans.log)
+
+A separate ten sampled boots per core recorded 46,846 Zaza and 37,337
+mGBA host stacks in frames 2–3,000. The four-instruction guest RAM wait
+loop accounted for 3,093 Zaza CPU/bus samples and 12 mGBA samples.
+Scaling by independently measured opening times gives roughly 61 ms and
+0.2 ms. This category excludes recognized renderer, audio, DMA and clock
+stacks even when the guest PC still points into the wait loop. The first
+pass counted 92 mGBA timer/IRQ samples in that bucket. In the
+same samples, drawing accounted for roughly 194 ms in Zaza and 217 ms in
+mGBA. These estimates depend on stack classification. [Host stacks and guest PCs](../.zig-cache/bench/ant-branches/opening-profile.log) ·
+[Wait-loop stack breakdown](../.zig-cache/bench/ant-branches/wait-profile.log)
+
+Switching mGBA from `idleOptimization=detect` to `ignore` in the same binary
+raised its median CPU time from 744.96 to 1,332.73 ms over frames 2–3,000.
+In frames 101–200 it rose from 11.13 to 34.16 ms. Frames 10–40 took 8.86
+and 8.74 ms respectively. Eight alternating runs per setting used fresh
+boots. mGBA calls `GBAHalt` on a repeated visit to its detected loop. The
+588 ms measures mGBA's own cost of interpreting waits. Zaza already skips
+complete iterations. [mGBA on/off timings](../.zig-cache/bench/ant-branches/idle-cost.log) ·
+[mGBA idle-loop handling](https://github.com/mgba-emu/mgba/blob/feeea8f5c2f53f3fc10e534b54c1b4f7366a42f2/src/gba/memory.c#L252-L260)
+
+A scratch Zaza build also recorded the CPU, pipeline and cycle deltas after
+each instruction of a verified RAM-only loop up to four instructions long.
+A cache hit restored the precise instruction boundary where the next event
+became due. This removes a return to the cartridge interpreter for a partial
+iteration. Twelve alternating pairs using the same executable took 16.23
+to 15.50 ms in frames 101–200 (+4.67%) and 931.80 to 913.11 ms over
+frames 2–3,000 (+2.02%). All twelve full-opening pairs improved and all 228
+serialized checkpoints matched stock. Six pairs on each of the six controls
+ranged from −0.91% on Golden Sun to +1.37% on Van Helsing. This prototype
+remains in the benchmark cache. [Paired timings](../.zig-cache/bench/ant-branches/phase.log) ·
+[State checks](../.zig-cache/bench/ant-branches/phase-states.log) ·
+[Control timings](../.zig-cache/bench/ant-branches/phase-controls.log)
+
+To isolate the cost of continuing to execute the wait, a second diagnostic
+put Zaza into its existing HALT path only on a verified RAM-poll hit at
+`0x08044088–0x0804408E` with interrupts enabled. Eight alternating pairs
+in the same binary took 16.00 to 13.84 ms in frames 101–200 (+15.58%) and
+922.30 to 867.40 ms across frames 2–3,000 (+6.29%). All 33 sampled
+framebuffers and all 1,645,711 captured stereo samples matched. Machine
+state differed at 30 checkpoints. At frame 100 the normal CPU was at
+`0x0804408A` and the sleeping version was at `0x08044088`. The address
+filter and artificial HALT are diagnostic only. The next experiment is
+to let devices advance while a verified RAM-only loop waits, then reconstruct
+its registers, fetch pipeline and cycle counters at the exact instruction
+where DMA, an interrupt or a frontend stop first requires them.
+[Sleep timings](../.zig-cache/bench/ant-branches/sleep.log) ·
+[State and pixel comparisons](../.zig-cache/bench/ant-branches/sleep-check.log) ·
+[PCM comparison](../.zig-cache/bench/ant-branches/sleep-audio.log)
+
+### Keeping an EEPROM status read in the cartridge Thumb stream
+
+A fresh save exercises a different path. A wider polling detector admitted
+ROM literals, stack addressing and stores that repeat the current value. It
+gave −0.45% paired throughput in frames 10–40. A scratch interpreter that
+completed VCOUNT and EEPROM halfword reads inside its ordinary cartridge
+stream gained 20.75% there. An always-on release version lost 1.28% across
+the opening and 8–9% on the two ziggba controls. Selecting a separate loop
+at every stream entry recovered most of that cost, but ziggba audio still
+lost 2.09%. [Early trials](../.zig-cache/bench/ant-branches/early.log) ·
+[Always-on controls](../.zig-cache/bench/ant-branches/controls.log) ·
+[Entry-selected controls](../.zig-cache/bench/ant-status-stream/controls.log)
+
+The retained version enters the status-aware stream only after ordinary
+cartridge execution hands an instruction back while a write is pending.
+It samples EEPROM readiness at the guest instruction's start, using the
+unretired cycles, and charges the cartridge's own wait-state window.
+Observed reads, an enabled RTC minute alarm and reads close to a device
+edge keep the timed path. [Interpreter](../src/core/thumb.zig) ·
+[Scheduler and boundary test](../src/core/machine.zig)
+
+Twelve order-rotated fresh boots per executable measured process CPU
+milliseconds on ARM64 macOS. Each run used software video and a blank save.
+
+| Frames from boot | Previous Zaza | New Zaza | mGBA | Paired Zaza throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| 10–40 | 15.57 | 13.66 | 8.93 | +13.86% |
+| 2–100 | 31.99 | 30.12 | 22.60 | +6.56% |
+| 1,401–1,500 | 42.89 | 42.63 | 33.35 | +0.41% |
+| 2–3,000 | 932.92 | 925.96 | 741.64 | +0.79% |
+
+Frames 10–40 improved in all twelve pairs and the full opening in eleven.
+All 258 tests passed with linked blocks enabled, and all 228 serialized
+checkpoints matched the previous release build. Eight paired runs per
+3,000-frame control measured Van Helsing −1.23%, Golden Sun +0.44%,
+The Minish Cap −0.02%, Donkey Kong Country +0.51%, ziggba interrupts
++0.71% and ziggba audio −0.55%. Twelve further pairs on Van Helsing and
+audio gave −0.43% and −0.42% respectively. [Window timings](../.zig-cache/bench/ant-status-cold/windows.log) ·
+[State checks](../.zig-cache/bench/ant-status-cold/states.log) ·
+[Control runs](../.zig-cache/bench/ant-status-cold/controls.log) ·
+[Control recheck](../.zig-cache/bench/ant-status-cold/recheck.log)

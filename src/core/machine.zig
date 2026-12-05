@@ -378,6 +378,11 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
             count += run.steps;
         }
         if (count == limit) break;
+        if (mapping == .rom and bus.save.eeprom.busy_cycles != 0) {
+            const poll = @import("thumb.zig").runEepromPoll(&self.cpu, bus, code, limit - count, bus.batch_deadline - self.elapsed_cycles);
+            count += poll.steps;
+            if (self.retireStream(poll.cycles, poll.edge_cycles) or count == limit) break;
+        }
         const cycles = blk: {
             bus.executing_bios = mapping == .bios;
             defer bus.executing_bios = false;
@@ -1424,6 +1429,51 @@ test "EEPROM polling yields to a cartridge minute IRQ" {
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
     }
     try std.testing.expectEqual(@as(u32, 0x18), batched.cpu.instruction_address);
+}
+
+test "cartridge Thumb status loads match timed reads across save completion and a new scanline" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x28, 0x80, // STRH r0, [r5] starts the ordinary ROM stream.
+        0x0A, 0x88, // LDRH r2, [r1] reads the EEPROM ready bit.
+        0x1C, 0x88, // LDRH r4, [r3] reads VCOUNT.
+        0x8E, 0x5B, // LDRH r6, [r1, r6] reads EEPROM at an odd address.
+        0x0F, 0x88, // LDRH r7, [r1]
+        0,    0,
+        0,    0,
+        0,    0,
+    };
+    for ([_]u16{ 0x0300, 0x4317 }) |waitcnt| {
+        for ([_]u32{ 0x0800_0000, 0x0A00_0000, 0x0C00_0000 }) |pc| {
+            for ([_]u64{ 7, 21, 23, 200 }) |distance| {
+                var initial: Machine = undefined;
+                initial.initCartridge(&rom);
+                initial.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+                initial.bus.save.kind = .eeprom512;
+                initial.bus.save.eeprom.busy_cycles = 12;
+                initial.elapsed_cycles = timing.cycles_per_line - distance;
+                initial.bus.display_phase = initial.elapsed_cycles;
+                initial.next_display_edge = timing.cycles_per_line;
+                initial.cpu.cpsr |= 1 << 5;
+                initial.cpu.instruction_address = pc;
+                initial.cpu.pipeline = initial.bus.fetchThumbPair(pc);
+                initial.cpu.registers[1] = 0x0D00_0000;
+                initial.cpu.registers[3] = Bus.vcount_address;
+                initial.cpu.registers[5] = Bus.iwram_base;
+                initial.cpu.registers[6] = 1;
+                for (1..6) |limit| {
+                    var batched = initial;
+                    var reference = initial;
+                    var remaining = limit;
+                    while (remaining != 0) remaining -= try batched.stepBatch(remaining);
+                    for (0..limit) |_| try reference.stepTimed();
+                    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                }
+            }
+        }
+    }
 }
 
 test "VCOUNT halfword reads yield to HBlank DMA and IRQ before the next load" {

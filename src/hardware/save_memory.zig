@@ -300,7 +300,12 @@ pub fn advance(self: *SaveMemory, cycles: u64) void {
 }
 
 pub fn eepromReady(self: *const SaveMemory) u16 {
-    return @intFromBool(self.eeprom.busy_cycles == 0);
+    return self.eepromReadyAfter(0);
+}
+
+/// Read the ready bit with device time deferred through the start of the CPU instruction.
+pub fn eepromReadyAfter(self: *const SaveMemory, elapsed: u64) u16 {
+    return @intFromBool(self.eeprom.busy_cycles <= elapsed);
 }
 
 pub fn beginEepromCommand(self: *SaveMemory) void {

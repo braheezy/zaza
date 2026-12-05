@@ -375,6 +375,27 @@ inline fn loadCartridge(
 
 const ThumbRun = struct { backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
 
+/// Sample a CPU halfword status read wholly inside the current device interval.
+inline fn streamStatusRead(self: *Cpu, bus: anytype, op: u16, elapsed: u64, remaining: u64) ?ThumbStep {
+    if (op & 0xF800 != 0x8800 and op & 0xFE00 != 0x5A00) return null;
+    // Two Game Pak beats can each cost nine clocks plus a prefetch stop, followed by one internal clock.
+    if (remaining <= 21) return null;
+    const transfer = decodeThumbTransfer(self, op, op, self.instruction_address + 4).?;
+    const address = transfer.address & ~@as(u32, 1);
+    if (bus.readEndsBatch(address)) return null;
+    const lcd = address == @TypeOf(bus.*).vcount_address;
+    const value: u16 = if (lcd)
+        @intCast(bus.peekPollOperand(address))
+    else blk: {
+        if (!bus.save.containsEeprom(bus.rom.len, address)) return null;
+        // Timed CPU reads sample readiness after prior instructions have advanced the cartridge.
+        bus.next_rom_data_address = address + 2;
+        break :blk bus.save.eepromReadyAfter(bus.deferred_cycles + elapsed);
+    };
+    finishThumbLoad(self, transfer.register, Cpu.TransferOperation.halfword.loadValue(value, transfer.address));
+    return if (lcd) .{ .cost = 2 } else .{ .flow = .rom_load, .cost = 1 };
+}
+
 /// Stream immutable cartridge instructions while fetch timing is predictable.
 /// RAM operands can change on every visit. An access that can observe devices,
 /// a complex control transfer or an unsupported opcode stays queued for step.
@@ -384,6 +405,16 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadli
 
 /// Optionally hand control back to the machine at a loop entry with a coherent pipeline.
 pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool) ThumbRun {
+    return streamRomThumb(self, bus, code, limit, deadline, probe, false);
+}
+
+/// Continue past a status load when an EEPROM write has sent guest code into a polling loop.
+pub noinline fn runEepromPoll(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
+    if (bus.rtc != null and bus.rtc.?.minuteIrqEnabled()) return .{};
+    return streamRomThumb(self, bus, code, limit, deadline, false, true);
+}
+
+inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool, comptime save_pending: bool) ThumbRun {
     const pc = self.instruction_address;
     const offset = @TypeOf(code).offset(pc);
     const mapped = code.bytes.len;
@@ -409,8 +440,14 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
     while (run.steps < limit and self.instruction_address <= last) {
         const address = self.instruction_address + 4;
         const op = std.mem.readInt(u16, code.bytes[self.instruction_address - base ..][0..2], .little);
-        const executed = RomThumbDispatch(@TypeOf(bus)).table[op >> 6](self, bus, op);
-        if (executed.flow == .handoff) break;
+        var executed = RomThumbDispatch(@TypeOf(bus)).table[op >> 6](self, bus, op);
+        var data_first = first;
+        if (executed.flow == .handoff) {
+            if (!save_pending) break;
+            executed = streamStatusRead(self, bus, op, run.cycles, deadline - run.cycles) orelse break;
+            // EEPROM always uses Game Pak wait-state window 2, wherever the code executes.
+            if (executed.flow == .rom_load) data_first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, 2);
+        }
         const miss = if (nonsequential or address & 0x1_FFFF == 0) first else sequential;
         var fetch = if (!prefetch) miss else if (continues and address & 0x1_FFFF != 0)
             fifo.consume(u16, address)
@@ -424,7 +461,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
         continues = executed.flow != .rom_load;
         if (!continues) {
             // After the opcode fetch, ROM data starts a new sequence on the 16-bit bus.
-            other = 1 + fifo.stop() + first + (if (executed.cost == 2) sequential else 0);
+            other = 1 + fifo.stop() + data_first + (if (executed.cost == 2) sequential else 0);
         }
         fifo.advance(other);
         nonsequential = other != 0;
