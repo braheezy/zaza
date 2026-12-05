@@ -256,9 +256,6 @@ fn readOverrides(arena: std.mem.Allocator, io: std.Io, folder: []const u8, entry
     return overrides;
 }
 
-// CommonCrypto is part of macOS and uses the system's optimized SHA-1 even in debug builds.
-extern "c" fn CC_SHA1(data: [*]const u8, len: u32, output: *[20]u8) [*]u8;
-
 const ScanFile = union(enum) {
     cached,
     file: struct { dir: std.Io.Dir, name: []const u8 },
@@ -369,9 +366,7 @@ pub fn extractPatch(a: std.mem.Allocator, io: std.Io, folder: []const u8, entry:
 
 pub fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
     var digest: [20]u8 = undefined;
-    if (@import("builtin").os.tag == .macos) {
-        _ = CC_SHA1(rom.ptr, @intCast(rom.len), &digest);
-    } else std.crypto.hash.Sha1.hash(rom, &digest, .{});
+    std.crypto.hash.Sha1.hash(rom, &digest, .{});
     hex.* = std.fmt.bytesToHex(digest, .lower);
     return hex;
 }
@@ -442,6 +437,8 @@ test "library scans nested cartridges, ignores unrelated files, and pairs IPS ha
     const games = try scan(a, io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}), &cancel, null);
     try std.testing.expectEqual(3, games.len);
     try std.testing.expectEqual(.rom, games[0].kind);
+    try std.testing.expectEqualStrings("06dcdbae455e4d179130db01f2c667ffa7679a0f", games[0].content_hash);
+    try std.testing.expectEqualStrings("8927c50687e31267810c772483bfb66f43b582a1", games[1].content_hash);
     try std.testing.expectEqual(@as(?usize, 0), pairedBase(games, games[1], null));
     var catalog_patch = games[1];
     catalog_patch.screenshot = "3900screenshot1.png";

@@ -63,7 +63,7 @@ All bundled third-party source dependencies, including transitive dependencies, 
 
 Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
 
-Known gaps: replace system libarchive for ZIP, RAR, and 7-Zip reading, system SQLite for catalog queries and game-file tracking, and CommonCrypto for ROM fingerprinting. Preserve existing archive support, catalog lookups, game-file associations, and fingerprint values when replacing them.
+The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. Remaining gaps are system libarchive for ZIP, RAR, and 7-Zip reading and system SQLite for catalog queries and game-file tracking. Their replacements must preserve archive support, catalog lookups, and game-file associations.
 
 - [x] **REQ-009 — Mach graphics stack**
 
@@ -509,9 +509,9 @@ The application shall support exporting portable diagnostic bundles containing r
 
 - [ ] **REQ-103 — Library analytics**
 
-The game library shall track optional local statistics including playtime, sessions, last played, and completion status.
+The game library shall track optional local statistics including playtime, last played, and completion status.
 
-The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Session counts and completion status remain open. [Game library](./input.md#game-library)
+The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Completion status remains open. [Game library](./input.md#game-library)
 
 - [x] **REQ-104 — Extensible tooling**
 
