@@ -88,6 +88,10 @@ pub fn number(store: Store, rom: ?[32]u8, key: []const u8) ?u8 {
     return std.fmt.parseInt(u8, store.get(rom, key) orelse return null, 10) catch null;
 }
 
+pub fn trackPlaytime(store: Store) bool {
+    return (store.number(null, "track_playtime") orelse 1) != 0;
+}
+
 pub const Change = struct {
     rom: ?[32]u8,
     key: []const u8,

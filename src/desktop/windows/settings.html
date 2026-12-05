@@ -30,7 +30,7 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 #controller-editor footer{flex-wrap:wrap;margin-top:10px}
 </style>
 <header><h1 >Settings</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
-<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
+<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label><input type="radio" name="pane" value="library">Library</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
 <section id="display" class="card">
 <label class="row">Apply graphics preset<select id="graphics-preset"><option value="" disabled selected>Choose a preset…</option></select></label>
 <label class="row">Display profile<select data-field="profile"></select></label>
@@ -53,6 +53,7 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <label class="row">Mute audio<select data-field="muted"></select></label>
 <div class="row stacked"><span id="mix-label">Mute channels</span> <select data-mode="muted_channels" aria-label="Channel mix inheritance"></select><fieldset id="channels" aria-labelledby="mix-label"></fieldset></div>
 </div></section>
+<section id="library" class="card" hidden><label class="row">Track playtime for all games<input id="track-playtime" type="checkbox"></label></section>
 <section id="overrides" hidden>
 <p id="inherited" role="status">This game uses the defaults for all settings.</p>
 <div id="override-list" class="card"></div>

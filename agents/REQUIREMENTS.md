@@ -309,6 +309,8 @@ The macOS keyboard and controller editors support remapping all ten GBA buttons,
 
 The emulator shall support deterministic input recording and playback, including frame-exact reproduction where the initial machine state and configuration are identical.
 
+Game Details exports finished replays as ZIPs with optional display settings. The replay viewer matches local ROMs by fingerprint. [Sharing a replay](./input.md#sharing-a-replay)
+
 - [x] **REQ-062 — Screenshots and recordings**
 
 Users shall be able to capture native-resolution screenshots, processed screenshots, and lossless gameplay recordings.
@@ -505,15 +507,11 @@ Users shall be able to compare two saved machine states and inspect differences 
 
 The application shall support exporting portable diagnostic bundles containing relevant settings, logs, input recordings, state captures, and execution metadata without automatically including copyrighted ROM or BIOS data.
 
-- [ ] **REQ-102 — Shareable gameplay artifacts**
-
-Users shall be able to export and import compatible input recordings, rendering presets, and emulator configurations.
-
-Game Details exports finished input replays as ZIPs with optional display settings. The desktop player opens them in an isolated viewer and matches local ROMs by fingerprint. Standalone preset and configuration sharing remain open. [Sharing a replay](./input.md#sharing-a-replay)
-
 - [ ] **REQ-103 — Library analytics**
 
 The game library shall track optional local statistics including playtime, sessions, last played, and completion status.
+
+The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Session counts and completion status remain open. [Game library](./input.md#game-library)
 
 - [x] **REQ-104 — Extensible tooling**
 

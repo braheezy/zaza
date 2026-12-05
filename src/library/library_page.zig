@@ -67,7 +67,7 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
         try w.writeAll("<div class=shelf-tools>");
         if (selecting == null) try w.writeAll(
             \\<label>Show <select id="collection"><option value="all">All games</option><option value="favorites">Favorites</option><option value="played">Recently played</option></select></label>
-            \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option></select></label>
+            \\<label>Sort by <select id="sort"><option value="title">Title (A–Z)</option><option value="reverse">Title (Z–A)</option><option value="recent">Last played</option><option value="time">Most played</option></select></label>
         );
         try w.writeAll("<small class=pad-hint>Gamepad · ↑ Search");
         if (selecting == null) try w.writeAll(" · L Filter · R Sort · Select Favorite · Top button Menu");
@@ -87,6 +87,10 @@ pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: b
         i, if (selecting) "select_base" else "launch_game", if (entry.kind == .patch) "yes" else "no", if (entry.base_row != null) "yes" else "no",
     });
     try w.print(" data-hash='{s}' data-played='{d}'", .{ entry.content_hash, entry.last_played });
+    if (entry.playtime_ms > 0 and !selecting) {
+        var duration: [48]u8 = undefined;
+        try w.print(" data-playtime='{d}' data-duration='{s}'", .{ entry.playtime_ms, try @import("playtime.zig").label(&duration, entry.playtime_ms) });
+    }
     if (entry.kind == .patch and entry.archive_path != null and entry.member != null) {
         try w.writeAll(" data-archive='");
         try escaped(w, entry.archive_path.?);
@@ -169,9 +173,9 @@ fn artName(w: *std.Io.Writer, name: []const u8) !void {
     }
 }
 
-test "library page preserves scan rows for search and restricts the base picker to games" {
+test "library page shows playtime, preserves search rows and restricts the base picker to games" {
     const entries = [_]Entry{
-        .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom },
+        .{ .path = "renamed.gba", .title = "Game (USA)", .cover = "Game (USA)", .kind = .rom, .playtime_ms = 90 * std.time.ms_per_min },
         .{ .path = "Patches/a<b.ips", .title = "a<b", .kind = .patch, .base_row = 0 },
     };
     const html = try render(std.testing.allocator, "/games", &entries, null);
@@ -180,9 +184,12 @@ test "library page preserves scan rows for search and restricts the base picker 
     try std.testing.expect(std.mem.indexOf(u8, html, "a&lt;b") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-base='0'") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-action=settings") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "data-playtime='5400000' data-duration='1 h 30 min'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "Most played") != null);
     const filtered = try render(std.testing.allocator, "/games", &entries, .{ .row = 1 });
     defer std.testing.allocator.free(filtered);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-action=settings") == null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "data-playtime=") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") == null);
 }

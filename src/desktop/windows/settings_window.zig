@@ -64,6 +64,7 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     const a = arena.allocator();
     try Prefs.user.reload();
     const before = Settings.load(rom);
+    const track_playtime = Prefs.user.trackPlaytime();
     const output_key = try a.dupe(u8, Outputs.preference());
     const revision = Outputs.revision.load(.acquire);
     const outputs = Outputs.scan(a) catch |err| blk: {
@@ -81,7 +82,7 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
     try html.writer.writeAll(@embedFile("settings.html") ++ "<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .track_playtime = track_playtime, .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
@@ -89,7 +90,7 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     var context = Editor{ .player = player, .rom = rom, .host = host, .config = config, .output_revision = revision, .live = .{ .pad = gamepad } };
     const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
     defer a.free(reply);
-    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8 }, a, reply, .{});
+    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8, track_playtime: bool }, a, reply, .{});
     defer parsed.deinit();
     const after = parsed.value;
     _ = try Keyboard.Bindings.decode(after.layouts.defaults);
@@ -100,6 +101,8 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
         if (!(Gamepad.Layout{ .masks = masks }).valid()) return error.InvalidControllerLayout;
     }
     var changes: std.ArrayList(Prefs.Change) = .empty;
+    if (after.track_playtime != track_playtime)
+        try changes.append(a, .{ .rom = null, .key = "track_playtime", .value = if (after.track_playtime) "1" else "0" });
     var new_launch = launch.*;
     try before.appendChanges(after.settings, rom, a, &changes, &new_launch);
     if (!std.meta.eql(controllers.defaults, next.defaults)) {

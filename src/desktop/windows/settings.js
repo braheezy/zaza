@@ -1,4 +1,4 @@
-const {settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
+const {track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -189,14 +189,16 @@ controllerMode.onchange = () => {
 };
 scope.onchange = render;
 render();
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers, output_key: outputDevice.value}); };
+const trackPlaytime = document.querySelector('#track-playtime');
+trackPlaytime.checked = track_playtime;
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value}); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
     document.title = pane.value === 'audio' ? 'live:0' : 'Settings';
     const reviewing = pane.value === 'overrides';
-    scope.hidden = reviewing;
+    scope.hidden = reviewing || pane.value === 'library';
     document.querySelector('#game-name').hidden = !reviewing;
     if (reviewing) renderOverrides();
   };

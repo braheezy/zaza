@@ -88,6 +88,8 @@ const Scan = struct {
     io: std.Io,
     folder: []const u8,
     cache_root: ?[]const u8,
+    profile_root: []const u8,
+    playtimes: @import("playtime.zig").Totals = .empty,
     cancel: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     result: anyerror![]index.Entry = undefined,
@@ -95,6 +97,10 @@ const Scan = struct {
     fn run(scan: *Scan) void {
         _ = pthread_set_qos_class_self_np(0x11, 0); // QOS_CLASS_UTILITY
         var cache = if (scan.cache_root) |root| index.Cache.open(scan.arena, scan.io, root, scan.folder) catch null else null;
+        scan.playtimes = @import("playtime.zig").load(scan.arena, scan.io, scan.profile_root) catch |err| missing: {
+            std.log.warn("loading library playtime: {s}", .{@errorName(err)});
+            break :missing .empty;
+        };
         scan.result = index.scanProgressively(scan.arena, scan.io, scan.folder, &scan.cancel, if (cache) |*c| c else null, &scan.discoveries);
         scan.done.store(true, .release);
     }
@@ -139,7 +145,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     const cache_root = try cacheRoot(temp);
     var worker_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer worker_arena.deinit();
-    var job: Scan = .{ .arena = worker_arena.allocator(), .io = io, .folder = folder, .cache_root = cache_root };
+    var job: Scan = .{ .arena = worker_arena.allocator(), .io = io, .folder = folder, .cache_root = cache_root, .profile_root = context.storage.root };
     const thread = try std.Thread.spawn(.{}, Scan.run, .{&job});
     defer {
         job.cancel.store(true, .release);
@@ -341,6 +347,8 @@ const ShelfStream = struct {
             try self.rows.appendSlice(temp, batch[0..count]);
             bridge.entries = self.rows.items;
             for (self.rows.items[first..], first..) |*entry, i| {
+                // The worker finishes the immutable totals before publishing its first row.
+                entry.playtime_ms = job.playtimes.get(entry.content_hash) orelse 0;
                 @import("library_preferences.zig").load(entry);
                 try page.article(&html.writer, self.rows.items, i, false);
             }

@@ -538,6 +538,9 @@ if (location.origin === 'https://library.zaza.invalid') {
             if (outsideFilters && entry === revealed) get('#description').textContent += ' · Extracted patch outside current filters';
             get('.identity h2').title = title;
             get('#description').title = path;
+            const time = get('#playtime');
+            time.hidden = folder || !!basePicker || !data.duration;
+            time.textContent = time.hidden ? '' : 'Playtime · ' + data.duration;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             get('.front b').textContent = get('.shell b').textContent = title;
             get('#play').dataset.action = data.action;
@@ -631,6 +634,9 @@ if (location.origin === 'https://library.zaza.invalid') {
                 (basePicker && collator.compare(a.querySelector('small').textContent, b.querySelector('small').textContent)) ||
                 Number(a.dataset.row) - Number(b.dataset.row));
             if (sort?.value === 'reverse') entries.reverse();
+            if (sort?.value === 'time') {
+                entries.sort((a, b) => Number(b.dataset.playtime || 0) - Number(a.dataset.playtime || 0));
+            }
             if (sort?.value === 'recent') {
                 entries.sort((a, b) => Number(b.dataset.played) - Number(a.dataset.played));
             }

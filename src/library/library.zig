@@ -40,6 +40,7 @@ pub const Entry = struct {
     content_hash: []const u8 = "",
     favorite: bool = false,
     last_played: i64 = 0,
+    playtime_ms: u64 = 0,
     rhdn_id: u32 = 0,
     screenshot: ?[]const u8 = null,
     format: Format = .gba,

@@ -12,6 +12,7 @@ const inventory_name = "game-files.json";
 const settings = "zaza.ini";
 const max_entries = Archive.max_entries;
 const max_bytes = Archive.max_bytes;
+const Playtime = @import("../library/playtime.zig");
 const max_metadata = 8 * 1024 * 1024;
 
 pub const Profile = struct { root: []const u8, config: []const u8 };
@@ -51,6 +52,7 @@ fn managed(path: []const u8) bool {
     const id = parts.next() orelse return false;
     const child = parts.next();
     if (child == null) {
+        if (eql(u8, kind, "Playtime")) return Playtime.validFilename(id);
         if (id.len < 64 or !isHash(id[0..64], 64)) return false;
         const ext = id[64..];
         return (eql(u8, kind, "Saves") and (eql(u8, ext, ".sav") or eql(u8, ext, ".sav.rtc"))) or
@@ -155,7 +157,7 @@ pub fn exportZip(a: Allocator, io: Io, profile: Profile, path: []const u8, prefe
         else => return err,
     };
     try archive.add(settings, .{ .bytes = ini });
-    for ([_][]const u8{ "Saves", "States", "Recordings", "Cheats" }) |folder| {
+    for ([_][]const u8{ "Saves", "States", "Recordings", "Cheats", "Playtime" }) |folder| {
         const dir = Dir.cwd().openDir(io, try std.fs.path.join(temp, &.{ profile.root, folder }), .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => continue,
             else => return err,
@@ -245,6 +247,8 @@ pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comp
         try reader.interface.readSliceAll(name);
         const meta = eql(u8, name, inventory_name) or eql(u8, name, marker) or eql(u8, name, library) or eql(u8, name, settings);
         if (!meta and !managed(name)) return error.InvalidBackupEntry;
+        const playtime = std.mem.startsWith(u8, name, "Playtime/");
+        if (playtime and entry.uncompressed_size > 32) return error.InvalidBackupEntry;
         if (meta and entry.uncompressed_size > max_metadata) return error.BackupTooLarge;
         const lower = try std.ascii.allocLowerString(a, name);
         const member_name = try a.dupe(u8, name);
@@ -255,6 +259,7 @@ pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comp
         const file = try stage.openFile(io, name, .{});
         defer file.close(io);
         try verifyCrc(io, file, entry.uncompressed_size, entry.crc32);
+        if (playtime) _ = Playtime.read(stage, io, name) catch return error.InvalidBackupEntry;
         if (!meta or eql(u8, name, settings)) try files.append(a, member_name);
     }
     if (!names.contains(inventory_name) or !names.contains(marker) or !names.contains(library) or !names.contains(settings)) return error.InvalidBackup;
@@ -365,12 +370,15 @@ test "portable backup relocates a profile and its indexed captures and merges in
     const loc: @import("../library/game_files.zig").Location = .{ .root = from.root, .image = image };
     try loc.putCapture(io, .movie, try std.fs.path.join(a, &.{ base, "My Video.mov" }));
     try loc.rememberGame(io, sha, image, try std.fs.path.join(a, &.{ base, "custom.sav" }), "Sample");
+    var timer: Playtime.Timer = .{ .pending_ns = 42 * std.time.ns_per_s };
+    try timer.flush(io, from.root, sha);
     const Inventory = @import("../library/game_files.zig").Inventory;
     try exportZip(std.testing.allocator, io, from, path, &.{.{ .game = sha, .kind = .favorite, .number = 1 }}, Inventory);
     try tmp.dir.createDirPath(io, "to/Saves");
     try tmp.dir.writeFile(io, .{ .sub_path = "to/" ++ save, .data = "old save" });
     try tmp.dir.writeFile(io, .{ .sub_path = "to/Saves/unrelated", .data = "preserved" });
     const result = try restoreZip(a, io, to, path, Inventory);
+    try std.testing.expectEqual(@as(u64, 42000), (try Playtime.load(a, io, to.root)).get(sha).?);
     try std.testing.expectEqual(@as(usize, 1), result.preferences.len);
     try std.testing.expectEqual(.favorite, result.preferences[0].kind);
     try std.testing.expectEqualStrings(sha, result.preferences[0].game);

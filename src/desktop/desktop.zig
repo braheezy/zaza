@@ -123,6 +123,7 @@ const Game = struct {
     cheat_crc: u16,
     rom_hash: [32]u8,
     library_hash: [40]u8,
+    playtime: @import("../library/playtime.zig").Timer = .{},
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -379,6 +380,9 @@ const App = struct {
     controller_gestures: ControllerGestures = .{},
     controller_fast: std.atomic.Value(bool) = .init(false),
     player_focused: bool = false,
+    playtime_focused: std.atomic.Value(bool) = .init(false),
+    track_playtime: bool = true,
+    next_playtime_flush_ns: i96 = 0,
     gamepad: Gamepad = .{},
     controller_layout: Gamepad.Layout = .{},
     rewind_key: ?mach.Core.KeyButtonID = null,
@@ -468,7 +472,17 @@ const App = struct {
             app.syncOutput();
         }
         if (app.replay_path != null) return;
-        if (!Gamepad.focused(app.player_window)) {
+        const focused = Gamepad.focused(app.player_window);
+        app.playtime_focused.store(focused, .monotonic);
+        const now = std.Io.Clock.awake.now(app.core.io).nanoseconds;
+        if ((app.player_focused and !focused) or now >= app.next_playtime_flush_ns) {
+            // AppKit can run this timer inside a modal command that holds the game lock.
+            if (app.game_mutex.tryLock()) {
+                app.drainPlaytimeAndUnlock();
+                app.next_playtime_flush_ns = now + std.time.ns_per_min;
+            } else app.next_playtime_flush_ns = now;
+        }
+        if (!focused) {
             app.player_focused = false;
             app.releaseController();
             return;
@@ -587,6 +601,7 @@ const App = struct {
     }
 
     fn syncSettingsLocked(app: *App) void {
+        app.track_playtime = Prefs.user.trackPlaytime();
         const settings = Settings.load(app.settingsRom());
         app.applyDisplayLocked(settings);
         app.applyAudioLocked(settings.playback(app.launch_audio));
@@ -710,7 +725,34 @@ const App = struct {
         app.menu.updateMute(next.muted);
     }
 
+    fn flushPlaytimeLocked(app: *App) void {
+        if (app.game) |*game| game.playtime.flush(app.core.io, app.storage.root, &game.library_hash) catch |err|
+            std.log.warn("saving playtime for {s}: {s}", .{ game.title, @errorName(err) });
+    }
+
+    fn drainPlaytimeAndUnlock(app: *App) void {
+        const game = if (app.game) |*current| current else {
+            app.game_mutex.unlock(app.core.io);
+            return;
+        };
+        // The UI thread owns cartridge replacement. Emulation can keep adding time
+        // while this batch waits for storage or another player's lock.
+        var batch = game.playtime;
+        batch.pending_ns -= batch.pending_ns % std.time.ns_per_ms;
+        game.playtime.pending_ns -= batch.pending_ns;
+        app.game_mutex.unlock(app.core.io);
+        batch.flush(app.core.io, app.storage.root, &game.library_hash) catch |err| {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            game.playtime.pending_ns +|= batch.pending_ns;
+            std.log.warn("saving playtime for {s}: {s}", .{ game.title, @errorName(err) });
+        };
+    }
+
     fn openLibrary(app: *App, mode: @import("../library/folder_picker.zig").Mode) void {
+        app.playtime_focused.store(false, .monotonic);
+        app.game_mutex.lockUncancelable(app.core.io);
+        app.drainPlaytimeAndUnlock();
         app.releaseController();
         defer app.releaseController();
         var arena = std.heap.ArenaAllocator.init(app.core.allocator);
@@ -730,6 +772,7 @@ const App = struct {
     }
 
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
+        app.playtime_focused.store(false, .monotonic);
         app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
     }
 
@@ -800,7 +843,7 @@ const App = struct {
         const gpa = app.core.allocator;
         if (restoring and app.game != null) return error.BackupPlayerBusy;
         const path = if (restoring) Menu.chooseFile(.backup) orelse return else Menu.chooseCapturePath(.backup) orelse return;
-        if (restoring and !Menu.backupAlert("Restore this backup?", "Matching saves, states, recordings, library preferences, and zaza.ini will be replaced. Other games and files will be kept.", true)) return;
+        if (restoring and !Menu.backupAlert("Restore this backup?", "Matching saves, states, recordings, playtime totals, library preferences, and zaza.ini will be replaced. Other games and files will be kept.", true)) return;
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const profile: Backup.Profile = .{ .root = app.storage.root, .config = Prefs.user.path };
@@ -827,6 +870,7 @@ const App = struct {
                 app.menu.refreshShared(app.sessionAvailable());
                 app.syncSettingsLocked();
             } else {
+                if (app.game) |*game| try game.playtime.flush(io, app.storage.root, &game.library_hash);
                 try Backup.exportZip(gpa, io, profile, path, try LibraryPreferences.snapshot(arena.allocator()), GameFiles.Inventory);
             }
         }
@@ -1140,7 +1184,7 @@ const App = struct {
             app.bindings_changed = true;
             app.game_mutex.unlock(io);
         }
-        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.saves, app.options, Settings.load(null).playback(app.launch_audio));
+        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch_audio));
     }
 
     fn manageStates(app: *App) !void {
@@ -1313,6 +1357,7 @@ const App = struct {
             app.game.?.save = null;
             next.save = battery;
         }
+        app.flushPlaytimeLocked();
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
         app.releaseController();
@@ -1560,6 +1605,9 @@ const App = struct {
         }
         app.pending_state_notice = null;
         const game = if (app.game) |*current| current else return;
+        const counting = app.track_playtime and app.playtime_focused.load(.monotonic) and
+            !app.managing_states and !game.paused and game.history.cursor == null;
+        game.playtime.sample(now_ns, counting);
         if (game.controller_rewind) app.cancelControllerRewindLocked(game);
         if (app.managing_states) return;
         app.pending_state_notice = game.state_notice.visible(now_ns);
@@ -1733,6 +1781,7 @@ const App = struct {
         app.app_thread.join();
         if (app.replay_arena) |*arena| arena.deinit();
         defer app.closeAudio();
+        app.flushPlaytimeLocked();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|

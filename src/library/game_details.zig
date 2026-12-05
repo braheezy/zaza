@@ -33,6 +33,10 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
     try w.writeAll("</dd><dt>SHA-1</dt><dd><code>");
     try escaped(w, entry.content_hash);
     try w.writeAll("</code></dd>");
+    if (entry.playtime_ms > 0) {
+        var duration: [48]u8 = undefined;
+        try w.print("<dt>Playtime</dt><dd>{s}</dd>", .{try @import("playtime.zig").label(&duration, entry.playtime_ms)});
+    }
     if (entry.last_played > 0) {
         try w.print("<dt>Last played</dt><dd><time data-ms='{d}'></time></dd>", .{entry.last_played});
     }
