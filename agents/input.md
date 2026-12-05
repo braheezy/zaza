@@ -75,7 +75,7 @@ Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Sto
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode plays through the default audio device, initially at 30% volume. Drag **Audio → Volume** to hear the change immediately. Closing the menu saves the level to the active game’s volume override if it has one, or to the global default. **Mute Audio** keeps its own setting. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
+Live mode starts at 30% volume and follows the system output by default. Choose **Audio → Output Device…** or **Settings → Audio → Output device (all games)**, select your speakers or headphones, and choose **Save Changes** to switch during play. If the saved device disconnects, the player uses the system default and returns to the saved device when it reconnects. Choose **System default** to follow macOS output changes. Drag **Audio → Volume** to hear the change immediately. Closing the menu saves the level to the active game’s volume override if it has one, or to the global default. **Mute Audio** keeps its own setting. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
 muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
 restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.
@@ -333,6 +333,7 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | `pixel_grid`, `sharpness` | 0 Off (default), 1 Light, 2 Strong. |
 | `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
+| `audio_output` | Global output device UID encoded in hexadecimal. Omit to follow the system default. |
 | `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B order. Use `none` for an unassigned turbo key. Ten-key layouts load with both turbo keys unassigned. |
 | `controller` | A bracketed list of sixteen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, and Turbo B. A zero turbo mask is unassigned. Eleven- and fourteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |

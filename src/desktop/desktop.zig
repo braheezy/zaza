@@ -3,6 +3,7 @@ const mach = @import("mach");
 const gpu = mach.gpu;
 const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
+const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
 const Source = @import("../library/library_archive.zig").Source;
@@ -59,14 +60,12 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
         return err;
     };
-    var playback: Playback = undefined;
-    var live_audio: ?*Playback = null;
-    defer if (live_audio) |audio| audio.deinit();
     const launch = Settings.Launch.fromFlag(volume);
-    const audio_settings = Settings.load(null).playback(launch);
-    if (playback.init(init.gpa, audio_settings)) {
-        live_audio = &playback;
-    } else |err| std.log.warn("audio output unavailable ({s}), continuing muted", .{@errorName(err)});
+    const watching = if (Outputs.watch()) true else |err| blk: {
+        std.log.warn("audio device notifications unavailable: {s}", .{@errorName(err)});
+        break :blk false;
+    };
+    defer if (watching) Outputs.unwatch();
 
     var modules: Modules = undefined;
     try modules.init(init.gpa, init.io);
@@ -81,9 +80,10 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = .{} };
+    app.* = .{ .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
+    defer app.closeAudio();
     if (path) |initial| {
-        const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
+        const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, null, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.initial_rom = initial;
         app.options.save = .{};
@@ -348,6 +348,7 @@ const App = struct {
     pending_state_notice: ?Fps.StateNotice = null,
     display_state_notice: ?Fps.StateNotice = null,
     audio: ?*Playback,
+    output_revision: u32 = 0,
     failure: ?anyerror = null,
     frame: video.Frame = @splat(@splat(black)),
     app_thread: mach.Thread = undefined,
@@ -398,6 +399,7 @@ const App = struct {
         app.player_window = window;
         Players.setFullScreenRole(window, .primary);
         app.menu = try Menu.install(app, performCommand, window);
+        app.syncOutput();
         Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
         app.syncSettingsLocked();
         if (app.initial_rom) |path| {
@@ -436,6 +438,11 @@ const App = struct {
 
     // AppKit delivers this timer and all modal commands on the main thread.
     fn pollController(app: *App) void {
+        const revision = Outputs.revision.load(.acquire);
+        if (app.output_revision != revision) {
+            app.output_revision = revision;
+            app.syncOutput();
+        }
         if (!Gamepad.focused(app.player_window)) {
             app.player_focused = false;
             app.releaseController();
@@ -445,6 +452,7 @@ const App = struct {
             // Another player may have saved a state, changed settings, or closed with a checkpoint.
             app.player_focused = true;
             Prefs.user.reload() catch |err| std.log.warn("reading zaza.ini: {s}", .{@errorName(err)});
+            app.syncOutput();
             app.menu.refreshShared(app.sessionAvailable());
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
@@ -594,10 +602,67 @@ const App = struct {
         }
     }
 
+    // Device enumeration and stream startup run on the UI thread. Only the capture
+    // pointer handoff needs to wait for the current emulated frame to finish.
+    pub fn selectOutput(app: *App, key: []const u8, require_match: bool) !void {
+        var arena = std.heap.ArenaAllocator.init(app.finder_allocator);
+        defer arena.deinit();
+        const outputs = try Outputs.scan(arena.allocator());
+        const selected = outputs.choose(key);
+        if (require_match and key.len != 0 and
+            (selected == null or !std.mem.eql(u8, selected.?.key, key))) return error.OutputDeviceDisconnected;
+
+        const mix = Settings.load(app.settingsRom()).playback(app.launch_audio);
+        app.switchOutput(selected, mix) catch |err| {
+            if (require_match or selected == null or selected.?.format.object == outputs.default_id) return err;
+            try app.switchOutput(outputs.choose(""), mix);
+        };
+    }
+
+    fn switchOutput(app: *App, selected: ?Outputs.Device, mix: AudioSettings) !void {
+        const old = app.audio;
+        const next = if (selected) |device| create: {
+            if (old) |active| if (std.meta.eql(active.format, device.format)) return;
+            const playback = try app.finder_allocator.create(Playback);
+            errdefer app.finder_allocator.destroy(playback);
+            try playback.open(app.finder_allocator, mix, device.format);
+            break :create playback;
+        } else null;
+        if (old == next) return;
+        {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            app.audio = next;
+            if (app.game) |*game| game.machine.setAudioCapture(if (next) |p| &p.capture else null);
+            app.applyAudioLocked(mix);
+        }
+        if (old) |p| {
+            p.deinit();
+            app.finder_allocator.destroy(p);
+        }
+    }
+
+    fn syncOutput(app: *App) void {
+        app.selectOutput(Outputs.preference(), false) catch |err|
+            std.log.warn("could not update audio output: {s}", .{@errorName(err)});
+    }
+
+    fn closeAudio(app: *App) void {
+        if (app.audio) |audio| {
+            audio.deinit();
+            app.finder_allocator.destroy(audio);
+            app.audio = null;
+        }
+    }
+
     fn applyAudioLocked(app: *App, next: AudioSettings) void {
         const volume = app.pending_volume orelse next.volume;
         app.menu.updateVolume(if (app.audio != null) volume else null);
-        const audio = app.audio orelse return;
+        const audio = app.audio orelse {
+            app.menu.updateChannels(null);
+            app.menu.updateMute(null);
+            return;
+        };
         audio.volume.store(volume, .monotonic);
         audio.muted.store(next.muted, .monotonic);
         if (audio.capture.muted_channels != next.muted_channels) {
@@ -696,10 +761,10 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
-            .settings => {
+            .settings, .audio_settings => {
                 app.releaseController();
                 defer app.releaseController();
-                app.editSettings(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
+                app.editSettingsPane(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, action == .audio_settings) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
             .toggle_channel, .toggle_mute, .filtering, .scaling, .graphics_preset, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
@@ -768,12 +833,16 @@ const App = struct {
     }
 
     fn editSettings(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8) !void {
+        try app.editSettingsPane(host, rom, title, false);
+    }
+
+    fn editSettingsPane(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8, audio_pane: bool) !void {
         defer {
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
             app.syncSettingsLocked();
         }
-        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad, app);
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, audio_pane, &app.launch_audio, &app.config, &app.gamepad, app);
     }
 
     fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
@@ -1466,6 +1535,7 @@ const App = struct {
         defer Players.forgetTitle();
         app.gamepad.hid.stop();
         app.app_thread.join();
+        defer app.closeAudio();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|

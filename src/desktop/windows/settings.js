@@ -1,4 +1,4 @@
-const {settings, presets, layouts, controllers, factory_controller, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
+const {settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -153,6 +153,18 @@ channelNames.forEach((name, i) => {
   label.append(input, ' ' + name);
   channels.append(label);
 });
+const outputDevice = document.querySelector('#audio-output');
+function updateOutputs(devices, selected = outputDevice.value) {
+  outputDevice.replaceChildren(new Option('System default', ''));
+  for (const device of devices) outputDevice.add(new Option(device.name, device.key));
+  if (selected && !devices.some(device => device.key === selected)) {
+    const missing = new Option('Saved device (disconnected)', selected);
+    missing.disabled = true;
+    outputDevice.add(missing);
+  }
+  outputDevice.value = selected;
+}
+updateOutputs(outputs, output_key);
 document.querySelector('#audio-controls').hidden = !audio_available;
 document.querySelector('#no-audio').hidden = audio_available;
 const flags = [];
@@ -177,11 +189,12 @@ controllerMode.onchange = () => {
 };
 scope.onchange = render;
 render();
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers}); };
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers, output_key: outputDevice.value}); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
+    document.title = pane.value === 'audio' ? 'live:0' : 'Settings';
     const reviewing = pane.value === 'overrides';
     scope.hidden = reviewing;
     document.querySelector('#game-name').hidden = !reviewing;
@@ -197,7 +210,9 @@ function acceptKeyboardLayout(encoded) {
   layouts[editingScope] = encoded;
 }
 
-document.querySelector('[name=pane]:checked').focus();
+if (audio_pane) document.querySelector('[name=pane][value=audio]').click();
+if (audio_pane) outputDevice.focus();
+else document.querySelector('[name=pane]:checked').focus();
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.defaultPrevented) return;
   if (event.altKey || event.ctrlKey || event.shiftKey) return;

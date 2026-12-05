@@ -1,6 +1,7 @@
 const std = @import("std");
 const Settings = @import("../scoped_settings.zig");
 
+const Outputs = @import("../macos_audio_outputs.zig");
 const Prefs = @import("../preferences.zig");
 const Controller = @import("controller_settings.zig");
 const Gamepad = @import("../gamepad.zig");
@@ -18,9 +19,19 @@ fn Context(comptime Player: type) type {
         host: ?*Web.Host,
         config: *const Config,
         live: Controller.Live,
+        output_revision: u32,
 
         fn update(self: *@This(), session: u32, focused: bool, web: *objc.objc.Id) !void {
-            try self.live.update(session, focused, web);
+            if (session != 0) return self.live.update(session, focused, web);
+            const revision = Outputs.revision.load(.acquire);
+            if (revision == self.output_revision) return;
+            self.output_revision = revision;
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const outputs = Outputs.scan(a) catch return;
+            const script = try std.fmt.allocPrintSentinel(a, "updateOutputs({f})", .{std.json.fmt(outputs.items, .{})}, 0);
+            objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(script), @as(?*objc.objc.Id, null) });
         }
         fn action(self: *@This(), request: []const u8, web: *objc.objc.Id) !void {
             const prefix = "display:";
@@ -47,12 +58,18 @@ fn Context(comptime Player: type) type {
     };
 }
 
-pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad, player: anytype) !void {
+pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, audio_pane: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad, player: anytype) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try Prefs.user.reload();
     const before = Settings.load(rom);
+    const output_key = try a.dupe(u8, Outputs.preference());
+    const revision = Outputs.revision.load(.acquire);
+    const outputs = Outputs.scan(a) catch |err| blk: {
+        std.log.warn("listing audio outputs: {s}", .{@errorName(err)});
+        break :blk Outputs{};
+    };
     const global = Keyboard.effective(null);
     const local = if (rom != null) Keyboard.load(rom) else null;
     var global_buf: [512]u8 = undefined;
@@ -64,15 +81,15 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
     try html.writer.writeAll(@embedFile("settings.html") ++ "<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
     const Editor = Context(@TypeOf(player));
-    var context = Editor{ .player = player, .rom = rom, .host = host, .config = config, .live = .{ .pad = gamepad } };
+    var context = Editor{ .player = player, .rom = rom, .host = host, .config = config, .output_revision = revision, .live = .{ .pad = gamepad } };
     const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
     defer a.free(reply);
-    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts }, a, reply, .{});
+    const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8 }, a, reply, .{});
     defer parsed.deinit();
     const after = parsed.value;
     _ = try Keyboard.Bindings.decode(after.layouts.defaults);
@@ -97,6 +114,13 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     if (rom != null and !std.meta.eql(local, new_local)) {
         try changes.append(a, .{ .rom = rom, .key = "keyboard", .value = after.layouts.overrides });
     }
+    const route_changed = !std.mem.eql(u8, output_key, after.output_key);
+    if (route_changed) {
+        try changes.append(a, .{ .rom = null, .key = "audio_output", .value = if (after.output_key.len == 0) null else after.output_key });
+        try player.selectOutput(after.output_key, true);
+    }
+    errdefer if (route_changed) player.selectOutput(Outputs.preference(), false) catch |err|
+        std.log.warn("restoring audio output: {s}", .{@errorName(err)});
     try Prefs.user.save(changes.items);
     launch.* = new_launch;
 }

@@ -12,6 +12,7 @@ nav label:has(:checked){background:Canvas;box-shadow:0 1px 3px #0002;font-weight
 nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;opacity:0}
 #input p,#launch{font-size:13px;color:color-mix(in srgb,CanvasText 74%,Canvas)}
 .stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
+#audio-output{max-width:62%;min-width:0}
 #channels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
 #game-name{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #override-list{max-height:270px;overflow:auto}
@@ -46,7 +47,7 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <p id="capture-status" role="status"></p>
 <footer><button id="controller-restore">Restore Defaults</button><button id="controller-clear" hidden>Clear binding</button><button id="controller-swap" hidden></button><button id="controller-cancel">Cancel</button><button id="controller-done">Done</button></footer>
 </dialog>
-<section id="audio" hidden><p id="no-audio" hidden>Audio playback is unavailable.</p>
+<section id="audio" hidden><label class="row">Output device (all games)<select id="audio-output"></select></label><p id="no-audio" hidden>Audio playback is unavailable.</p>
 <p id="launch" hidden></p><div id="audio-controls" class="card">
 <div class="row stacked"><div class="row-head"><label for="volume">Volume</label> <select data-mode="volume" aria-label="Volume inheritance"></select></div><div class="control"><input id="volume" type="range" min="0" max="100"><output id="level" for="volume"></output></div></div>
 <label class="row">Mute audio<select data-field="muted"></select></label>

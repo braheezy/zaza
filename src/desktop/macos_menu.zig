@@ -12,6 +12,7 @@ const send = objc.objc.msgSend;
 const string = ns.String.stringWithUTF8String;
 
 pub const Action = enum(isize) {
+    audio_settings,
     preview_volume,
     commit_volume,
     toggle_mute,
@@ -230,6 +231,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(audio, "setAutoenablesItems:", void, .{false});
     send(audio, "setDelegate:", void, .{audio_delegate});
     const volume = VolumeControl.add(audio, target, action);
+    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");

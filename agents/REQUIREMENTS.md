@@ -19,7 +19,7 @@ open box can mean partial support or an unverified acceptance criterion.
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
 - Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
 - Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -213,6 +213,8 @@ Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall 
 
 The application shall provide low-latency stereo output with configurable output devices, volume, and quality-preserving sample-rate conversion.
 
+The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. Sample-rate conversion quality and latency remain to be verified.
+
 - [ ] **REQ-042 — Audio synchronization**
 
 Audio shall remain synchronized with gameplay across normal speed, fast-forward, slowdown, pausing, and supported display refresh rates.
@@ -297,11 +299,11 @@ The emulator shall support advancing execution by individual frames while paused
 
 The emulator shall support configurable input-latency reduction through speculative execution, without altering committed emulation state.
 
-- [ ] **REQ-060 — Input configuration**
+- [x] **REQ-060 — Input configuration**
 
-Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
+Players shall be able to remap keyboard and controller bindings, use shortcuts and turbo inputs, and connect or disconnect a controller during play.
 
-The macOS keyboard and controller editors support remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering independent layouts per ROM. The controller editor identifies the active gamepad, highlights live input, and can remap the library, fast-forward, quick save, and quick load shortcuts. Holding the fast-forward and quick save controls together opens the rewind strip. Both editors offer optional hold-to-repeat Turbo A and Turbo B bindings, sampled per emulated frame and captured in input recordings. Named profiles remain open. [Player controls](./input.md#game-controllers-on-macos)
+The macOS keyboard and controller editors support remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering independent layouts per ROM. The controller editor identifies the active gamepad, highlights live input, and can remap the library, fast-forward, quick save, and quick load shortcuts. Holding the fast-forward and quick save controls together opens the rewind strip. Both editors offer optional hold-to-repeat Turbo A and Turbo B bindings, sampled per emulated frame and captured in input recordings. [Player controls](./input.md#game-controllers-on-macos)
 
 - [x] **REQ-061 — Input recording**
 

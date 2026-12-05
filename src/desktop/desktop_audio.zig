@@ -2,6 +2,7 @@
 const std = @import("std");
 const zaza = @import("libzaza");
 const sysaudio = @import("mach").sysaudio;
+const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @This();
 
 const capacity = 4096;
@@ -9,6 +10,7 @@ const no_cutoff = std.math.maxInt(u64);
 const Stereo = [2]i16;
 const Cursor = std.atomic.Value(u32);
 
+format: Outputs.Format,
 context: sysaudio.Context,
 player: sysaudio.Player,
 pcm: std.Io.Writer.Allocating,
@@ -28,11 +30,28 @@ muted: std.atomic.Value(bool),
 
 // The callback retains this address until player.deinit stops the stream.
 pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig")) !void {
-    var context = try sysaudio.Context.init(null, allocator, .{ .app_name = "Zaza" });
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const outputs = try Outputs.scan(arena.allocator());
+    const device = outputs.choose(Outputs.preference()) orelse return error.NoPlaybackDevice;
+    try self.open(allocator, settings, device.format);
+}
+
+var stereo = [_]sysaudio.ChannelPosition{ .front_left, .front_right };
+var mono_layout = [_]sysaudio.ChannelPosition{.front_center};
+
+pub fn open(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig"), format: Outputs.Format) !void {
+    var context = try sysaudio.Context.init(.coreaudio, allocator, .{ .app_name = "Zaza" });
     errdefer context.deinit();
-    try context.refresh();
-    const device = context.defaultDevice(.playback) orelse return error.NoPlaybackDevice;
-    if (device.channels.len == 0 or device.sample_rate.max < 8000) return error.InvalidPlaybackDevice;
+    var id_buf: [16]u8 = undefined;
+    const device: sysaudio.Device = .{
+        .id = try std.fmt.bufPrintZ(&id_buf, "{d}", .{format.object}),
+        .name = "Output",
+        .mode = .playback,
+        .channels = if (format.channels == 1) &mono_layout else &stereo,
+        .formats = &.{.i16},
+        .sample_rate = .{ .min = format.rate, .max = format.rate },
+    };
     var player = try context.createPlayer(device, render, .{
         .format = .i16,
         .sample_rate = device.sample_rate.max,
@@ -40,6 +59,7 @@ pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("au
     });
     errdefer player.deinit();
     self.* = .{
+        .format = format,
         .context = context,
         .player = player,
         .pcm = .init(allocator),
