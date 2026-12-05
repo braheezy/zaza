@@ -632,3 +632,7 @@ A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advan
 - [ ] **REQ-138 — Render only the observation frame in headless sessions**
 
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
+
+- [ ] **REQ-139 — Optional threaded video rendering**
+
+On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
