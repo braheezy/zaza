@@ -1299,7 +1299,7 @@ fn executeArmBranch(self: *Cpu, bus: anytype, instruction: u32, condition: u4) v
     self.refillArmPipeline(bus);
 }
 
-fn armBranchTarget(address: u32, instruction: u32) u32 {
+pub fn armBranchTarget(address: u32, instruction: u32) u32 {
     const words: i24 = @bitCast(@as(u24, @truncate(instruction)));
     const offset: u32 = @bitCast(@as(i32, words) * 4);
     return address +% 8 +% offset;

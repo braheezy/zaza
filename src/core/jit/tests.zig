@@ -264,3 +264,181 @@ test "memory traces yield to an ordinary block after persistent misses" {
     }
     return error.ExpectedOrdinaryBlock;
 }
+
+test "native RAM field updates match timed execution and leave guarded exits untouched" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const ref_bus = try alloc.create(Bus);
+    defer alloc.destroy(ref_bus);
+
+    // Relocated code with a different register list exercises field-to-register mapping.
+    const code = [_]u32{
+        0xe896_0316, // LDMIA r6,{r1,r2,r4,r8,r9}
+        0xe1d2_70d0, // LDRSB r7,[r2]
+        0xe023_3497, // MLA r3,r7,r4,r3
+        0xe088_8001, // ADD r8,r8,r1
+        0xe1c6_80b6, // STRH r8,[r6,#6]
+        0xe158_0009, // CMP r8,r9
+        0xb586_300c, // STRLT r3,[r6,#12]
+        0xbaff_ffed, // BLT to an earlier IWRAM address
+    };
+    const Case = enum { taken, fallthrough, unsigned, last_cycle, short_budget, short_limit, not_rom, outside_rom, unaligned, mirror_edge, code_alias, changed_word };
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |bank| {
+        for (std.enums.values(Case)) |case| {
+            bus.* = .{ .rom = &.{ 0, 0x81 }, .waitcnt = 0x4317 };
+            var words = code;
+            if (case == .unsigned) words[1] = 0xe5d2_7000;
+            for (words, 0..) |word, i| bus.writeData(u32, base + @as(u32, @intCast(4 * i)), word);
+            var queue = words[0..2].*;
+            cache.discover(bus, base, queue, 32);
+            var cpu = Cpu{ .instruction_address = base, .pipeline = queue, .cpsr = 0x1f };
+            const record = bank + 0x1000;
+            cpu.registers[6] = record;
+            cpu.registers[3] = 0xabcd_1234;
+            const fields = [_]u32{ 2, Bus.rom_base + 1, 0x1256_3487, 7, 10 };
+            for (fields, 0..) |value, i| bus.writeData(u32, record + @as(u32, @intCast(i * 4)), value);
+            var limit: usize = words.len;
+            switch (case) {
+                .taken, .last_cycle, .short_budget, .unsigned => {},
+                .fallthrough => bus.writeData(u32, record + 16, 9),
+                .short_limit => limit -= 1,
+                .not_rom => bus.writeData(u32, record + 4, Bus.iwram_base),
+                .outside_rom => bus.writeData(u32, record + 4, Bus.rom_base + 2),
+                .unaligned => cpu.registers[6] += 1,
+                .mirror_edge => cpu.registers[6] = bank + (if (bank == Bus.iwram_base) @as(u32, 0x7ffc) else 0x3fffc),
+                .code_alias => cpu.registers[6] = base + 0x8000,
+                .changed_word => bus.writeData(u32, base + 8, 0xe3a0_3000),
+            }
+            ref_bus.* = bus.*;
+            var ref = cpu;
+            const before = ref_bus.bus_cycles;
+            const succeeds = switch (case) {
+                .taken, .fallthrough, .unsigned, .last_cycle => true,
+                else => false,
+            };
+            if (succeeds or case == .short_budget) {
+                for (words) |_| try ref.step(ref_bus);
+            }
+            const cycles = ref_bus.bus_cycles - before + ref.internal_cycles;
+            const budget: u64 = switch (case) {
+                .last_cycle => cycles,
+                .short_budget => cycles - 1,
+                else => 1000,
+            };
+            const initial = cpu;
+            const result = Native.execute(cache, &cpu, bus, &queue, limit, budget);
+            if (succeeds) {
+                const part = result orelse return error.ExpectedFieldTrace;
+                try std.testing.expectEqual(words.len, part.steps);
+                try std.testing.expectEqual(cycles, part.cycles);
+                cpu.pipeline = queue;
+                try std.testing.expectEqualDeep(ref, cpu);
+                try std.testing.expectEqual(ref_bus.iwram_data_cycles, bus.iwram_data_cycles);
+            } else {
+                try std.testing.expect(result == null);
+                try std.testing.expectEqualDeep(initial, cpu);
+                try std.testing.expectEqual(words[0..2].*, queue);
+            }
+            // The short-budget reference ran the full block to derive the boundary.
+            if (case == .short_budget) {
+                try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&fields), bus.ramWordSpan(record, 5).?);
+            } else {
+                try std.testing.expectEqualSlices(u8, &ref_bus.iwram, &bus.iwram);
+                try std.testing.expectEqualSlices(u8, &ref_bus.ewram, &bus.ewram);
+            }
+        }
+    }
+}
+
+test "native pointer traversal charges each record and refetches patched list headers" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const ref_bus = try alloc.create(Bus);
+    defer alloc.destroy(ref_bus);
+    const words = [_]u32{
+        0xe49a_6004, // LDR r6,[r10],#4
+        0xe356_0000, // CMP r6,#0
+        0x0a00_0007, // BEQ list end
+        0xe896_0018, // LDMIA r6,{r3,r4}
+        0xe5d3_1000, // LDRB r1,[r3]
+        0xe281_1001, // ADD r1,r1,#1
+        0xe586_1004, // STR r1,[r6,#4]
+        0xeaff_fff7, // B back to the pointer load
+    };
+    const Case = enum { finish, sentinel_limit, short_limit, deadline, stale_header, invalid_next, second_alias, unaligned_cursor };
+    for (std.enums.values(Case)) |case| {
+        bus.* = .{ .rom = &.{ 0xaa, 0x22 } };
+        for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(i * 4)), w);
+        const cursor = Bus.iwram_base + 0x1000;
+        const first = Bus.ewram_base;
+        const second = Bus.iwram_base + 0x2000;
+        bus.writeData(u32, cursor, first);
+        bus.writeData(u32, cursor + 4, second);
+        bus.writeData(u32, cursor + 8, 0);
+        bus.writeData(u32, first, Bus.rom_base + 1);
+        bus.writeData(u32, second, Bus.rom_base);
+        var cpu = Cpu{ .instruction_address = base, .pipeline = words[0..2].*, .cpsr = 0xf000_001f };
+        cpu.registers[10] = cursor;
+        var queue = words[0..2].*;
+        cache.discover(bus, base, queue, 32);
+        var limit: usize = 100;
+        var budget: u64 = 200;
+        var expected: usize = 2 * words.len + 3;
+        switch (case) {
+            .finish => {},
+            .sentinel_limit => {
+                limit = expected - 1;
+                expected -= 3;
+            },
+            .short_limit => {
+                limit = words.len;
+                expected = limit;
+            },
+            .deadline => {
+                // The first record is in EWRAM. Leave one cycle too few for the second.
+                budget = (8 + 3 + 1 + 5 + 18 + 2) + (8 + 3 + 1 + 5 + 3 + 2) - 1;
+                expected = words.len;
+            },
+            .stale_header => {
+                bus.writeData(u32, base, 0xe3a0_1000);
+                expected = words.len;
+            },
+            .invalid_next => {
+                bus.writeData(u32, second, Bus.ewram_base);
+                expected = words.len;
+            },
+            .second_alias => {
+                bus.writeData(u32, cursor + 4, base + 0x8000);
+                expected = words.len;
+            },
+            .unaligned_cursor => {
+                cpu.registers[10] += 1;
+                expected = 0;
+            },
+        }
+        ref_bus.* = bus.*;
+        var ref = cpu;
+        const before = ref_bus.bus_cycles;
+        for (0..expected) |_| try ref.step(ref_bus);
+        const result = Native.execute(cache, &cpu, bus, &queue, limit, budget);
+        try std.testing.expectEqual(expected, if (result) |r| r.steps else 0);
+        try std.testing.expectEqual(ref_bus.bus_cycles - before + ref.internal_cycles, if (result) |r| r.cycles else 0);
+        cpu.pipeline = queue;
+        try std.testing.expectEqualDeep(ref, cpu);
+        try std.testing.expectEqual(ref_bus.iwram_data_cycles, bus.iwram_data_cycles);
+        try std.testing.expectEqualSlices(u8, &ref_bus.ewram, &bus.ewram);
+        try std.testing.expectEqualSlices(u8, &ref_bus.iwram, &bus.iwram);
+    }
+}

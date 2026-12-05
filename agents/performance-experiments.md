@@ -3544,3 +3544,88 @@ writes and reverse subtracts. [Ant Bully checkpoints](../.zig-cache/bench/ant-ad
 [AV comparison](../.zig-cache/bench/ant-adaptive-loops/outputs.log) ·
 [Test results](../.zig-cache/bench/ant-adaptive-loops/tests.log) ·
 [Randomized arithmetic](../.zig-cache/bench/ant-native/predicate-test.log)
+
+### Following RAM record updates in Cartoon Network Speedway
+
+In eight fresh boots, Speedway reproduced the throughput loss from the Ant
+Bully change. Across 3,000 frames, `b366c31` used 314.47 ms of process CPU
+time, `f305ab3` used 327.27 ms and mGBA used 230.94 ms. The largest host
+sample cluster in Zaza was the mapped ARM interpreter. JIT counters showed
+one discovery per hot PC, zero code mismatches at those sites and zero
+arena flushes. The counters rule out repeated compilation as the cause
+of the slowdown. They do not isolate the cause of the original 3.8% loss.
+[Reproduction](../.zig-cache/bench/speedway-opening/reproduce.log) ·
+[Host samples](../.zig-cache/bench/speedway-opening/profile.log) ·
+[JIT counters](../.zig-cache/bench/speedway-opening/counts.log)
+
+The mixer traverses a list of pointers in work RAM. At `0x03000058` it
+loads five words from one record, reads a signed cartridge sample through
+one of those words, multiplies and accumulates it, and writes updated
+fields. The old JIT saw 2,235,949 dispatch attempts at the load-multiple.
+Seven sites in the nine-instruction body each saw over two million attempts
+without compiling a block. The two instructions starting at `0x0300006C`
+ran together, then returned to the interpreter for the conditional store.
+
+The AArch64 backend now recognizes a load-multiple followed by a signed or
+unsigned byte load through a register from the list. It checks the RAM
+extent and cartridge pointer before running arithmetic and storing fields
+in the same record. A branch back to a pointer load and null check can
+continue directly to the next record. Each iteration checks the instruction
+and device budgets. The null check can retire separately at the end of the
+list. Stores that could alias the trace through mirrored IWRAM leave it
+to the interpreter. Discovery reads guest instructions and uses live
+mappings, so relocated code and different register lists are eligible.
+[Translation and guards](../src/core/jit/field_trace.zig) ·
+[Differential tests](../src/core/jit/tests.zig)
+
+In an eight-run comparison, compiling the record update alone took 242.57 ms.
+Following the list branch brought that to 205.64 ms. Stock Zaza took 320.05 ms
+and mGBA took 224.94 ms in the same rotation.
+[Separate trials](../.zig-cache/bench/speedway-opening/list.log)
+
+The final comparison used fresh ARM64 macOS processes, default JIT settings,
+blank saves, emibios, software rendering and no input. Each run advanced
+3,000 frames from boot. FPS below uses median whole-process CPU time,
+including startup and shutdown. The Zaza change uses the median of the
+paired throughput changes. Twelve rotations covered Speedway and six
+covered each control. The mGBA runner used idle detection.
+
+| Opening | Stock Zaza FPS | Updated FPS | mGBA FPS | Zaza change | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cartoon Network Speedway | 9,398 | 14,573 | 13,263 | +54.8% | 109.9% |
+| Bratz | 14,245 | 14,200 | 17,583 | -0.1% | 80.8% |
+| WarioWare | 3,020 | 3,020 | 3,600 | +0.1% | 83.9% |
+| Dora | 16,340 | 16,005 | 20,329 | -0.6% | 78.7% |
+| Bubble Bobble | 8,356 | 8,180 | 8,600 | -1.5% | 95.1% |
+| Disney Sports Motocross | 2,331 | 2,310 | 2,388 | -0.1% | 96.8% |
+| Crash Bandicoot | 2,527 | 2,544 | 3,377 | +0.5% | 75.3% |
+| The Ant Bully | 3,516 | 3,519 | 3,849 | +0.1% | 91.4% |
+| Van Helsing | 6,637 | 6,676 | 6,641 | +0.6% | 100.5% |
+| Yu-Gi-Oh! | 17,207 | 17,209 | 25,818 | +0.7% | 66.7% |
+| ziggba interrupts | 4,169 | 4,254 | 4,504 | +1.2% | 94.4% |
+| ziggba audio | 5,436 | 5,439 | 3,993 | +0.2% | 136.2% |
+| Golden Sun | 3,739 | 3,746 | 3,910 | +0.1% | 95.8% |
+| Donkey Kong Country | 3,803 | 3,761 | 3,176 | -1.3% | 118.4% |
+
+Speedway beat mGBA in all twelve CPU-time comparisons. The repository's
+wall-clock benchmark also put Zaza ahead, at 14,037 versus 13,009 FPS in
+three alternating pairs. Among the other nine randomly sampled games,
+the largest remaining CPU-time gap was Crash Bandicoot at 291 ms per
+3,000 frames. Yu-Gi-Oh! had the lowest relative throughput at 66.7%.
+[CPU timings](../.zig-cache/bench/speedway-opening/comparison.json) ·
+[Wall timings](../.zig-cache/bench/speedway-opening/wall.log)
+
+All 262 tests passed with linked blocks enabled. For both Speedway and The
+Ant Bully, 14 serialized checkpoints, the final framebuffer and all
+1,645,711 stereo samples matched the preceding Zaza build. Comparing
+Speedway against mGBA at 5 bits per channel, 27 of 30 sampled frames
+matched. Frames 300, 400 and 500 differed, with the same pixel mismatch
+counts in the preceding Zaza build.
+[State and AV checks](../.zig-cache/bench/speedway-opening/checks.log) ·
+[mGBA frame comparison](../.zig-cache/bench/speedway-opening/pixels.log) ·
+[Previous build comparison](../.zig-cache/bench/speedway-opening/stock-pixels.log)
+
+Restricting the timing to frames 601–3,000, after the three differing
+captures, gave 215.22 ms for stock Zaza, 123.67 ms for the update and
+156.86 ms for mGBA. Zaza led mGBA in all nine rotations in this window.
+[Window timings](../.zig-cache/bench/speedway-opening/late.json)

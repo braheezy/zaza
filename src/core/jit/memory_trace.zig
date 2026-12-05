@@ -2,6 +2,7 @@
 const std = @import("std");
 const timing = @import("../timing.zig");
 const Emitter = @import("aarch64.zig").TraceEmitter;
+const field_trace = @import("field_trace.zig");
 const max_words = @import("aarch64.zig").max_trace_words;
 
 pub const Function = *const fn (*[15]u32, [*]const u8, usize, ?[*]u8, ?[*]u8) callconv(.c) u64;
@@ -14,6 +15,7 @@ pub const Trace = struct {
     multiplies: u8 = 0,
     flags: bool = false,
     loop: ?Loop = null,
+    fields: ?field_trace.Fields = null,
     function: Function = undefined,
 
     pub fn matches(self: *const Trace, queue: [2]u32, following: []const u8) bool {
@@ -24,6 +26,7 @@ pub const Trace = struct {
     }
 
     pub fn run(self: *const Trace, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64) ?Run {
+        if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
         if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.rtc != null))) return null;
         const data = @as(u32, self.reads) * timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
         const base = @as(u32, self.length) + data + self.reads;
@@ -104,11 +107,11 @@ fn lowerRead(e: *Emitter, word: u32) void {
     e.emit(0x38706a60 | dest); // LDRB Wd,[x19,x16]
 }
 
-const Transfer = struct {
+pub const Transfer = struct {
     base: u4,
     count: u5,
 
-    fn decode(word: u32) ?Transfer {
+    pub fn decode(word: u32) ?Transfer {
         const base: u4 = @truncate(word >> 16);
         const list: u16 = @truncate(word);
         if (base == 15 or list == 0 or list & ((@as(u16, 1) << base) | 0x8000) != 0) return null;
@@ -125,6 +128,10 @@ const Transfer = struct {
 
     fn lower(self: Transfer, e: *Emitter, word: u32, comptime load: bool) void {
         e.emit(if (load) 0xf9400bf0 else 0xf9400ff0); // LDR x16,[sp,#16 or #24]
+        self.lowerRegisters(e, word, load);
+    }
+
+    pub fn lowerRegisters(self: Transfer, e: *Emitter, word: u32, comptime load: bool) void {
         var bits: u16 = @truncate(word);
         var index: u32 = 0;
         while (bits != 0) : (bits &= bits - 1) {
@@ -176,12 +183,14 @@ fn extendLoop(e: *Emitter, trace: *Trace, bus: anytype, pc: u32, queue: [2]u32) 
 }
 
 pub fn mayStart(word: u32) bool {
-    return byteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
+    return field_trace.listLoad(word) or byteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
 }
 
 /// Compile a fallthrough path with all conditional exits ahead of its first guest write.
 pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
     if (pc & 0x7fff > 0x7ff0) return null;
+    if (field_trace.listLoad(queue[0])) return field_trace.compileList(e, bus, pc, queue);
+    if (field_trace.starts(queue)) return field_trace.compile(e, bus, pc, queue);
     var trace: Trace = .{};
     var guards: [max_words]usize = undefined;
     var guard_count: usize = 0;

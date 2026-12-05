@@ -29,6 +29,25 @@ fn Builder(comptime max_words: usize) type {
             if (!read) e.dirty |= bit;
             return guest + 1;
         }
+        /// Emit MUL or MLA with the ARM7 multiplier's operand-dependent latency.
+        pub fn multiply(e: *Self, w: u32, comptime accumulate: bool) void {
+            const rm = w & 15;
+            const rs = (w >> 8) & 15;
+            const rn = (w >> 16) & 15;
+            const a = e.reg(rm, true);
+            const b = e.reg(rs, true);
+            const addend = if (accumulate) e.reg((w >> 12) & 15, true) else 31;
+            const dst = e.reg(rn, false);
+            if (e.multiplies == 0) e.emit(0x2a1f03f1); // mov w17,wzr
+            e.multiplies += 1;
+            // Fold negative multipliers to their complement. OR 1 bounds CLZ at 31.
+            e.emit(0x4a807c10 | (b << 16) | (b << 5));
+            e.emit(0x32000210);
+            e.emit(0x5ac01210);
+            e.emit(0x4b500e31); // subtract clz / 8 from the four-cycle maximum
+            e.emit(0x1b000000 | (addend << 10) | (b << 16) | (a << 5) | dst);
+        }
+
         pub fn lower(e: *Self, w: u32) bool {
             const condition = w >> 28;
             // Predicated operations can use NZCV set earlier in this block.
@@ -39,17 +58,7 @@ fn Builder(comptime max_words: usize) type {
             if (w & 0x0ff0_f0f0 == 0x0000_0090) {
                 const rs = (w >> 8) & 15;
                 if (condition != 14 or rm == 15 or rn == 15 or rs == 15) return false;
-                const a = e.reg(rm, true);
-                const b = e.reg(rs, true);
-                const dst = e.reg(rn, false);
-                if (e.multiplies == 0) e.emit(0x2a1f03f1); // mov w17,wzr
-                e.multiplies += 1;
-                // Fold negative multipliers to their complement. OR 1 bounds CLZ at 31.
-                e.emit(0x4a807c10 | (b << 16) | (b << 5));
-                e.emit(0x32000210);
-                e.emit(0x5ac01210);
-                e.emit(0x4b500e31); // subtract clz / 8 from the four-cycle maximum
-                e.emit(0x1b007c00 | (b << 16) | (a << 5) | dst);
+                e.multiply(w, false);
                 return true;
             }
             if (w & 0x0c000000 != 0 or rd == 15) return false;
