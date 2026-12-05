@@ -336,15 +336,19 @@ fn identifyRom(rom: []const u8, hex: *[40]u8) []const u8 {
     return fingerprint(rom, hex);
 }
 
-pub fn extractPatch(a: std.mem.Allocator, io: std.Io, source: @import("library_archive.zig").Source, hash: []const u8) !void {
-    if (source.member == null or Format.from(source.name()) == null) return error.InvalidPatch;
+pub fn extractPatch(a: std.mem.Allocator, io: std.Io, folder: []const u8, entry: Entry) !Entry {
+    const archive = entry.archive_path orelse return error.InvalidPatch;
+    const source: Cover.Source = .{ .path = try std.fs.path.join(a, &.{ folder, archive }), .member = entry.member orelse return error.InvalidPatch };
+    if (entry.kind != .patch or Format.from(source.name()) == null) return error.InvalidPatch;
+    const hash = entry.content_hash;
     const bytes = try source.read(io, a, 64 * 1024 * 1024);
     var hex: [40]u8 = undefined;
     if (!std.mem.eql(u8, hash, fingerprint(bytes, &hex))) return error.PatchChanged;
-    const directory = try std.fmt.allocPrint(a, "{s}.patches/{s}", .{ source.path, hash });
+    const directory = try std.fmt.allocPrint(a, "{s}.patches/{s}", .{ archive, hash });
     const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, directory);
-    const path = try std.fs.path.join(a, &.{ directory, source.name() });
+    try cwd.createDirPath(io, try std.fs.path.join(a, &.{ folder, directory }));
+    const relative = try std.fs.path.join(a, &.{ directory, source.name() });
+    const path = try std.fs.path.join(a, &.{ folder, relative });
     var output = try cwd.createFileAtomic(io, path, .{ .replace = false });
     defer output.deinit(io);
     try output.file.writeStreamingAll(io, bytes);
@@ -355,6 +359,11 @@ pub fn extractPatch(a: std.mem.Allocator, io: std.Io, source: @import("library_a
         },
         else => return err,
     };
+    var loose = entry;
+    loose.path = relative;
+    loose.archive_path = null;
+    loose.member = null;
+    return loose;
 }
 
 pub fn fingerprint(rom: []const u8, hex: *[40]u8) []const u8 {
@@ -521,11 +530,14 @@ test "library discovers and applies a nested 7-Zip hack with its artwork on cold
         try std.testing.expectEqual(@as(u8, 42), image[0]);
         if (pass == 1) {
             try std.testing.expect(cache.hits > 0);
-            try extractPatch(a, io, patch, hack.content_hash);
-            try extractPatch(a, io, patch, hack.content_hash);
+            const extracted = try extractPatch(a, io, folder, hack);
+            const repeated = try extractPatch(a, io, folder, hack);
+            try std.testing.expectEqualStrings(extracted.path, repeated.path);
+            try std.testing.expect(extracted.member == null and extracted.archive_path == null);
             const updated = try scan(a, io, folder, &cancel, null);
             try std.testing.expectEqual(2, updated.len);
             const loose = if (updated[0].member == null) updated[0] else updated[1];
+            try std.testing.expectEqualStrings(loose.path, extracted.path);
             try std.testing.expect(loose.member == null);
             try std.testing.expectEqualStrings(hack.content_hash, loose.content_hash);
             try std.testing.expectEqual(1, loose.cover_images.len);

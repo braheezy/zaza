@@ -65,37 +65,53 @@ if (location.origin === 'https://library.zaza.invalid') {
         const shelfTitle = entry => folderFor(entry) ? archiveTitle(entry.dataset.archive) : names.get(entry);
         const memberMenu = document.querySelector('#archive-members');
         const archiveNav = document.querySelector('#archive-nav');
-        let extracted = new Set();
+        let lastExtracted = null;
+        let revealed = null;
+        let outsideFilters = false;
+        let extracting = false;
         let loose = new Set();
         function selectPatch() {
             const entry = byRow.get(memberMenu.value);
             index = entries.indexOf(entry);
             const button = get('#extract-patch');
-            button.dataset.row = memberMenu.value;
-            const present = entry && (loose.has(entry.dataset.hash) || extracted.has(entry.dataset.hash));
-            button.disabled = !entry || present || scanning;
-            get('#extract-status').textContent = present ? 'Already in your library' : scanning ? 'Finishing library scan…' : '';
+            const present = entry && loose.has(entry.dataset.hash);
+            button.disabled = !entry || present || scanning || extracting;
+            get('#archive-back').disabled = extracting;
+            get('#extract-status').textContent = extracting ? 'Extracting…' : present ? 'Already in your library' : scanning ? 'Finishing library scan…' : '';
         }
-        globalThis.libraryExtracted = row => {
-            extracted.add(byRow.get(String(row)).dataset.hash);
+        globalThis.libraryExtracted = html => {
+            extracting = false;
+            if (html !== null) {
+                const template = document.createElement('template');
+                template.innerHTML = html;
+                const entry = template.content.firstElementChild;
+                lastExtracted = byRow.get(entry.dataset.row) ?? entry;
+                if (lastExtracted === entry) registerEntry(entry);
+                loose.add(entry.dataset.hash);
+            }
             selectPatch();
         };
         function enterArchive(entry) {
+            lastExtracted = null;
             openArchive = entry.dataset.archive;
             refresh(entry);
             memberMenu.focus();
         }
         if (memberMenu) {
+            document.querySelector('#extract-patch').onclick = () => {
+                window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({
+                    action: 'extract_patch', row: Number(memberMenu.value)
+                }));
+                extracting = true;
+                selectPatch();
+            };
             memberMenu.onchange = selectPatch;
             document.querySelector('#archive-back').onclick = () => {
-                if (extracted.size) {
-                    window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'rescan'}));
-                    return;
-                }
-                const selected = entries[index] ?? groups.get(openArchive)?.[0];
+                const selected = lastExtracted ?? entries[index] ?? groups.get(openArchive)?.[0];
+                revealed = lastExtracted;
                 openArchive = null;
                 refresh(selected);
-                get('#open-archive').focus();
+                (lastExtracted ? titleList : get('#open-archive')).focus();
             };
         }
         function showFamily(entry) {
@@ -387,6 +403,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const metadata = tags ? [...tags[0].matchAll(/\(([^()]*)\)/g)].map(match => match[1]) : [];
             get('#description').textContent = folder ? groups.get(data.archive).length + ' patch files' : data.patch === 'yes' || path.includes('/') ? path :
                 ['Game Boy Advance', ...metadata].join(' · ');
+            if (outsideFilters && entry === revealed) get('#description').textContent += ' · Extracted patch outside current filters';
             get('.identity h2').title = path;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             get('.front b').textContent = get('.shell b').textContent = title;
@@ -465,12 +482,17 @@ if (location.origin === 'https://library.zaza.invalid') {
                 if (!groups.has(key)) groups.set(key, []);
                 groups.get(key).push(entry);
             }
+            outsideFilters = false;
             entries = allEntries.filter(entry => {
                 if (openArchive) return entry.dataset.archive === openArchive;
                 if (collection?.value === 'favorites' && !entry.hasAttribute('data-favorite')) return false;
                 if (collection?.value === 'played' && Number(entry.dataset.played) <= 0) return false;
                 return searchText.get(entry).includes(query);
             });
+            if (!openArchive && revealed && !entries.includes(revealed)) {
+                entries.push(revealed);
+                outsideFilters = true;
+            }
             entries.sort((a, b) => collator.compare(shelfTitle(a), shelfTitle(b)) || Number(a.dataset.row) - Number(b.dataset.row));
             if (sort?.value === 'reverse') entries.reverse();
             if (sort?.value === 'recent') {
@@ -538,9 +560,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             } else if (entries.length) show(Math.max(0, at));
             else clearTimeout(preloadTimer);
         }
-        search.oninput = () => refresh(entries[index]);
+        search.oninput = () => { revealed = null; refresh(entries[index]); };
         if (sort) sort.onchange = () => refresh();
         if (collection) collection.onchange = () => {
+            revealed = null;
             if (collection.value === 'played') sort.value = 'recent';
             refresh();
         };
@@ -596,6 +619,25 @@ if (location.origin === 'https://library.zaza.invalid') {
                 }
             }
         });
+        function registerEntry(entry) {
+            const row = entry.dataset.row;
+            const old = byRow.get(row);
+            if (old) {
+                allEntries[Number(row)] = entry;
+                searchText.delete(old);
+                names.delete(old);
+            } else {
+                allEntries.push(entry);
+            }
+            byRow.set(row, entry);
+            searchText.set(entry, searchable(entry));
+            names.set(entry, title(entry));
+            if (entry.hasAttribute('data-base')) {
+                const base = entry.dataset.base;
+                if (!patches.has(base)) patches.set(base, []);
+                patches.get(base).push(entry);
+            }
+        }
         if (scanning) {
             const ready = () => window.webkit.messageHandlers.zaza.postMessage('{"action":"batch_ready"}');
             globalThis.libraryBatch = (html, finished) => {
@@ -603,23 +645,7 @@ if (location.origin === 'https://library.zaza.invalid') {
                 const template = document.createElement('template');
                 template.innerHTML = html;
                 for (const entry of template.content.children) {
-                    const row = entry.dataset.row;
-                    const old = byRow.get(row);
-                    if (old) {
-                        allEntries[Number(row)] = entry;
-                        searchText.delete(old);
-                        names.delete(old);
-                    } else {
-                        allEntries.push(entry);
-                    }
-                    byRow.set(row, entry);
-                    searchText.set(entry, searchable(entry));
-                    names.set(entry, title(entry));
-                    if (entry.hasAttribute('data-base')) {
-                        const base = entry.dataset.base;
-                        if (!patches.has(base)) patches.set(base, []);
-                        patches.get(base).push(entry);
-                    }
+                    registerEntry(entry);
                 }
                 scanning = !finished;
                 status.hidden = finished;

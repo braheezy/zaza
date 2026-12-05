@@ -220,13 +220,25 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer scratch.deinit();
             const a = scratch.allocator();
-            const source = try sourceFor(a, folder, selected);
-            index.extractPatch(a, io, source, selected.content_hash) catch |err| {
+            const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+            var loose = index.extractPatch(a, io, folder, selected) catch |err| {
                 @import("../desktop/macos_menu.zig").showError("Couldn’t extract patch", selected.path, err);
+                send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string("globalThis.libraryExtracted(null)"), @as(?*Id, null), world, @as(?*Id, null) });
                 continue;
             };
-            const script = try std.fmt.allocPrintSentinel(a, "globalThis.libraryExtracted({d})", .{row}, 0);
-            const world = send(class("WKContentWorld"), "defaultClientWorld", *Id, .{});
+            const new_row = for (stream.rows.items, 0..) |item, i| {
+                if (std.mem.eql(u8, item.path, loose.path)) break i;
+            } else append: {
+                loose.path = try temp.dupe(u8, loose.path);
+                try stream.rows.append(temp, loose);
+                entries = stream.rows.items;
+                bridge.entries = stream.rows.items;
+                break :append stream.rows.items.len - 1;
+            };
+            var html: std.Io.Writer.Allocating = .init(a);
+            try page.article(&html.writer, stream.rows.items, new_row, false);
+            const payload = try std.json.Stringify.valueAlloc(a, html.written(), .{});
+            const script = try std.fmt.allocPrintSentinel(a, "globalThis.libraryExtracted({s})", .{payload}, 0);
             send(web, "evaluateJavaScript:inFrame:inContentWorld:completionHandler:", void, .{ string(script), @as(?*Id, null), world, @as(?*Id, null) });
             continue;
         }
