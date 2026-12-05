@@ -58,6 +58,13 @@ fn display(raw: Color, profile: u32, brightness: f32) video.Rgb {
     return .{ .red = rgb[0], .green = rgb[1], .blue = rgb[2] };
 }
 
+// Only whole LCD cells repeat with the same coverage across the display.
+pub fn gridStrength(width: f32, height: f32, requested: u32) u32 {
+    const scale = @floor(width / video.width);
+    if (scale < 2 or width != scale * video.width or height != scale * video.height) return 0;
+    return requested;
+}
+
 // Keep the fractional coverage calculation in sync with framebuffer.wgsl.
 fn gapIntegral(p: f32) f32 {
     const whole = @floor(p);
@@ -74,8 +81,8 @@ pub fn row(self: Image, y: usize, out: []video.Rgb) void {
     const py = (@as(f32, @floatFromInt(y)) + 0.5) * video.height / self.viewport_height;
     const dx = video.width / self.viewport_width;
     const dy = video.height / self.viewport_height;
-    const fade = std.math.clamp(1 / @max(dx, dy) - 1, 0, 1);
-    const opacity = 0.35 * @as(f32, @floatFromInt(self.pixel_grid)) * fade;
+    const strength = gridStrength(self.viewport_width, self.viewport_height, self.pixel_grid);
+    const opacity = 0.35 * @as(f32, @floatFromInt(strength));
     const gap_y = if (opacity > 0) gapCoverage(py, dy) else 0;
     const ay = Axis.init(py, video.height);
     for (out, 0..) |*pixel, x| {
@@ -99,7 +106,7 @@ pub fn row(self: Image, y: usize, out: []video.Rgb) void {
     }
 }
 
-test "LCD pixel grid covers cell edges at integer and fractional viewport scales" {
+test "LCD pixel grid covers aligned cell edges and skips fractional viewports" {
     const white: video.Rgb = .{ .red = 255, .green = 255, .blue = 255 };
     const frame: video.Frame = @splat(@splat(white));
     var image: Image = .{
@@ -122,17 +129,19 @@ test "LCD pixel grid covers cell edges at integer and fractional viewport scales
         image.row(4, &pixels);
         try std.testing.expectEqual(pixels[0], pixels[4]); // The crossing has one layer of grid.
     }
-    image.bicubic = true;
-    image.viewport_width = @as(f32, video.width) * 2.5;
-    image.viewport_height = @as(f32, video.height) * 2.5;
-    image.row(0, &pixels);
-    try std.testing.expectEqual(white, pixels[0]);
-    try std.testing.expectEqual(@as(u8, 166), pixels[2].red); // Half of this footprint covers a gap.
-    try std.testing.expectEqual(pixels[2], pixels[7]);
-    for ([_]f32{ 1, 0.75 }) |scale| {
-        image.viewport_width = @as(f32, video.width) * scale;
-        image.viewport_height = @as(f32, video.height) * scale;
-        image.row(0, &pixels);
-        for (pixels) |pixel| try std.testing.expectEqual(white, pixel);
+    image.pixel_grid = 2;
+    for ([_]bool{ false, true }) |bicubic| {
+        image.bicubic = bicubic;
+        for ([_]f32{ 0.75, 1, 1.5, 2.5, 3.125, 4.99, 5.01 }) |scale| {
+            image.viewport_width = @as(f32, video.width) * scale;
+            image.viewport_height = @as(f32, video.height) * scale;
+            for (0..10) |y| {
+                image.row(y, &pixels);
+                for (pixels) |pixel| try std.testing.expectEqual(white, pixel);
+            }
+        }
     }
+    try std.testing.expectEqual(0, gridStrength(480, 319.5, 2));
+    try std.testing.expectEqual(1, gridStrength(480, 320, 1));
+    try std.testing.expectEqual(2, gridStrength(720, 480, 2));
 }

@@ -1325,7 +1325,8 @@ const App = struct {
             pass.setBindGroup(0, renderer.bind_group, &.{});
             // Profile in bits 0–1, bicubic in bit 2, LCD grid strength in bits 3–4.
             const filter_bit: u32 = @intFromBool(app.bicubic.load(.monotonic));
-            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2) | (app.pixel_grid.load(.monotonic) << 3));
+            const grid = @import("../media/processed_screenshot.zig").gridStrength(viewport.width, viewport.height, app.pixel_grid.load(.monotonic));
+            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2) | (grid << 3));
         }
         pass.end();
         const command = encoder.finish(&.{});
