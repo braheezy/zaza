@@ -21,6 +21,7 @@ const GameplayInput = @import("gameplay_input.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
+const Backup = @import("portable_backup.zig");
 const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
 const Players = @import("player_windows.zig");
@@ -51,6 +52,12 @@ const Storage = struct { root: []const u8, cheats: []const u8, states: []const u
 
 pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
     const arena = init.arena.allocator();
+    const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
+    const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
+    const profile_dir = try std.Io.Dir.cwd().createDirPathOpen(init.io, data_root, .{});
+    defer profile_dir.close(init.io);
+    const profile_lock = try profile_dir.createFile(init.io, "profile.lock", .{ .truncate = false, .lock = .shared });
+    defer profile_lock.close(init.io);
     Prefs.user = .{ .io = init.io, .allocator = init.gpa, .path = try Prefs.userPath(init) };
     @import("../library/catalog.zig").local_path = try init.arena.allocator().dupeZ(u8, try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(Prefs.user.path).?, "catalog.sqlite" }));
     try Prefs.user.reload();
@@ -71,8 +78,6 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     try modules.init(init.gpa, init.io);
     defer modules.deinit(init.gpa);
     const app = &modules.mods.app;
-    const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
-    const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
     const storage: Storage = .{
         .root = data_root,
         .cheats = try std.fs.path.join(arena, &.{ data_root, "Cheats" }),
@@ -80,7 +85,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
+    app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
     defer app.closeAudio();
     if (path) |initial| {
         const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, null, storage, config.rewind_seconds, null);
@@ -326,6 +331,7 @@ const App = struct {
     pending_finder_rom: ?[]u8 = null,
     initial_rom: ?[]const u8 = null,
     new_window: bool,
+    profile_lock: std.Io.File,
     config: Config,
     bindings: Keyboard.Bindings,
     bindings_changed: bool = false,
@@ -696,8 +702,51 @@ const App = struct {
         app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
     }
 
+    fn manageBackup(app: *App, restoring: bool) !void {
+        const io = app.core.io;
+        const gpa = app.core.allocator;
+        if (restoring and app.game != null) return error.BackupPlayerBusy;
+        const path = if (restoring) Menu.chooseFile(.backup) orelse return else Menu.chooseCapturePath(.backup) orelse return;
+        if (restoring and !Menu.backupAlert("Restore this backup?", "Matching saves, states, recordings, library preferences, and zaza.ini will be replaced. Other games and files will be kept.", true)) return;
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const profile: Backup.Profile = .{ .root = app.storage.root, .config = Prefs.user.path };
+        {
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            if (app.game) |*game| {
+                if (restoring) return error.BackupPlayerBusy;
+                if (game.recording != null or game.movie != null) return error.BackupRecordingActive;
+                try game.flush(io);
+            }
+            // Every desktop process holds a shared lock, including empty players. During
+            // a snapshot no peer can change files or start a game with the old settings.
+            app.profile_lock.unlock(io);
+            defer app.profile_lock.lock(io, .shared) catch |err| std.debug.panic("profile lock: {s}", .{@errorName(err)});
+            if (!try app.profile_lock.tryLock(io, .exclusive)) return error.BackupOtherPlayers;
+            defer app.profile_lock.unlock(io);
+            if (restoring) {
+                const result = try Backup.restoreZip(arena.allocator(), io, profile, path, GameFiles.Inventory);
+                app.config = result.config;
+                LibraryPreferences.restore(result.preferences);
+                try Prefs.user.reload();
+                app.menu.checkInterfaceSize();
+                app.menu.refreshShared(app.sessionAvailable());
+                app.syncSettingsLocked();
+            } else {
+                try Backup.exportZip(gpa, io, profile, path, try LibraryPreferences.snapshot(arena.allocator()), GameFiles.Inventory);
+            }
+        }
+        if (restoring) app.syncOutput();
+        _ = if (restoring)
+            Menu.backupAlert("Backup restored", "Open your ROM folder in Game Library to play your games. Load a restored state from the States menu.", false)
+        else
+            Menu.backupAlert("Backup exported", "Your ZIP is ready to copy to another computer.", false);
+    }
+
     fn handleCommand(app: *App, action: Menu.Action, slot: usize) !void {
         switch (action) {
+            .export_backup, .restore_backup => app.manageBackup(action == .restore_backup) catch |err| Menu.showError("Couldn’t complete backup", "Zaza Backup", err),
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
             .preview_volume => {
                 const audio = app.audio orelse return;

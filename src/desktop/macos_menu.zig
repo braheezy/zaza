@@ -20,6 +20,8 @@ pub const Action = enum(isize) {
     toggle_meters,
     open_rom,
     new_player,
+    export_backup,
+    restore_backup,
     resume_last,
     toggle_auto_resume,
     link_session,
@@ -170,6 +172,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const library = addCommand(file_menu, target, action, .library, "Game Library…", "l");
     const command_shift = objc.app_kit.EventModifierFlagCommand | objc.app_kit.EventModifierFlagShift;
     send(library, "setKeyEquivalentModifierMask:", void, .{command_shift});
+    const backup_menu = addSubmenu(file_menu, "Backup");
+    _ = addCommand(backup_menu, target, action, .export_backup, "Export Backup…", "");
+    _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     const screenshot_item = addCommand(
         file_menu,
@@ -549,10 +554,11 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, backup }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .rom => "Open ROM",
+        .backup => "Restore Zaza Backup",
         .patch => "Apply ROM Patch",
         .mgba_state => "Import mGBA State",
         .link_parent => "Choose Player 1 ROM",
@@ -566,7 +572,7 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else if (kind == .backup) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});
@@ -591,25 +597,39 @@ pub fn movieActive(menu: @This(), active: bool) void {
     send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
 }
 
-pub fn chooseCapturePath(kind: enum { native, processed, movie }) ?[]const u8 {
+pub fn chooseCapturePath(kind: enum { native, processed, movie, backup }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .movie => "Record Gameplay",
+        .backup => "Export Zaza Backup",
         .native => "Save Screenshot",
         .processed => "Save Processed Screenshot",
     })});
     send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
         .movie => "Gameplay.mov",
+        .backup => "Zaza Backup.zip",
         .native => "Screenshot.png",
         .processed => "Processed Screenshot.png",
     })});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else "png")});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else if (kind == .backup) "zip" else "png")});
     const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
     return std.mem.span(url.fileSystemRepresentation());
+}
+
+pub fn backupAlert(title: [:0]const u8, detail: [:0]const u8, confirm: bool) bool {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(title)});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    if (confirm) {
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string("Restore")});
+    }
+    return send(alert, "runModal", isize, .{}) == 1001;
 }
 
 pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
@@ -620,6 +640,12 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.BackupPlayerBusy => "Open an empty player with File → New Player Window, then close the game window and restore from the empty player.",
+            error.BackupOtherPlayers => "Close the other Zaza player windows and try again.",
+            error.BackupRecordingActive => "Finish the current recording before exporting a backup.",
+            error.BackupTooLarge => "Zaza backups support up to 32,000 files and a total ZIP size below 4 GiB.",
+            error.DamagedBackup, error.InvalidBackupEntry, error.InvalidBackup => "Choose an intact ZIP created by Export Backup.",
+            error.UnsupportedBackupVersion => "This backup uses a different format version.",
             error.SaveAlreadyOpen => "Another player is using this battery save. Close that game or open a different cartridge.",
             error.BatterySaveChanged => "The battery save changed since this session was saved. Open the ROM normally to use its current save.",
             error.DamagedSession, error.InvalidLastSession => "The session checkpoint could not be read. Open the ROM normally to continue.",

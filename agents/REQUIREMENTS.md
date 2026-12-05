@@ -615,9 +615,11 @@ The application shall provide platform-appropriate downloadable builds and insta
 
 End users shall not need to install Zig, Mach, an SDK, or a development toolchain to run the application.
 
-- [ ] **REQ-128 — Portable configuration**
+- [x] **REQ-128 — Portable configuration**
 
 Users shall be able to relocate or back up their game library metadata, saves, recordings, states, and configuration without proprietary cloud services.
+
+The desktop File menu exports and restores a versioned ZIP containing game data, settings, and library associations. [Portable backups](./input.md#portable-backups)
 
 - [ ] **REQ-129 — Local-first operation**
 

@@ -328,3 +328,57 @@ test "game details find existing states, saves and replays and keep exports with
     try std.testing.expectEqual(1, changed.variants.len);
     try std.testing.expectEqualSlices(u8, &hash, &changed.variants[0].hash);
 }
+
+/// Paths in these rows are handed to the backup writer for relocation. SQLite
+/// stays behind this index interface and never becomes part of the archive format.
+pub const Inventory = struct {
+    pub const Game = struct { source: []const u8, image: []const u8, state: []const u8, save: []const u8, base: []const u8 };
+    pub const Media = struct { image: []const u8, kind: Capture, path: []const u8 };
+    games: []Game = &.{},
+    media: []Media = &.{},
+
+    pub fn read(a: std.mem.Allocator, io: std.Io, root: []const u8) !Inventory {
+        const path = try std.fs.path.join(a, &.{ root, "Game Files.sqlite" });
+        std.Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return .{},
+            else => return err,
+        };
+        const db = try Index.open(a, io, root);
+        defer db.close();
+        const games = try db.query("SELECT source,image,state,save,base FROM configuration ORDER BY rowid DESC", &.{});
+        defer _ = sqlite3_finalize(games);
+        var rows: std.ArrayList(Game) = .empty;
+        while (try Index.next(games)) {
+            try rows.append(a, .{
+                .source = try a.dupe(u8, try Index.column(games, 0)),
+                .image = try a.dupe(u8, try Index.column(games, 1)),
+                .state = try a.dupe(u8, try Index.column(games, 2)),
+                .save = try a.dupe(u8, try Index.column(games, 3)),
+                .base = try a.dupe(u8, std.fs.path.basename(try Index.column(games, 4))),
+            });
+        }
+        const media = try db.query("SELECT image,kind,path FROM capture", &.{});
+        defer _ = sqlite3_finalize(media);
+        var captures: std.ArrayList(Media) = .empty;
+        while (try Index.next(media)) {
+            try captures.append(a, .{ .image = try a.dupe(u8, try Index.column(media, 0)), .kind = std.meta.stringToEnum(Capture, try Index.column(media, 1)) orelse return error.InvalidCapture, .path = try a.dupe(u8, try Index.column(media, 2)) });
+        }
+        return .{ .games = rows.items, .media = captures.items };
+    }
+
+    pub fn merge(self: Inventory, a: std.mem.Allocator, io: std.Io, root: []const u8) !void {
+        if (self.games.len == 0 and self.media.len == 0) return;
+        const db = try Index.open(a, io, root);
+        defer db.close();
+        try db.put("BEGIN IMMEDIATE", &.{});
+        errdefer db.put("ROLLBACK", &.{}) catch {};
+        for (self.games) |g| {
+            const save = if (g.save.len == 0) "" else try std.fs.path.join(a, &.{ root, g.save });
+            try db.put("INSERT OR REPLACE INTO configuration VALUES (?,?,?,?,?)", &.{ g.source, g.image, g.state, save, g.base });
+        }
+        for (self.media) |m| try db.put("INSERT OR REPLACE INTO capture VALUES (?,?,?)", &.{
+            try std.fs.path.join(a, &.{ root, m.path }), m.image, @tagName(m.kind),
+        });
+        try db.put("COMMIT", &.{});
+    }
+};

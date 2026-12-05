@@ -308,6 +308,16 @@ common machine state. A change to field order, width, or meaning requires a
 format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
 A cartridge with an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
+## Portable backups
+
+Choose **File → Backup → Export Backup…** to save a ZIP. You can export while playing. Finish any active recording and close other player windows first. Zaza flushes the current cartridge save before writing the archive.
+
+The ZIP includes battery saves and cartridge clocks, quick and named states, replay bundles, cheats, and global and per-game settings from `zaza.ini`. It also carries favorites, play history, ROM-hack matches, cover selections, patch/base pairings, and available screenshots, movies, and custom saves linked in Game Details. ROMs, patch files, custom BIOS files, and artwork stored beside your ROMs travel with your ROM folder. The automatic last-session checkpoint and rebuildable catalog caches stay on the original machine.
+
+On the destination Mac, open an empty player and choose **File → Backup → Restore Backup…**. If a game is open, choose **File → New Player Window**, then close the original window. Confirm replacement of matching files and settings. Zaza keeps unrelated games and restores linked files inside its own data folder. Choose your ROM folder in **Game Library** and open the same cartridge or patched revision. In-game saves work normally, and the States menu can load restored checkpoints.
+
+A single backup supports up to 32,000 ZIP members and a total archive size below 4 GiB.
+
 ## Portable desktop settings
 
 **Zaza → Settings… → Save Changes** writes a plain UTF-8 INI file. On macOS its default path is `~/Library/Application Support/Zaza/zaza.ini`. An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/zaza/zaza.ini` on Unix. Copy that one file to carry your settings to another installation. A fresh file starts with factory defaults.
