@@ -31,14 +31,20 @@ pub fn newConfiguration() *Id {
     return config;
 }
 
+const PanelSize = struct {
+    width: f64,
+    height: f64,
+    beside: ?*objc.app_kit.Window = null,
+};
+
 pub fn run(allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
-    return runWithAction(null, allocator, title, size, html, prefix, {}, null, null);
+    return runWithAction(null, allocator, title, .{ .width = size.width, .height = size.height }, html, prefix, {}, null, null);
 }
 
 /// A page can request a secondary modal without closing or reloading its draft.
 /// Each click sets the title to "action:" followed by an increasing sequence number.
-pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]const u8, size: objc.app_kit.Size, html: [*:0]const u8, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context), []const u8, *Id) anyerror!void, comptime on_live: ?fn (@TypeOf(context), u32, bool, *Id) anyerror!void) !?[:0]u8 {
-    const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = size };
+pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]const u8, size: PanelSize, html: [*:0]const u8, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context), []const u8, *Id) anyerror!void, comptime on_live: ?fn (@TypeOf(context), u32, bool, *Id) anyerror!void) !?[:0]u8 {
+    const frame: objc.core_graphics.Rect = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = size.width, .height = size.height } };
     const config = newConfiguration();
     defer config.release();
     const bounds = if (host) |h| send(h.web, "frame", objc.core_graphics.Rect, .{}) else frame;
@@ -71,6 +77,7 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
     send(panel, "setTitle:", void, .{string(title)});
     send(panel, "setContentView:", void, .{web});
     @import("../interface_size.zig").sizePanel(panel, web);
+    if (size.beside) |window| placeBeside(panel, window);
     _ = send(panel, "makeFirstResponder:", bool, .{web});
     const app = objc.app_kit.Application.sharedApplication();
     const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});
@@ -80,6 +87,26 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
     }
     var standalone: Host = .{ .panel = panel, .web = web, .session = session };
     return poll(&standalone, allocator, prefix, context, on_action, on_live);
+}
+
+fn placeBeside(panel: *Id, window: *objc.app_kit.Window) void {
+    const screen = send(window, "screen", ?*Id, .{}) orelse return;
+    const Rect = objc.core_graphics.Rect;
+    const visible = send(screen, "visibleFrame", Rect, .{});
+    const game = send(window, "frame", Rect, .{});
+    var frame = send(panel, "frame", Rect, .{});
+    frame.size.width = @min(frame.size.width, visible.size.width);
+    frame.size.height = @min(frame.size.height, visible.size.height);
+    const right = game.origin.x + game.size.width;
+    const space_right = visible.origin.x + visible.size.width - right;
+    const space_left = game.origin.x - visible.origin.x;
+    const x = if (space_right >= frame.size.width + 8 or space_right >= space_left)
+        right + 8
+    else
+        game.origin.x - frame.size.width - 8;
+    frame.origin.x = std.math.clamp(x, visible.origin.x, visible.origin.x + visible.size.width - frame.size.width);
+    frame.origin.y = std.math.clamp(game.origin.y + game.size.height - frame.size.height, visible.origin.y, visible.origin.y + visible.size.height - frame.size.height);
+    send(panel, "setFrame:display:", void, .{ frame, false });
 }
 
 fn poll(host: *Host, allocator: std.mem.Allocator, prefix: []const u8, context: anytype, comptime on_action: ?fn (@TypeOf(context), []const u8, *Id) anyerror!void, comptime on_live: ?fn (@TypeOf(context), u32, bool, *Id) anyerror!void) !?[:0]u8 {

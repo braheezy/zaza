@@ -27,6 +27,41 @@ pub fn storeEffective(self: Settings, comptime field: Field, rom: ?[32]u8, value
     try store(field, if (@field(self.overrides, @tagName(field)) != null) rom else null, value);
 }
 
+pub const Preset = struct {
+    label: [:0]const u8,
+    values: struct { profile: u8, filtering: u8 = 0, pixel_grid: u8, sharpness: u8 },
+
+    pub fn matches(preset: Preset, settings: Settings) bool {
+        inline for (std.meta.fields(@TypeOf(preset.values))) |field| {
+            if (@field(preset.values, field.name) != settings.effective(@field(Field, field.name))) return false;
+        }
+        return true;
+    }
+
+    pub fn apply(preset: Preset, settings: *Settings) void {
+        inline for (std.meta.fields(@TypeOf(preset.values))) |field| {
+            const value = @field(preset.values, field.name);
+            const local = &@field(settings.overrides, field.name);
+            if (local.* != null) local.* = value else @field(settings.defaults, field.name) = value;
+        }
+    }
+};
+
+pub const presets = [_]Preset{
+    .{ .label = "Clean pixels", .values = .{ .profile = 0, .pixel_grid = 0, .sharpness = 0 } },
+    .{ .label = "Original handheld", .values = .{ .profile = 1, .pixel_grid = 1, .sharpness = 0 } },
+    .{ .label = "Backlit SP", .values = .{ .profile = 2, .pixel_grid = 1, .sharpness = 1 } },
+};
+
+pub fn validate(self: Settings) !void {
+    inline for (std.enums.values(Field)) |field| {
+        const name = @tagName(field);
+        const max = @field(specs, name).max;
+        if (@field(self.defaults, name) > max or (@field(self.overrides, name) orelse 0) > max)
+            return error.InvalidSetting;
+    }
+}
+
 pub const Launch = struct {
     volume: ?u8 = null,
     muted: ?bool = null,
@@ -61,12 +96,11 @@ pub fn store(comptime field: Field, rom: ?[32]u8, value: ?u8) !void {
 }
 
 pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem.Allocator, changes: *std.ArrayList(Prefs.Change), launch: *Launch) !void {
+    try after.validate();
     inline for (std.enums.values(Field)) |field| {
         const name = @tagName(field);
-        const max = @field(specs, name).max;
         const global = @field(after.defaults, name);
         const local = @field(after.overrides, name);
-        if (global > max or (local orelse 0) > max) return error.InvalidSetting;
         const changed_default = @field(before.defaults, name) != global;
         const changed_override = rom != null and @field(before.overrides, name) != local;
         if (changed_default) try changes.append(a, try Prefs.Change.integer(a, null, name, global));

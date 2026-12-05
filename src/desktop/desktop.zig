@@ -539,12 +539,7 @@ const App = struct {
 
     fn syncSettingsLocked(app: *App) void {
         const settings = Settings.load(app.settingsRom());
-        app.menu.checkDisplay(settings, app.game != null);
-        app.display_profile.store(settings.effective(.profile), .monotonic);
-        app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
-        app.sharpness.store(settings.effective(.sharpness), .monotonic);
-        app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
-        app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
+        app.applyDisplayLocked(settings);
         app.applyAudioLocked(settings.playback(app.launch_audio));
         const controller_layout = Controller.effective(app.settingsRom());
         if (!std.meta.eql(controller_layout, app.controller_layout)) {
@@ -556,6 +551,25 @@ const App = struct {
             app.bindings = layout;
             app.bindings_changed = true;
         }
+    }
+
+    fn applyDisplayLocked(app: *App, settings: Settings) void {
+        app.menu.checkDisplay(settings, app.game != null);
+        app.display_profile.store(settings.effective(.profile), .monotonic);
+        app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
+        app.sharpness.store(settings.effective(.sharpness), .monotonic);
+        app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
+        app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
+    }
+
+    pub fn previewDisplay(app: *App, rom: ?[32]u8, draft: Settings) void {
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        var current = draft;
+        if (!std.meta.eql(app.settingsRom(), rom)) {
+            current.overrides = Settings.load(app.settingsRom()).overrides;
+        }
+        app.applyDisplayLocked(current);
     }
 
     fn configureKeyboard(app: *App) void {
@@ -684,7 +698,7 @@ const App = struct {
                 app.editSettings(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
-            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
+            .toggle_channel, .toggle_mute, .filtering, .scaling, .graphics_preset, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
@@ -695,8 +709,17 @@ const App = struct {
                     .sharpness => try settings.storeEffective(.sharpness, rom, @intCast(slot)),
                     .pixel_grid => try settings.storeEffective(.pixel_grid, rom, @intCast(slot)),
                     .display_profile => try settings.storeEffective(.profile, rom, @intCast(slot)),
-                    .toggle_fractional_scaling => try settings.storeEffective(.scaling, rom, 1 - settings.effective(.scaling)),
-                    .toggle_bicubic => try settings.storeEffective(.filtering, rom, 1 - settings.effective(.filtering)),
+                    .scaling => try settings.storeEffective(.scaling, rom, @intCast(slot)),
+                    .filtering => try settings.storeEffective(.filtering, rom, @intCast(slot)),
+                    .graphics_preset => {
+                        var after = settings;
+                        Settings.presets[slot].apply(&after);
+                        var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+                        defer arena.deinit();
+                        var changes: std.ArrayList(Prefs.Change) = .empty;
+                        try settings.appendChanges(after, rom, arena.allocator(), &changes, &app.launch_audio);
+                        try Prefs.user.save(changes.items);
+                    },
                     .toggle_channel => try settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
                     .toggle_mute => {
                         try settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
@@ -741,10 +764,12 @@ const App = struct {
     }
 
     fn editSettings(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8) !void {
-        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad);
-        app.game_mutex.lockUncancelable(app.core.io);
-        defer app.game_mutex.unlock(app.core.io);
-        app.syncSettingsLocked();
+        defer {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            app.syncSettingsLocked();
+        }
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, &app.launch_audio, &app.config, &app.gamepad, app);
     }
 
     fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {

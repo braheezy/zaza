@@ -1,4 +1,4 @@
-const {settings, layouts, controllers, factory_controller, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
+const {settings, presets, layouts, controllers, factory_controller, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -15,15 +15,16 @@ const choices = {
   muted: ['Off', 'On']
 };
 const channelNames = ['Square 1', 'Square 2', 'Wave', 'Noise', 'Direct Sound A', 'Direct Sound B'];
-const graphicsPresets = new Map([
-  ['Clean pixels', {profile: 0, filtering: 0, pixel_grid: 0, sharpness: 0}],
-  ['Original handheld', {profile: 1, filtering: 0, pixel_grid: 1, sharpness: 0}],
-  ['Backlit SP', {profile: 2, filtering: 0, pixel_grid: 1, sharpness: 1}]
-]);
+const graphicsPresets = new Map(presets.map(({label, values}) => [label, values]));
+let editorRequests = 0;
+function previewDisplay() {
+  document.title = 'action:' + ++editorRequests + ':display:' + JSON.stringify(settings);
+}
 const preset = document.querySelector('#graphics-preset');
 for (const name of graphicsPresets.keys()) preset.add(new Option(name, name));
 preset.onchange = () => {
   Object.assign(settings[scope.value], graphicsPresets.get(preset.value));
+  previewDisplay();
   preset.value = '';
   render();
 };
@@ -85,6 +86,7 @@ function renderOverrides() {
     reset.setAttribute('aria-label', 'Use default for ' + name);
     reset.onclick = () => {
       resetOverride(field);
+      if (displayFields.has(field)) previewDisplay();
       render();
       (list.children[Math.min(index, list.children.length - 1)]?.querySelector('button') ??
         document.querySelector('#save')).focus();
@@ -100,9 +102,11 @@ document.querySelector('#reset-all').onclick = () => {
   for (const field of Object.keys(settings.overrides)) resetOverride(field);
   resetOverride('keyboard');
   resetOverride('controller');
+  previewDisplay();
   render();
   document.querySelector('#save').focus();
 };
+const displayFields = new Set([...document.querySelectorAll('#display [data-field]')].map(el => el.dataset.field));
 function render() {
   if (!document.querySelector('#overrides').hidden) renderOverrides();
   const perGame = scope.value === 'overrides';
@@ -120,6 +124,7 @@ function render() {
     }
     select.onchange = () => {
       update(field, select.value === '' ? null : select.value === 'custom' ? effective(field) : Number(select.value));
+      if (displayFields.has(field)) previewDisplay();
       render();
     };
   }
@@ -183,7 +188,6 @@ for (const pane of document.querySelectorAll('[name=pane]')) {
     if (reviewing) renderOverrides();
   };
 }
-let editorRequests = 0;
 let editingScope;
 keyboard.onclick = () => {
   editingScope = scope.value;

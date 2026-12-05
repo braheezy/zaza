@@ -72,7 +72,8 @@ fn gapIntegral(p: vec2<f32>) -> vec2<f32> {
     let color = display(raw, input.settings & 3u);
     let pixel = input.uv * vec2<f32>(textureDimensions(framebuffer));
     let footprint = fwidth(pixel);
-    let strength = input.settings >> 3u;
+    // Mach currently lowers WGSL right shifts to left shifts on Metal.
+    let strength = input.settings / 8u;
     if (strength == 0u || max(footprint.x, footprint.y) >= 1.0) { return color; }
 
     let cell = fract(pixel);

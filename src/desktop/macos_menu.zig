@@ -4,6 +4,7 @@ const objc = @import("objc");
 const ns = objc.foundation;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
+const Settings = @import("scoped_settings.zig");
 const Prefs = @import("preferences.zig");
 const InterfaceSize = @import("interface_size.zig");
 const Selector = *opaque {};
@@ -29,8 +30,9 @@ pub const Action = enum(isize) {
     interface_size,
     remember_game_profile,
     use_global_profile,
-    toggle_fractional_scaling,
-    toggle_bicubic,
+    scaling,
+    filtering,
+    graphics_preset,
     pixel_grid,
     sharpness,
     default_rom_app,
@@ -65,8 +67,9 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("../state/state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
-fractional_scaling_item: *Id,
-bicubic_item: *Id,
+scaling_items: [2]*Id,
+filtering_items: [2]*Id,
+preset_items: [Settings.presets.len]*Id,
 profile_items: [3]*Id,
 pixel_grid_items: [3]*Id,
 sharpness_items: [3]*Id,
@@ -205,10 +208,14 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         send(item, "setRepresentedObject:", void, .{number});
         interface_size_items[i] = item;
     }
-    const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
-    const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
-    const pixel_grid_items = addStrengthMenu(display_menu, target, action, .pixel_grid, "LCD Pixel Grid");
-    const sharpness_items = addStrengthMenu(display_menu, target, action, .sharpness, "Sharpness");
+    var preset_labels: [Settings.presets.len][:0]const u8 = undefined;
+    for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
+    const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
+    const scaling_items = addChoices(display_menu, target, action, .scaling, "Scaling", [_][:0]const u8{ "Integer", "Fractional" });
+    const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic" });
+    const strengths = [_][:0]const u8{ "Off", "Light", "Strong" };
+    const pixel_grid_items = addChoices(display_menu, target, action, .pixel_grid, "LCD Pixel Grid", strengths);
+    const sharpness_items = addChoices(display_menu, target, action, .sharpness, "Sharpness", strengths);
     const profiles = addSubmenu(display_menu, "Display Profile");
     send(profiles, "setAutoenablesItems:", void, .{false});
     var profile_items: [3]*Id = undefined;
@@ -255,8 +262,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
-        .fractional_scaling_item = fractional_scaling_item,
-        .bicubic_item = bicubic_item,
+        .scaling_items = scaling_items,
+        .filtering_items = filtering_items,
+        .preset_items = preset_items,
         .pixel_grid_items = pixel_grid_items,
         .sharpness_items = sharpness_items,
         .profile_items = profile_items,
@@ -310,8 +318,9 @@ pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loa
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
     send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
     send(menu.use_global_profile_item, "setEnabled:", void, .{local});
-    send(menu.fractional_scaling_item, "setState:", void, .{@as(isize, settings.effective(.scaling))});
-    send(menu.bicubic_item, "setState:", void, .{@as(isize, settings.effective(.filtering))});
+    for (menu.scaling_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.scaling)))});
+    for (menu.filtering_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.filtering)))});
+    for (menu.preset_items, Settings.presets) |item, preset| send(item, "setState:", void, .{@as(isize, @intFromBool(preset.matches(settings)))});
 }
 
 pub fn selectIcon(menu: @This(), index: usize) !void {
@@ -516,10 +525,10 @@ fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
     return menu;
 }
 
-fn addStrengthMenu(parent: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8) [3]*Id {
+fn addChoices(parent: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8, labels: anytype) [labels.len]*Id {
     const menu = addSubmenu(parent, title);
-    var items: [3]*Id = undefined;
-    for (&items, [_][:0]const u8{ "Off", "Light", "Strong" }, 0..) |*item, label, i| {
+    var items: [labels.len]*Id = undefined;
+    for (&items, labels, 0..) |*item, label, i| {
         item.* = addCommand(menu, target, selector, action, label, "");
         send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
     }

@@ -11,27 +11,43 @@ const Layouts = struct { defaults: []const u8, overrides: ?[]const u8 };
 
 const ControllerLayouts = struct { defaults: Gamepad.Layout.Masks, overrides: ?Gamepad.Layout.Masks };
 const Web = @import("web_dialog.zig");
-const Context = struct {
-    host: ?*Web.Host,
-    config: *const Config,
-    live: Controller.Live,
+fn Context(comptime Player: type) type {
+    return struct {
+        player: Player,
+        rom: ?[32]u8,
+        host: ?*Web.Host,
+        config: *const Config,
+        live: Controller.Live,
 
-    fn update(self: *@This(), session: u32, focused: bool, web: *objc.objc.Id) !void {
-        try self.live.update(session, focused, web);
-    }
-};
+        fn update(self: *@This(), session: u32, focused: bool, web: *objc.objc.Id) !void {
+            try self.live.update(session, focused, web);
+        }
+        fn action(self: *@This(), request: []const u8, web: *objc.objc.Id) !void {
+            const prefix = "display:";
+            if (std.mem.startsWith(u8, request, prefix)) {
+                var buffer: [4096]u8 = undefined;
+                var scratch = std.heap.FixedBufferAllocator.init(&buffer);
+                const draft = try std.json.parseFromSliceLeaky(Settings, scratch.allocator(), request[prefix.len..], .{});
+                try draft.validate();
+                self.player.previewDisplay(self.rom, draft);
+                return;
+            }
+            try self.configureKeyboard(request, web);
+        }
 
-fn configureKeyboard(context: *Context, request: []const u8, web: *objc.objc.Id) !void {
-    const original = try Keyboard.Bindings.decode(request);
-    const edited = try Keyboard.edit(context.host, original, context.config, true) orelse return;
-    var buf: [512]u8 = undefined;
-    var script: [560]u8 = undefined;
-    // The encoded values are validated Key enum names.
-    const js = try std.fmt.bufPrintZ(&script, "acceptKeyboardLayout('{s}')", .{edited.encode(&buf)});
-    objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(js), @as(?*anyopaque, null) });
+        fn configureKeyboard(context: *@This(), request: []const u8, web: *objc.objc.Id) !void {
+            const original = try Keyboard.Bindings.decode(request);
+            const edited = try Keyboard.edit(context.host, original, context.config, true) orelse return;
+            var buf: [512]u8 = undefined;
+            var script: [560]u8 = undefined;
+            // The encoded values are validated Key enum names.
+            const js = try std.fmt.bufPrintZ(&script, "acceptKeyboardLayout('{s}')", .{edited.encode(&buf)});
+            objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(js), @as(?*anyopaque, null) });
+        }
+    };
 }
 
-pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad) !void {
+pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad, player: anytype) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -48,12 +64,13 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
     try html.writer.writeAll(@embedFile("settings.html") ++ "<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .settings = before, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
-    var context = Context{ .host = host, .config = config, .live = .{ .pad = gamepad } };
-    const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520 }, @ptrCast(html.written().ptr), "settings:", &context, configureKeyboard, Context.update) orelse return;
+    const Editor = Context(@TypeOf(player));
+    var context = Editor{ .player = player, .rom = rom, .host = host, .config = config, .live = .{ .pad = gamepad } };
+    const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
     defer a.free(reply);
     const parsed = try std.json.parseFromSlice(struct { settings: Settings, layouts: Layouts, controllers: ControllerLayouts }, a, reply, .{});
     defer parsed.deinit();
