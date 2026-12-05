@@ -75,7 +75,7 @@ Choose **File → Record Gameplay…** to save a QuickTime movie. **File → Sto
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode plays through the default audio device, initially at 30% volume. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
+Live mode plays through the default audio device, initially at 30% volume. Drag **Audio → Volume** to hear the change immediately. Closing the menu saves the level to the active game’s volume override if it has one, or to the global default. **Mute Audio** keeps its own setting. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. Volume, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
 muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
 restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.

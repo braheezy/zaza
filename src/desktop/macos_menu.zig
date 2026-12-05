@@ -11,6 +11,8 @@ const send = objc.objc.msgSend;
 const string = ns.String.stringWithUTF8String;
 
 pub const Action = enum(isize) {
+    preview_volume,
+    commit_volume,
     toggle_mute,
     toggle_channel,
     toggle_meters,
@@ -84,6 +86,7 @@ movie_item: *Id,
 import_mgba_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
+volume: VolumeControl,
 mute_item: *Id,
 meters_item: *Id,
 channel_items: [6]*Id,
@@ -96,9 +99,19 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     // Register one target for the application's lifetime. Each item's tag selects its action.
     const Target = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
+            const command: Action = @enumFromInt(send(item, "tag", isize, .{}));
+            if (command == .preview_volume) {
+                const value = send(item, "doubleValue", f64, .{});
+                perform(block.context, command, @intFromFloat(@round(std.math.clamp(value, 0, 100))));
+                return;
+            }
             const number = send(item, "representedObject", ?*Id, .{});
             const slot = if (number) |n| send(n, "unsignedIntegerValue", usize, .{}) else 0;
-            perform(block.context, @enumFromInt(send(item, "tag", isize, .{})), slot);
+            perform(block.context, command, slot);
+        }
+
+        fn audioMenuClosed(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, _: *Id) callconv(.c) void {
+            perform(block.context, .commit_volume, 0);
         }
     };
     const target = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaMenuCommands", 0) orelse
@@ -108,6 +121,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const imp = imp_implementationWithBlock(block.asBlock());
     if (!class_addMethod(object_getClass(target), action, imp, "v@:@")) return error.MenuActionUnavailable;
     objc_registerClassPair(target);
+
+    // The Window menu delegate rebuilds its entries in menuNeedsUpdate:.
+    const audio_delegate = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaAudioMenuDelegate", 0) orelse
+        return error.MenuTargetUnavailable;
+    var close_block = ns.stackBlockLiteral(Target.audioMenuClosed, context, null, null);
+    if (!class_addMethod(object_getClass(audio_delegate), sel_registerName("menuDidClose:"), imp_implementationWithBlock(close_block.asBlock()), "v@:@")) return error.MenuActionUnavailable;
+    objc_registerClassPair(audio_delegate);
 
     const bar = send(class("NSMenu"), "new", *Id, .{});
     defer bar.release();
@@ -201,6 +221,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const use_global_profile_item = addCommand(profiles, target, action, .use_global_profile, "Use Global Default", "");
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
+    send(audio, "setDelegate:", void, .{audio_delegate});
+    const volume = VolumeControl.add(audio, target, action);
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");
@@ -258,6 +280,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
         .manage_states_item = manage_states_item,
         .state_items = items,
+        .volume = volume,
         .mute_item = mute_item,
         .meters_item = meters_item,
         .channel_items = channel_items,
@@ -394,6 +417,44 @@ pub fn updateChannels(menu: @This(), muted: ?u6) void {
         const checked = (muted orelse 0) & (@as(u6, 1) << @intCast(i)) != 0;
         send(item, "setState:", void, .{@as(isize, @intFromBool(checked))});
     }
+}
+
+const VolumeControl = struct {
+    slider: *Id,
+    label: *Id,
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) objc.core_graphics.Rect {
+        return .{ .origin = .{ .x = x, .y = y }, .size = .{ .width = width, .height = height } };
+    }
+
+    fn add(menu: *Id, target: *Class, action: Selector) VolumeControl {
+        const item = send(class("NSMenuItem"), "new", *Id, .{});
+        defer item.release();
+        const view = send(send(class("NSView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame(0, 0, 208, 52)});
+        defer view.release();
+        const label = send(class("NSTextField"), "labelWithString:", *Id, .{string("Volume")});
+        send(label, "setFrame:", void, .{frame(16, 28, 176, 18)});
+        send(view, "addSubview:", void, .{label});
+        const slider = send(class("NSSlider"), "sliderWithValue:minValue:maxValue:target:action:", *Id, .{ @as(f64, 30), @as(f64, 0), @as(f64, 100), target, action });
+        send(slider, "setFrame:", void, .{frame(14, 4, 180, 22)});
+        send(slider, "setTag:", void, .{@intFromEnum(Action.preview_volume)});
+        send(slider, "setContinuous:", void, .{true});
+        send(slider, "setAccessibilityLabel:", void, .{string("Volume")});
+        send(view, "addSubview:", void, .{slider});
+        send(item, "setView:", void, .{view});
+        send(menu, "addItem:", void, .{item});
+        return .{ .slider = slider, .label = label };
+    }
+};
+
+pub fn updateVolume(menu: @This(), value: ?u8) void {
+    send(menu.volume.slider, "setEnabled:", void, .{value != null});
+    var buf: [20]u8 = undefined;
+    const label = if (value) |percent| blk: {
+        send(menu.volume.slider, "setIntegerValue:", void, .{@as(isize, percent)});
+        break :blk std.fmt.bufPrintZ(&buf, "Volume  {d}%", .{percent}) catch unreachable;
+    } else "Volume";
+    send(menu.volume.label, "setStringValue:", void, .{string(label)});
 }
 
 pub fn updateMute(menu: @This(), muted: ?bool) void {

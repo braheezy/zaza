@@ -332,6 +332,7 @@ const App = struct {
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
     launch_audio: Settings.Launch = .{},
+    pending_volume: ?u8 = null,
     show_meters: bool = false,
     pending_meters: ?Fps.Meters = null,
     display_meters: ?Fps.Meters = null,
@@ -520,8 +521,10 @@ const App = struct {
     }
 
     fn applyAudioLocked(app: *App, next: AudioSettings) void {
+        const volume = app.pending_volume orelse next.volume;
+        app.menu.updateVolume(if (app.audio != null) volume else null);
         const audio = app.audio orelse return;
-        audio.volume.store(next.volume, .monotonic);
+        audio.volume.store(volume, .monotonic);
         audio.muted.store(next.muted, .monotonic);
         if (audio.capture.muted_channels != next.muted_channels) {
             audio.capture.muted_channels = next.muted_channels;
@@ -557,6 +560,25 @@ const App = struct {
     fn handleCommand(app: *App, action: Menu.Action, slot: usize) !void {
         switch (action) {
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
+            .preview_volume => {
+                const audio = app.audio orelse return;
+                const volume: u8 = @intCast(slot);
+                if (app.pending_volume == volume) return;
+                app.pending_volume = volume;
+                audio.volume.store(volume, .monotonic);
+                app.menu.updateVolume(volume);
+            },
+            .commit_volume => {
+                const volume = app.pending_volume orelse return;
+                app.pending_volume = null;
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                const rom = app.settingsRom();
+                const settings = Settings.load(rom);
+                defer app.applyAudioLocked(Settings.load(rom).playback(app.launch_audio));
+                try settings.storeEffective(.volume, rom, volume);
+                app.launch_audio.volume = null;
+            },
             .toggle_meters => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
