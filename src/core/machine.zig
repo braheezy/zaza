@@ -1078,6 +1078,63 @@ test "IWRAM Thumb spans preserve queued code and save reads across HBlank" {
     }
 }
 
+test "IWRAM Thumb transfers and register operations match timed execution across HBlank DMA" {
+    const std = @import("std");
+    const pc = Bus.iwram_base + 0x102;
+    const program = [_]u16{
+        0x8008, // STRH r0, [r1] patches the instruction already fetched at pc+4.
+        0x4698, // MOV r8, r3
+        0x2201, // MOV r2, #1
+        0x4C08, // LDR r4, [pc, #32] uses this instruction's aligned PC.
+        0x9401, // STR r4, [sp, #4]
+        0x9D01, // LDR r5, [sp, #4]
+        0x4355, // MUL r5, r2
+        0x4095, // LSL r5, r2
+        0x5EBE, // LDRSH r6, [r7, r2] reads an odd address.
+        0x4643, // MOV r3, r8
+        0x4670, // MOV r0, lr
+        0x467B, // MOV r3, pc hands off to the timed interpreter.
+        0xE7FE, // B to self
+    };
+    for (1..42) |distance| {
+        var batched: Machine = undefined;
+        batched.initCartridge(&.{});
+        const bus = &batched.bus;
+        for (program, 0..) |op, i| bus.writeData(u16, pc + @as(u32, @intCast(2 * i)), op);
+        bus.writeData(u32, ((pc + 10) & ~@as(u32, 3)) + 32, 0x3456_7890);
+        bus.writeData(u32, Bus.iwram_base, 0xFFFF_8000);
+        bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+        bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+        bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+        batched.elapsed_cycles = timing.hblank_start - distance;
+        bus.display_phase = batched.elapsed_cycles;
+        batched.cpu.cpsr = 0x31; // Thumb in FIQ mode exercises banked r8, SP and LR.
+        batched.cpu.instruction_address = pc;
+        batched.cpu.pipeline = bus.fetchThumbPair(pc);
+        batched.cpu.registers[0] = 0x222A;
+        batched.cpu.registers[1] = pc + 4;
+        batched.cpu.registers[3] = 0x1234;
+        batched.cpu.registers[7] = Bus.ewram_base;
+        batched.cpu.writeGeneralRegister(13, Bus.ewram_base + 32);
+        batched.cpu.writeGeneralRegister(14, 0x8765);
+        var reference = batched;
+        for (0..program.len + 2) |_| {
+            const count = try batched.stepBatch(program.len);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (batched.cpu.instruction_address == pc + 24) break;
+        } else return error.ThumbProgramDidNotFinish;
+        try std.testing.expectEqual(@as(u32, 1), batched.cpu.registers[2]);
+        try std.testing.expectEqual(@as(u32, 0x68AC_F120), batched.cpu.registers[5]);
+        try std.testing.expectEqual(@as(u32, 0x1234), batched.cpu.readRegister(8));
+        try std.testing.expectEqual(@as(u32, pc + 26), batched.cpu.registers[3]);
+        try std.testing.expectEqual(@as(u16, 0x222A), bus.readData(u16, pc + 4));
+    }
+}
+
 test "Thumb polling observes HBlank DMA at the same instruction as single stepping" {
     const std = @import("std");
     const roms = [_][]const u8{

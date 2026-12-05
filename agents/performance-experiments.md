@@ -3226,3 +3226,110 @@ Eight alternating-order pairs per control measured process CPU time for
 by +0.4% for Van Helsing, −0.1% for Golden Sun, +0.7% for The Minish Cap,
 +0.5% for ziggba interrupts and +0.1% for ziggba audio.
 [Control timings](../.zig-cache/bench/ant-deadline/controls.json)
+
+### Guest audio mixing and Thumb execution in The Ant Bully, frames 1,401–1,500
+
+At `d128d54`, Zaza took 44.42 ms and mGBA took 33.37 ms for these 100
+frames. The deficit ran from 1.01 to 1.22 ms per ten-frame window. Both cores
+produced identical pixels at GBA color precision on all 100 frames. Twelve
+order-rotated fresh boots per condition used the USA ROM, emibios, empty
+save memory and no input on ARM64 macOS. Timings are median process CPU
+milliseconds with sampling disabled. With pixel drawing disabled, Zaza took
+31.37 ms and mGBA 20.23 ms. This left an 11.14 ms gap against 11.05 ms
+with software drawing enabled. [Frame timings](../.zig-cache/bench/ant-late/deciles.log) ·
+[Framebuffer comparisons](../.zig-cache/bench/ant-late/pixels.log)
+
+Both cores called the game's ARM sample mixer at `0x03006658` 516 times.
+It reads four cartridge bytes per inner iteration, scales them, adds them
+to the output buffer and writes two words back. Separate diagnostic builds
+timed the guest's entry stack save through its final stack restore. All
+entries had matching exits. Times below are inclusive wall milliseconds
+summed over the window, then medianed across twelve runs.
+
+| Guest routine | Calls per core | Zaza ms | mGBA ms | Difference ms |
+| --- | ---: | ---: | ---: | ---: |
+| Sample mixing at `0x03006658` | 516 | 5.19 | 3.00 | 2.19 |
+| Output conversion at `0x030064C4` | 100 | 0.79 | 0.63 | 0.16 |
+
+The adjacent routine at `0x030065E4` received zero calls. Disabling drawing
+changed the inner mixer's timing by less than 0.01 ms in each core.
+[Routine timings and call counts](../.zig-cache/bench/ant-late/span-results.log) ·
+[Guest disassembly](../.zig-cache/bench/ant-late/mixer.asm)
+
+Thumb code in internal work RAM had the largest sampled CPU/bus difference.
+Across 32 separately sampled boots per core it accounted for 1,117 of
+7,001 Zaza samples and 555 of 5,290 mGBA samples. Weighting those fractions
+by each core's unsampled window time gives approximately 7.09 and 3.50 ms.
+Zaza's mapped Thumb runner handed 339,687 instructions to timed execution.
+Of those, 200,493 occurred in one guest function at
+`0x03002EB8–0x0300311E`. Its inner paths repeatedly load words and
+halfwords, access stack slots, and combine register values.
+[Host stacks and guest PCs](../.zig-cache/bench/ant-late/areas.log) ·
+[Thumb disassembly](../.zig-cache/bench/ant-late/thumb.asm) ·
+[Handoffs by instruction family](../.zig-cache/bench/ant-late/exits-0.log)
+
+A scratch build selected two changes at frame 1,401. The first lets the
+IWRAM Thumb runner complete word, halfword, register-offset and stack
+transfers backed by work RAM. The second lets it complete register ALU
+operations and high-register arithmetic, comparisons and moves with ordinary
+register operands. Both respect the remaining cycle budget. Sixteen
+order-rotated fresh boots per setting used the same executable.
+
+| IWRAM Thumb operations added | Timed fallbacks | Window CPU ms | Paired throughput gain |
+| --- | ---: | ---: | ---: |
+| Control | 339,687 | 45.00 | — |
+| Work RAM transfers | 210,913 | 43.60 | +3.2% |
+| Register operations | 228,480 | 43.86 | +2.6% |
+| Both | 99,706 | 42.63 | +5.6% |
+
+The combined setting saved a median paired 2.38 ms and improved all 16
+pairs. All four settings matched the current build's serialized state at
+frame 1,400 and every frame through 1,500. The next implementation should
+reuse the existing transfer and ALU logic in the shared mapped Thumb runner,
+check writable-code fetches and instruction timing at device boundaries,
+then measure a production build on other ROMs. The ARM mixer is a separate
+target for the remaining gap. [Paired timings](../.zig-cache/bench/ant-late/alu-time.log) ·
+[State comparisons](../.zig-cache/bench/ant-late/alu-states.log)
+
+### Work RAM transfers and register operations in the shared IWRAM Thumb runner
+
+The production interpreter now uses the transfer decoder and register ALU
+from ordinary Thumb execution when running from internal work RAM. It uses
+the stream's current PC for literal loads and fetches lookahead before a
+store can overwrite an upcoming instruction. Each shift, multiply and
+memory operation must fit in the remaining cycle budget. High-register
+operations that use PC return to timed execution. [Thumb runner](../src/core/thumb.zig)
+
+Twelve order-rotated fresh boots per executable compared the default ARM64
+macOS ReleaseFast build against `d128d54` and mGBA with idle detection.
+The Ant Bully (USA) used emibios, empty save memory, software rendering
+and no input. Times are median process CPU milliseconds. The throughput
+column gives the median paired change between Zaza builds.
+
+| Frames from boot | Previous Zaza | New Zaza | mGBA | Zaza throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| 10–40 | 15.53 | 15.65 | 8.87 | −0.4% |
+| 1,401–1,500 | 44.93 | 42.72 | 33.35 | +5.1% |
+| 2–3,000 | 968.69 | 934.19 | 742.81 | +3.9% |
+
+Both the target window and the full opening improved in all twelve pairs.
+The change saved a median paired 2.17 ms in frames 1,401–1,500 and
+36.69 ms in frames 2–3,000. All 228 serialized checkpoints matched the
+previous build, including each frame through 100 and each frame from 1,400
+through 1,500. An instruction-level regression test moves HBlank DMA across
+41 cycle positions while guest code patches a prefetched instruction and
+uses banked registers, a PC-relative literal, stack slots and an unaligned
+signed load. All 257 tests passed with linked blocks enabled.
+[Window timings](../.zig-cache/bench/ant-iwram-thumb/windows.log) ·
+[State comparisons](../.zig-cache/bench/ant-iwram-thumb/states.log) ·
+[Instruction test](../src/core/machine.zig)
+
+Eight alternating pairs per control measured 3,000 frames from boot,
+including process startup. Median paired throughput changed by +0.16% for
+Van Helsing, +0.10% for Golden Sun, +0.36% for The Minish Cap, −0.13% for
+Donkey Kong Country, +0.16% for ziggba interrupts and −0.04% for ziggba
+audio. In the target scene, the next experiment is to count taken and
+untaken conditional branches in the ARM mixer and measure the cost of
+returning from a native block at each one. The IWRAM JIT ends a block at
+either outcome. [Control timings](../.zig-cache/bench/ant-iwram-thumb/controls.json) ·
+[Block discovery and execution](../src/core/jit/cache.zig)
