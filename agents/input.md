@@ -164,7 +164,7 @@ the labels printed on the pad.
 
 Press **⌘⇧L** to open the game library. Use **Left/Right** to browse and **Return** to play the displayed game or select a patch’s base. Press **/** to focus search, type a title, and press **Return** to launch the displayed match. While editing a search, the arrow keys move the caret and **Escape** clears the query. **Escape** also dismisses an open picker, returns from base selection, or closes the shelf.
 
-Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a focused button. In **Settings** (**⌘,**), the selected pane starts focused. Use the arrow keys to switch panes, then Tab to edit their controls. **⌘Return** saves changes and **Escape** discards them. In the keyboard editor, Escape cancels a binding in progress before it dismisses the editor.
+Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a focused button. In **Settings** (**⌘,**), the selected pane starts focused. Use the arrow keys to switch panes, then Tab to edit their controls. **⌘Return** saves changes. **Escape** goes back in the library and offers to discard pending edits. In standalone Settings it cancels immediately. In the keyboard editor, Escape cancels a binding in progress before it dismisses the editor.
 
 ## Game library
 
@@ -189,7 +189,7 @@ choose **Favorites** or **Recently played** to narrow the carousel. Recently
 played starts with the most recently opened game. **Sort by** also offers
 both title orders. Search works within the selected collection.
 
-Choose **Settings…** in the library toolbar to edit defaults. **Actions → Game details…** opens the selected game in the same window. Choose **← Library** to return to the same search, sort order, selection, and scroll position. Settings and keyboard edits take effect when you save Settings. Cancel returns to the previous view and drops that editor’s draft.
+Choose **Settings…** in the library toolbar to edit defaults. Select a pane in the sidebar (across the top in a narrow window). **← Library** returns to the shelf, or **← Game Details** returns to the game that opened Settings. Back offers to discard unsaved edits or keep editing. **Actions → Game details…** opens the selected game in the same window. Choose **← Library** to return to the same search, sort order, selection, and scroll position. Settings and keyboard edits take effect when you save Settings. Cancel returns to the previous view and drops that editor’s draft.
 
 Open **File information** in Game Details to see its library path, format,
 fingerprint, and last-played time. **Game Settings…** opens that game's overrides

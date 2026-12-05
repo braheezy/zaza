@@ -66,7 +66,7 @@
             return;
         }
         if (key === 'start') {
-            (modal?.querySelector('#controller-done') ?? document.querySelector('#save,#done'))?.click();
+            (modal?.querySelector('#controller-done,#keep-editing') ?? document.querySelector('#save,#done'))?.click();
             return;
         }
         const items = [...(modal ?? document).querySelectorAll('button,input,select,summary')]

@@ -1,4 +1,4 @@
-const {track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
+const {hosted, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -191,14 +191,40 @@ scope.onchange = render;
 render();
 const trackPlaytime = document.querySelector('#track-playtime');
 trackPlaytime.checked = track_playtime;
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value}); };
+function draft() {
+  return JSON.stringify({settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value});
+}
+const initialDraft = draft();
+const leaveEditor = document.querySelector('#leave-editor');
+const back = document.querySelector('#settings-back');
+const paneTitle = document.querySelector('#pane-title');
+if (hosted) {
+  back.hidden = paneTitle.hidden = false;
+  back.textContent = game === null ? '← Library' : '← Game Details';
+  paneTitle.textContent = 'Display';
+  if (game === null) {
+    scope.hidden = true;
+    document.querySelector('header h1').textContent = 'Default settings';
+  }
+  back.onclick = () => {
+    if (draft() === initialDraft) document.querySelector('#cancel').click();
+    else leaveEditor.showModal();
+  };
+  document.querySelector('#keep-editing').onclick = () => leaveEditor.close();
+  document.querySelector('#discard').onclick = () => {
+    leaveEditor.close();
+    document.querySelector('#cancel').click();
+  };
+}
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + draft(); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
     document.title = pane.value === 'audio' ? 'live:0' : 'Settings';
     const reviewing = pane.value === 'overrides';
-    scope.hidden = reviewing || pane.value === 'library';
+    scope.hidden = reviewing || pane.value === 'library' || (hosted && game === null);
+    paneTitle.textContent = pane.parentElement.textContent.trim();
     document.querySelector('#game-name').hidden = !reviewing;
     if (reviewing) renderOverrides();
   };
@@ -218,6 +244,10 @@ else document.querySelector('[name=pane]:checked').focus();
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.defaultPrevented) return;
   if (event.altKey || event.ctrlKey || event.shiftKey) return;
+  if (leaveEditor.open) {
+    if (event.key === 'Escape') { event.preventDefault(); leaveEditor.close(); }
+    return;
+  }
   if (controllerEditor.open) {
     if (event.key === 'Escape' && !event.metaKey) {
       event.preventDefault();
@@ -229,7 +259,7 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === 'Escape' && !event.metaKey) {
     event.preventDefault();
-    if (!event.repeat) document.querySelector('#cancel').click();
+    if (!event.repeat) (hosted ? back : document.querySelector('#cancel')).click();
   } else if (event.key === 'Enter' && event.metaKey) {
     event.preventDefault();
     if (!event.repeat) document.querySelector('#save').click();

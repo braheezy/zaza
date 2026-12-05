@@ -81,8 +81,10 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     const controllers: ControllerLayouts = .{ .defaults = global_controller.masks, .overrides = if (local_controller) |v| v.masks else null };
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
-    try html.writer.writeAll(@embedFile("settings.html") ++ "<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .track_playtime = track_playtime, .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    try html.writer.writeAll(@embedFile("settings.html"));
+    if (host != null) try html.writer.writeAll("<style>" ++ @embedFile("library_settings.css") ++ "</style>");
+    try html.writer.writeAll("<textarea hidden id='initial'>");
+    const json = try std.json.Stringify.valueAlloc(a, .{ .hosted = host != null, .track_playtime = track_playtime, .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");

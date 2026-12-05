@@ -29,8 +29,9 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 #controller-bindings [aria-pressed=true]{outline:2px solid Highlight}
 #controller-editor footer{flex-wrap:wrap;margin-top:10px}
 </style>
-<header><h1 >Settings</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
-<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label><input type="radio" name="pane" value="library">Library</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
+<header><div class="settings-location"><button id="settings-back" hidden></button><h1>Settings</h1></div><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
+<div class="workspace"><nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label><input type="radio" name="pane" value="library">Library</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
+<main><h2 id="pane-title" hidden></h2>
 <section id="display" class="card">
 <label class="row">Apply graphics preset<select id="graphics-preset"><option value="" disabled selected>Choose a preset…</option></select></label>
 <label class="row">Display profile<select data-field="profile"></select></label>
@@ -59,4 +60,6 @@ nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;o
 <div id="override-list" class="card"></div>
 <button id="reset-all">Use all defaults</button>
 </section>
+</main></div>
+<dialog id="leave-editor" aria-labelledby="leave-heading"><h2 id="leave-heading">Discard unsaved changes?</h2><footer><button id="keep-editing" autofocus>Keep editing</button><button id="discard">Discard changes</button></footer></dialog>
 <footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>

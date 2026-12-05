@@ -105,7 +105,24 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
             name, if (key) |assigned| @tagName(assigned) else "none",
         });
     }
-    try html.writer.writeAll("</div><script>const reserved = new Set([");
+    try html.writer.writeAll("</div>");
+    if (host != null) try html.writer.writeAll(
+        \\<style>
+        \\body {background:#171720;color:#f6f2e9;color-scheme:dark;min-height:100vh;display:flex;flex-direction:column}
+        \\header {margin:0;padding:14px 24px;justify-content:flex-start;gap:22px;background:#1c1b25;border-bottom:1px solid #393842}
+        \\header h1 {font:500 22px Georgia,serif}
+        \\#cancel {color:#e4c796;background:transparent;border:0;padding:4px 0}
+        \\footer {position:sticky;bottom:0;order:1;margin:auto 0 0;padding:12px 24px;background:#1c1b25;border-top:1px solid #393842}
+        \\footer button {background:#34313e;color:#f6f2e9;border-color:#47434f}
+        \\#save {background:#e4c796;color:#211d19}
+        \\.console {flex-shrink:0}
+        \\</style><script>
+        \\const backToInput = document.querySelector('#cancel');
+        \\backToInput.textContent = '← Input settings';
+        \\document.querySelector('header').prepend(backToInput);
+        \\</script>
+    );
+    try html.writer.writeAll("<script>const reserved = new Set([");
     for (std.enums.values(Key)) |key| {
         if (config.action(key, .{}) != null) try html.writer.print("'{s}',", .{@tagName(key)});
     }
