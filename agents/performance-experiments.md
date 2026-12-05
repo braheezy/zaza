@@ -3629,3 +3629,97 @@ Restricting the timing to frames 601–3,000, after the three differing
 captures, gave 215.22 ms for stock Zaza, 123.67 ms for the update and
 156.86 ms for mGBA. Zaza led mGBA in all nine rotations in this window.
 [Window timings](../.zig-cache/bench/speedway-opening/late.json)
+
+### Batching work RAM polls in Yu-Gi-Oh! Dungeon Dice Monsters
+
+At `83d8491`, the USA/Europe opening used 168.56 ms of process CPU time for
+3,000 frames versus 114.20 ms for mGBA in eight alternating fresh boots.
+The ROM SHA-256 was `298bb77f816272c4e0bb7ab2c75f31f7270621b07e43db2d5198357a4c7b2cb0`.
+Of 796 Zaza host samples, 256 landed in the Thumb interval runner and 113 in
+the machine clock. The guest loop at `0x0802CC66` loads a byte from internal
+work RAM, compares it to zero and branches back while it stays zero. Across
+the three instruction addresses, counters recorded 1,290,720 polling cache
+hits. The ordinary stream still visited each of those addresses about 1.18
+million times as it retired instructions near device boundaries.
+[Baseline](../.zig-cache/bench/dungeon-dice/baseline.log) ·
+[Host samples](../.zig-cache/bench/dungeon-dice/profile.log) ·
+[Guest counters](../.zig-cache/bench/dungeon-dice/census.log)
+
+The earlier Ant Bully experiment batched a verified RAM poll across quiet
+scanlines and gained 2% on that opening. Repeating that experiment on
+Yu-Gi-Oh! raised whole-process throughput by 63% in the pilot. The timer
+had no scheduled overflow at any of six sampled frame boundaries in this
+opening, and VBlank was the only enabled display interrupt at those samples.
+[Previous RAM-poll experiment](#the-ant-bully-after-quiet-scanline-idle-batching) ·
+[Pilot](../.zig-cache/bench/dungeon-dice/pilot.log)
+
+On a cache hit, the scheduler can reuse complete iterations while both
+watched RAM operands are stable. It charges the recorded internal, bus,
+cartridge fetch and IWRAM data cycles and renders the crossed scanlines
+in order. It stops before the next VBlank, enabled VCOUNT interrupt,
+timer overflow, serial completion or captured audio sample. HBlank IRQs,
+immediate or HBlank DMA, a pending sound DMA request, deferred clock
+updates and RTC cartridges keep the ordinary schedule. A loop that reads
+DISPSTAT or VCOUNT still samples at the normal display edges. Selection
+uses the live CPU and device state on every host.
+[Poll cache](../src/core/thumb.zig) · [Scheduler and tests](../src/core/machine.zig)
+
+Fourteen native-state checkpoints per game matched stock Zaza across all
+ten randomly sampled commercial openings. Yu-Gi-Oh! and The Ant Bully
+also matched their stock final framebuffers and all 1,645,711 stereo
+samples apiece. Against mGBA at GBA color precision, Yu-Gi-Oh! matched at
+27 of 30 checkpoints. Frames 100, 200 and 300 differed by 37,052, 7,844 and
+38,400 pixels. The previous Zaza release showed the same mismatch counts.
+[State and AV comparisons](../.zig-cache/bench/dungeon-dice/checks.log) ·
+[mGBA pixels](../.zig-cache/bench/dungeon-dice/pixels.log) ·
+[Previous release pixels](../.zig-cache/bench/dungeon-dice/stock-pixels.log)
+
+A first implementation returned a pointer to the cached loop. In a separate
+eight-run rotation it gained 66.1% on Yu-Gi-Oh! and lost 3.9% apiece on
+ziggba interrupts and audio. Returning the cache slot within the existing
+result size and keeping the longer scheduling path out of line gave
++57.1%, +3.9% and +3.5% respectively. The final build uses the slot.
+[Implementation comparison](../.zig-cache/bench/dungeon-dice/variants.log)
+
+The final ARM64 macOS ReleaseFast build was compared with stock Zaza
+and mGBA `feeea8f5c` with idle detection enabled, emibios, software
+rendering, no input and fresh saves. Each process ran 3,000 frames from
+boot. FPS uses median whole-process CPU time. The Zaza change is the
+median paired throughput change across twelve rotations for Yu-Gi-Oh!
+and six for each control.
+
+| Opening | Stock Zaza FPS | Updated FPS | mGBA FPS | Zaza change | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Yu-Gi-Oh! | 17,679 | 29,153 | 25,868 | +64.4% | 112.7% |
+| Bratz | 14,143 | 14,252 | 17,238 | +0.7% | 82.7% |
+| WarioWare | 2,937 | 2,999 | 3,438 | +2.2% | 87.2% |
+| Dora | 15,854 | 15,933 | 19,853 | +0.2% | 80.3% |
+| Bubble Bobble | 8,392 | 8,451 | 8,558 | +0.2% | 98.8% |
+| Disney Sports Motocross | 2,327 | 2,337 | 2,413 | +0.4% | 96.9% |
+| Crash Bandicoot | 2,594 | 2,586 | 3,418 | -0.5% | 75.7% |
+| Cartoon Network Speedway | 14,533 | 14,491 | 13,267 | +0.1% | 109.2% |
+| The Ant Bully | 3,601 | 3,695 | 3,931 | +2.7% | 94.0% |
+| Van Helsing | 6,791 | 6,842 | 6,755 | +1.2% | 101.3% |
+| ziggba interrupts | 4,424 | 4,581 | 4,712 | +3.3% | 97.2% |
+| ziggba audio | 5,459 | 5,642 | 4,010 | +3.0% | 140.7% |
+| Golden Sun | 3,748 | 3,804 | 3,910 | +1.1% | 97.3% |
+| Donkey Kong Country | 4,051 | 4,079 | 3,238 | +0.7% | 126.0% |
+
+Yu-Gi-Oh! beat mGBA in all twelve whole-process comparisons. The wall-clock
+benchmark also favored Zaza at 28,280 versus 25,253 FPS over three alternating
+pairs. To measure emulation after startup, nine separate rotations timed
+frames 2–3,000 in each running process. Stock Zaza took 164.13 ms, updated
+Zaza took 96.78 ms, and mGBA took 92.37 ms. That leaves Zaza at 95.4% of
+mGBA throughput once both cores have booted. For frames 401–3,000, after
+the three differing screenshots, the corresponding times were 134.89,
+76.25 and 71.60 ms. [Whole-process results](../.zig-cache/bench/dungeon-dice/comparison.json) ·
+[Wall-clock check](../.zig-cache/bench/dungeon-dice/wall.log) ·
+[Frames 2–3,000](../.zig-cache/bench/dungeon-dice/frames2-3000.json) ·
+[Frame windows](../.zig-cache/bench/dungeon-dice/windows.json)
+
+All 263 tests passed with linked blocks enabled. A differential test spans
+several scanlines and compares CPU, bus, clock, DMA stalls and pixels with
+timed stepping through a VCOUNT IRQ or VBlank DMA that changes the polled
+byte. Existing HBlank DMA and IRQ-handler tests now exercise the frame
+scheduler's longer polling budget too. Crash Bandicoot has the lowest
+remaining full-opening ratio in the measured sample at 75.7%.

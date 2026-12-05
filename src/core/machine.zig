@@ -349,6 +349,10 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
     if (mapping == .rom) {
         const prefix = self.cpu.runReadOnlyThumbUntil(bus, code, limit, interval, cache);
         count = prefix.instructions;
+        if (prefix.ram_slot) |slot| {
+            const extra = self.extendRamPoll(&cache.entries[slot], prefix.cycles, limit - count, cache.frame_end);
+            if (extra != 0) return count + extra;
+        }
         if (prefix.repeating_branch and count < limit) {
             const extra = self.extendIdleBranch(prefix.cycles, prefix.edge_cycles, limit - count, cache.frame_end);
             if (extra != 0) return count + extra;
@@ -404,6 +408,41 @@ inline fn peripheralInterval(self: *const Machine) u64 {
     var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
     if (bus.audio.capture != null) interval = @min(interval, @as(u64, Audio.sample_period) - bus.audio.sample_phase);
     return interval;
+}
+
+/// Repeat a RAM-only poll while no device can write its operands or deliver an interrupt.
+noinline fn extendRamPoll(
+    self: *Machine,
+    loop: *const Cpu.PollCache.Entry,
+    retired: u64,
+    steps_left: usize,
+    frame_end: u64,
+) usize {
+    const bus = &self.bus;
+    if (steps_left < loop.steps or frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
+        bus.rtc != null or bus.sound_dma_requests != 0 or bus.dispstat & (1 << 4) != 0) return 0;
+
+    // frame_end is the next VBlank. Sound DMA can run at the next timer overflow.
+    for (bus.dma.channels) |channel| {
+        if (channel.control & Dma.enable != 0 and
+            (channel.trigger() == .immediate or channel.trigger() == .hblank)) return 0;
+    }
+    var until_event = @min(frame_end - self.elapsed_cycles, self.peripheralInterval());
+    const compare: u64 = bus.dispstat >> 8;
+    if (bus.dispstat & (1 << 5) != 0 and compare < timing.lines_per_frame) {
+        until_event = @min(until_event, timing.cyclesUntil(
+            bus.display_phase,
+            compare * timing.cycles_per_line,
+            timing.cycles_per_frame,
+        ));
+    }
+    const repeats = @min(steps_left / loop.steps, ((until_event - 1) -| retired) / loop.cycles);
+    const total = retired + repeats * loop.cycles;
+    if (repeats == 0 or total < self.next_display_edge - self.elapsed_cycles) return 0;
+
+    loop.repeat(&self.cpu, bus, repeats);
+    self.advanceClock(total);
+    return repeats * loop.steps;
 }
 
 /// Render quiet scanlines together while the CPU repeats a verified cartridge branch.
@@ -1178,6 +1217,7 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             batched.cpu.instruction_address = pc;
             batched.cpu.pipeline = .{ bus.fetch16(pc, .nonsequential), bus.fetch16(pc + 2, .sequential) };
             var cache: BatchCache(.standard) = .{};
+            cache.thumb.frame_end = timing.vblank_start;
             var reference = batched;
             for (0..64) |i| {
                 const limit = [_]usize{ 1, 4, 17, 200 };
@@ -1233,6 +1273,7 @@ test "Thumb polling rechecks mirrored work RAM after an IRQ handler writes it" {
         batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
         var reference = batched;
         var cache: BatchCache(.standard) = .{};
+        cache.thumb.frame_end = timing.vblank_start;
         var cached_loop = false;
         for (0..64) |_| {
             const count = try batched.stepBatchCached(25, .standard, &cache);
@@ -1247,6 +1288,60 @@ test "Thumb polling rechecks mirrored work RAM after an IRQ handler writes it" {
         } else return error.IrqWriteNotObserved;
         try std.testing.expectEqual(@as(u32, 0xFFFF_FF80), batched.cpu.registers[3]);
         try std.testing.expectEqual(third == Bus.iwram_base + 3, cached_loop);
+    }
+}
+
+test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank DMA" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x78, // LDRB r0,[r1]
+        0x00, 0x28, // CMP r0,#0
+        0xfc, 0xd0, // BEQ to LDRB
+        0x2a, 0x24, // MOV r4,#42
+        0xfe, 0xe7, // B to self
+    };
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    for ([_]bool{ false, true }) |vblank_dma| {
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &bios);
+        const bus = &batched.bus;
+        // Start near VBlank so both event cases have several quiet scanlines first.
+        batched.advanceClock(timing.vblank_start - 8 * timing.cycles_per_line);
+        const address = if (vblank_dma) Bus.iwram_base else Bus.ewram_base;
+        if (vblank_dma) {
+            bus.writeData(u32, Bus.ewram_base, 1);
+            bus.writeData(u32, 0x0400_00D4, Bus.ewram_base);
+            bus.writeData(u32, 0x0400_00D8, address);
+            bus.writeData(u32, 0x0400_00DC, 0x9400_0001);
+        } else {
+            bus.writeData(u16, Bus.dispstat_address, (158 << 8) | (1 << 5));
+            bus.writeData(u16, Bus.ie_address, 1 << 2);
+            bus.writeData(u16, Bus.ime_address, 1);
+        }
+        batched.cpu.registers[1] = address;
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        var cache: BatchCache(.standard) = .{};
+        cache.thumb.frame_end = timing.vblank_start;
+        var spanned_lines = false;
+        for (0..32) |i| {
+            const before = batched.elapsed_cycles;
+            const limit: usize = if (i == 0) 32 else 4096;
+            const count = try batched.stepBatchCached(limit, .standard, &cache);
+            try std.testing.expect(count > 0 and count <= limit);
+            for (0..count) |_| try reference.stepTimed();
+            if (batched.elapsed_cycles - before > 2 * timing.cycles_per_line) spanned_lines = true;
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.next_display_edge, batched.next_display_edge);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (vblank_dma and batched.cpu.registers[4] == 42) break;
+            if (!vblank_dma and batched.cpu.instruction_address == 0x18) break;
+        } else return error.ExpectedPollWake;
+        try std.testing.expect(spanned_lines);
+        try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
     }
 }
 

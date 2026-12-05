@@ -521,13 +521,16 @@ const PollOperands = struct {
 
 // Local to one frame run so the ROM and the watched RAM cannot be replaced.
 pub const PollCache = struct {
+    const slot_count = 8;
+    const Slot = std.math.IntFittingRange(0, slot_count - 1);
+
     // The frame runner sets the VBlank boundary. An isolated batch stays within one edge.
     frame_end: u64 = 0,
     // Most frames visit few slots. Only the PC tags need initialization.
-    pcs: [8]u32 = @splat(0),
-    entries: [8]Entry = undefined,
+    pcs: [slot_count]u32 = @splat(0),
+    entries: [slot_count]Entry = undefined,
 
-    const Entry = struct {
+    pub const Entry = struct {
         registers: [8]u32,
         flags: u32,
         pipeline: ?[2]u32,
@@ -542,6 +545,23 @@ pub const PollCache = struct {
         internal: u64,
         rom: u64,
         iwram: u64,
+
+        /// A complete cached iteration restores the CPU and fetch state and only advances counters.
+        pub inline fn repeat(entry: *const Entry, cpu: *Cpu, bus: anytype, n: u64) void {
+            const internal = entry.internal * n;
+            cpu.internal_cycles += internal;
+            bus.cpu_internal_cycles += internal;
+            bus.bus_cycles += entry.cycles * n - internal;
+            bus.rom_fetch_cycles += entry.rom * n;
+            bus.iwram_data_cycles += entry.iwram * n;
+        }
+
+        fn watchesOnlyRam(entry: *const Entry) bool {
+            // Zero is the unused second operand. Any LCD register requires the normal edge.
+            return entry.addresses[0] != 0 and
+                entry.addresses[0] < 0x0400_0000 and
+                entry.addresses[1] < 0x0400_0000;
+        }
     };
 };
 
@@ -550,6 +570,7 @@ const PollRun = struct {
     cycles: u64 = 0,
     edge_cycles: u64 = 0,
     repeating_branch: bool = false,
+    ram_slot: ?PollCache.Slot = null,
 };
 
 /// Run Thumb arithmetic, stable reads and short branches up to a device event.
@@ -571,12 +592,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
         if (crosses) std.debug.assert(entry.rom == entry.cycles);
         const n = @min(limit / entry.steps, before_edge + @intFromBool(crosses));
         if (n != 0) {
-            const internal = entry.internal * n;
-            self.internal_cycles += internal;
-            bus.cpu_internal_cycles += internal;
-            bus.bus_cycles += entry.cycles * n - internal;
-            bus.rom_fetch_cycles += entry.rom * n;
-            bus.iwram_data_cycles += entry.iwram * n;
+            entry.repeat(self, bus, n);
             bus.dma_bus_word = null;
             bus.next_rom_data_address = null;
             return .{
@@ -584,6 +600,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 .cycles = entry.cycles * n,
                 .edge_cycles = if (crosses) entry.cycles else 0,
                 .repeating_branch = crosses,
+                .ram_slot = if (entry.watchesOnlyRam()) @intCast(slot) else null,
             };
         }
     }
