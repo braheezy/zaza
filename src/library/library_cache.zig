@@ -16,6 +16,7 @@ pub const Stamp = struct {
 pub const Record = struct {
     path: []const u8,
     stamp: Stamp,
+    members: ?[]const @import("library_archive.zig").Archive.Member = null,
     // An empty hash remembers a rejected cartridge too.
     hash: []const u8,
     source: ?@import("../patches/bps.zig").Info = null,
@@ -57,6 +58,16 @@ pub fn remember(cache: *Cache, path: []const u8, stamp: Stamp, hash: []const u8,
         .source = source,
         .hash = try cache.allocator.dupe(u8, hash),
     });
+}
+
+// An early launch or folder change can interrupt a scan. Keep verified new
+// fingerprints and retain old records for paths the walker has not reached.
+pub fn checkpoint(cache: *Cache, io: std.Io) !void {
+    if (cache.hits == cache.current.items.len) return;
+    for (cache.current.items) |record| _ = cache.old.remove(record.path);
+    var remaining = cache.old.valueIterator();
+    while (remaining.next()) |record| try cache.current.append(cache.allocator, record.*);
+    try cache.save(io);
 }
 
 pub fn save(cache: Cache, io: std.Io) !void {

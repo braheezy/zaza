@@ -14,6 +14,7 @@ const Packet = struct {
 io: std.Io,
 allocator: std.mem.Allocator,
 destination: []const u8,
+files: @import("../library/game_files.zig").Location,
 temporary: [:0]const u8,
 writer: Writer,
 thread: std.Thread = undefined,
@@ -25,7 +26,7 @@ tail: u64 = 0,
 closing: bool = false,
 failure: ?anyerror = null,
 
-pub fn start(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !*Movie {
+pub fn start(io: std.Io, allocator: std.mem.Allocator, path: []const u8, files: @import("../library/game_files.zig").Location) !*Movie {
     const self = try allocator.create(Movie);
     errdefer allocator.destroy(self);
     const dest = try allocator.dupe(u8, path);
@@ -35,7 +36,7 @@ pub fn start(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !*Movie
     const temp = try std.fmt.allocPrintSentinel(allocator, "{s}/.zaza-{x}.mov", .{ std.fs.path.dirname(path) orelse ".", &nonce }, 0);
     errdefer allocator.free(temp);
     errdefer std.Io.Dir.cwd().deleteFile(io, temp) catch {};
-    self.* = .{ .io = io, .allocator = allocator, .destination = dest, .temporary = temp, .writer = try Writer.open(temp, zaza.video.width, zaza.video.height, zaza.sample_rate, clock / std.math.gcd(clock, cycles)) };
+    self.* = .{ .io = io, .allocator = allocator, .destination = dest, .files = files, .temporary = temp, .writer = try Writer.open(temp, zaza.video.width, zaza.video.height, zaza.sample_rate, clock / std.math.gcd(clock, cycles)) };
     errdefer self.writer.deinit();
     self.thread = try std.Thread.spawn(.{}, run, .{self});
     return self;
@@ -98,6 +99,7 @@ fn drain(self: *Movie) !void {
     if (self.tail == 0) return error.MovieHasNoFrames;
     try self.writer.finish();
     try std.Io.Dir.renameAbsolute(self.temporary, self.destination, self.io);
+    self.files.rememberCapture(self.io, .movie, self.destination);
 }
 
 pub fn stop(self: *Movie) !void {

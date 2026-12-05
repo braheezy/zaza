@@ -43,9 +43,7 @@ fn sampleFrame(uv: vec2<f32>, bicubic: bool) -> vec4<f32> {
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
-@fragment fn fragment_main(input: Vertex) -> @location(0) vec4<f32> {
-    let raw = sampleFrame(input.uv, (input.settings & 4u) != 0u);
-    let profile = input.settings & 3u;
+fn display(raw: vec4<f32>, profile: u32) -> vec4<f32> {
     // Artistic approximations in display RGB. Rows mix the LCD primaries.
     if (profile == 1u) {
         let c = pow(raw.rgb, vec3<f32>(1.35));
@@ -62,4 +60,27 @@ fn sampleFrame(uv: vec2<f32>, bicubic: bool) -> vec4<f32> {
         return vec4<f32>(0.015 + mixed * vec3<f32>(0.965, 0.97, 0.985), raw.a);
     }
     return raw;
+}
+
+// Integral of a repeating gap covering the final fifth of each LCD cell.
+fn gapIntegral(p: vec2<f32>) -> vec2<f32> {
+    return floor(p) * 0.2 + max(fract(p) - 0.8, vec2<f32>(0.0));
+}
+
+@fragment fn fragment_main(input: Vertex) -> @location(0) vec4<f32> {
+    let raw = sampleFrame(input.uv, (input.settings & 4u) != 0u);
+    let color = display(raw, input.settings & 3u);
+    // The LCD lattice follows the original GBA cells, including when sampling the 2x MMPX texture.
+    let pixel = input.uv * vec2<f32>(240.0, 160.0);
+    let footprint = fwidth(pixel);
+    // Mach currently lowers WGSL right shifts to left shifts on Metal.
+    let strength = input.settings / 8u;
+    if (strength == 0u || max(footprint.x, footprint.y) >= 1.0) { return color; }
+
+    let cell = fract(pixel);
+    let gap = clamp((gapIntegral(cell + 0.5 * footprint) - gapIntegral(cell - 0.5 * footprint)) / footprint,
+                    vec2<f32>(0.0), vec2<f32>(1.0));
+    let coverage = gap.x + gap.y - gap.x * gap.y;
+    let fade = min(1.0, 1.0 / max(footprint.x, footprint.y) - 1.0);
+    return vec4<f32>(color.rgb * (1.0 - 0.35 * f32(strength) * fade * coverage), color.a);
 }

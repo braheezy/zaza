@@ -1,116 +1,146 @@
-//! An immutable SQLite snapshot shared by the launcher and desktop cheat editor.
+//! Immutable, versioned lookup snapshot shared by the library and cheat editor.
 const std = @import("std");
 const Cheats = @import("../cheats/cheats.zig");
 const Catalog = @This();
-const Database = opaque {};
-const Statement = opaque {};
-extern "c" fn sqlite3_open(name: [*:0]const u8, db: *?*Database) c_int;
-extern "c" fn sqlite3_close(db: *Database) c_int;
-extern "c" fn sqlite3_deserialize(db: *Database, schema: [*:0]const u8, data: [*]u8, size: i64, capacity: i64, flags: c_uint) c_int;
-extern "c" fn sqlite3_prepare_v2(db: *Database, sql: [*:0]const u8, len: c_int, stmt: *?*Statement, tail: ?*anyopaque) c_int;
-extern "c" fn sqlite3_bind_text(stmt: *Statement, index: c_int, data: [*]const u8, len: c_int, destructor: ?*anyopaque) c_int;
-extern "c" fn sqlite3_step(stmt: *Statement) c_int;
-extern "c" fn sqlite3_finalize(stmt: *Statement) c_int;
-extern "c" fn sqlite3_column_int(stmt: *Statement, index: c_int) c_int;
-extern "c" fn sqlite3_column_text(stmt: *Statement, index: c_int) ?[*:0]const u8;
-const row = 100;
-const done = 101;
-db: *Database,
+const Allocator = std.mem.Allocator;
+const Text = []const u8;
+const Hack = struct { u32, Text, Text, Text, Text };
+const Snapshot = struct {
+    revision: u32,
+    roms: std.json.ArrayHashMap([5]Text),
+    hacks: []const Hack,
+    aliases: std.json.ArrayHashMap(Text),
+    bases: std.json.ArrayHashMap(Text),
+    images: std.json.ArrayHashMap(Text),
+    cheats: std.json.ArrayHashMap([]const [3]Text),
+};
+data: std.json.Parsed(Snapshot),
+pub var local_path: ?[:0]const u8 = null;
 
-pub fn open() !Catalog {
-    var db: ?*Database = null;
-    const rc = sqlite3_open(":memory:", &db);
-    errdefer if (db) |handle| {
-        _ = sqlite3_close(handle);
-    };
-    if (rc != 0) return error.CatalogOpen;
-    const data = @embedFile("catalog.sqlite");
-    // SQLITE_DESERIALIZE_READONLY. SQLite borrows the embedded bytes until close.
-    if (sqlite3_deserialize(db.?, "main", @constCast(data.ptr), data.len, data.len, 4) != 0) return error.CatalogOpen;
-    return .{ .db = db.? };
-}
-pub fn close(self: Catalog) void {
-    _ = sqlite3_close(self.db);
-}
-
-fn query(self: Catalog, sql: [:0]const u8, key: ?[]const u8) !*Statement {
-    var stmt: ?*Statement = null;
-    if (sqlite3_prepare_v2(self.db, sql.ptr, -1, &stmt, null) != 0) return error.CatalogQuery;
-    errdefer _ = sqlite3_finalize(stmt.?);
-    if (key) |value| {
-        if (sqlite3_bind_text(stmt.?, 1, value.ptr, @intCast(value.len), null) != 0) return error.CatalogQuery;
+pub fn open(io: std.Io) !Catalog {
+    if (local_path) |path| {
+        const minimum = std.mem.readInt(u32, @embedFile("catalog.zcat")[5..9], .big);
+        if (openUpdate(io, path, minimum)) |updated| return updated else |_| {}
     }
-    return stmt.?;
+    return openBundled();
 }
 
-fn column(stmt: *Statement, index: c_int) ![]const u8 {
-    return std.mem.span(sqlite3_column_text(stmt, index) orelse return error.CatalogQuery);
+fn openBundled() !Catalog {
+    return decode(@embedFile("catalog.zcat"));
 }
 
-pub const Media = struct { front: []const u8 = "", back: []const u8 = "", cart: []const u8 = "", spine: []const u8 = "" };
-pub const Rom = struct { title: []const u8, media: Media };
-
-pub fn rom(self: Catalog, arena: std.mem.Allocator, sha1: []const u8) !?Rom {
-    const stmt = try self.query("SELECT title,front,back,cart,spine FROM rom WHERE sha1=?1", sha1);
-    defer _ = sqlite3_finalize(stmt);
-    return switch (sqlite3_step(stmt)) {
-        row => .{ .title = try arena.dupe(u8, try column(stmt, 0)), .media = .{
-            .front = try arena.dupe(u8, try column(stmt, 1)),
-            .back = try arena.dupe(u8, try column(stmt, 2)),
-            .cart = try arena.dupe(u8, try column(stmt, 3)),
-            .spine = try arena.dupe(u8, try column(stmt, 4)),
-        } },
-        done => null,
-        else => error.CatalogQuery,
-    };
+fn openUpdate(io: std.Io, path: Text, minimum_revision: u32) !Catalog {
+    const a = std.heap.page_allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(32 * 1024 * 1024));
+    defer a.free(bytes);
+    const catalog = try decode(bytes);
+    errdefer catalog.close();
+    if (catalog.data.value.revision < minimum_revision) return error.IncompatibleCatalog;
+    return catalog;
 }
 
-pub fn screenshot(self: Catalog, a: std.mem.Allocator, alias: []const u8) !?[]const u8 {
-    const stmt = try self.query("SELECT screenshot FROM hack_alias JOIN hack ON hack.id=hack_id WHERE name=?1", alias);
-    defer _ = sqlite3_finalize(stmt);
-    return switch (sqlite3_step(stmt)) {
-        row => try a.dupe(u8, try column(stmt, 0)),
-        done => null,
-        else => error.CatalogQuery,
-    };
+fn decode(bytes: Text) !Catalog {
+    if (bytes.len < 41 or !std.mem.startsWith(u8, bytes, "ZCAT1")) return error.CatalogQuery;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes[41..], &digest, .{});
+    if (!std.mem.eql(u8, bytes[9..41], &digest)) return error.CatalogQuery;
+    const parsed = try std.json.parseFromSlice(Snapshot, std.heap.page_allocator, bytes[41..], .{ .allocate = .alloc_always });
+    errdefer parsed.deinit();
+    if (parsed.value.revision != std.mem.readInt(u32, bytes[5..9], .big)) return error.IncompatibleCatalog;
+    return .{ .data = parsed };
 }
 
-// The launcher picker expects [numeric ID, hack title, base title, screenshot filename].
+pub fn close(self: Catalog) void {
+    self.data.deinit();
+}
+
+pub const Media = struct { front: Text = "", back: Text = "", cart: Text = "", spine: Text = "" };
+pub const Rom = struct { title: Text, media: Media };
+pub const HackBase = struct { title: Text, sha1: Text, revision: Text };
+
+pub fn rom(self: Catalog, a: Allocator, sha1: Text) !?Rom {
+    const row = self.data.value.roms.map.get(sha1) orelse return null;
+    return .{ .title = try a.dupe(u8, row[0]), .media = .{
+        .front = try a.dupe(u8, row[1]),
+        .back = try a.dupe(u8, row[2]),
+        .cart = try a.dupe(u8, row[3]),
+        .spine = try a.dupe(u8, row[4]),
+    } };
+}
+
+pub fn screenshot(self: Catalog, a: Allocator, alias: Text) !?Text {
+    return try a.dupe(u8, self.data.value.aliases.map.get(alias) orelse return null);
+}
+
+pub fn hackBase(self: Catalog, a: Allocator, id: u32, screenshot_file: ?Text) !?HackBase {
+    for (self.data.value.hacks) |h| {
+        if (id != 0) {
+            if (h[0] != id) continue;
+        } else if (!std.mem.eql(u8, h[3], screenshot_file orelse return null)) continue;
+        var buf: [10]u8 = undefined;
+        const key = try std.fmt.bufPrint(&buf, "{d}", .{h[0]});
+        const sha = self.data.value.bases.map.get(key) orelse "";
+        const revision = if (self.data.value.roms.map.get(sha)) |r| r[0] else "";
+        return .{ .title = try a.dupe(u8, h[2]), .sha1 = try a.dupe(u8, sha), .revision = try a.dupe(u8, revision) };
+    }
+    return null;
+}
+
+pub fn titlePng(self: Catalog, a: Allocator, path: Text) ![]u8 {
+    const encoded = self.data.value.images.map.get(path) orelse return error.MissingArt;
+    const decoder = std.base64.standard.Decoder;
+    const len = try decoder.calcSizeForSlice(encoded);
+    if (len == 0 or len > @import("library_cover.zig").max_bytes) return error.BadArt;
+    const bytes = try a.alloc(u8, len);
+    errdefer a.free(bytes);
+    try decoder.decode(bytes, encoded);
+    return bytes;
+}
+
 pub fn writeHackList(self: Catalog, w: *std.Io.Writer) !void {
-    const stmt = try self.query("SELECT id,title,base_title,screenshot FROM hack ORDER BY display_order", null);
-    defer _ = sqlite3_finalize(stmt);
-    try w.writeByte('[');
-    var first = true;
-    while (true) switch (sqlite3_step(stmt)) {
-        row => {
-            if (!first) try w.writeByte(',');
-            first = false;
-            const id = sqlite3_column_int(stmt, 0);
-            try std.json.Stringify.value(.{ id, try column(stmt, 1), try column(stmt, 2), try column(stmt, 3) }, .{}, w);
-        },
-        done => break,
-        else => return error.CatalogQuery,
-    };
-    try w.writeByte(']');
+    try std.json.Stringify.value(self.data.value.hacks, .{}, w);
 }
 
-pub fn available(self: Catalog, a: std.mem.Allocator, sha1: []const u8) ![]const Cheats.Entry {
-    const stmt = try self.query("SELECT id,name,master,code FROM cheat WHERE rom_sha1=?1 ORDER BY name,id", sha1);
-    defer _ = sqlite3_finalize(stmt);
-    var entries: std.ArrayList(Cheats.Entry) = .empty;
-    while (true) switch (sqlite3_step(stmt)) {
-        row => {
-            const master = try column(stmt, 2);
-            const code = try column(stmt, 3);
-            try entries.append(a, .{ .catalog_id = try a.dupe(u8, try column(stmt, 0)), .name = try a.dupe(u8, try column(stmt, 1)), .code = if (master.len == 0) try a.dupe(u8, code) else try std.fmt.allocPrint(a, "{s}\n{s}", .{ master, code }), .format = .codebreaker, .enabled = false });
-        },
-        done => return entries.items,
-        else => return error.CatalogQuery,
+pub fn available(self: Catalog, a: Allocator, sha1: Text) ![]const Cheats.Entry {
+    const rows = self.data.value.cheats.map.get(sha1) orelse return &.{};
+    const entries = try a.alloc(Cheats.Entry, rows.len);
+    for (entries, rows) |*entry, row| entry.* = .{
+        .catalog_id = try a.dupe(u8, row[0]),
+        .name = try a.dupe(u8, row[1]),
+        .code = try a.dupe(u8, row[2]),
+        .format = .codebreaker,
+        .enabled = false,
     };
+    return entries;
+}
+
+test "base picker resolves Spooky Mission by alias and honors manual catalog matches" {
+    const catalog = try openBundled();
+    defer catalog.close();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const image = (try catalog.screenshot(a, "spookymission12")).?;
+    const hint = (try catalog.hackBase(a, 0, image)).?;
+    try std.testing.expectEqualStrings("Metroid - Zero Mission (USA, Australia)", hint.revision);
+    try std.testing.expectEqualStrings("5de8536afe1f0078ee6fe1089f890e8c7aa0a6e8", hint.sha1);
+    const assigned = (try catalog.hackBase(a, 9373, image)).?;
+    try std.testing.expectEqualStrings("Final Fantasy Tactics Advance", assigned.title);
+    try std.testing.expectEqual(null, try catalog.hackBase(a, 0, null));
+}
+
+test "catalog serves the Maeson title PNG separately from the hack list" {
+    const catalog = try openBundled();
+    defer catalog.close();
+    const allocator = std.testing.allocator;
+    const png = try catalog.titlePng(allocator, "titles/9373.png");
+    defer allocator.free(png);
+    try std.testing.expect(std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n"));
+    try std.testing.expectError(error.MissingArt, catalog.titlePng(allocator, "titles/0.png"));
 }
 
 test "catalog resolves the exact revision and restores cheat selections alongside legacy custom codes" {
-    const db = try open();
+    const db = try open(std.testing.io);
     defer db.close();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -143,4 +173,23 @@ test "catalog resolves the exact revision and restores cheat selections alongsid
     try std.testing.expectEqual(30, machine.machine.bus.ewram[0x3a04c]);
     try std.testing.expectEqual(3, machine.machine.bus.ewram[0]);
     try std.testing.expectEqual(0, machine.machine.bus.ewram[0x38c00]);
+}
+
+test "local catalog update accepts a compatible snapshot and rejects stale or invalid files" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(std.testing.allocator, ".zig-cache/tmp/{s}/catalog.zcat", .{tmp.sub_path}, 0);
+    defer std.testing.allocator.free(path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "catalog.zcat", .data = @embedFile("catalog.zcat") });
+    const bundled = try openBundled();
+    defer bundled.close();
+    const revision = bundled.data.value.revision;
+    const local = try openUpdate(std.testing.io, path, revision);
+    defer local.close();
+    try std.testing.expectEqual(revision, local.data.value.revision);
+    try std.testing.expectError(error.IncompatibleCatalog, openUpdate(std.testing.io, path, revision + 1));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "invalid.zcat", .data = "invalid" });
+    const invalid = try std.fmt.allocPrintSentinel(std.testing.allocator, ".zig-cache/tmp/{s}/invalid.zcat", .{tmp.sub_path}, 0);
+    defer std.testing.allocator.free(invalid);
+    try std.testing.expectError(error.CatalogQuery, openUpdate(std.testing.io, invalid, revision));
 }

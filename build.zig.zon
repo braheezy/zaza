@@ -26,10 +26,20 @@
             .url = "https://codeload.github.com/ziglibs/ini/tar.gz/d5b82337a2a61fd5c985e126ab5e8739660a0e94",
             .hash = "ini-0.1.0-YCQ9YiFsAAAQnrvMmRyoA9FM-7Ovo3TGzqbCPzzr3TjN",
         },
+        .z7z = .{
+            .lazy = true,
+            .url = "https://codeload.github.com/pmarreck/z7z/tar.gz/0288605207fd069e4cce9d0ad568ef76ae4bd1fb",
+            .hash = "z7z-0.1.0-rkKuF7qBNwCqigmkW7OK9fRNWBM52AZqMnt-eHD3Pqpb",
+        },
         // GBA BIOS
         .emibios = .{
             .url = "https://github.com/coolbho3k/emibios/releases/download/0.2.2/emibios-artifacts.tar.gz",
             .hash = "emibios_artifacts-0.2.2-EqSm1HiAEADlX8mz2i64AqmLQQ64BIiUnXugljFF6zi5",
+        },
+        .rarz = .{
+            .lazy = true,
+            .url = "https://codeload.github.com/pmarreck/rarz/tar.gz/0cb48e9d83ab8a105c57f952f563b37ec15b9efd",
+            .hash = "rarz-0.1.0-BNfrfv1ZDwCwSulUwoaXbGqGjhBfyrYkns7oQKaAqD6m",
         },
     },
     .minimum_zig_version = "0.16.0-dev.3142+5ccfeb926",

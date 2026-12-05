@@ -3,15 +3,29 @@ const mach = @import("mach");
 const gpu = mach.gpu;
 const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
+const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
 const Machine = @import("libzaza").Emulator;
-const input = @import("libzaza").input;
 const Source = @import("../library/library_archive.zig").Source;
+const GameFiles = @import("../library/game_files.zig");
+const DialogHost = @import("windows/web_dialog.zig").Host;
+const GameDetails = @import("../library/game_details.zig");
+const LibraryPreferences = @import("../library/library_preferences.zig");
+const fingerprint = @import("../library/library.zig").fingerprint;
 const Config = @import("desktop_config.zig");
+const Controller = @import("windows/controller_settings.zig");
+const Gamepad = @import("gamepad.zig");
+const ControllerGestures = @import("controller_gestures.zig");
+const objc = @import("objc");
+const GameplayInput = @import("gameplay_input.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
+const Replay = @import("shared_replay.zig");
+const Backup = @import("portable_backup.zig");
+const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
+const Players = @import("player_windows.zig");
 const Menu = @import("macos_menu.zig");
 const Rtc = @import("libzaza").Rtc;
 const SaveFile = @import("../state/save_file.zig");
@@ -19,7 +33,12 @@ const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
 const History = @import("../state/rewind.zig");
 const Movie = @import("desktop_movie.zig");
+const LastSession = @import("last_session.zig");
 const Recording = @import("desktop_recording.zig");
+const ProcessedImage = @import("../media/processed_screenshot.zig");
+const Mmpx = @import("../media/mmpx.zig");
+const MmpxPass = @import("mmpx_pass.zig");
+const Sharpness = @import("../media/sharpness.zig");
 const screenshot = @import("../media/screenshot.zig");
 
 const frame_period_ns = @import("libzaza").frame_period_ns;
@@ -30,42 +49,53 @@ const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 
 const Modules = mach.Modules(.{ mach.Core, App });
 const Cheats = @import("../cheats/cheats.zig");
-const Storage = struct { cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
+const Storage = struct { root: []const u8, cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
     const arena = init.arena.allocator();
-    const config = Config.load(init.io, arena) catch |err| {
+    const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
+    const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
+    const profile_dir = try std.Io.Dir.cwd().createDirPathOpen(init.io, data_root, .{});
+    defer profile_dir.close(init.io);
+    const profile_lock = try profile_dir.createFile(init.io, "profile.lock", .{ .truncate = false, .lock = .shared });
+    defer profile_lock.close(init.io);
+    Prefs.user = .{ .io = init.io, .allocator = init.gpa, .path = try Prefs.userPath(init) };
+    @import("../library/catalog.zig").local_path = try init.arena.allocator().dupeZ(u8, try std.fs.path.join(init.arena.allocator(), &.{ std.fs.path.dirname(Prefs.user.path).?, "catalog.zcat" }));
+    try Prefs.user.reload();
+    defer init.gpa.free(Prefs.user.text);
+    try @import("../cli/logging.zig").loadLayered(init.io, arena, Prefs.user.text);
+    const config = Config.load(init.io, arena, Prefs.user.text) catch |err| {
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
         return err;
     };
-    var playback: Playback = undefined;
-    var live_audio: ?*Playback = null;
-    defer if (live_audio) |audio| audio.deinit();
     const launch = Settings.Launch.fromFlag(volume);
-    const audio_settings = Settings.load(null).playback(launch);
-    if (playback.init(init.gpa, audio_settings)) {
-        live_audio = &playback;
-    } else |err| std.log.warn("audio output unavailable ({s}), continuing muted", .{@errorName(err)});
+    const watching = if (Outputs.watch()) true else |err| blk: {
+        std.log.warn("audio device notifications unavailable: {s}", .{@errorName(err)});
+        break :blk false;
+    };
+    defer if (watching) Outputs.unwatch();
 
     var modules: Modules = undefined;
     try modules.init(init.gpa, init.io);
     defer modules.deinit(init.gpa);
     const app = &modules.mods.app;
-    const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
-    const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
     const storage: Storage = .{
+        .root = data_root,
         .cheats = try std.fs.path.join(arena, &.{ data_root, "Cheats" }),
         .recordings = try std.fs.path.join(arena, &.{ data_root, "Recordings" }),
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = live_audio, .config = config, .bindings = .{} };
-    if (path) |initial| {
-        const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, live_audio, storage, config.rewind_seconds, null);
+    app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
+    defer app.closeAudio();
+    if (path) |initial| if (std.ascii.endsWithIgnoreCase(initial, ".zip")) {
+        app.replay_path = initial;
+    } else {
+        const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, null, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.initial_rom = initial;
         app.options.save = .{};
-    }
+    };
     defer if (app.game) |*game| game.deinit(init.io);
     try Menu.installFinderHandler(app, App.openFromFinder);
     defer if (app.pending_finder_rom) |pending| init.gpa.free(pending);
@@ -80,16 +110,22 @@ const Game = struct {
     save: ?SaveSession,
     title: [:0]const u8,
     rom_name: []const u8,
+    cartridge_source: LastSession.Cartridge,
     clock_path: ?[]const u8 = null,
     saved_clock: ?Rtc.Data = null,
     paused: bool = false,
     speed: Config.Speed = .normal,
     speed_notice_until_ns: i96 = 0,
+    input_indicator: Fps.Capture.Indicator = .{},
+    video_indicator: Fps.Capture.Indicator = .{},
+    state_notice: Fps.StateNotice.Timer = .{},
     frames_to_advance: u32 = 0,
     states: Store,
     cheats: Cheats,
     cheat_crc: u16,
     rom_hash: [32]u8,
+    library_hash: [40]u8,
+    playtime: @import("../library/playtime.zig").Timer = .{},
     cheat_path: []const u8,
     refresh_frame: bool = false,
     first_frame: bool = true,
@@ -99,8 +135,9 @@ const Game = struct {
     history: History,
     next_rewind_ns: ?i96 = null,
     rewind_strip: ?History.Strip = null,
+    controller_rewind: bool = false,
 
-    const PatchBase = struct { rom: []const u8, name: []const u8 };
+    const PatchBase = LastSession.PatchBase;
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -119,19 +156,20 @@ const Game = struct {
         errdefer arena.deinit();
         const allocator = arena.allocator();
         const filename = source.name();
-        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.name else filename);
+        const rom_name = try allocator.dupe(u8, if (patch_base) |base| base.sources[0].name() else filename);
+        var library_hash: [40]u8 = undefined;
         const rom = if (patch_base) |base| patched: {
             const patch = source.read(io, gpa, 64 * 1024 * 1024) catch |err| switch (err) {
                 error.StreamTooLong => return error.PatchTooLarge,
                 else => return err,
             };
             defer gpa.free(patch);
-            if (std.mem.startsWith(u8, patch, "UPS1")) break :patched try @import("../patches/ups.zig").apply(allocator, base.rom, patch);
-            if (std.mem.startsWith(u8, patch, "BPS1")) break :patched try @import("../patches/bps.zig").apply(allocator, base.rom, patch);
-            if (std.mem.startsWith(u8, patch, "\xd6\xc3\xc4")) break :patched try @import("../patches/xdelta.zig").apply(allocator, base.rom, patch);
-            break :patched try @import("../patches/ips.zig").apply(allocator, base.rom, patch);
+            if (base.primary_hash) |hash| library_hash = hash else _ = fingerprint(patch, &library_hash);
+            break :patched try LastSession.applyPatch(allocator, base.rom, patch);
         } else try source.read(io, allocator, @import("libzaza").max_rom_size);
-        const title = if (patch_base != null)
+        const title = if (patch_base != null and patch_base.?.sources.len > 1)
+            try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s} (+{d})", .{ rom_name, patch_base.?.sources[1].name(), patch_base.?.sources.len - 1 }, 0)
+        else if (patch_base != null)
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
         else
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s}", .{rom_name}, 0);
@@ -146,10 +184,11 @@ const Game = struct {
         std.crypto.hash.Blake3.hash(rom, &digest, .{});
         const cheat_path = try std.fmt.allocPrint(allocator, "{s}/{x}.json", .{ storage.cheats, &digest });
         const cheat_crc = @import("../cheats/codebreaker.zig").gameId(rom);
-        const catalog = try @import("../library/catalog.zig").open();
+        const catalog = try @import("../library/catalog.zig").open(io);
         defer catalog.close();
         var sha1: [40]u8 = undefined;
-        const available = try catalog.available(allocator, @import("../library/library.zig").fingerprint(rom, &sha1));
+        const available = try catalog.available(allocator, fingerprint(rom, &sha1));
+        if (patch_base == null) library_hash = sha1;
         var cheats = Cheats.open(gpa, io, cheat_path, cheat_crc, available) catch |err| blk: {
             std.log.warn("Couldn’t load cheats for {s}: {s}", .{ filename, @errorName(err) });
             break :blk try Cheats.restore(gpa, "[]", cheat_crc, available);
@@ -161,14 +200,16 @@ const Game = struct {
             .save = null,
             .title = title,
             .rom_name = rom_name,
+            .cartridge_source = try LastSession.Cartridge.capture(allocator, io, if (patch_base) |base| base.sources else &.{}, source, options),
             .states = states,
             .cheat_path = cheat_path,
             .cheat_crc = cheat_crc,
             .rom_hash = digest,
+            .library_hash = library_hash,
             .cheats = cheats,
             .history = try History.init(allocator, rewind_seconds),
         };
-        var save_options = options.save;
+        var save_options = game.cartridge_source.options.save;
         if (save_options.path == null and kind != .none) {
             const directory = try std.Io.Dir.cwd().createDirPathOpen(io, storage.saves, .{});
             defer directory.close(io);
@@ -203,7 +244,10 @@ const Game = struct {
                         break :reuse try session.reload(io, allocator, path, save_memory);
                 }
             }
-            game.save = try save_options.open(io, allocator, save_memory);
+            game.save = save_options.open(io, allocator, save_memory) catch |err| switch (err) {
+                error.WouldBlock => return error.SaveAlreadyOpen,
+                else => return err,
+            };
             break :reuse null;
         };
         game.arena = arena;
@@ -238,13 +282,24 @@ const Game = struct {
         if (self.save) |*session| try session.flush(io, self.machine.saveMemory());
     }
 
+    fn files(self: *const Game, storage: Storage) GameFiles.Location {
+        return .{ .root = storage.root, .image = self.rom_hash };
+    }
+
+    fn indexGame(self: *const Game, io: std.Io, storage: Storage, state: [32]u8) void {
+        self.files(storage).rememberGame(io, &self.library_hash, state, if (self.save) |save| save.path else null, self.rom_name) catch |err|
+            std.log.warn("indexing game files for {s}: {s}", .{ self.rom_name, @errorName(err) });
+    }
+
     fn stopRecording(self: *Game, io: std.Io) !void {
         if (self.recording) |*recording| {
             defer {
                 recording.close(io);
                 self.recording = null;
             }
+            errdefer self.input_indicator.set(.failed);
             try recording.finish(io, self.machine);
+            self.input_indicator.set(.saved);
         }
     }
 
@@ -274,13 +329,24 @@ const App = struct {
     });
 
     menu: Menu = undefined,
-    bicubic: std.atomic.Value(bool) = .init(false),
+    filtering: std.atomic.Value(ProcessedImage.Filter) = .init(.nearest),
     fractional_scaling: std.atomic.Value(bool) = .init(false),
+    sharpness: std.atomic.Value(u8) = .init(0),
+    pixel_grid: std.atomic.Value(u32) = .init(0),
     display_profile: std.atomic.Value(u32) = .init(0),
     finder_allocator: std.mem.Allocator,
     finder_ready: bool = false,
     pending_finder_rom: ?[]u8 = null,
     initial_rom: ?[]const u8 = null,
+    replay_path: ?[]const u8 = null,
+    replay_arena: ?std.heap.ArenaAllocator = null,
+    replay: ?Replay.Player = null,
+    replay_paused: bool = false,
+    replay_done: bool = false,
+    replay_title: []const u8 = "",
+
+    new_window: bool,
+    profile_lock: std.Io.File,
     config: Config,
     bindings: Keyboard.Bindings,
     bindings_changed: bool = false,
@@ -293,18 +359,38 @@ const App = struct {
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
     launch_audio: Settings.Launch = .{},
+    pending_volume: ?u8 = null,
     show_meters: bool = false,
     pending_meters: ?Fps.Meters = null,
     display_meters: ?Fps.Meters = null,
     display_fps: bool = false,
     pending_speed_notice: ?Config.Speed = null,
     display_speed_notice: ?Config.Speed = null,
+    pending_capture: Fps.Capture = .{},
+    display_capture: Fps.Capture = .{},
+    pending_state_notice: ?Fps.StateNotice = null,
+    display_state_notice: ?Fps.StateNotice = null,
     audio: ?*Playback,
+    output_revision: u32 = 0,
     failure: ?anyerror = null,
     frame: video.Frame = @splat(@splat(black)),
     app_thread: mach.Thread = undefined,
     renderer: ?Renderer = null,
-    keys: input.LiveKeys = .{},
+    keys: GameplayInput = .{},
+    player_window: *objc.app_kit.Window = undefined,
+    controller_timer: *objc.objc.Id = undefined,
+    controller_buttons: std.atomic.Value(u16) = .init(0),
+    controller_armed: bool = false,
+    cancel_controller_rewind: std.atomic.Value(bool) = .init(false),
+    controller_device: ?*objc.objc.Id = null,
+    controller_gestures: ControllerGestures = .{},
+    controller_fast: std.atomic.Value(bool) = .init(false),
+    player_focused: bool = false,
+    playtime_focused: std.atomic.Value(bool) = .init(false),
+    track_playtime: bool = true,
+    next_playtime_flush_ns: i96 = 0,
+    gamepad: Gamepad = .{},
+    controller_layout: Gamepad.Layout = .{},
     rewind_key: ?mach.Core.KeyButtonID = null,
     fast_forward_key: ?mach.Core.KeyButtonID = null,
     next_frame_ns: ?i96 = null,
@@ -336,26 +422,164 @@ const App = struct {
             break :blk native.window;
         };
         app.window_id = window_id;
-        app.menu = try Menu.install(app, performCommand);
+        app.player_window = window;
+        Players.setFullScreenRole(window, .primary);
+        app.menu = try Menu.install(app, performCommand, window, app.replay_path != null);
+        app.syncOutput();
+        Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
         app.syncSettingsLocked();
-        if (app.initial_rom) |path| app.menu.rememberRom(io, path);
+        if (app.initial_rom) |path| {
+            app.game.?.indexGame(io, app.storage, app.game.?.states.identity);
+            app.menu.rememberRom(io, app.storage.root, path);
+            LibraryPreferences.recordLaunch(io, &app.game.?.library_hash);
+        }
         app.menu.updateChannels(if (app.audio) |audio| audio.capture.muted_channels else null);
-        app.menu.updateMute(if (app.audio) |audio| audio.muted.load(.monotonic) else null);
+        app.menu.updateMute(if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else null);
         app.menu.updateStates(if (app.game) |game| game.states.occupied else null);
         app.menu.updateGameControls(app.game != null, false, .normal);
         try Menu.installRomDrop(window, app, App.openFromFinder);
         app.finder_ready = true;
-        if (app.pending_finder_rom) |path| {
+        const has_session = app.sessionAvailable();
+        app.menu.enableResume(has_session);
+        var cancel_replay = false;
+        if (app.replay_path) |path| {
+            Players.bringForward();
+            cancel_replay = !(app.startReplay(path) catch |err| failed: {
+                Menu.showError("Couldn’t open replay", path, err);
+                break :failed false;
+            });
+        } else if (app.pending_finder_rom) |path| {
             app.pending_finder_rom = null;
             defer app.finder_allocator.free(path);
             _ = app.openFromFinder(path);
+        } else if (!app.new_window and has_session and app.game == null and Menu.resumeOnLaunch() and std.meta.eql(app.options, cartridge.Options{})) {
+            app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err);
         }
+        if (app.new_window) Players.bringForward();
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
+        app.gamepad.hid.start();
+        app.controller_timer = Gamepad.startPolling(app, pollController);
+        if (cancel_replay) core.exit();
+    }
+
+    fn sessionAvailable(app: *const App) bool {
+        const io = app.core.io;
+        const dir = std.Io.Dir.cwd().openDir(io, app.storage.root, .{}) catch return false;
+        defer dir.close(io);
+        dir.access(io, LastSession.filename, .{}) catch return false;
+        return true;
+    }
+
+    // AppKit delivers this timer and all modal commands on the main thread.
+    fn pollController(app: *App) void {
+        const revision = Outputs.revision.load(.acquire);
+        if (app.output_revision != revision) {
+            app.output_revision = revision;
+            app.syncOutput();
+        }
+        if (app.replay_path != null) return;
+        const focused = Gamepad.focused(app.player_window);
+        app.playtime_focused.store(focused, .monotonic);
+        const now = std.Io.Clock.awake.now(app.core.io).nanoseconds;
+        if ((app.player_focused and !focused) or now >= app.next_playtime_flush_ns) {
+            // AppKit can run this timer inside a modal command that holds the game lock.
+            if (app.game_mutex.tryLock()) {
+                app.drainPlaytimeAndUnlock();
+                app.next_playtime_flush_ns = now + std.time.ns_per_min;
+            } else app.next_playtime_flush_ns = now;
+        }
+        if (!focused) {
+            app.player_focused = false;
+            app.releaseController();
+            return;
+        }
+        if (!app.player_focused) {
+            // Another player may have saved a state, changed settings, or closed with a checkpoint.
+            app.player_focused = true;
+            Prefs.user.reload() catch |err| std.log.warn("reading zaza.ini: {s}", .{@errorName(err)});
+            app.syncOutput();
+            app.menu.refreshShared(app.sessionAvailable());
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            if (app.game) |*game| {
+                game.states.refresh(app.core.io);
+                app.menu.updateStates(game.states.occupied);
+            }
+            app.syncSettingsLocked();
+        }
+        const physical = app.gamepad.physical();
+        if (physical.device != app.controller_device) {
+            app.releaseController();
+            app.controller_device = physical.device;
+        }
+        if (physical.device == null) return;
+        const state = app.controller_layout.map(physical.held);
+        if (!app.controller_armed) {
+            app.controller_armed = std.meta.eql(state, Gamepad.Layout.State{});
+            return;
+        }
+        const gesture = app.controller_gestures.sample(state, std.Io.Clock.awake.now(app.core.io).nanoseconds);
+        app.controller_fast.store(gesture.fast, .release);
+        if (gesture.capture_input) {
+            app.controller_buttons.store(0, .release);
+            app.controllerRewind(gesture.action) catch |err| {
+                app.releaseController();
+                Menu.showError("Couldn’t rewind", "Checkpoints", err);
+            };
+            return;
+        }
+        if (state.library) {
+            app.openLibrary(.controller);
+            return;
+        }
+        const pad: GameplayInput.Pad = .{ .buttons = state.buttons, .turbo = state.turbo };
+        app.controller_buttons.store(@bitCast(pad), .release);
+        switch (gesture.action) {
+            .save => app.performCommand(.save_state, 0),
+            .load => app.performCommand(.load_state, 0),
+            else => {},
+        }
+    }
+
+    fn controllerRewind(app: *App, action: ControllerGestures.Action) !void {
+        if (action == .none) return;
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        const game = if (app.game) |*current| current else return;
+        app.cancelControllerRewindLocked(game);
+        switch (action) {
+            .begin => game.controller_rewind = try app.beginRewindLocked(game, false),
+            .older, .newer => if (game.controller_rewind) {
+                app.moveRewindLocked(game, if (action == .older) .older else .newer);
+            },
+            .finish => if (game.controller_rewind) app.finishRewindLocked(game),
+            else => unreachable,
+        }
+    }
+
+    fn cancelControllerRewindLocked(app: *App, game: *Game) void {
+        if (!app.cancel_controller_rewind.swap(false, .acq_rel) or !game.controller_rewind) return;
+        // Restore the live position when the controller loses ownership during browsing.
+        _ = game.history.select(game.machine, game.history.count);
+        app.finishRewindLocked(game);
+    }
+
+    fn releaseController(app: *App) void {
+        if (app.controller_gestures.mode == .rewind) app.cancel_controller_rewind.store(true, .release);
+        app.controller_gestures = .{};
+        app.controller_fast.store(false, .release);
+        app.controller_buttons.store(0, .release);
+        app.controller_armed = false;
     }
 
     fn openFromFinder(app: *App, path: []const u8) bool {
         // AppKit also offers file-valued command-line options such as --save and --bios.
-        if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".gba")) return false;
+        const zip = std.ascii.endsWithIgnoreCase(path, ".zip");
+        if (!zip and !std.ascii.endsWithIgnoreCase(path, ".gba")) return false;
+        if (app.replay_path) |opening| {
+            if (std.mem.eql(u8, path, opening)) return true;
+            if (!zip) return false;
+        }
         // AppKit can deliver the initial document before Mach creates the player window.
         if (!app.finder_ready) {
             const allocator = app.finder_allocator;
@@ -364,7 +588,14 @@ const App = struct {
             app.pending_finder_rom = owned;
             return true;
         }
-        app.openCartridge(.{ .path = path }, .rom, null) catch |err| {
+        if (zip) {
+            Players.launchWindow(app.core.io, app.finder_allocator, path) catch |err| {
+                Menu.showError("Couldn’t open replay", path, err);
+                return false;
+            };
+            return true;
+        }
+        app.openCartridge(.{ .path = path }, .rom) catch |err| {
             Menu.showError("Couldn’t open the ROM", path, err);
             return false;
         };
@@ -376,12 +607,15 @@ const App = struct {
     }
 
     fn syncSettingsLocked(app: *App) void {
+        app.track_playtime = Prefs.user.trackPlaytime();
         const settings = Settings.load(app.settingsRom());
-        app.menu.checkDisplay(settings, app.game != null);
-        app.display_profile.store(settings.effective(.profile), .monotonic);
-        app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
-        app.bicubic.store(settings.effective(.filtering) != 0, .monotonic);
+        app.applyDisplayLocked(settings);
         app.applyAudioLocked(settings.playback(app.launch_audio));
+        const controller_layout = Controller.effective(app.settingsRom());
+        if (!std.meta.eql(controller_layout, app.controller_layout)) {
+            app.controller_layout = controller_layout;
+            app.releaseController();
+        }
         const layout = Keyboard.effective(app.settingsRom());
         if (!std.meta.eql(layout, app.bindings)) {
             app.bindings = layout;
@@ -389,36 +623,312 @@ const App = struct {
         }
     }
 
+    fn applyDisplayLocked(app: *App, settings: Settings) void {
+        app.menu.checkDisplay(settings, app.game != null);
+        app.display_profile.store(settings.effective(.profile), .monotonic);
+        app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
+        app.sharpness.store(settings.effective(.sharpness), .monotonic);
+        app.pixel_grid.store(settings.effective(.pixel_grid), .monotonic);
+        app.filtering.store(@enumFromInt(settings.effective(.filtering)), .monotonic);
+    }
+
+    pub fn previewDisplay(app: *App, rom: ?[32]u8, draft: Settings) void {
+        app.game_mutex.lockUncancelable(app.core.io);
+        defer app.game_mutex.unlock(app.core.io);
+        var current = draft;
+        if (!std.meta.eql(app.settingsRom(), rom)) {
+            current.overrides = Settings.load(app.settingsRom()).overrides;
+        }
+        app.applyDisplayLocked(current);
+    }
+
     fn configureKeyboard(app: *App) void {
         const rom = app.settingsRom();
         const target = if (rom != null and Keyboard.load(rom) != null) rom else null;
-        const edited = Keyboard.edit(Keyboard.effective(rom), &app.config, false) catch |err| {
+        const edited = Keyboard.edit(null, Keyboard.effective(rom), &app.config, false) catch |err| {
             Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
             return;
         };
         if (edited) |layout| {
-            Keyboard.store(target, layout);
+            Keyboard.store(target, layout) catch |err| {
+                Menu.showError("Couldn’t save keyboard layout", "zaza.ini", err);
+                return;
+            };
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
             app.syncSettingsLocked();
         }
     }
 
+    // Device enumeration and stream startup run on the UI thread. Only the capture
+    // pointer handoff needs to wait for the current emulated frame to finish.
+    pub fn selectOutput(app: *App, key: []const u8, require_match: bool) !void {
+        var arena = std.heap.ArenaAllocator.init(app.finder_allocator);
+        defer arena.deinit();
+        const outputs = try Outputs.scan(arena.allocator());
+        const selected = outputs.choose(key);
+        if (require_match and key.len != 0 and
+            (selected == null or !std.mem.eql(u8, selected.?.key, key))) return error.OutputDeviceDisconnected;
+
+        const mix = Settings.load(app.settingsRom()).playback(app.launch_audio);
+        app.switchOutput(selected, mix) catch |err| {
+            if (require_match or selected == null or selected.?.format.object == outputs.default_id) return err;
+            try app.switchOutput(outputs.choose(""), mix);
+        };
+    }
+
+    fn switchOutput(app: *App, selected: ?Outputs.Device, mix: AudioSettings) !void {
+        const old = app.audio;
+        const next = if (selected) |device| create: {
+            if (old) |active| if (std.meta.eql(active.format, device.format)) return;
+            const playback = try app.finder_allocator.create(Playback);
+            errdefer app.finder_allocator.destroy(playback);
+            try playback.open(app.finder_allocator, mix, device.format);
+            break :create playback;
+        } else null;
+        if (old == next) return;
+        {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            app.audio = next;
+            if (app.game) |*game| game.machine.setAudioCapture(if (next) |p| &p.capture else null);
+            app.applyAudioLocked(mix);
+        }
+        if (old) |p| {
+            p.deinit();
+            app.finder_allocator.destroy(p);
+        }
+    }
+
+    fn syncOutput(app: *App) void {
+        app.selectOutput(Outputs.preference(), false) catch |err|
+            std.log.warn("could not update audio output: {s}", .{@errorName(err)});
+    }
+
+    fn closeAudio(app: *App) void {
+        if (app.audio) |audio| {
+            audio.deinit();
+            app.finder_allocator.destroy(audio);
+            app.audio = null;
+        }
+    }
+
     fn applyAudioLocked(app: *App, next: AudioSettings) void {
-        const audio = app.audio orelse return;
-        audio.volume.store(next.volume, .monotonic);
-        audio.muted.store(next.muted, .monotonic);
+        const volume = app.pending_volume orelse next.volume;
+        app.menu.updateVolume(if (app.audio != null) volume else null);
+        const audio = app.audio orelse {
+            app.menu.updateChannels(null);
+            app.menu.updateMute(null);
+            return;
+        };
+        audio.buffer.volume.store(volume, .monotonic);
+        audio.buffer.muted.store(next.muted, .monotonic);
         if (audio.capture.muted_channels != next.muted_channels) {
             audio.capture.muted_channels = next.muted_channels;
-            audio.discardQueued();
+            audio.buffer.discardQueued();
         }
         app.menu.updateChannels(next.muted_channels);
         app.menu.updateMute(next.muted);
     }
 
+    fn flushPlaytimeLocked(app: *App) void {
+        if (app.game) |*game| game.playtime.flush(app.core.io, app.storage.root, &game.library_hash) catch |err|
+            std.log.warn("saving playtime for {s}: {s}", .{ game.title, @errorName(err) });
+    }
+
+    fn drainPlaytimeAndUnlock(app: *App) void {
+        const game = if (app.game) |*current| current else {
+            app.game_mutex.unlock(app.core.io);
+            return;
+        };
+        // The UI thread owns cartridge replacement. Emulation can keep adding time
+        // while this batch waits for storage or another player's lock.
+        var batch = game.playtime;
+        batch.pending_ns -= batch.pending_ns % std.time.ns_per_ms;
+        game.playtime.pending_ns -= batch.pending_ns;
+        app.game_mutex.unlock(app.core.io);
+        batch.flush(app.core.io, app.storage.root, &game.library_hash) catch |err| {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            game.playtime.pending_ns +|= batch.pending_ns;
+            std.log.warn("saving playtime for {s}: {s}", .{ game.title, @errorName(err) });
+        };
+    }
+
+    fn openLibrary(app: *App, mode: @import("../library/folder_picker.zig").Mode) void {
+        app.playtime_focused.store(false, .monotonic);
+        app.game_mutex.lockUncancelable(app.core.io);
+        app.drainPlaytimeAndUnlock();
+        app.releaseController();
+        defer app.releaseController();
+        var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+        defer arena.deinit();
+        const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io, &app.gamepad, mode, app, App.editSettings, App.showGameDetails) catch |err| {
+            Menu.showError("Couldn’t open the library", "Game Library", err);
+            return;
+        };
+        if (chosen) |launch| {
+            var reading = launch.sources[0];
+            app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, &reading) catch |err| {
+                Menu.showError("Couldn’t launch the game", reading.name(), err);
+                return;
+            };
+            launch.remember();
+        }
+    }
+
     fn performCommand(app: *App, action: Menu.Action, slot: usize) void {
+        app.playtime_focused.store(false, .monotonic);
+        app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
+    }
+
+    fn startReplay(app: *App, path: []const u8) !bool {
+        const io = app.core.io;
+        app.replay_arena = std.heap.ArenaAllocator.init(app.finder_allocator);
+        const a = app.replay_arena.?.allocator();
+        const bundle = try Replay.Bundle.open(a, io, path);
+        const manifest = bundle.manifest;
+        const window = @import("../library/library_window.zig");
+        var image: ?[]const u8 = null;
+        if (window.libraryFolder()) |folder| {
+            image = @import("../library/replay_match.zig").find(app.finder_allocator, io, manifest, folder, try window.cacheRoot(a)) catch |err| missing: {
+                std.log.warn("matching replay against library: {s}", .{@errorName(err)});
+                break :missing null;
+            };
+        }
+        const matched = image;
+        defer if (matched) |bytes| app.finder_allocator.free(bytes);
+        if (matched) |bytes| image = try a.dupe(u8, bytes);
+        const title = try a.dupeZ(u8, manifest.title);
+        const seconds = bundle.frames *| @as(u64, @intCast(frame_period_ns)) / std.time.ns_per_s;
+        const detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s{s}", .{ manifest.game, seconds / 60, seconds % 60, @as([]const u8, if (image == null) "\nChoose the matching ROM, including any patches used for this recording." else "") }, 0);
+        if (image == null) {
+            if (!Menu.replayPrompt(title, detail, "Locate ROM…")) return false;
+            while (true) {
+                const rom_path = Menu.chooseFile(.replay_rom) orelse return false;
+                const candidate = (Source{ .path = rom_path }).read(io, app.finder_allocator, @import("libzaza").max_rom_size) catch |err| {
+                    Menu.showError("Couldn’t read ROM", rom_path, err);
+                    continue;
+                };
+                defer app.finder_allocator.free(candidate);
+                if (manifest.matches(candidate)) {
+                    image = try a.dupe(u8, candidate);
+                    break;
+                }
+                Menu.showError("Different ROM revision", rom_path, error.ReplayRomMismatch);
+            }
+        }
+        const playback_detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s", .{ manifest.game, seconds / 60, seconds % 60 }, 0);
+        if (!Menu.replayPrompt(title, playback_detail, "Play Replay")) return false;
+        var options = app.options;
+        while (true) {
+            const player = Replay.Player.init(a, bundle, image.?, try options.emulatorOptions(io, a)) catch |err| {
+                if (err != error.DifferentCartridge) return err;
+                if (!Menu.replayPrompt(title, "This recording used a different BIOS. Choose the matching BIOS to play it.", "Locate BIOS…")) return false;
+                options.bios_path = try a.dupe(u8, Menu.chooseFile(.replay_bios) orelse return false);
+                continue;
+            };
+            app.replay = player;
+            break;
+        }
+        var digest: [32]u8 = undefined;
+        _ = try std.fmt.hexToBytes(&digest, manifest.image);
+        var settings = Settings.load(digest);
+        if (manifest.display) |display| try display.apply(&settings);
+        app.applyDisplayLocked(settings);
+        app.replay_title = title;
+        app.core.windows.lock();
+        defer app.core.windows.unlock();
+        try app.core.fmtTitle(app.window_id, "{s} · Replay", .{title});
+        Players.publishTitle(title);
+        return true;
+    }
+
+    fn manageBackup(app: *App, restoring: bool) !void {
+        const io = app.core.io;
+        const gpa = app.core.allocator;
+        if (restoring and app.game != null) return error.BackupPlayerBusy;
+        const path = if (restoring) Menu.chooseFile(.backup) orelse return else Menu.chooseCapturePath(.backup) orelse return;
+        if (restoring and !Menu.backupAlert("Restore this backup?", "Matching saves, states, recordings, playtime totals, library preferences, and zaza.ini will be replaced. Other games and files will be kept.", true)) return;
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const profile: Backup.Profile = .{ .root = app.storage.root, .config = Prefs.user.path };
+        {
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            if (app.game) |*game| {
+                if (restoring) return error.BackupPlayerBusy;
+                if (game.recording != null or game.movie != null) return error.BackupRecordingActive;
+                try game.flush(io);
+            }
+            // Every desktop process holds a shared lock, including empty players. During
+            // a snapshot no peer can change files or start a game with the old settings.
+            app.profile_lock.unlock(io);
+            defer app.profile_lock.lock(io, .shared) catch |err| std.debug.panic("profile lock: {s}", .{@errorName(err)});
+            if (!try app.profile_lock.tryLock(io, .exclusive)) return error.BackupOtherPlayers;
+            defer app.profile_lock.unlock(io);
+            if (restoring) {
+                const result = try Backup.restoreZip(arena.allocator(), io, profile, path, GameFiles.Inventory);
+                app.config = result.config;
+                LibraryPreferences.restore(result.preferences);
+                try Prefs.user.reload();
+                app.menu.checkInterfaceSize();
+                app.menu.refreshShared(app.sessionAvailable());
+                app.syncSettingsLocked();
+            } else {
+                if (app.game) |*game| try game.playtime.flush(io, app.storage.root, &game.library_hash);
+                try Backup.exportZip(gpa, io, profile, path, try LibraryPreferences.snapshot(arena.allocator()), GameFiles.Inventory);
+            }
+        }
+        if (restoring) app.syncOutput();
+        _ = if (restoring)
+            Menu.backupAlert("Backup restored", "Open your ROM folder in Game Library to play your games. Load a restored state from the States menu.", false)
+        else
+            Menu.backupAlert("Backup exported", "Your ZIP is ready to copy to another computer.", false);
+    }
+
+    fn handleCommand(app: *App, action: Menu.Action, slot: usize) !void {
+        if (app.replay_path != null) {
+            switch (action) {
+                .quit => app.core.exit(),
+                .toggle_pause => {
+                    app.game_mutex.lockUncancelable(app.core.io);
+                    defer app.game_mutex.unlock(app.core.io);
+                    if (app.replay_done) return;
+                    app.replay_paused = !app.replay_paused;
+                    app.core.windows.lock();
+                    defer app.core.windows.unlock();
+                    try app.core.fmtTitle(app.window_id, "{s} · {s}", .{ app.replay_title, @as([]const u8, if (app.replay_paused) "Paused" else "Replay") });
+                },
+                else => {},
+            }
+            return;
+        }
         switch (action) {
+            .open_replay => if (Menu.chooseFile(.replay)) |path| {
+                Players.launchWindow(app.core.io, app.core.allocator, path) catch |err| Menu.showError("Couldn’t open replay", path, err);
+            },
+            .export_backup, .restore_backup => app.manageBackup(action == .restore_backup) catch |err| Menu.showError("Couldn’t complete backup", "Zaza Backup", err),
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
+            .preview_volume => {
+                const audio = app.audio orelse return;
+                const volume: u8 = @intCast(slot);
+                if (app.pending_volume == volume) return;
+                app.pending_volume = volume;
+                audio.buffer.volume.store(volume, .monotonic);
+                app.menu.updateVolume(volume);
+            },
+            .commit_volume => {
+                const volume = app.pending_volume orelse return;
+                app.pending_volume = null;
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                const rom = app.settingsRom();
+                const settings = Settings.load(rom);
+                defer app.applyAudioLocked(Settings.load(rom).playback(app.launch_audio));
+                try settings.storeEffective(.volume, rom, volume);
+                app.launch_audio.volume = null;
+            },
             .toggle_meters => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
@@ -436,6 +946,10 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
+            .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
+                Menu.showError("Couldn’t open a player window", "Zaza", err),
+            .resume_last => app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
+            .toggle_auto_resume => try app.menu.toggleAutoResume(),
             .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
@@ -458,75 +972,92 @@ const App = struct {
                 if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
-            .settings => {
-                @import("windows/settings_window.zig").edit(app.core.allocator, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, app.audio != null, &app.launch_audio, &app.config) catch |err| {
+            .settings, .audio_settings => {
+                app.releaseController();
+                defer app.releaseController();
+                app.editSettingsPane(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, action == .audio_settings) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
-                    return;
-                };
-                app.game_mutex.lockUncancelable(app.core.io);
-                defer app.game_mutex.unlock(app.core.io);
-                app.syncSettingsLocked();
             },
-            .toggle_channel, .toggle_mute, .toggle_bicubic, .toggle_fractional_scaling, .display_profile, .remember_game_profile, .use_global_profile => {
+            .toggle_channel, .toggle_mute, .filtering, .scaling, .graphics_preset, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
                 const settings = Settings.load(rom);
                 switch (action) {
-                    .remember_game_profile => if (rom != null) Settings.store(.profile, rom, settings.effective(.profile)),
-                    .use_global_profile => if (rom != null) Settings.store(.profile, rom, null),
-                    .display_profile => settings.storeEffective(.profile, rom, @intCast(slot)),
-                    .toggle_fractional_scaling => settings.storeEffective(.scaling, rom, 1 - settings.effective(.scaling)),
-                    .toggle_bicubic => settings.storeEffective(.filtering, rom, 1 - settings.effective(.filtering)),
-                    .toggle_channel => settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
+                    .remember_game_profile => if (rom != null) try Settings.store(.profile, rom, settings.effective(.profile)),
+                    .use_global_profile => if (rom != null) try Settings.store(.profile, rom, null),
+                    .sharpness => try settings.storeEffective(.sharpness, rom, @intCast(slot)),
+                    .pixel_grid => try settings.storeEffective(.pixel_grid, rom, @intCast(slot)),
+                    .display_profile => try settings.storeEffective(.profile, rom, @intCast(slot)),
+                    .scaling => try settings.storeEffective(.scaling, rom, @intCast(slot)),
+                    .filtering => try settings.storeEffective(.filtering, rom, @intCast(slot)),
+                    .graphics_preset => {
+                        var after = settings;
+                        Settings.presets[slot].apply(&after);
+                        var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+                        defer arena.deinit();
+                        var changes: std.ArrayList(Prefs.Change) = .empty;
+                        try settings.appendChanges(after, rom, arena.allocator(), &changes, &app.launch_audio);
+                        try Prefs.user.save(changes.items);
+                    },
+                    .toggle_channel => try settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
                     .toggle_mute => {
-                        settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
+                        try settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
                         app.launch_audio.muted = null;
                     },
                     else => unreachable,
                 }
                 app.syncSettingsLocked();
             },
-            .dock_icon => app.menu.selectIcon(slot),
-            .configure_keyboard => app.configureKeyboard(),
-            .library => {
-                var arena = std.heap.ArenaAllocator.init(app.core.allocator);
-                defer arena.deinit();
-                const chosen = @import("../library/library_window.zig").choose(arena.allocator(), app.core.io) catch |err| {
-                    Menu.showError("Couldn’t open the library", "Game Library", err);
-                    return;
-                };
-                if (chosen) |launch| {
-                    const path = launch.patch orelse launch.rom;
-                    app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
-                        Menu.showError("Couldn’t launch the game", path.name(), err);
-                        return;
-                    };
-                    launch.remember();
-                }
+            .interface_size => {
+                try @import("interface_size.zig").store(slot);
+                app.menu.checkInterfaceSize();
             },
+            .dock_icon => try app.menu.selectIcon(slot),
+            .configure_keyboard => app.configureKeyboard(),
+            .library => app.openLibrary(.desktop),
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
-                app.openCartridge(.{ .path = path }, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+                app.openCartridge(.{ .path = path }, .rom) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
             },
             .apply_patch => {
                 const path = Menu.chooseFile(.patch) orelse return;
-                app.openCartridge(.{ .path = path }, .patch, null) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
+                app.openCartridge(.{ .path = path }, .patch) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
             },
             .toggle_movie => app.toggleMovie() catch |err| Menu.showError("Gameplay recording", "Gameplay movie", err),
             .save_processed_screenshot => app.saveProcessedScreenshot() catch |err|
                 Menu.showError("Couldn’t save the processed screenshot", "Processed Screenshot.png", err),
             .save_screenshot => {
                 var frame: video.Frame = undefined;
-                app.captureScreenshot(&frame) catch |err| {
+                const files = app.captureScreenshot(&frame) catch |err| {
                     Menu.showError("Couldn’t capture the screenshot", "Screenshot.png", err);
                     return;
                 };
                 const path = Menu.chooseCapturePath(.native) orelse return;
-                screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err|
+                screenshot.write(app.core.io, app.core.allocator, path, &frame, .replace) catch |err| {
                     Menu.showError("Couldn’t save the screenshot", path, err);
+                    return;
+                };
+                files.rememberCapture(app.core.io, .screenshot, path);
             },
         }
+    }
+
+    fn editSettings(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8) !void {
+        try app.editSettingsPane(host, rom, title, false);
+    }
+
+    fn editSettingsPane(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8, audio_pane: bool) !void {
+        defer {
+            app.game_mutex.lockUncancelable(app.core.io);
+            defer app.game_mutex.unlock(app.core.io);
+            app.syncSettingsLocked();
+        }
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, audio_pane, &app.launch_audio, &app.config, &app.gamepad, app);
+    }
+
+    fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
+        try GameDetails.show(app.core.allocator, app.core.io, host, app.storage.root, entry, rom, patch, app, App.editSettings);
     }
 
     fn toggleMovie(app: *App) !void {
@@ -542,7 +1073,13 @@ const App = struct {
             game.movie_interrupted = false;
             app.menu.movieActive(false);
             app.game_mutex.unlock(io);
-            return movie.stop();
+            const result = movie.stop();
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            if (app.game) |*current| {
+                if (std.mem.eql(u8, &current.rom_hash, &rom)) current.video_indicator.set(if (result) .saved else |_| .failed);
+            }
+            return result;
         }
         app.game_mutex.unlock(io);
         const path = Menu.chooseCapturePath(.movie) orelse return;
@@ -550,30 +1087,43 @@ const App = struct {
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*g| g else return;
         if (game.movie != null or !std.mem.eql(u8, &game.rom_hash, &rom)) return;
-        game.movie = try Movie.start(io, app.core.allocator, path);
+        errdefer game.video_indicator.set(.failed);
+        game.movie = try Movie.start(io, app.core.allocator, path, game.files(app.storage));
+        game.video_indicator.set(.active);
         app.menu.movieActive(true);
     }
 
     fn saveProcessedScreenshot(app: *App) !void {
         var frame: video.Frame = undefined;
-        try app.captureScreenshot(&frame);
+        const files = try app.captureScreenshot(&frame);
         const viewport = blk: {
             app.core.windows.lockShared();
             defer app.core.windows.unlockShared();
             const window = app.core.windows.getValue(app.window_id);
             break :blk Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
         };
-        const image: @import("../media/processed_screenshot.zig") = .{
-            .frame = &frame,
+        var sharpened: video.Frame = undefined;
+        const source = Sharpness.apply(&frame, app.sharpness.load(.monotonic), &sharpened);
+        const filter = app.filtering.load(.monotonic).atViewport(viewport.width, viewport.height);
+        const enlarged = if (filter == .mmpx) try app.core.allocator.create(Mmpx.Frame) else null;
+        defer if (enlarged) |pixels| app.core.allocator.destroy(pixels);
+        const image: ProcessedImage = .{
+            .frame = source,
             .width = @intFromFloat(@round(viewport.width)),
             .height = @intFromFloat(@round(viewport.height)),
             .viewport_width = viewport.width,
             .viewport_height = viewport.height,
+            .pixel_grid = app.pixel_grid.load(.monotonic),
             .profile = app.display_profile.load(.monotonic),
-            .bicubic = app.bicubic.load(.monotonic),
+            .sampling = switch (filter) {
+                .nearest => .nearest,
+                .bicubic => .bicubic,
+                .mmpx => .{ .mmpx = enlarged.? },
+            },
         };
         if (image.width == 0 or image.height == 0) return error.EmptyViewport;
         const path = Menu.chooseCapturePath(.processed) orelse return;
+        if (enlarged) |pixels| Mmpx.magnify(source, pixels);
         const io = app.core.io;
         var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
         defer file.deinit(io);
@@ -582,32 +1132,27 @@ const App = struct {
         try @import("../media/png.zig").writeRows(&writer.interface, app.core.allocator, image);
         try writer.interface.flush();
         try file.replace(io);
+        files.rememberCapture(io, .screenshot, path);
     }
 
-    fn captureScreenshot(app: *App, frame: *video.Frame) !void {
+    fn captureScreenshot(app: *App, frame: *video.Frame) !GameFiles.Location {
         const io = app.core.io;
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return error.NoCartridge;
         try game.machine.snapshotFrame(frame);
-    }
-
-    fn stopStateRecording(app: *App, game: *Game) !void {
-        const core = app.core;
-        if (game.recording != null) {
-            try game.stopRecording(core.io);
-            core.windows.lock();
-            defer core.windows.unlock();
-            try core.fmtTitle(app.window_id, "{s} · Recording saved", .{game.title});
-        }
+        return game.files(app.storage);
     }
 
     fn didLoadState(app: *App, game: *Game) void {
+        const was_rewinding = game.history.cursor != null;
         game.history.clear();
+        game.controller_rewind = false;
+        if (was_rewinding) app.rewindTitle(game);
         game.rewind_strip = null;
         game.next_rewind_ns = null;
         game.frames_to_advance = 0;
-        if (app.audio) |audio| audio.discardQueued();
+        if (app.audio) |audio| audio.buffer.discardQueued();
         game.refresh_frame = true;
     }
 
@@ -643,7 +1188,7 @@ const App = struct {
             app.bindings_changed = true;
             app.game_mutex.unlock(io);
         }
-        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.saves, app.options, Settings.load(null).playback(app.launch_audio));
+        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch_audio));
     }
 
     fn manageStates(app: *App) !void {
@@ -674,13 +1219,20 @@ const App = struct {
             if (app.game == null or !std.mem.eql(u8, &identity, &app.game.?.states.identity)) return;
             if (choice.action != .create and choice.row >= entries.len) return error.InvalidStateSelection;
             switch (choice.action) {
-                .create => try Named.create(allocator, core.io, game.states, game.machine, choice.name),
+                .create => {
+                    try Named.create(allocator, core.io, game.states, game.machine, choice.name);
+                    game.state_notice.show(.{ .kind = .saved });
+                },
                 .rename => try Named.rename(allocator, core.io, game.states, entries[choice.row], choice.name),
-                .delete => try Named.remove(allocator, core.io, game.states, entries[choice.row]),
+                .delete => {
+                    try Named.remove(allocator, core.io, game.states, entries[choice.row]);
+                    game.state_notice.show(.{ .kind = .deleted });
+                },
                 .load => {
-                    try app.stopStateRecording(game);
+                    try game.stopRecording(app.core.io);
                     try Named.load(allocator, core.io, game.states, entries[choice.row], game.machine);
                     app.didLoadState(game);
+                    game.state_notice.show(.{ .kind = .loaded });
                     return;
                 },
             }
@@ -698,9 +1250,10 @@ const App = struct {
         const game = if (app.game) |*g| g else return error.NoCartridge;
         const next = try mgba.decode(core.allocator, game.machine, data);
         defer core.allocator.destroy(next);
-        try app.stopStateRecording(game);
+        try game.stopRecording(app.core.io);
         game.machine.* = next.*;
         app.didLoadState(game);
+        game.state_notice.show(.{ .kind = .loaded });
     }
 
     fn stateCommand(app: *App, action: Menu.Action, slot: usize) !void {
@@ -709,42 +1262,62 @@ const App = struct {
         defer app.game_mutex.unlock(core.io);
         const game = &app.game.?;
         switch (action) {
-            .save_state => try game.states.save(core.allocator, core.io, slot, game.machine),
+            .save_state => {
+                try game.states.save(core.allocator, core.io, slot, game.machine);
+                game.state_notice.show(.{ .kind = .saved, .slot = slot });
+            },
             .load_state => {
-                try app.stopStateRecording(game);
+                try game.stopRecording(app.core.io);
                 try game.states.load(core.allocator, core.io, slot, game.machine);
                 app.didLoadState(game);
+                game.state_notice.show(.{ .kind = .loaded, .slot = slot });
             },
-            .delete_state => try game.states.remove(core.io, slot),
+            .delete_state => {
+                try game.states.remove(core.io, slot);
+                game.state_notice.show(.{ .kind = .deleted, .slot = slot });
+            },
             else => unreachable,
         }
         app.menu.updateStates(game.states.occupied);
-        const status = switch (action) {
-            .save_state => "saved",
-            .load_state => "loaded",
-            .delete_state => "deleted",
-            else => unreachable,
-        };
-        core.windows.lock();
-        defer core.windows.unlock();
-        const recording_status = if (game.recording != null) " · Recording session" else "";
-        if (slot == 0) {
-            try core.fmtTitle(app.window_id, "{s} · Quick state {s}{s}", .{ game.title, status, recording_status });
-        } else {
-            try core.fmtTitle(app.window_id, "{s} · Slot {d} {s}{s}", .{ game.title, slot, status, recording_status });
-        }
     }
 
-    fn openCartridge(app: *App, source: Source, kind: Menu.FileKind, base_path: ?Source) !void {
+    fn openCartridge(app: *App, source: Source, kind: Menu.FileKind) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
-        const disk_base = if (base_path) |base| try base.read(core.io, core.allocator, @import("libzaza").max_rom_size) else null;
-        defer if (disk_base) |rom| core.allocator.free(rom);
         const patch_base: ?Game.PatchBase = switch (kind) {
             .rom => null,
-            .patch => if (disk_base) |rom| .{ .rom = rom, .name = base_path.?.name() } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .name = current.rom_name } else return error.NoCartridge,
+            .patch => if (app.game) |*current| .{
+                .rom = current.machine.machine.bus.rom,
+                .sources = current.cartridge_source.sources,
+                .primary_hash = if (current.cartridge_source.sources.len > 1) current.library_hash else null,
+            } else return error.NoCartridge,
         };
+        try app.replaceCartridgeLocked(source, patch_base, app.options, null);
+    }
+
+    fn resumeLast(app: *App) !void {
+        const core = app.core;
+        var arena = std.heap.ArenaAllocator.init(core.allocator);
+        defer arena.deinit();
+        const session = try LastSession.read(arena.allocator(), core.io, app.storage.root);
+        var reading: Source = undefined;
+        try app.openRecipe(session.meta.cartridge, session, &reading);
+    }
+
+    fn openRecipe(app: *App, saved: LastSession.Cartridge, session: ?LastSession, reading: *Source) !void {
+        const core = app.core;
+        const sources = saved.sources;
+        const base = if (sources.len > 1) try saved.readPatchBase(core.allocator, core.io, reading) else null;
+        defer if (base) |patched| core.allocator.free(patched.rom);
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        reading.* = sources[sources.len - 1];
+        try app.replaceCartridgeLocked(reading.*, base, saved.options, session);
+    }
+
+    fn replaceCartridgeLocked(app: *App, source: Source, patch_base: ?Game.PatchBase, options: cartridge.Options, session: ?LastSession) !void {
+        const core = app.core;
         const previous_save = if (app.game) |*current| previous: {
             try current.flush(core.io);
             break :previous current.save;
@@ -754,7 +1327,7 @@ const App = struct {
             core.io,
             source,
             patch_base,
-            app.options,
+            options,
             app.audio,
             app.storage,
             app.config.rewind_seconds,
@@ -762,32 +1335,52 @@ const App = struct {
         );
         var next = loaded.game;
         errdefer next.deinit(core.io);
+        if (session) |saved| {
+            const battery = loaded.reused_save orelse next.save;
+            try saved.restore(core.allocator, next.states, next.machine, if (battery) |file| file.exists else false);
+            next.paused = saved.meta.paused;
+            next.speed = saved.meta.speed;
+            next.refresh_frame = true;
+        }
         {
             core.windows.lock();
             defer core.windows.unlock();
             try core.fmtTitle(app.window_id, "{s}", .{next.title});
         }
         if (app.game) |*current| {
+            const had_input_recording = current.recording != null;
             try current.stopRecording(core.io);
+            if (had_input_recording) next.input_indicator.set(.saved);
             if (current.movie) |movie| {
                 current.movie = null;
                 current.movie_interrupted = false;
                 app.menu.movieActive(false);
-                movie.stop() catch |err| Menu.showError("Previous gameplay recording", current.rom_name, err);
+                if (movie.stop()) {
+                    next.video_indicator.set(.saved);
+                } else |err| {
+                    next.video_indicator.set(.failed);
+                    std.log.err("finishing previous video recording: {s}", .{@errorName(err)});
+                }
             }
         }
-        if (loaded.reused_save) |session| {
+        if (loaded.reused_save) |battery| {
             // The active cartridge owns the lock until the replacement is ready.
             app.game.?.save = null;
-            next.save = session;
+            next.save = battery;
         }
+        app.flushPlaytimeLocked();
         if (app.game) |*current| current.deinit(core.io);
         app.game = next;
+        app.releaseController();
+        Players.publishTitle(next.title["Zaza — ".len..]);
+        next.indexGame(core.io, app.storage, next.states.identity);
         app.menu.movieActive(false);
         app.syncSettingsLocked();
-        if (kind == .rom and source.member == null) app.menu.rememberRom(core.io, source.path);
+        if (app.audio) |audio| audio.buffer.discardQueued();
+        if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, app.storage.root, source.path);
+        LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.states.occupied);
-        app.menu.updateGameControls(true, false, .normal);
+        app.menu.updateGameControls(true, next.paused, next.speed);
         // Explicit save options belong to the first successfully opened cartridge.
         app.options.save = .{};
     }
@@ -798,8 +1391,8 @@ const App = struct {
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*current| current else return;
         if (game.history.cursor != null) return;
-        const stopping = game.recording != null;
-        if (stopping) {
+        errdefer game.input_indicator.set(.failed);
+        if (game.recording != null) {
             try game.stopRecording(core.io);
         } else {
             const directory = try std.fmt.allocPrint(game.arena.allocator(), "{s}/{d}", .{
@@ -807,14 +1400,12 @@ const App = struct {
             });
             if (game.clock_path != null) Game.syncWallClock(game.machine, core.io);
             game.recording = try Recording.start(core.allocator, core.io, directory, game.machine);
+            const id = game.recording.?.state_identity;
+            if (!std.mem.eql(u8, &id, &game.states.identity)) game.indexGame(core.io, app.storage, id);
             if (game.machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
+            game.input_indicator.set(.active);
             std.log.info("recording session to {s}", .{directory});
         }
-        core.windows.lock();
-        defer core.windows.unlock();
-        try core.fmtTitle(app.window_id, "{s} · {s}", .{
-            game.title, if (stopping) "Recording saved" else "Recording session",
-        });
     }
 
     fn rewindTitle(app: *App, game: *Game) void {
@@ -833,15 +1424,20 @@ const App = struct {
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
         const game = if (app.game) |*current| current else return;
-        if (game.history.count == 0 or game.history.cursor != null) return;
+        if (try app.beginRewindLocked(game, true)) app.rewind_key = key;
+    }
+
+    fn beginRewindLocked(app: *App, game: *Game, automatic: bool) !bool {
+        const io = app.core.io;
+        if (game.history.count == 0 or game.history.cursor != null) return false;
         try game.stopRecording(io);
         game.history.begin(game.machine);
-        game.next_rewind_ns = std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms;
+        game.next_rewind_ns = if (automatic) std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms else null;
         game.frames_to_advance = 0;
         game.refresh_frame = true;
-        if (app.audio) |audio| audio.discardQueued();
-        app.rewind_key = key;
+        if (app.audio) |audio| audio.buffer.discardQueued();
         app.rewindTitle(game);
+        return true;
     }
 
     fn endRewind(app: *App) void {
@@ -850,12 +1446,16 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return;
-        if (game.history.cursor == null) return;
+        if (game.history.cursor == null or game.controller_rewind) return;
+        app.finishRewindLocked(game);
+    }
+
+    fn finishRewindLocked(app: *App, game: *Game) void {
+        game.controller_rewind = false;
         game.history.finish();
         game.rewind_strip = null;
         game.refresh_frame = true;
         game.next_rewind_ns = null;
-        app.keys.pressed_since_sample = 0;
         app.rewindTitle(game);
     }
 
@@ -864,13 +1464,17 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return false;
-        if (game.history.cursor == null) return false;
+        if (game.history.cursor == null or game.controller_rewind) return false;
+        app.moveRewindLocked(game, if (key == .left) .older else .newer);
+        return true;
+    }
+
+    fn moveRewindLocked(app: *App, game: *Game, direction: History.Direction) void {
         game.next_rewind_ns = null;
-        if (game.history.move(game.machine, if (key == .left) .older else .newer)) {
+        if (game.history.move(game.machine, direction)) {
             game.refresh_frame = true;
             app.rewindTitle(game);
         }
-        return true;
     }
 
     fn clickRewind(app: *App, pos: mach.Core.Position) void {
@@ -909,6 +1513,15 @@ const App = struct {
         };
         var events = core.events(.default);
         while (events.next()) |event| {
+            if (app.replay_path != null) {
+                switch (event) {
+                    .close => core.exit(),
+                    .key_press => |key| if (key.key == .space and !key.mods.super)
+                        app.handleCommand(.toggle_pause, 0) catch |err| std.log.warn("pausing replay: {s}", .{@errorName(err)}),
+                    else => {},
+                }
+                continue;
+            }
             switch (event) {
                 .close => core.exit(),
                 .mouse_press => |mouse| if (mouse.button == .left) app.clickRewind(mouse.pos),
@@ -924,9 +1537,6 @@ const App = struct {
                         switch (action) {
                             .recordSession => app.toggleRecording() catch |err| {
                                 std.log.err("session recording failed: {s}", .{@errorName(err)});
-                                core.windows.lock();
-                                defer core.windows.unlock();
-                                core.fmtTitle(app.window_id, "Zaza · Recording failed: {s}", .{@errorName(err)}) catch {};
                             },
                             .rewind => app.startRewind(key.key) catch |err| std.log.err("rewind failed: {s}", .{@errorName(err)}),
                             .fastForward => app.fast_forward_key = key.key,
@@ -934,13 +1544,16 @@ const App = struct {
                             .showFps => app.config.show_fps = !app.config.show_fps,
                         }
                     } else if (bindings.button(physicalKey(key.key))) |button| {
-                        app.keys.press(button);
+                        app.keys.buttons.press(button);
+                    } else if (bindings.turboButton(physicalKey(key.key))) |button| {
+                        app.keys.turbo_keys.press(button);
                     }
                 },
                 .key_release => |key| {
                     if (app.rewind_key == key.key) app.endRewind();
                     if (app.fast_forward_key == key.key) app.fast_forward_key = null;
-                    if (bindings.button(physicalKey(key.key))) |button| app.keys.release(button);
+                    if (bindings.button(physicalKey(key.key))) |button| app.keys.buttons.release(button);
+                    if (bindings.turboButton(physicalKey(key.key))) |button| app.keys.turbo_keys.release(button);
                 },
                 else => {},
             }
@@ -961,6 +1574,32 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        if (app.replay_path != null) {
+            if (app.replay_paused or app.replay_done) return;
+            const replay = if (app.replay) |*player| player else return;
+            replay.machine.setAudioCapture(if (app.audio) |audio| &audio.capture else null);
+            const advanced = replay.next() catch |err| {
+                app.replay_done = true;
+                core.windows.lock();
+                defer core.windows.unlock();
+                core.fmtTitle(app.window_id, "Replay stopped · {s}", .{@errorName(err)}) catch {};
+                return;
+            };
+            if (advanced) {
+                if (app.audio) |audio| audio.publish();
+            } else {
+                app.replay_done = true;
+                core.windows.lock();
+                defer core.windows.unlock();
+                core.fmtTitle(app.window_id, "{s} · Replay finished", .{app.replay_title}) catch {};
+            }
+            var pixels: video.Frame = undefined;
+            replay.machine.snapshotFrame(&pixels) catch {
+                pixels = @splat(@splat(black));
+            };
+            app.pending = pixels;
+            return;
+        }
         if (app.bindings_changed) app.keys = .{};
         app.pending_meters = null;
         if (app.audio) |audio| {
@@ -968,10 +1607,18 @@ const App = struct {
             if (app.show_meters and app.game != null)
                 app.pending_meters = .{ .peaks = @splat(0), .muted = audio.capture.muted_channels };
         }
-        if (app.managing_states) return;
+        app.pending_capture = .{};
+        app.pending_state_notice = null;
         const game = if (app.game) |*current| current else return;
+        const counting = app.track_playtime and app.playtime_focused.load(.monotonic) and
+            !app.managing_states and !game.paused and game.history.cursor == null;
+        game.playtime.sample(now_ns, counting);
+        if (game.controller_rewind) app.cancelControllerRewindLocked(game);
+        if (app.managing_states) return;
+        defer app.pending_capture = .{ .input = game.input_indicator.visible(now_ns), .video = game.video_indicator.visible(now_ns) };
+        app.pending_state_notice = game.state_notice.visible(now_ns);
         app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
-        const speed = game.speed.effective(app.fast_forward_key != null, game.paused);
+        const speed = game.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused);
         if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
         if (game.next_rewind_ns) |next| {
             if (now_ns >= next) {
@@ -984,7 +1631,7 @@ const App = struct {
         }
         if (game.refresh_frame) {
             game.refresh_frame = false;
-            app.keys.pressed_since_sample = 0;
+            app.keys.discardPending();
             var restored: video.Frame = undefined;
             game.machine.snapshotFrame(&restored) catch {
                 restored = @splat(@splat(black));
@@ -1005,7 +1652,7 @@ const App = struct {
         const machine = game.machine;
         if (game.clock_path != null and game.recording == null) Game.syncWallClock(machine, io);
         const frames = speed.framesPerTick();
-        if (app.audio) |audio| audio.setSourceRate(speed.audioRate());
+        if (app.audio) |audio| audio.buffer.setSourceRate(speed.audioRate());
 
         defer machine.setAudioCapture(if (app.audio) |audio| &audio.capture else null);
         var next_frame: video.Frame = undefined;
@@ -1020,7 +1667,7 @@ const App = struct {
             const offset = if (live) |audio| audio.pcm.written().len else 0;
             if (live == null) machine.setAudioCapture(if (game.movie != null and !game.movie_interrupted) &capture else null);
             game.history.beforeFrame(machine);
-            const buttons = app.keys.sample();
+            const buttons = app.keys.sample(@bitCast(app.controller_buttons.load(.acquire)));
             Cheats.Operation.runFrame(game.cheats.active, machine, buttons) catch |err| {
                 std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, machine.instructionAddress(), @errorName(err) });
                 app.failure = err;
@@ -1036,9 +1683,8 @@ const App = struct {
             if (capture_movie) {
                 game.movie.?.submit(&next_frame, if (live) |audio| audio.pcm.written()[offset..] else pcm.buffered()) catch |err| {
                     game.movie_interrupted = true;
-                    core.windows.lock();
-                    defer core.windows.unlock();
-                    core.fmtTitle(app.window_id, "{s} · Recording stopped ({s})", .{ game.title, @errorName(err) }) catch {};
+                    game.video_indicator.set(.failed);
+                    std.log.err("video recording interrupted: {s}", .{@errorName(err)});
                 };
             }
             if (game.recording) |*recording| {
@@ -1046,9 +1692,7 @@ const App = struct {
                     std.log.err("recording input failed: {s}", .{@errorName(err)});
                     recording.close(io);
                     game.recording = null;
-                    core.windows.lock();
-                    defer core.windows.unlock();
-                    core.fmtTitle(app.window_id, "{s} · Recording failed", .{game.title}) catch {};
+                    game.input_indicator.set(.failed);
                 };
             }
         }
@@ -1068,6 +1712,8 @@ const App = struct {
         app.display_meters = app.pending_meters;
         app.display_fps = app.config.show_fps;
         app.display_speed_notice = app.pending_speed_notice;
+        app.display_capture = app.pending_capture;
+        app.display_state_notice = app.pending_state_notice;
         if (app.pending) |next_frame| {
             app.frame = next_frame;
             app.pending = null;
@@ -1085,18 +1731,30 @@ const App = struct {
         defer target.release();
         const new_frame = renderer.uploaded_revision != app.frame_revision;
         renderer.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, new_frame and app.frame_revision != 0);
-        if (new_frame or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
-            (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
+        const sharpness = app.sharpness.load(.monotonic);
+        if (new_frame or sharpness != renderer.uploaded_sharpness or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
+            !std.meta.eql(renderer.uploaded_capture, app.display_capture) or !std.meta.eql(renderer.uploaded_state_notice, app.display_state_notice) or (app.display_fps and renderer.uploaded_fps != renderer.fps.tenths))
         {
-            renderer.upload(window.queue, &app.frame, app.display_fps, app.display_speed_notice, app.display_meters);
+            renderer.upload(window.queue, &app.frame, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice, app.display_capture);
+            if (renderer.mmpx) |*pass| pass.valid = false;
+            renderer.uploaded_sharpness = sharpness;
             renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
+            renderer.uploaded_capture = app.display_capture;
+            renderer.uploaded_state_notice = app.display_state_notice;
             renderer.uploaded_revision = app.frame_revision;
             renderer.overlay_enabled = app.display_fps;
             renderer.uploaded_fps = renderer.fps.tenths;
         }
         const encoder = window.device.createCommandEncoder(&.{});
         defer encoder.release();
+        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
+        const filter = app.filtering.load(.monotonic).atViewport(viewport.width, viewport.height);
+        const group = if (filter == .mmpx) blk: {
+            if (renderer.mmpx == null)
+                renderer.mmpx = MmpxPass.init(window.device, renderer.texture, renderer.bind_layout);
+            break :blk renderer.mmpx.?.prepare(encoder);
+        } else renderer.bind_group;
         const pass = encoder.beginRenderPass(&gpu.RenderPassDescriptor.init(.{
             .color_attachments = &.{.{
                 .view = target,
@@ -1106,14 +1764,14 @@ const App = struct {
             }},
         }));
         defer pass.release();
-        const viewport = Viewport.fit(window.framebuffer_width, window.framebuffer_height, app.fractional_scaling.load(.monotonic));
         if (viewport.width > 0 and viewport.height > 0) {
             pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setPipeline(renderer.pipeline);
-            pass.setBindGroup(0, renderer.bind_group, &.{});
-            // The shader reads profile bits 0–1 and the bicubic flag in bit 2.
-            const filter_bit: u32 = @intFromBool(app.bicubic.load(.monotonic));
-            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2));
+            pass.setBindGroup(0, group, &.{});
+            // Profile in bits 0–1, bicubic in bit 2, LCD grid strength in bits 3–4.
+            const filter_bit: u32 = @intFromBool(filter == .bicubic);
+            const grid = @import("../media/processed_screenshot.zig").gridStrength(viewport.width, viewport.height, app.pixel_grid.load(.monotonic));
+            pass.draw(3, 1, 0, app.display_profile.load(.monotonic) | (filter_bit << 2) | (grid << 3));
         }
         pass.end();
         const command = encoder.finish(&.{});
@@ -1122,7 +1780,13 @@ const App = struct {
     }
 
     pub fn deinit(app: *App, io: std.Io) !void {
+        objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
+        defer Players.forgetTitle();
+        app.gamepad.hid.stop();
         app.app_thread.join();
+        if (app.replay_arena) |*arena| arena.deinit();
+        defer app.closeAudio();
+        app.flushPlaytimeLocked();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|
@@ -1132,8 +1796,18 @@ const App = struct {
                 app.game = null;
             }
             try game.flush(io);
+            if (app.failure == null) {
+                LastSession.write(app.core.allocator, io, app.storage.root, .{
+                    .cartridge = game.cartridge_source,
+                    .paused = game.paused,
+                    .speed = game.speed,
+                    .battery_digest = LastSession.batteryDigest(game.machine, if (game.save) |save| save.exists else false),
+                }, game.states, game.machine) catch |err| Menu.showError("Couldn’t save the last session", LastSession.filename, err);
+            }
         }
         if (app.renderer) |renderer| {
+            if (renderer.mmpx) |mmpx| mmpx.deinit();
+            renderer.bind_layout.release();
             renderer.bind_group.release();
             renderer.pipeline.release();
             renderer.texture.release();
@@ -1151,7 +1825,8 @@ const Viewport = struct {
         const w: f32 = @floatFromInt(window_w);
         const h: f32 = @floatFromInt(window_h);
         const maximum = @min(w / video.width, h / video.height);
-        const scale = if (fractional) maximum else @floor(maximum);
+        // Sub-native windows still need a visible picture on a lower-density screen.
+        const scale = if (fractional or maximum < 1) maximum else @floor(maximum);
         const width = @min(w, scale * video.width);
         const height = @min(h, scale * video.height);
         return .{ .x = @floor((w - width) / 2), .y = @floor((h - height) / 2), .width = width, .height = height };
@@ -1169,15 +1844,20 @@ fn physicalKey(key: mach.Core.KeyButtonID) Config.Key {
 }
 
 const Renderer = struct {
+    bind_layout: *gpu.BindGroupLayout,
+    mmpx: ?MmpxPass = null,
     pipeline: *gpu.RenderPipeline,
     bind_group: *gpu.BindGroup,
     texture: *gpu.Texture,
     fps: Fps = .{},
     overlay_enabled: bool = false,
     uploaded_fps: ?u16 = null,
+    uploaded_sharpness: u8 = 0,
     uploaded_revision: ?u64 = null,
     uploaded_meters: ?Fps.Meters = null,
     uploaded_speed: ?Config.Speed = null,
+    uploaded_capture: Fps.Capture = .{},
+    uploaded_state_notice: ?Fps.StateNotice = null,
 
     const size = gpu.Extent3D{ .width = video.width, .height = video.height };
 
@@ -1198,7 +1878,6 @@ const Renderer = struct {
                 false,
             )},
         }));
-        defer bind_layout.release();
         const bind_group = device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
             .layout = bind_layout,
             .entries = &.{gpu.BindGroup.Entry.initTextureView(0, view)},
@@ -1219,19 +1898,22 @@ const Renderer = struct {
             .vertex = .{ .module = shader, .entry_point = "vertex_main" },
             .fragment = &fragment,
         });
-        return .{ .pipeline = pipeline, .bind_group = bind_group, .texture = texture };
+        return .{ .pipeline = pipeline, .bind_layout = bind_layout, .bind_group = bind_group, .texture = texture };
     }
 
-    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters) void {
+    fn upload(self: *const Renderer, queue: *gpu.Queue, pixels_rgb: *const video.Frame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice, capture: Fps.Capture) void {
         var pixels: [video.height][video.width][4]u8 = undefined;
-        for (&pixels, pixels_rgb) |*target_row, *source_row| {
+        var sharpened: video.Frame = undefined;
+        for (&pixels, Sharpness.apply(pixels_rgb, sharpness, &sharpened)) |*target_row, *source_row| {
             for (target_row, source_row) |*target, source| {
                 target.* = .{ source.red, source.green, source.blue, 255 };
             }
         }
         if (show_fps) self.fps.draw(&pixels);
         if (speed) |value| Fps.drawLabel(&pixels, value.label(), 3);
+        if (state_notice) |notice| notice.draw(&pixels, if (speed != null) 11 else 2);
         if (meters) |levels| levels.draw(&pixels);
+        capture.draw(&pixels, show_fps);
         queue.writeTexture(&.{ .texture = self.texture }, &.{
             .bytes_per_row = video.width * 4,
             .rows_per_image = video.height,

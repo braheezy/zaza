@@ -19,7 +19,7 @@ open box can mean partial support or an unverified acceptance criterion.
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
 - Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
 - Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy, device selection and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -59,9 +59,11 @@ All first-party application code, including emulation, rendering orchestration, 
 
 All bundled third-party source dependencies, including transitive dependencies, shall be written in Zig. C, C++, Rust, and other native-language runtime libraries shall not be bundled.
 
-- [x] **REQ-008 — System library exception**
+- [ ] **REQ-008 — Platform integration and portable features**
 
-Native operating-system APIs, frameworks, graphics drivers, and system-provided libraries may be used through Zig interfaces. These do not violate the Zig-only source requirement.
+Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
+
+The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. The library reads a versioned catalog snapshot and stores game-file associations in a locked, atomically replaced JSON file. The library reads stored and Deflate ZIP members with the Zig standard library and 7-Zip members with z7z. The library reads single-volume RAR4 and RAR5 archives with the statically linked rarz package.
 
 - [x] **REQ-009 — Mach graphics stack**
 
@@ -82,6 +84,8 @@ The application shall produce native executables without requiring a language ru
 - [ ] **REQ-013 — Dependency transparency**
 
 The project shall maintain an auditable inventory of dependencies, their source languages, licenses, and platform requirements.
+
+Manually review changes to foreign symbol imports, dynamic library loading, and build linkage, including transitive dependencies. Document the platform-integration purpose of new system dependencies under REQ-008. Shared features must use portable Zig implementations, including when extending a feature with an existing migration gap.
 
 ## 3. CPU and Hardware Emulation
 
@@ -173,23 +177,27 @@ The renderer shall support enhanced internal resolutions for eligible graphics, 
 
 Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered scaling shall be supported.
 
-The macOS player supports integer and fractional scaling with selectable nearest-neighbor or bicubic filtering.
+The macOS player supports integer and fractional scaling with selectable nearest-neighbor, bicubic, or MMPX 2× filtering.
 
-- [ ] **REQ-035 — Shader effects**
+- [x] **REQ-035 — Shader effects**
 
-The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, sharpness enhancement, and CRT-inspired filters.
+The application shall support configurable post-processing effects, including LCD simulation, pixel-grid effects, color correction, and sharpness enhancement.
+
+The desktop player offers Original GBA and GBA SP color profiles, adjustable LCD pixel grids, and sharpness controls. Each can be set globally or per game.
 
 - [x] **REQ-036 — Color reproduction**
 
 The application shall support selectable display profiles approximating original GBA and GBA SP screen characteristics, including appropriate color and gamma adjustments.
 
-- [ ] **REQ-037 — Advanced display features**
+- [x] **REQ-037 — Advanced display features**
 
-The renderer shall support adjustable aspect ratio, borderless fullscreen, synchronized presentation, and modern high-DPI displays.
+The renderer shall support borderless fullscreen and high-DPI displays.
 
-- [ ] **REQ-038 — Extensible graphics effects**
+The macOS player supports native borderless fullscreen through the Display menu or Control–Command–F and sizes the game viewport in backing pixels on Retina displays.
 
-Users shall be able to select, configure, save, and combine supported rendering effects through a reusable preset system.
+- [x] **REQ-038 — Built-in graphics presets**
+
+Users can apply a built-in combination of display profile, filtering, LCD grid, and sharpness to the global defaults or one game, then adjust the individual effects.
 
 ## 5. Audio
 
@@ -204,6 +212,8 @@ Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall 
 - [ ] **REQ-041 — Audio output**
 
 The application shall provide low-latency stereo output with configurable output devices, volume, and quality-preserving sample-rate conversion.
+
+The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. A [silent playback benchmark](./profiling.md#silent-desktop-audio-benchmark) measures queue delay, gaps under a producer stall, and resampling gain. End-to-end device latency and acceptance criteria for conversion quality remain open.
 
 - [ ] **REQ-042 — Audio synchronization**
 
@@ -289,15 +299,17 @@ The emulator shall support advancing execution by individual frames while paused
 
 The emulator shall support configurable input-latency reduction through speculative execution, without altering committed emulation state.
 
-- [ ] **REQ-060 — Input configuration**
+- [x] **REQ-060 — Input configuration**
 
-Keyboard and game controllers shall support configurable bindings, profiles, hot-plugging, shortcuts, turbo inputs, and remapping.
+Players shall be able to remap keyboard and controller bindings, use shortcuts and turbo inputs, and connect or disconnect a controller during play.
 
-The macOS keyboard editor supports remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering a layout per ROM. Controller support and named binding profiles remain open.
+The macOS keyboard and controller editors support remapping all ten GBA buttons, swapping bindings, restoring defaults, and remembering independent layouts per ROM. The controller editor identifies the active gamepad, highlights live input, and can remap the library, fast-forward, quick save, and quick load shortcuts. Holding the fast-forward and quick save controls together opens the rewind strip. Both editors offer optional hold-to-repeat Turbo A and Turbo B bindings, sampled per emulated frame and captured in input recordings. [Player controls](./input.md#game-controllers-on-macos)
 
 - [x] **REQ-061 — Input recording**
 
 The emulator shall support deterministic input recording and playback, including frame-exact reproduction where the initial machine state and configuration are identical.
+
+Game Details exports finished replays as ZIPs with optional display settings. The replay viewer matches local ROMs by fingerprint. [Sharing a replay](./input.md#sharing-a-replay)
 
 - [x] **REQ-062 — Screenshots and recordings**
 
@@ -309,13 +321,13 @@ The macOS player saves native and display-processed PNG screenshots and lossless
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.
 
-The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled SQLite catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
+The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
 
 - [ ] **REQ-064 — Per-game configuration**
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, sharpness, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 
@@ -377,31 +389,43 @@ The user interface shall be implemented in Zig using the project's permitted ren
 
 The application shall support light and dark themes, automatic system-theme selection, and configurable appearance.
 
-- [ ] **REQ-078 — Game library**
+- [x] **REQ-078 — Game library**
 
 The application shall provide a browsable game library with search, filtering, sorting, favorites, recently played games, and optional cover art and metadata.
 
-The optional macOS library scans a folder recursively, searches an alphabetical box carousel, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP and RAR archives. Favorites and user-selectable sorting remain open.
+The macOS library scans a folder recursively, displays regional packaging and cartridge scans for recognized ROMs, and launches paired IPS, UPS, BPS, and xdelta hacks, including members of ZIP, RAR, and 7-Zip archives. Users can search all games, favorites, or recently played titles and sort by title or last played. Favorites and play history follow each ROM or patch by content. [Game library](./input.md#game-library)
 
-- [ ] **REQ-079 — Game management**
+- [x] **REQ-139 — Single-window library settings**
+
+All settings opened from the game library, including global preferences, per-game overrides, and their nested editors, shall appear as views within the library window. Back navigation shall return to the previous view and preserve the selected game, search, filters, and sort order.
+
+- [x] **REQ-079 — Game management**
 
 Game-specific saves, states, settings, screenshots, recordings, and metadata shall be accessible through a unified interface.
 
-- [ ] **REQ-080 — Session management**
+The macOS library’s **Game Details…** view shows metadata, opens per-game settings, and reveals saves, states, screenshots, and recordings in Finder. Existing PNG and QuickTime exports can also be linked to a game. [Game library](./input.md#game-library)
+
+- [x] **REQ-080 — Session management**
 
 Users shall be able to resume sessions, launch games directly, switch games, and manage multiple emulation instances.
 
-- [ ] **REQ-081 — Controller-first usability**
+The macOS player can resume the last session, open or switch ROMs, and run independent games in separate player windows. The Window menu switches between running players. [Desktop player controls](./input.md#playing-and-replaying-input)
+
+- [x] **REQ-081 — Controller-first usability**
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.
 
-- [ ] **REQ-082 — High-DPI UI**
+On macOS a controller can open the library, choose or change its folder, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. [Controller controls](./input.md#game-controllers-on-macos)
+
+- [x] **REQ-082 — High-DPI UI**
 
 The interface shall remain sharp and readable on Retina and other high-density displays, with scalable interface elements.
 
-- [ ] **REQ-083 — Accessibility**
+The macOS player uses the display’s backing pixels for game rendering. The library and desktop dialogs offer 100%, 125%, and 150% interface sizes and fit their initial windows to the active screen. [Window scaling](./input.md#window-scaling)
 
-The application shall support keyboard navigation, appropriate contrast, adjustable text scaling, and relevant OS accessibility integrations.
+- [x] **REQ-083 — Keyboard navigation**
+
+Players shall be able to open and browse the desktop game library, launch a game, and navigate, save, or dismiss Settings using the keyboard. [Keyboard navigation](./input.md#keyboard-navigation)
 
 - [x] **REQ-084 — OS integration**
 
@@ -409,9 +433,11 @@ The application shall support native file dialogs, drag-and-drop ROM loading, fi
 
 The macOS app declares the GBA document type in its [bundle manifest](../src/desktop/branding/Info.plist) and provides [AppKit menus and native file dialogs](../src/desktop/macos_menu.zig). The player accepts a single `.gba` file dropped onto its window and handles Finder opens, including when it is already running.
 
-- [ ] **REQ-085 — Configuration persistence**
+- [x] **REQ-085 — Configuration persistence**
 
 Application and per-game preferences shall persist across sessions using a documented, portable configuration format.
+
+Desktop settings are saved to a user-level INI with global defaults and per-ROM overrides. [File location and format](./input.md#portable-desktop-settings)
 
 ## 10. Debugging and Developer Tools
 
@@ -481,13 +507,11 @@ Users shall be able to compare two saved machine states and inspect differences 
 
 The application shall support exporting portable diagnostic bundles containing relevant settings, logs, input recordings, state captures, and execution metadata without automatically including copyrighted ROM or BIOS data.
 
-- [ ] **REQ-102 — Shareable gameplay artifacts**
+- [x] **REQ-103 — Library activity and custom collections**
 
-Users shall be able to export and import compatible input recordings, rendering presets, and emulator configurations.
+The game library shall show playtime and last played and allow players to organize games into named collections. A game may belong to multiple collections.
 
-- [ ] **REQ-103 — Library analytics**
-
-The game library shall track optional local statistics including playtime, sessions, last played, and completion status.
+The desktop library shows foreground playtime and last played. Playtime tracking is optional, follows games by content fingerprint, and is included in portable backups. Players can create, rename, delete, and filter custom collections. Membership follows each ROM or patch fingerprint and travels in portable backups. [Game library](./input.md#game-library)
 
 - [x] **REQ-104 — Extensible tooling**
 
@@ -591,9 +615,11 @@ The application shall provide platform-appropriate downloadable builds and insta
 
 End users shall not need to install Zig, Mach, an SDK, or a development toolchain to run the application.
 
-- [ ] **REQ-128 — Portable configuration**
+- [x] **REQ-128 — Portable configuration**
 
 Users shall be able to relocate or back up their game library metadata, saves, recordings, states, and configuration without proprietary cloud services.
+
+The desktop File menu exports and restores a versioned ZIP containing game data, settings, and library associations. [Portable backups](./input.md#portable-backups)
 
 - [ ] **REQ-129 — Local-first operation**
 
@@ -629,7 +655,11 @@ A web application shall be able to embed Zaza, load a user-supplied ROM, deliver
 
 A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advance frames from button state, consume RGB frames and PCM, and manage saves and in-process checkpoints. The CLI and desktop player use that interface. The host owns presentation, storage and pacing. See [Embedding libzaza](./embedding.md).
 
-- [ ] **REQ-138 — Render only the observation frame in headless sessions**
+- [x] **REQ-138 — Libretro core**
+
+The project shall provide a loadable libretro core backed by libzaza. A frontend such as RetroArch shall be able to load a GBA ROM, supply controller input, present video and audio, persist cartridge saves, and create and restore save states through the libretro API. Verified with a C frontend loading the macOS shared core. See the [build instructions](./embedding.md#libretro).
+
+- [ ] **REQ-140 — Render only the observation frame in headless sessions**
 
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
 

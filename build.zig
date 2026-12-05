@@ -31,6 +31,11 @@ pub fn build(b: *Build) void {
     };
     // For lsp feedback
     const check = b.step("check", "Compile the frontends without installing them");
+    const retro_module = frontendModule(b, target, optimize, "src/libretro.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const retro = b.addLibrary(.{ .name = "zaza_libretro", .linkage = .dynamic, .root_module = retro_module });
+    const retro_step = b.step("libretro", "Install the Zaza libretro core");
+    retro_step.dependOn(notices);
+    retro_step.dependOn(&b.addInstallArtifact(retro, .{}).step);
     // Headless usage
     const cli_step = b.step("cli", "Install the headless CLI");
     cli_step.dependOn(notices);
@@ -41,20 +46,33 @@ pub fn build(b: *Build) void {
     const branches = b.addExecutable(.{ .name = "zaza-bench-branches", .root_module = branch_module });
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
 
+    const audio_buffer = frontendModule(b, target, optimize, "src/desktop/playback_buffer.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const audio_bench = frontendModule(b, target, optimize, "test/bench_audio.zig", &.{
+        .{ .name = "playback_buffer", .module = audio_buffer },
+        .{ .name = "libzaza", .module = lib },
+    });
+    const audio = b.addExecutable(.{ .name = "zaza-bench-audio", .root_module = audio_bench });
+    runStep(b, "bench-audio", "Measure desktop audio buffering and resampling without an output device", b.addRunArtifact(audio));
+
     const navigation = frontendModule(b, target, optimize, "src/pallet_town_example.zig", &.{.{ .name = "libzaza", .module = lib }});
     const example = b.addExecutable(.{ .name = "pallet-town", .root_module = navigation });
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
 
     // Tests
     const desktop_supported = target.result.os.tag == .macos and b.dep_prefix.len == 0;
-    addTests(b, target, optimize, bios, parser.module("ini"), block_jit);
+    const archive = archiveReader(b, target, optimize) orelse return;
+    // The upstream CLI's build script only accepts desktop targets. Resolve its
+    // sources on the host and compile the archive library for Zaza's target.
+    const rar = b.lazyDependency("rarz", .{}) orelse return;
+    const bindings = rarBindings(b, rar, target, optimize);
+    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings, block_jit);
     addCpuTests(b, optimize);
 
     // Desktop app
     const desktop = b.step("desktop", "Install the macOS desktop player");
     if (desktop_supported) {
         desktop.dependOn(notices);
-        addDesktop(b, target, optimize, imports, check, desktop, parser);
+        addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"));
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
@@ -114,7 +132,35 @@ fn installFrontend(b: *Build, step: *Build.Step, name: []const u8, module: *Modu
     return exe;
 }
 
-fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency) void {
+// Upstream's module root exports the C ABI. Expose the decoder and apply the
+// header bounds checks in the build cache, leaving fetched sources untouched.
+fn archiveReader(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*Module {
+    const dep = b.lazyDependency("z7z", .{ .target = target, .optimize = optimize }) orelse return null;
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &.{ "reader.zig", "metadata.zig" } });
+    inline for (.{ "reader.zig", "metadata.zig" }) |name| {
+        const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
+        const patched = patch.addOutputFileArg(name);
+        patch.addFileArg(dep.path("src/" ++ name));
+        patch.addFileArg(b.path("vendor/z7z/" ++ name ++ ".patch"));
+        _ = files.addCopyFile(patched, name);
+    }
+    const root = files.addCopyFile(b.path("vendor/z7z/reader_module.zig"), "reader_module.zig");
+    const bz = dep.module("z7z").import_table.get("bzip2z").?;
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "bzip2z", .module = bz }} });
+}
+
+fn rarBindings(b: *Build, dep: *Build.Dependency, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *Module {
+    const core = b.createModule(.{ .root_source_file = dep.path("src/lib/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    if (target.result.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(target.result.cpu.features, .crc)) {
+        core.addCSourceFile(.{ .file = dep.path("src/lib/crc32_arm.c"), .flags = &.{ "-march=armv8-a+crc", "-O3" } });
+    }
+    const bindings = b.addTranslateC(.{ .root_source_file = dep.path("include/rarz.h"), .target = target, .optimize = optimize }).createModule();
+    bindings.linkLibrary(b.addLibrary(.{ .name = "rarz", .linkage = .static, .root_module = core }));
+    return bindings;
+}
+
+fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
         .optimize = optimize,
@@ -123,15 +169,17 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }) orelse return;
     const mach = dep.module("mach");
     const app = frontendModule(b, target, optimize, "src/app.zig", imports);
+    app.addImport("z7z", archive);
     app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
-    app.linkSystemLibrary("archive", .{});
-    app.linkSystemLibrary("sqlite3", .{});
+    app.addImport("rarz", rar);
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
     app.linkFramework("WebKit", .{});
+    app.linkFramework("GameController", .{});
+    app.linkFramework("IOKit", .{});
     const player = installFrontend(b, desktop, "zaza", app, check);
     const bundle = "Zaza.app/Contents/";
     desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);
@@ -140,18 +188,25 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
+    desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
+    desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
+    inline for (.{ "mmpx", "z7z", "bzip2z" }) |name| {
+        const license = b.path("vendor/" ++ name ++ "/LICENSE");
+        desktop.dependOn(&b.addInstallFile(license, bundle ++ "Resources/licenses/" ++ name ++ "/LICENSE").step);
+        desktop.dependOn(&b.addInstallFile(license, "share/licenses/" ++ name ++ "/LICENSE").step);
+    }
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
-fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, block_jit: bool) void {
+fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module, block_jit: bool) void {
     const rom = b.addWriteFiles().add("direct-sound.gba", &@import("test/direct_sound_rom.zig").rom);
     const install = b.addInstallFile(rom, "roms/direct-sound.gba");
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
     addNativeBackend(b, module, target, block_jit);
-    module.linkSystemLibrary("sqlite3", .{});
-    if (target.result.os.tag == .macos) module.linkSystemLibrary("archive", .{});
+    module.addImport("rarz", rar);
+    module.addImport("z7z", archive);
     module.addImport("libzaza", module);
     module.addImport("ini", ini);
     module.addAnonymousImport("direct_sound_rom", .{ .root_source_file = rom });

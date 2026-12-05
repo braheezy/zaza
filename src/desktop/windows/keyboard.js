@@ -19,6 +19,7 @@ function physical(code) {
   return names[code];
 }
 function label(key) {
+  if (key === 'none') return 'Unassigned';
   const symbols = {left:'←', right:'→', up:'↑', down:'↓', left_shift:'L Shift', right_shift:'R Shift',
     left_bracket:'[',right_bracket:']',semicolon:';',apostrophe:"'",comma:',',period:'.',slash:'/',minus:'−',equal:'=',backslash:'\\',grave:'`'};
   return symbols[key] ?? (digits.includes(key) ? String(digits.indexOf(key)) : key.length === 1 ? key.toUpperCase() : key[0].toUpperCase()+key.slice(1));
@@ -29,7 +30,7 @@ function render(text = message) {
     const caption = document.createElement('small');
     caption.textContent = name.toUpperCase();
     button.replaceChildren(caption, document.createTextNode(label(key)));
-    button.setAttribute('aria-label', name + ', ' + key.replaceAll('_',' '));
+    button.setAttribute('aria-label', name + ', ' + label(key));
     button.classList.toggle('active', button === target);
   }
   status.textContent = text;
@@ -38,7 +39,7 @@ function render(text = message) {
 function finish() { target = conflict = null; render(); }
 for (const button of controls) button.onclick = () => {
   target = button; conflict = null; button.focus();
-  render('Press a key for ' + button.dataset.name.toUpperCase() + ', or Escape to cancel.');
+  render('Press a key for ' + button.dataset.name.toUpperCase() + (button.hasAttribute('data-turbo') ? '. Delete clears it. Escape cancels.' : ', or Escape to cancel.'));
 };
 document.addEventListener('keydown', event => {
   if (event.code === 'Tab') {
@@ -52,15 +53,29 @@ document.addEventListener('keydown', event => {
   if (conflict && event.code === 'Escape') {
     event.preventDefault(); target.focus(); finish(); return;
   }
+  if (!target && event.code === 'Escape') {
+    event.preventDefault();
+    if (!event.repeat) cancel.click();
+    return;
+  }
   if (!target || conflict) return;
   event.preventDefault();
   if (event.repeat) return;
   if (event.code === 'Escape') { finish(); return; }
+  if (target.hasAttribute('data-turbo') && (event.code === 'Delete' || event.code === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    target.dataset.key = 'none'; finish(); return;
+  }
   const key = physical(event.code);
   if (!key || event.metaKey || event.altKey || event.ctrlKey || reserved.has(key)) {
     render('Choose another key. This key or shortcut is unavailable.'); return;
   }
   conflict = controls.find(button => button !== target && button.dataset.key === key);
+  if (conflict && target.dataset.key === 'none' && !conflict.hasAttribute('data-turbo')) {
+    const owner = conflict.dataset.name.toUpperCase();
+    conflict = null;
+    render(label(key) + ' is assigned to ' + owner + '. Choose a free key or rebind that button first.');
+    return;
+  }
   if (conflict) {
     render(label(key) + ' controls ' + conflict.dataset.name.toUpperCase() + '. Swap the two bindings?');
     swap.focus(); return;

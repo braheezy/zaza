@@ -1,7 +1,25 @@
-<section id="carousel" aria-label="Game carousel">
-  <div class="showcase">
-    <button class="neighbor previous" aria-label="Previous game"><span></span></button>
-    <button class="neighbor next" aria-label="Next game"><span></span></button>
+<section id="carousel" aria-label="Library browser">
+  <select id="title-list" size="16" aria-label="Library titles"></select>
+  <section id="archive-nav" hidden aria-labelledby="archive-name">
+    <button id="archive-back">← Library</button>
+    <h2 id="archive-name"></h2>
+    <p id="archive-count"></p>
+    <select id="archive-members" size="11" aria-label="Patch files"></select>
+    <div class="controls"><button class="game" id="extract-patch">Extract patch</button><button id="archive-collections" hidden>Collections…</button><button id="order-archive">Patch order…</button><span id="extract-status" role="status"></span></div>
+  </section>
+  <dialog id="patch-order" aria-labelledby="order-heading">
+    <h2 id="order-heading">Patch order</h2>
+    <p>Put the main patch first, then add optional patches in the author’s order.</p>
+    <label for="order-add-file">Available patches</label>
+    <div class="order-add"><select id="order-add-file"></select><button id="order-add">Add</button></div>
+    <label for="order-files">Apply in this order</label>
+    <select id="order-files" size="5"></select>
+    <div class="controls"><button id="order-up">Move up</button><button id="order-down">Move down</button><button id="order-remove">Remove</button></div>
+    <div class="controls order-footer"><button id="order-cancel">Cancel</button><button class="game" id="order-play">Play with patches</button></div>
+  </dialog>
+  <div class="preview"><div class="showcase">
+    <button class="neighbor previous" aria-label="Previous game"><span><b></b></span></button>
+    <button class="neighbor next" aria-label="Next game"><span><b></b></span></button>
     <button id="object" aria-label="View cartridge">
       <span id="box">
         <span class="face front"><b></b></span>
@@ -26,17 +44,26 @@
     <div class="position"><button id="prev" aria-label="Previous game">‹</button><output id="counter"></output><button id="next" aria-label="Next game">›</button></div>
   </div>
   <div class="details">
-    <div class="identity" aria-live="polite"><h2></h2><p id="description"></p></div>
-    <div class="controls"><button id="flip">Flip box</button><button id="inspect">View cartridge</button><button class="game" id="play">Play game</button></div>
+    <div class="identity" aria-live="polite"><h2></h2><p id="description"></p><small id="playtime" hidden></small></div>
+    <div class="controls main-actions">
+      <button class="game" id="open-archive" hidden>Browse patches</button><button class="game" id="play">Play game</button>
+      <button id="favorite" aria-pressed="false">Favorite</button>
+      <details id="game-actions"><summary>Actions</summary><div>
+        <button id="game-details" data-action="game_details">Game details…</button>
+        <button id="game-collections" hidden>Collections…</button>
+        <button id="flip">Flip box</button><button id="inspect">View cartridge</button>
+        <button id="order-loose" hidden>Patch order…</button>
+        <button id="choose-cover" hidden>Choose cover…</button>
+        <button id="match-hack" hidden></button><button class="pair" hidden data-action="choose_patch_base"></button>
+      </div></details>
+    </div>
     <nav id="family" aria-label="Base game and ROM hacks" hidden></nav>
-    <button id="choose-cover" hidden>Choose cover…</button>
     <dialog id="cover-picker" aria-labelledby="cover-heading">
       <h2 id="cover-heading">Choose cover</h2>
       <p id="cover-title"></p>
       <div id="cover-options"></div>
       <div class="controls"><button id="automatic-cover">Use automatic cover</button><button id="cancel-cover">Cancel</button></div>
     </dialog>
-    <button id="match-hack" hidden></button>
     <dialog id="hack-picker" aria-labelledby="picker-title">
       <h2 id="picker-title">Match RHDN entry</h2>
       <p id="picker-patch"></p>
@@ -45,6 +72,16 @@
       <p id="hack-empty" hidden>No matching entries in the local catalog.</p>
       <div class="controls"><button id="clear-match">Clear assignment</button><button id="cancel-match">Cancel</button><button class="game" id="use-match">Use entry</button></div>
     </dialog>
-    <button class="pair" hidden data-action="choose_patch_base"></button>
-  </div>
+  </div></div>
 </section>
+
+<dialog id="collection-editor" aria-labelledby="collection-heading">
+  <h2 id="collection-heading">Collections</h2>
+  <p id="collection-game"></p>
+  <fieldset id="collection-members" aria-label="Game membership"></fieldset>
+  <form id="collection-form"><label for="collection-name">New collection</label>
+    <div><input id="collection-name" maxlength="80" required><button type="submit">Create and add</button></div>
+  </form>
+  <p id="collection-error" role="status"></p>
+  <footer><button id="delete-collection" hidden>Delete collection…</button><button id="collections-done">Done</button></footer>
+</dialog>

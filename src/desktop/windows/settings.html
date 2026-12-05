@@ -1,39 +1,65 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark">
 <style>
-*{box-sizing:border-box}body{margin:24px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
+*{box-sizing:border-box}body{max-width:660px;margin:18px auto;padding:0 20px;background:Canvas;color:CanvasText;font:14px -apple-system,system-ui}
 header,footer,.row,.control{display:flex;align-items:center;justify-content:space-between;gap:12px}
-h1{font-size:23px;margin:0}select,button{font:inherit}header select{max-width:68%}
-.card{margin:18px 0;border:1px solid color-mix(in srgb,CanvasText 18%,transparent);border-radius:10px;overflow:hidden}
-.row{padding:12px;background:color-mix(in srgb,CanvasText 3%,Canvas)}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
+h1{font-size:18px;margin:0}select,button{font:inherit}header select{max-width:68%}
+.card{margin:14px 0;border-block:1px solid color-mix(in srgb,CanvasText 18%,transparent)}
+.row{padding:9px 0}.row+.row{border-top:1px solid color-mix(in srgb,CanvasText 12%,transparent)}
 footer{justify-content:flex-end}button{padding:3px 14px}
 [hidden]{display:none!important}fieldset{border:0;margin:0;padding:0}
-nav{display:flex;gap:4px;margin-bottom:20px}nav label{position:relative;cursor:pointer;padding:5px 15px;border-radius:6px}
-nav label:has(:checked){background:color-mix(in srgb,CanvasText 12%,Canvas);font-weight:600}
+nav{display:flex;gap:3px;padding:3px;border-radius:6px;background:color-mix(in srgb,CanvasText 7%,Canvas);margin:14px 0}nav label{flex:1;text-align:center;position:relative;cursor:pointer;padding:5px;border-radius:4px}
+nav label:has(:checked){background:Canvas;box-shadow:0 1px 3px #0002;font-weight:600}
 nav label:focus-within{outline:2px solid Highlight}nav input{position:absolute;opacity:0}
 #input p,#launch{font-size:13px;color:color-mix(in srgb,CanvasText 74%,Canvas)}
 .stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
+#audio-output{max-width:62%;min-width:0}
 #channels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
 #game-name{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #override-list{max-height:270px;overflow:auto}
 #override-list small{display:block;margin-top:3px;color:color-mix(in srgb,CanvasText 72%,Canvas)}
 #overrides button{flex-shrink:0}#overrides{margin-bottom:18px}
+#controller-editor{color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:12px;padding:18px;width:min(440px,88vw)}
+#controller-editor::backdrop{background:#1116}
+#controller-editor h2{margin:0;font-size:18px}
+#controller-name,#capture-status{margin:6px 0 12px;font-size:13px}
+#controller-bindings{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#controller-bindings button{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;padding:6px 8px}
+#controller-bindings small{font-size:11px}
+#controller-bindings .held{background:Highlight;color:HighlightText}
+#controller-bindings [aria-pressed=true]{outline:2px solid Highlight}
+#controller-editor footer{flex-wrap:wrap;margin-top:10px}
 </style>
-<nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
-<header><h1 id="heading">Display</h1><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
+<header><div class="settings-location"><button id="settings-back" hidden></button><h1>Settings</h1></div><select id="scope" aria-label="Settings scope"><option value="defaults">Defaults for all games</option></select><span id="game-name" hidden></span></header>
+<div class="workspace"><nav aria-label="Settings pane"><label><input type="radio" name="pane" value="display" checked>Display</label><label><input type="radio" name="pane" value="input">Input</label><label><input type="radio" name="pane" value="audio">Audio</label><label><input type="radio" name="pane" value="library">Library</label><label id="overrides-tab" hidden><input type="radio" name="pane" value="overrides">Overrides</label></nav>
+<main><h2 id="pane-title" hidden></h2>
 <section id="display" class="card">
+<label class="row">Apply graphics preset<select id="graphics-preset"><option value="" disabled selected>Choose a preset…</option></select></label>
 <label class="row">Display profile<select data-field="profile"></select></label>
 <label class="row">Scaling<select data-field="scaling"></select></label>
-<label class="row">Filtering<select data-field="filtering"></select></label></section>
-<section id="input" class="card" hidden><div class="row"><div><strong>Keyboard</strong><p><select id="layout-mode" aria-label="Keyboard layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="keyboard">Configure Keyboard…</button></div></section>
-<section id="audio" hidden><p id="no-audio" hidden>Audio playback is unavailable.</p>
+<label class="row">Filtering<select data-field="filtering"></select></label>
+<label class="row">LCD pixel grid (2×, 3×, …)<select data-field="pixel_grid"></select></label>
+<label class="row">Sharpness<select data-field="sharpness"></select></label></section>
+<section id="input" class="card" hidden><div class="row"><div><strong>Keyboard</strong><p><select id="layout-mode" aria-label="Keyboard layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="keyboard">Configure Keyboard…</button></div>
+<div class="row"><div><strong>Controller</strong><p><select id="controller-mode" aria-label="Controller layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></p></div><button id="controller">Configure Controller…</button></div></section>
+<dialog id="controller-editor" aria-labelledby="controller-heading">
+<h2 id="controller-heading">Controller bindings</h2>
+<p id="controller-name" role="status"></p><div id="controller-bindings"></div>
+<p>Hold Turbo A or Turbo B to repeat that button. Hold Quick save alone for half a second to save. Hold Fast-forward and Quick save together to browse rewind checkpoints.</p>
+<p id="capture-status" role="status"></p>
+<footer><button id="controller-restore">Restore Defaults</button><button id="controller-clear" hidden>Clear binding</button><button id="controller-swap" hidden></button><button id="controller-cancel">Cancel</button><button id="controller-done">Done</button></footer>
+</dialog>
+<section id="audio" hidden><label class="row">Output device (all games)<select id="audio-output"></select></label><p id="no-audio" hidden>Audio playback is unavailable.</p>
 <p id="launch" hidden></p><div id="audio-controls" class="card">
 <div class="row stacked"><div class="row-head"><label for="volume">Volume</label> <select data-mode="volume" aria-label="Volume inheritance"></select></div><div class="control"><input id="volume" type="range" min="0" max="100"><output id="level" for="volume"></output></div></div>
 <label class="row">Mute audio<select data-field="muted"></select></label>
 <div class="row stacked"><span id="mix-label">Mute channels</span> <select data-mode="muted_channels" aria-label="Channel mix inheritance"></select><fieldset id="channels" aria-labelledby="mix-label"></fieldset></div>
 </div></section>
+<section id="library" class="card" hidden><label class="row">Track playtime for all games<input id="track-playtime" type="checkbox"></label></section>
 <section id="overrides" hidden>
 <p id="inherited" role="status">This game uses the defaults for all settings.</p>
 <div id="override-list" class="card"></div>
 <button id="reset-all">Use all defaults</button>
 </section>
+</main></div>
+<dialog id="leave-editor" aria-labelledby="leave-heading"><h2 id="leave-heading">Discard unsaved changes?</h2><footer><button id="keep-editing" autofocus>Keep editing</button><button id="discard">Discard changes</button></footer></dialog>
 <footer><button id="cancel">Cancel</button><button id="save">Save Changes</button></footer>

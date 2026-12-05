@@ -3,13 +3,16 @@ const cartridge = @import("cartridge/cartridge.zig");
 pub const std_options = @import("cli/logging.zig").options;
 
 pub fn main(init: std.process.Init) !void {
-    try @import("cli/logging.zig").load(init.io, init.arena.allocator());
     var args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     var options: cartridge.Options = .{};
     var volume: ?u8 = null;
+    var new_window = false;
     while (args.len != 0) {
         if (try options.take(&args)) continue;
-        if (std.mem.eql(u8, args[0], "--mute")) {
+        if (std.mem.eql(u8, args[0], "--new-window")) {
+            new_window = true;
+            args = args[1..];
+        } else if (std.mem.eql(u8, args[0], "--mute")) {
             volume = 0;
             args = args[1..];
         } else if (std.mem.eql(u8, args[0], "--volume") and args.len >= 2) {
@@ -19,9 +22,9 @@ pub fn main(init: std.process.Init) !void {
         } else break;
     }
     if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
-        std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba]\n", .{});
+        std.debug.print("Usage: zaza [--new-window] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip]\n", .{});
         if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
         return error.InvalidArguments;
     }
-    try @import("desktop/desktop.zig").play(init, options, if (args.len == 1) args[0] else null, volume);
+    try @import("desktop/desktop.zig").play(init, options, if (args.len == 1) args[0] else null, volume, new_window);
 }

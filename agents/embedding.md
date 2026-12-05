@@ -62,6 +62,15 @@ image on cache miss. Ship the emibios license and notice with binaries that
 embed it. Mach, OS audio devices, configuration files and window creation all
 belong to the desktop host.
 
+## Libretro
+
+Run `zig build libretro -Doptimize=ReleaseFast`. On macOS, select
+`zig-out/lib/libzaza_libretro.dylib` in RetroArch under **Load Core**,
+then open a `.gba` file with **Load Content**. The core uses bundled emibios.
+The frontend handles controller bindings, pacing, audio playback, cartridge
+save files and state slots. EEPROM save buffers occupy 8 KiB even for games
+with 512-byte EEPROM so the frontend can restore them before the first access.
+
 ## Benchmarking agent branches
 
 From the repository root, supply a ROM and the frame where exploration should start.

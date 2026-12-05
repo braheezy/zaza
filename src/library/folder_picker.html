@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>action:1:load</title>
+<style>
+    :root { color-scheme: light dark; font: 14px -apple-system, sans-serif }
+    body { margin: 0; height: 100vh; box-sizing: border-box; padding: 20px; display: flex; flex-direction: column; gap: 10px }
+    header, footer { display: flex; align-items: center; gap: 10px }
+    h1 { font-size: 20px; margin: 0; flex: 1 }
+    #path { margin: 0; overflow-wrap: anywhere; max-height: 4em; overflow: auto }
+    #list { flex: 1; min-height: 5em; width: 100%; font: inherit }
+    option { padding: 4px 8px }
+    button { font: inherit }
+    #status, #hint { margin: 0 }
+    footer { justify-content: flex-end }
+</style>
+<header><h1>Library folder</h1><button id="parent" disabled>Parent folder</button></header>
+<p id="path"></p>
+<select id="list" size="8" aria-label="Subfolders"></select>
+<p id="status" role="status"></p>
+<p id="hint">↑ ↓ highlight · A or → opens · ← goes up · Start uses this folder · B cancels</p>
+<footer><button id="cancel">Cancel</button><button id="use" disabled>Use this folder</button></footer>
+<script>
+    const list = document.getElementById('list');
+    const use = document.getElementById('use');
+    const parentButton = document.getElementById('parent');
+    let sequence = 1;
+    let ready = false;
+    function navigate(action) {
+        if (!ready) return;
+        ready = false;
+        document.title = 'action:' + (++sequence) + ':' + action;
+    }
+    function showFolder(folder) {
+        document.getElementById('path').textContent = folder.path;
+        list.replaceChildren();
+        for (const name of folder.names) list.add(new Option(name));
+        list.selectedIndex = folder.names.length ? folder.selected : -1;
+        document.getElementById('status').textContent = !folder.readable ? 'This folder could not be read. Choose a different folder.' :
+            folder.names.length ? '' : 'No subfolders.';
+        parentButton.disabled = !folder.parent;
+        use.disabled = !folder.readable;
+        ready = true;
+        list.focus();
+        document.title = 'live:1';
+    }
+    function folderButton(button) {
+        if (!ready) return;
+        const i = list.selectedIndex;
+        switch (button) {
+            case 'up': case 'down':
+                if (i >= 0) list.selectedIndex = Math.max(0, Math.min(list.length - 1, i + (button === 'up' ? -1 : 1)));
+                list.focus();
+                break;
+            case 'left': if (!parentButton.disabled) navigate('parent'); break;
+            case 'right': case 'a': if (i >= 0) navigate(i); break;
+            case 'start': if (!use.disabled) { ready = false; document.title = 'use-folder'; } break;
+            case 'b': ready = false; document.title = 'cancel'; break;
+        }
+    }
+    parentButton.onclick = () => folderButton('left');
+    list.ondblclick = () => folderButton('a');
+    use.onclick = () => folderButton('start');
+    document.getElementById('cancel').onclick = () => folderButton('b');
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') folderButton('b');
+        else if (event.target === list && ['Enter', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+            event.preventDefault();
+            folderButton(event.key === 'ArrowLeft' ? 'left' : 'a');
+        }
+    });
+</script>

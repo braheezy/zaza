@@ -8,30 +8,44 @@ const Store = @This();
 const Hash = std.crypto.hash.Blake3;
 const magic = "ZAZAST\x00";
 pub const slots = 4; // Quick plus three numbered slots.
-const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.state" };
+pub const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.state" };
 
 directory: []const u8,
 identity: [32]u8,
 occupied: [slots]bool,
 
 pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Emulator, kind: @import("libzaza").SaveMemory.Kind) !Store {
-    const bus = &machine.machine.bus;
-    var hash = Hash.init(.{});
-    hash.update(bus.bios.?);
-    hash.update(&.{@intFromEnum(kind)});
-    hash.update(bus.rom);
-    var id: [32]u8 = undefined;
-    hash.final(&id);
+    const id = cartridgeIdentity(machine, kind);
     const directory = try std.fmt.allocPrint(arena, "{s}/{x}", .{ root, &id });
     var store: Store = .{ .directory = directory, .identity = id, .occupied = @splat(false) };
-    if (std.Io.Dir.cwd().openDir(io, directory, .{})) |dir| {
+    store.refresh(io);
+    return store;
+}
+
+pub fn refresh(store: *Store, io: std.Io) void {
+    store.occupied = @splat(false);
+    if (std.Io.Dir.cwd().openDir(io, store.directory, .{})) |dir| {
         defer dir.close(io);
         for (names, 0..) |name, i| {
             dir.access(io, name, .{}) catch continue;
             store.occupied[i] = true;
         }
     } else |_| {}
-    return store;
+}
+
+pub fn cartridgeIdentity(machine: *Emulator, kind: @import("libzaza").SaveMemory.Kind) [32]u8 {
+    const bus = &machine.machine.bus;
+    return imageIdentity(bus.rom, bus.bios.?, kind);
+}
+
+pub fn imageIdentity(rom: []const u8, bios: []const u8, kind: @import("libzaza").SaveMemory.Kind) [32]u8 {
+    var hash = Hash.init(.{});
+    hash.update(bios);
+    hash.update(&.{@intFromEnum(kind)});
+    hash.update(rom);
+    var id: [32]u8 = undefined;
+    hash.final(&id);
+    return id;
 }
 
 pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
@@ -44,18 +58,26 @@ pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
 pub fn writeState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
     var data: std.Io.Writer.Allocating = .init(gpa);
     defer data.deinit();
-    try transferMachine(&data.writer, &machine.machine);
-    if (machine.machine.bus.rtc) |*rtc| try transfer(&data.writer, rtc);
-    var digest: [32]u8 = undefined;
-    Hash.hash(data.written(), &digest, .{});
+    try encode(&data, self.identity, machine);
     var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
-    const version: u8 = if (machine.machine.bus.rtc != null) 3 else if (machine.machine.bus.power_mode == .stop) 2 else 1;
-    for ([_][]const u8{ magic, &.{version}, &self.identity, &digest, data.written() }) |part| {
-        try file.file.writeStreamingAll(io, part);
-    }
+    try file.file.writeStreamingAll(io, data.written());
     try file.file.sync(io);
     try file.replace(io);
+}
+
+pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emulator) !void {
+    const writer = &data.writer;
+    const version: u8 = if (machine.machine.bus.rtc != null) 3 else if (machine.machine.bus.power_mode == .stop) 2 else 1;
+    try writer.writeAll(magic);
+    try writer.writeByte(version);
+    try writer.writeAll(&identity);
+    const digest_offset = writer.end;
+    try writer.splatByteAll(0, 32);
+    try transferMachine(writer, &machine.machine);
+    if (machine.machine.bus.rtc) |*rtc| try transfer(writer, rtc);
+    const bytes = data.written();
+    Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
 
 pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
@@ -67,11 +89,15 @@ pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
 pub fn readState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
     const data = try dir.readFileAlloc(io, name, gpa, .limited(2 * 1024 * 1024));
     defer gpa.free(data);
+    try decode(gpa, self.identity, machine, data);
+}
+
+pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data: []const u8) !void {
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
     if (version < 1 or version > 3) return error.UnsupportedStateVersion;
-    if (!std.mem.eql(u8, try reader.take(32), &self.identity)) return error.DifferentCartridge;
+    if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
     Hash.hash(data[reader.seek..], &digest, .{});
@@ -190,6 +216,26 @@ fn transfer(stream: anytype, value: anytype) !void {
         },
         else => @compileError("Missing state encoding for " ++ @typeName(T)),
     }
+}
+
+test "independent players refresh occupied slots after another player saves and deletes" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    var first = try Store.init(a, io, root, &machine, .none);
+    defer a.free(first.directory);
+    var second = first;
+    try first.save(a, io, 1, &machine);
+    second.refresh(io);
+    try std.testing.expect(second.occupied[1]);
+    try second.remove(io, 1);
+    first.refresh(io);
+    try std.testing.expect(!first.occupied[1]);
 }
 
 test "desktop state data excludes runtime caches and the cartridge execution profile" {

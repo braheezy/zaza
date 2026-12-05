@@ -6,6 +6,7 @@ const Menu = @import("../macos_menu.zig");
 const cartridge = @import("../../cartridge/cartridge.zig");
 const saves = @import("../../state/save_file.zig");
 const Playback = @import("../desktop_audio.zig");
+const Playtime = @import("../../library/playtime.zig").Timer;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
 const Rect = objc.core_graphics.Rect;
@@ -72,10 +73,11 @@ fn draw(layer: *Id, space: Ref, player: *zaza.Emulator) !void {
     send(layer, "setContents:", void, .{image});
 }
 
-pub fn open(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, options: cartridge.Options, audio_settings: @import("../audio_settings.zig")) !void {
+pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: cartridge.Options, audio_settings: @import("../audio_settings.zig")) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    const directory = try std.fs.path.join(a, &.{ profile, "Saves" });
     const first = try a.dupe(u8, Menu.chooseFile(.link_parent) orelse return);
     const second = Menu.chooseFile(.link_child) orelse return;
     const players = [2]*zaza.Emulator{ try a.create(zaza.Emulator), try a.create(zaza.Emulator) };
@@ -106,7 +108,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, options: 
     const live = if (audio.init(gpa, audio_settings)) |_| true else |_| false;
     defer if (live) audio.deinit();
     if (live) players[0].setAudioCapture(&audio.capture);
-    const result = play(io, &cable, if (live) &audio else null);
+    const result = play(io, &cable, if (live) &audio else null, profile);
     var save_error: ?anyerror = null;
     for (&files, players) |*f, p| if (f.*) |*s| {
         s.flush(io, p.saveMemory()) catch |err| {
@@ -117,10 +119,23 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, options: 
     try result;
 }
 
-fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback) !void {
+fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback, profile: []const u8) !void {
+    const tracking = @import("../preferences.zig").user.trackPlaytime();
+    var hashes: [2][40]u8 = undefined;
+    const games: usize = if (tracking) count: {
+        for (cable.players, &hashes) |player, *hash|
+            _ = @import("../../library/library.zig").fingerprint(player.machine.bus.rom, hash);
+        break :count if (std.mem.eql(u8, &hashes[0], &hashes[1])) 1 else 2;
+    } else 0;
+    var timers = [2]Playtime{ .{}, .{} };
+    defer for (timers[0..games], hashes[0..games]) |*timer, *hash| {
+        timer.flush(io, profile, hash) catch |err| std.log.warn("saving link playtime: {s}", .{@errorName(err)});
+    };
+    var next_flush = std.Io.Clock.awake.now(io).nanoseconds + std.time.ns_per_min;
     const rect = Rect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 960, .height = 320 } };
     const panel = send(send(objc_getClass("NSPanel").?, "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ rect, @as(usize, 3), @as(usize, 2), false });
     defer panel.release();
+    @import("../player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Local Link Cable")});
     send(panel, "setSubtitle:", void, .{string("Player 1: arrows · Z/X · A/S · Return/Delete     |     Player 2: T/F/G/H · J/K · P/O · I/U")});
@@ -150,13 +165,13 @@ fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback) !void {
     const space = CGColorSpaceCreateDeviceRGB() orelse return error.OutOfMemory;
     defer CFRelease(space);
     send(panel, "makeKeyAndOrderFront:", void, .{@as(?*Id, null)});
-    var had_focus = send(panel, "isKeyWindow", bool, .{});
+    var had_focus = @import("../gamepad.zig").focused(panel);
     var deadline = std.Io.Clock.awake.now(io).nanoseconds;
     while (true) {
         const pool = send(objc_getClass("NSAutoreleasePool").?, "new", *Id, .{});
         defer pool.release();
         if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) break;
-        const focused = send(panel, "isKeyWindow", bool, .{});
+        const focused = @import("../gamepad.zig").focused(panel);
         if (had_focus and !focused) keys = .{ .{}, .{} };
         had_focus = focused;
         try cable.runFrame(.{ keys[0].sample(), keys[1].sample() });
@@ -169,6 +184,14 @@ fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback) !void {
             for (layers, cable.players) |layer, p| try draw(layer, space, p);
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
+        if (tracking) {
+            for (timers[0..games], hashes[0..games]) |*timer, *hash| {
+                timer.sample(now, focused);
+                if (now >= next_flush) timer.flush(io, profile, hash) catch |err|
+                    std.log.warn("saving link playtime: {s}", .{@errorName(err)});
+            }
+            if (now >= next_flush) next_flush = now + std.time.ns_per_min;
+        }
         deadline = @max(now, deadline + zaza.frame_period_ns);
         const date = send(objc_getClass("NSDate").?, "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, @floatFromInt(deadline - now)) / 1e9});
         send(send(objc_getClass("NSRunLoop").?, "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{date});

@@ -9,6 +9,59 @@ alternating pairs, including process startup and shutdown. This is a
 fresh-start comparison. Workloads that stay on a title screen need a separate
 gameplay replay.
 
+## Silent desktop audio benchmark
+
+Run `zig build bench-audio` from the checkout. It calls the same PCM queue and
+render callback as the desktop player, writing stereo samples into memory. It
+requires no ROM or audio device.
+
+Each run schedules four seconds of normal-speed playback on a virtual clock.
+The producer publishes one batch at the end of each GBA frame. The consumer
+requests 256 stereo frames per callback at 44.1 or 48 kHz. In the stall cases,
+the producer pauses for an extra 20 or 80 ms before publishing frame 120 and resumes
+at its usual cadence. Callbacks continue throughout.
+
+Queue delay measures the time from publication of a source sample to the start
+of the callback that consumes it. The percentiles weight each consumed source
+frame equally. First audio measures time from the start of the run. A gap is a
+continuous stretch of silent output after playback starts, detected using a
+constant nonzero stereo signal. The last column of the command output counts
+source frames discarded on publication because the queue was full.
+
+| Output | Schedule | First audio | Median queue delay | 95th percentile | Maximum | Gaps | Total gap time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 44.1 kHz | Steady | 52.24 ms | 40.96 ms | 49.13 ms | 52.20 ms | 0 | 0 ms |
+| 44.1 kHz | 20 ms stall | 52.24 ms | 31.30 ms | 47.85 ms | 52.19 ms | 0 | 0 ms |
+| 44.1 kHz | 80 ms stall | 52.24 ms | 41.01 ms | 49.14 ms | 132.24 ms | 1 | 80.02 ms |
+| 48 kHz | Steady | 53.33 ms | 42.26 ms | 50.36 ms | 53.26 ms | 0 | 0 ms |
+| 48 kHz | 20 ms stall | 53.33 ms | 32.71 ms | 49.14 ms | 53.26 ms | 0 | 0 ms |
+| 48 kHz | 80 ms stall | 53.33 ms | 40.83 ms | 49.28 ms | 130.28 ms | 1 | 76.98 ms |
+
+The queue accepted every source frame in these runs. The initial 1,100-sample
+threshold takes three producer batches to reach because two GBA frames supply
+1,097 samples. Physical output latency and host scheduling jitter are outside
+this measurement.
+
+To repeat the lower-latency trial, run `zig build bench-audio -- --two-frame`.
+It primes the queue at 1,097 samples on startup and after each underrun.
+
+| Output | First audio | Steady median queue delay | Steady gaps | Gap after 20 ms stall | Gap after 80 ms stall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 44.1 kHz | 34.83 ms | 23.55 ms | 0 | 21.97 ms | 80.02 ms |
+| 48 kHz | 37.33 ms | 26.31 ms | 0 | 18.31 ms | 76.98 ms |
+
+The player keeps the 1,100-sample default. It absorbed the 20 ms stall at both
+output rates. The two-frame trial started 16–17 ms sooner but ran out of audio
+once in each short-stall run. These results apply to the callback size and
+stall timing above.
+
+The tone check keeps the queue fed and measures one second of output at full
+volume. It projects each tone onto sine and cosine at the input frequency to
+recover its amplitude independent of phase. With the current linear resampler,
+both output rates give −0.027 dB at 1 kHz, −1.738 dB at 8 kHz, and −4.017 dB
+at 12 kHz. The 32,768 Hz native-rate control gives 0.000 dB to three decimal
+places for all three tones.
+
 ## Local cartridges
 
 Paths beginning with `../` assume the command runs from the Zaza checkout.

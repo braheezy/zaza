@@ -1,7 +1,21 @@
 //! Sample the clean framebuffer at viewport pixel centers, matching framebuffer.wgsl.
 const std = @import("std");
 const video = @import("libzaza").video;
+const Mmpx = @import("mmpx.zig");
 const Image = @This();
+
+pub const Filter = enum(u8) {
+    nearest,
+    bicubic,
+    mmpx,
+
+    pub fn atViewport(self: Filter, width: f32, height: f32) Filter {
+        if (self == .mmpx and (width < 2 * video.width or height < 2 * video.height)) return .nearest;
+        return self;
+    }
+};
+pub const Sampling = union(Filter) { nearest, bicubic, mmpx: *const Mmpx.Frame };
+
 const Color = @Vector(3, f32);
 
 frame: *const video.Frame,
@@ -9,8 +23,9 @@ width: u32,
 height: u32,
 viewport_width: f32,
 viewport_height: f32,
-bicubic: bool,
+sampling: Sampling,
 profile: u32,
+pixel_grid: u32,
 
 const Axis = struct {
     indices: [4]usize,
@@ -37,7 +52,7 @@ fn color(pixel: video.Rgb) Color {
     return .{ @floatFromInt(pixel.red), @floatFromInt(pixel.green), @floatFromInt(pixel.blue) };
 }
 
-fn display(raw: Color, profile: u32) video.Rgb {
+fn display(raw: Color, profile: u32, brightness: f32) video.Rgb {
     var c = @min(@max(raw, @as(Color, @splat(0))), @as(Color, @splat(255)));
     if (profile != 0) {
         const gba = profile == 1;
@@ -53,26 +68,149 @@ fn display(raw: Color, profile: u32) video.Rgb {
         };
         c = (if (gba) Color{ 0.085, 0.09, 0.075 } + mixed * Color{ 0.80, 0.79, 0.73 } else @as(Color, @splat(0.015)) + mixed * Color{ 0.965, 0.97, 0.985 }) * @as(Color, @splat(255));
     }
-    const rgb: @Vector(3, u8) = @intFromFloat(@round(c));
+    const rgb: @Vector(3, u8) = @intFromFloat(@round(c * @as(Color, @splat(brightness))));
     return .{ .red = rgb[0], .green = rgb[1], .blue = rgb[2] };
+}
+
+// Only whole LCD cells repeat with the same coverage across the display.
+pub fn gridStrength(width: f32, height: f32, requested: u32) u32 {
+    const scale = @floor(width / video.width);
+    if (scale < 2 or width != scale * video.width or height != scale * video.height) return 0;
+    return requested;
+}
+
+// Keep the fractional coverage calculation in sync with framebuffer.wgsl.
+fn gapIntegral(p: f32) f32 {
+    const whole = @floor(p);
+    return whole * 0.2 + @max(p - whole - 0.8, 0);
+}
+
+fn gapCoverage(pixel: f32, footprint: f32) f32 {
+    const cell = pixel - @floor(pixel);
+    const half = footprint * 0.5;
+    return std.math.clamp((gapIntegral(cell + half) - gapIntegral(cell - half)) / footprint, 0, 1);
 }
 
 pub fn row(self: Image, y: usize, out: []video.Rgb) void {
     const py = (@as(f32, @floatFromInt(y)) + 0.5) * video.height / self.viewport_height;
+    const dx = video.width / self.viewport_width;
+    const dy = video.height / self.viewport_height;
+    const strength = gridStrength(self.viewport_width, self.viewport_height, self.pixel_grid);
+    const opacity = 0.35 * @as(f32, @floatFromInt(strength));
+    const gap_y = if (opacity > 0) gapCoverage(py, dy) else 0;
     const ay = Axis.init(py, video.height);
     for (out, 0..) |*pixel, x| {
         const px = (@as(f32, @floatFromInt(x)) + 0.5) * video.width / self.viewport_width;
-        if (self.bicubic) {
+        const brightness = if (opacity > 0) blk: {
+            const gap_x = gapCoverage(px, dx);
+            break :blk 1 - opacity * (gap_x + gap_y - gap_x * gap_y);
+        } else 1;
+        if (self.sampling == .bicubic) {
             const ax = Axis.init(px, video.width);
             var sum: Color = @splat(0);
             for (ay.indices, ay.weights) |sy, wy| {
                 for (ax.indices, ax.weights) |sx, wx| sum += color(self.frame[sy][sx]) * @as(Color, @splat(wx * wy));
             }
-            pixel.* = display(sum, self.profile);
+            pixel.* = display(sum, self.profile, brightness);
+        } else if (self.sampling == .mmpx) {
+            const sy = @min(@as(usize, @intFromFloat(py * 2)), 2 * video.height - 1);
+            const sx = @min(@as(usize, @intFromFloat(px * 2)), 2 * video.width - 1);
+            pixel.* = display(color(self.sampling.mmpx[sy][sx]), self.profile, brightness);
         } else {
             const sy = @min(@as(usize, @intFromFloat(py)), video.height - 1);
             const sx = @min(@as(usize, @intFromFloat(px)), video.width - 1);
-            pixel.* = display(color(self.frame[sy][sx]), self.profile);
+            pixel.* = display(color(self.frame[sy][sx]), self.profile, brightness);
         }
+    }
+}
+
+test "LCD pixel grid covers aligned cell edges and skips fractional viewports" {
+    const white: video.Rgb = .{ .red = 255, .green = 255, .blue = 255 };
+    const frame: video.Frame = @splat(@splat(white));
+    var image: Image = .{
+        .frame = &frame,
+        .width = video.width * 5,
+        .height = video.height * 5,
+        .viewport_width = video.width * 5,
+        .viewport_height = video.height * 5,
+        .sampling = .nearest,
+        .profile = 0,
+        .pixel_grid = 0,
+    };
+    var pixels: [10]video.Rgb = undefined;
+    for ([_]u8{ 255, 166, 77 }, 0..) |edge, strength| {
+        image.pixel_grid = @intCast(strength);
+        image.row(0, &pixels);
+        try std.testing.expectEqual(white, pixels[0]);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(edge)), @as(f32, @floatFromInt(pixels[4].red)), 1);
+        try std.testing.expectEqual(pixels[4], pixels[9]);
+        image.row(4, &pixels);
+        try std.testing.expectEqual(pixels[0], pixels[4]); // The crossing has one layer of grid.
+    }
+    image.pixel_grid = 2;
+    for ([_]bool{ false, true }) |bicubic| {
+        image.sampling = if (bicubic) .bicubic else .nearest;
+        for ([_]f32{ 0.75, 1, 1.5, 2.5, 3.125, 4.99, 5.01 }) |scale| {
+            image.viewport_width = @as(f32, video.width) * scale;
+            image.viewport_height = @as(f32, video.height) * scale;
+            for (0..10) |y| {
+                image.row(y, &pixels);
+                for (pixels) |pixel| try std.testing.expectEqual(white, pixel);
+            }
+        }
+    }
+    try std.testing.expectEqual(0, gridStrength(480, 319.5, 2));
+    try std.testing.expectEqual(1, gridStrength(480, 320, 1));
+    try std.testing.expectEqual(2, gridStrength(720, 480, 2));
+}
+
+test "MMPX processed screenshot matches the authors' reference pixel for pixel" {
+    // Reference digest from runMMPX2X in the JCGT supplement's js-demo.html.
+    // Include dense binary patterns, equal-luma colors, and all four clamped borders.
+    const palette = [_]video.Rgb{
+        .{ .red = 240, .green = 40, .blue = 32 },
+        .{ .red = 32, .green = 240, .blue = 40 },
+        .{ .red = 10, .green = 12, .blue = 18 },
+        .{ .red = 255, .green = 255, .blue = 255 },
+    };
+    var seed: u32 = 13;
+    var source: video.Frame = undefined;
+    for (&source) |*line| {
+        for (line, 0..) |*pixel, x| {
+            seed = seed *% 1664525 +% 1013904223;
+            const mask: u32 = if (x < video.width / 2) 1 else 3;
+            pixel.* = palette[(seed >> 30) & mask];
+        }
+    }
+    const enlarged = try std.testing.allocator.create(Mmpx.Frame);
+    defer std.testing.allocator.destroy(enlarged);
+    Mmpx.magnify(&source, enlarged);
+    var image: Image = .{
+        .frame = &source,
+        .width = 480,
+        .height = 320,
+        .viewport_width = 480,
+        .viewport_height = 320,
+        .profile = 0,
+        .pixel_grid = 0,
+        .sampling = .{ .mmpx = enlarged },
+    };
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    var pixels: [480]video.Rgb = undefined;
+    for (0..image.height) |y| {
+        image.row(y, &pixels);
+        hash.update(std.mem.asBytes(&pixels));
+    }
+    try std.testing.expectEqualStrings("64ee6404741d27380345f395597a2aa511a56f480aeaa8edce41860fd354888b", &std.fmt.bytesToHex(hash.finalResult(), .lower));
+
+    const filter: Filter = .mmpx;
+    try std.testing.expectEqual(Filter.nearest, filter.atViewport(479, 319));
+    try std.testing.expectEqual(Filter.mmpx, filter.atViewport(480, 320));
+    image.viewport_width = 600;
+    image.viewport_height = 400;
+    image.pixel_grid = 2;
+    image.row(31, &pixels);
+    for (pixels, 0..) |pixel, x| {
+        try std.testing.expectEqual(enlarged[25][((2 * x + 1) * 480) / 1200], pixel);
     }
 }

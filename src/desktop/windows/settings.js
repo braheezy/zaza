@@ -1,4 +1,4 @@
-const {settings, layouts, game, audio_available, launch} = JSON.parse(document.querySelector('#initial').value);
+const {hosted, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -9,10 +9,25 @@ if (game !== null) {
 const choices = {
   profile: ['Raw', 'Original GBA', 'GBA SP (AGS-101)'],
   scaling: ['Integer', 'Fractional'],
-  filtering: ['Nearest neighbor', 'Bicubic'],
+  filtering: ['Nearest neighbor', 'Bicubic', 'MMPX (2×)'],
+  pixel_grid: ['Off', 'Light', 'Strong'],
+  sharpness: ['Off', 'Light', 'Strong'],
   muted: ['Off', 'On']
 };
 const channelNames = ['Square 1', 'Square 2', 'Wave', 'Noise', 'Direct Sound A', 'Direct Sound B'];
+const graphicsPresets = new Map(presets.map(({label, values}) => [label, values]));
+let editorRequests = 0;
+function previewDisplay() {
+  document.title = 'action:' + ++editorRequests + ':display:' + JSON.stringify(settings);
+}
+const preset = document.querySelector('#graphics-preset');
+for (const name of graphicsPresets.keys()) preset.add(new Option(name, name));
+preset.onchange = () => {
+  Object.assign(settings[scope.value], graphicsPresets.get(preset.value));
+  previewDisplay();
+  preset.value = '';
+  render();
+};
 const volume = document.querySelector('#volume');
 const channels = document.querySelector('#channels');
 function effective(field) {
@@ -30,7 +45,7 @@ function describe(field, value) {
   return choices[field][value];
 }
 const settingNames = {
-  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering',
+  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
   volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
 };
 function overrideValue(field, value) {
@@ -39,6 +54,7 @@ function overrideValue(field, value) {
 }
 function resetOverride(field) {
   if (field === 'keyboard') layouts.overrides = null;
+  else if (field === 'controller') controllers.overrides = null;
   else settings.overrides[field] = null;
 }
 function renderOverrides() {
@@ -50,6 +66,11 @@ function renderOverrides() {
     const defaults = layouts.defaults.split(',');
     const count = layouts.overrides.split(',').filter((key, i) => key !== defaults[i]).length;
     items.push(['keyboard', 'Keyboard layout', count === 0 ? 'Matches the default layout' :
+      count + (count === 1 ? ' binding differs' : ' bindings differ') + ' from the default layout']);
+  }
+  if (controllers.overrides !== null) {
+    const count = controllers.overrides.filter((mask, i) => mask !== controllers.defaults[i]).length;
+    items.push(['controller', 'Controller layout', count === 0 ? 'Matches the default layout' :
       count + (count === 1 ? ' binding differs' : ' bindings differ') + ' from the default layout']);
   }
   list.replaceChildren();
@@ -65,6 +86,7 @@ function renderOverrides() {
     reset.setAttribute('aria-label', 'Use default for ' + name);
     reset.onclick = () => {
       resetOverride(field);
+      if (displayFields.has(field)) previewDisplay();
       render();
       (list.children[Math.min(index, list.children.length - 1)]?.querySelector('button') ??
         document.querySelector('#save')).focus();
@@ -79,9 +101,12 @@ function renderOverrides() {
 document.querySelector('#reset-all').onclick = () => {
   for (const field of Object.keys(settings.overrides)) resetOverride(field);
   resetOverride('keyboard');
+  resetOverride('controller');
+  previewDisplay();
   render();
   document.querySelector('#save').focus();
 };
+const displayFields = new Set([...document.querySelectorAll('#display [data-field]')].map(el => el.dataset.field));
 function render() {
   if (!document.querySelector('#overrides').hidden) renderOverrides();
   const perGame = scope.value === 'overrides';
@@ -99,12 +124,15 @@ function render() {
     }
     select.onchange = () => {
       update(field, select.value === '' ? null : select.value === 'custom' ? effective(field) : Number(select.value));
+      if (displayFields.has(field)) previewDisplay();
       render();
     };
   }
   layoutMode.hidden = !perGame;
   layoutMode.value = layouts.overrides === null ? '' : 'custom';
   keyboard.disabled = perGame && layouts.overrides === null;
+  controllerMode.hidden = !perGame;
+  controllerMode.value = controllers.overrides === null ? '' : 'custom';
   volume.value = effective('volume');
   document.querySelector('#level').value = volume.value + '%';
   volume.disabled = perGame && settings.overrides.volume === null;
@@ -125,6 +153,18 @@ channelNames.forEach((name, i) => {
   label.append(input, ' ' + name);
   channels.append(label);
 });
+const outputDevice = document.querySelector('#audio-output');
+function updateOutputs(devices, selected = outputDevice.value) {
+  outputDevice.replaceChildren(new Option('System default', ''));
+  for (const device of devices) outputDevice.add(new Option(device.name, device.key));
+  if (selected && !devices.some(device => device.key === selected)) {
+    const missing = new Option('Saved device (disconnected)', selected);
+    missing.disabled = true;
+    outputDevice.add(missing);
+  }
+  outputDevice.value = selected;
+}
+updateOutputs(outputs, output_key);
 document.querySelector('#audio-controls').hidden = !audio_available;
 document.querySelector('#no-audio').hidden = audio_available;
 const flags = [];
@@ -141,21 +181,54 @@ layoutMode.onchange = () => {
   layouts.overrides = layoutMode.value === '' ? null : layouts.defaults;
   render();
 };
+const controllerMode = document.querySelector('#controller-mode');
+const controllerButton = document.querySelector('#controller');
+controllerMode.onchange = () => {
+  controllers.overrides = controllerMode.value === '' ? null : controllers.defaults.slice();
+  render();
+};
 scope.onchange = render;
 render();
-document.querySelector('#save').onclick = () => { document.title = 'settings:' + JSON.stringify({settings, layouts}); };
+const trackPlaytime = document.querySelector('#track-playtime');
+trackPlaytime.checked = track_playtime;
+function draft() {
+  return JSON.stringify({settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value});
+}
+const initialDraft = draft();
+const leaveEditor = document.querySelector('#leave-editor');
+const back = document.querySelector('#settings-back');
+const paneTitle = document.querySelector('#pane-title');
+if (hosted) {
+  back.hidden = paneTitle.hidden = false;
+  back.textContent = game === null ? '← Library' : '← Game Details';
+  paneTitle.textContent = 'Display';
+  if (game === null) {
+    scope.hidden = true;
+    document.querySelector('header h1').textContent = 'Default settings';
+  }
+  back.onclick = () => {
+    if (draft() === initialDraft) document.querySelector('#cancel').click();
+    else leaveEditor.showModal();
+  };
+  document.querySelector('#keep-editing').onclick = () => leaveEditor.close();
+  document.querySelector('#discard').onclick = () => {
+    leaveEditor.close();
+    document.querySelector('#cancel').click();
+  };
+}
+document.querySelector('#save').onclick = () => { document.title = 'settings:' + draft(); };
 document.querySelector('#cancel').onclick = () => { document.title = 'cancel'; };
 for (const pane of document.querySelectorAll('[name=pane]')) {
   pane.onchange = () => {
     for (const section of document.querySelectorAll('section')) section.hidden = section.id !== pane.value;
+    document.title = pane.value === 'audio' ? 'live:0' : 'Settings';
     const reviewing = pane.value === 'overrides';
-    scope.hidden = reviewing;
+    scope.hidden = reviewing || pane.value === 'library' || (hosted && game === null);
+    paneTitle.textContent = pane.parentElement.textContent.trim();
     document.querySelector('#game-name').hidden = !reviewing;
-    document.querySelector('#heading').textContent = reviewing ? 'Game overrides' : pane.parentElement.textContent;
     if (reviewing) renderOverrides();
   };
 }
-let editorRequests = 0;
 let editingScope;
 keyboard.onclick = () => {
   editingScope = scope.value;
@@ -164,3 +237,31 @@ keyboard.onclick = () => {
 function acceptKeyboardLayout(encoded) {
   layouts[editingScope] = encoded;
 }
+
+if (audio_pane) document.querySelector('[name=pane][value=audio]').click();
+if (audio_pane) outputDevice.focus();
+else document.querySelector('[name=pane]:checked').focus();
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.defaultPrevented) return;
+  if (event.altKey || event.ctrlKey || event.shiftKey) return;
+  if (leaveEditor.open) {
+    if (event.key === 'Escape') { event.preventDefault(); leaveEditor.close(); }
+    return;
+  }
+  if (controllerEditor.open) {
+    if (event.key === 'Escape' && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat && controllerEditor.dispatchEvent(new Event('cancel', {cancelable: true}))) {
+        controllerEditor.close();
+      }
+    }
+    return;
+  }
+  if (event.key === 'Escape' && !event.metaKey) {
+    event.preventDefault();
+    if (!event.repeat) (hosted ? back : document.querySelector('#cancel')).click();
+  } else if (event.key === 'Enter' && event.metaKey) {
+    event.preventDefault();
+    if (!event.repeat) document.querySelector('#save').click();
+  }
+});

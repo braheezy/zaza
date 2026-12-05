@@ -4,25 +4,41 @@ const objc = @import("objc");
 const ns = objc.foundation;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
+const Settings = @import("scoped_settings.zig");
+const Prefs = @import("preferences.zig");
+const InterfaceSize = @import("interface_size.zig");
 const Selector = *opaque {};
 const send = objc.objc.msgSend;
 const string = ns.String.stringWithUTF8String;
 
 pub const Action = enum(isize) {
+    audio_settings,
+    preview_volume,
+    commit_volume,
     toggle_mute,
     toggle_channel,
     toggle_meters,
     open_rom,
+    open_replay,
+    new_player,
+    export_backup,
+    restore_backup,
+    resume_last,
+    toggle_auto_resume,
     link_session,
     library,
     settings,
     configure_keyboard,
     dock_icon,
     display_profile,
+    interface_size,
     remember_game_profile,
     use_global_profile,
-    toggle_fractional_scaling,
-    toggle_bicubic,
+    scaling,
+    filtering,
+    graphics_preset,
+    pixel_grid,
+    sharpness,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -55,9 +71,13 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("../state/state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
-fractional_scaling_item: *Id,
-bicubic_item: *Id,
+scaling_items: [2]*Id,
+filtering_items: [3]*Id,
+preset_items: [Settings.presets.len]*Id,
 profile_items: [3]*Id,
+pixel_grid_items: [3]*Id,
+sharpness_items: [3]*Id,
+interface_size_items: [InterfaceSize.percentages.len]*Id,
 remember_profile_item: *Id,
 use_global_profile_item: *Id,
 icon_items: [3]*Id,
@@ -73,19 +93,32 @@ movie_item: *Id,
 import_mgba_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
+volume: VolumeControl,
 mute_item: *Id,
 meters_item: *Id,
 channel_items: [6]*Id,
 recent_items: [10]*Id,
 recent_menu_item: *Id,
+resume_item: *Id,
+auto_resume_item: *Id,
 
-pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void) !@This() {
+pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void, window: *objc.app_kit.Window, viewer: bool) !@This() {
     // Register one target for the application's lifetime. Each item's tag selects its action.
     const Target = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
+            const command: Action = @enumFromInt(send(item, "tag", isize, .{}));
+            if (command == .preview_volume) {
+                const value = send(item, "doubleValue", f64, .{});
+                perform(block.context, command, @intFromFloat(@round(std.math.clamp(value, 0, 100))));
+                return;
+            }
             const number = send(item, "representedObject", ?*Id, .{});
             const slot = if (number) |n| send(n, "unsignedIntegerValue", usize, .{}) else 0;
-            perform(block.context, @enumFromInt(send(item, "tag", isize, .{})), slot);
+            perform(block.context, command, slot);
+        }
+
+        fn audioMenuClosed(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, _: *Id) callconv(.c) void {
+            perform(block.context, .commit_volume, 0);
         }
     };
     const target = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaMenuCommands", 0) orelse
@@ -95,6 +128,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const imp = imp_implementationWithBlock(block.asBlock());
     if (!class_addMethod(object_getClass(target), action, imp, "v@:@")) return error.MenuActionUnavailable;
     objc_registerClassPair(target);
+
+    // The Window menu delegate rebuilds its entries in menuNeedsUpdate:.
+    const audio_delegate = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaAudioMenuDelegate", 0) orelse
+        return error.MenuTargetUnavailable;
+    var close_block = ns.stackBlockLiteral(Target.audioMenuClosed, context, null, null);
+    if (!class_addMethod(object_getClass(audio_delegate), sel_registerName("menuDidClose:"), imp_implementationWithBlock(close_block.asBlock()), "v@:@")) return error.MenuActionUnavailable;
+    objc_registerClassPair(audio_delegate);
 
     const bar = send(class("NSMenu"), "new", *Id, .{});
     defer bar.release();
@@ -113,8 +153,14 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
     const file_menu = addSubmenu(bar, "File");
+    _ = addCommand(file_menu, target, action, .new_player, "New Player Window", "n");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
+    _ = addCommand(file_menu, target, action, .open_replay, "Open Replay…", "");
     send(file_menu, "setAutoenablesItems:", void, .{false});
+    const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
+    const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
+    send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
+    _ = addCommand(file_menu, target, action, .quit, "Close Player Window", "w");
     const recent = addSubmenu(file_menu, "Open Recent");
     const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
     send(recent, "setAutoenablesItems:", void, .{false});
@@ -125,7 +171,12 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         send(item.*, "setRepresentedObject:", void, .{index});
     }
     _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
-    _ = addCommand(file_menu, target, action, .library, "Game Library…", "");
+    const library = addCommand(file_menu, target, action, .library, "Game Library…", "l");
+    const command_shift = objc.app_kit.EventModifierFlagCommand | objc.app_kit.EventModifierFlagShift;
+    send(library, "setKeyEquivalentModifierMask:", void, .{command_shift});
+    const backup_menu = addSubmenu(file_menu, "Backup");
+    _ = addCommand(backup_menu, target, action, .export_backup, "Export Backup…", "");
+    _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     const screenshot_item = addCommand(
         file_menu,
@@ -151,8 +202,28 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "]",
     );
     const display_menu = addSubmenu(bar, "Display");
-    const fractional_scaling_item = addCommand(display_menu, target, action, .toggle_fractional_scaling, "Fractional Scaling", "");
-    const bicubic_item = addCommand(display_menu, target, action, .toggle_bicubic, "Bicubic Filtering", "");
+    const full_screen = send(display_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
+        string("Enter Full Screen"), sel_registerName("toggleFullScreen:"), string("f"),
+    });
+    send(full_screen, "setTarget:", void, .{window});
+    send(full_screen, "setKeyEquivalentModifierMask:", void, .{objc.app_kit.EventModifierFlagControl | objc.app_kit.EventModifierFlagCommand});
+    const sizes = addSubmenu(display_menu, "Interface Size");
+    var interface_size_items: [InterfaceSize.percentages.len]*Id = undefined;
+    inline for (InterfaceSize.percentages, 0..) |percent, i| {
+        const title = std.fmt.comptimePrint("{d}%", .{percent});
+        const item = addCommand(sizes, target, action, .interface_size, title, "");
+        const number = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{@as(usize, percent)});
+        send(item, "setRepresentedObject:", void, .{number});
+        interface_size_items[i] = item;
+    }
+    var preset_labels: [Settings.presets.len][:0]const u8 = undefined;
+    for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
+    const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
+    const scaling_items = addChoices(display_menu, target, action, .scaling, "Scaling", [_][:0]const u8{ "Integer", "Fractional" });
+    const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic", "MMPX (2×)" });
+    const strengths = [_][:0]const u8{ "Off", "Light", "Strong" };
+    const pixel_grid_items = addChoices(display_menu, target, action, .pixel_grid, "LCD Pixel Grid", strengths);
+    const sharpness_items = addChoices(display_menu, target, action, .sharpness, "Sharpness", strengths);
     const profiles = addSubmenu(display_menu, "Display Profile");
     send(profiles, "setAutoenablesItems:", void, .{false});
     var profile_items: [3]*Id = undefined;
@@ -165,6 +236,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const use_global_profile_item = addCommand(profiles, target, action, .use_global_profile, "Use Global Default", "");
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
+    send(audio, "setDelegate:", void, .{audio_delegate});
+    const volume = VolumeControl.add(audio, target, action);
+    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");
@@ -194,52 +268,86 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         for ([_]*Id{ items[i].save, items[i].load, items[i].delete.? }) |item|
             send(item, "setRepresentedObject:", void, .{number});
     }
+    try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
+    if (viewer) {
+        // Keep the normal menu objects alive for audio and display synchronization.
+        const count = send(bar, "numberOfItems", usize, .{});
+        for (1..count - 1) |i|
+            send(send(bar, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
+        const app_items = send(application_menu, "numberOfItems", usize, .{});
+        for (0..app_items - 1) |i|
+            send(send(application_menu, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
+        const replay_menu = addSubmenu(bar, "Replay");
+        _ = addCommand(replay_menu, target, action, .toggle_pause, "Pause / Resume Replay", "p");
+        _ = addCommand(replay_menu, target, action, .quit, "Close Replay", "w");
+        _ = addCommand(replay_menu, target, action, .quit, "Quit Zaza", "q");
+    }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
-        .fractional_scaling_item = fractional_scaling_item,
-        .bicubic_item = bicubic_item,
+        .scaling_items = scaling_items,
+        .filtering_items = filtering_items,
+        .preset_items = preset_items,
+        .pixel_grid_items = pixel_grid_items,
+        .sharpness_items = sharpness_items,
         .profile_items = profile_items,
+        .interface_size_items = interface_size_items,
         .remember_profile_item = remember_profile_item,
         .use_global_profile_item = use_global_profile_item,
         .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
+        .resume_item = resume_item,
+        .auto_resume_item = auto_resume_item,
         .cheats_item = cheats_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
         .half_speed_item = half_speed_item,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
-        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Gameplay…", ""),
+        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Video…", ""),
         .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
         .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
         .manage_states_item = manage_states_item,
         .state_items = items,
+        .volume = volume,
         .mute_item = mute_item,
         .meters_item = meters_item,
         .channel_items = channel_items,
     };
-    const saved = send(recentDefaults(), "integerForKey:", isize, .{string("ZazaDockIcon")});
-    menu.applyIcon(if (saved >= 0 and saved < icon_items.len) @intCast(saved) else 0);
+    const saved = Prefs.user.number(null, "dock_icon") orelse 0;
+    menu.checkInterfaceSize();
+    menu.applyIcon(if (saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
     return menu;
 }
 
+pub fn checkInterfaceSize(menu: @This()) void {
+    const current = InterfaceSize.load();
+    for (menu.interface_size_items, InterfaceSize.percentages) |item, percent| {
+        send(item, "setState:", void, .{@as(isize, @intFromBool(current == percent))});
+    }
+}
+
 pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
     const profile = settings.effective(.profile);
+    const grid = settings.effective(.pixel_grid);
+    for (menu.pixel_grid_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == grid))});
+    const sharpness = settings.effective(.sharpness);
+    for (menu.sharpness_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == sharpness))});
     const local = settings.overrides.profile != null;
     for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
     send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
     send(menu.use_global_profile_item, "setEnabled:", void, .{local});
-    send(menu.fractional_scaling_item, "setState:", void, .{@as(isize, settings.effective(.scaling))});
-    send(menu.bicubic_item, "setState:", void, .{@as(isize, settings.effective(.filtering))});
+    for (menu.scaling_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.scaling)))});
+    for (menu.filtering_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.filtering)))});
+    for (menu.preset_items, Settings.presets) |item, preset| send(item, "setState:", void, .{@as(isize, @intFromBool(preset.matches(settings)))});
 }
 
-pub fn selectIcon(menu: @This(), index: usize) void {
+pub fn selectIcon(menu: @This(), index: usize) !void {
+    try Prefs.saveNumber(null, "dock_icon", @intCast(index));
     menu.applyIcon(index);
-    send(recentDefaults(), "setInteger:forKey:", void, .{ @as(isize, @intCast(index)), string("ZazaDockIcon") });
 }
 
 fn applyIcon(menu: @This(), index: usize) void {
@@ -257,8 +365,29 @@ pub fn localClockOffset() i64 {
     return send(zone, "secondsFromGMT", isize, .{});
 }
 
+pub fn enableResume(menu: @This(), available: bool) void {
+    send(menu.resume_item, "setEnabled:", void, .{available});
+}
+
+pub fn resumeOnLaunch() bool {
+    return (Prefs.user.number(null, "resume_on_launch") orelse 1) != 0;
+}
+
+pub fn toggleAutoResume(menu: @This()) !void {
+    const enabled = !resumeOnLaunch();
+    try Prefs.saveNumber(null, "resume_on_launch", @intFromBool(enabled));
+    send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(enabled))});
+}
+
 fn recentDefaults() *Id {
     return send(class("NSUserDefaults"), "standardUserDefaults", *Id, .{});
+}
+
+pub fn refreshShared(menu: @This(), has_session: bool) void {
+    menu.checkInterfaceSize();
+    menu.enableResume(has_session);
+    send(menu.auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
+    menu.refreshRecent();
 }
 
 fn refreshRecent(menu: @This()) void {
@@ -279,13 +408,22 @@ pub fn recentPath(menu: @This(), index: usize) []const u8 {
     return std.mem.span(send(path, "fileSystemRepresentation", [*:0]const u8, .{}));
 }
 
-pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
+pub fn rememberRom(menu: @This(), io: std.Io, root: []const u8, path: []const u8) void {
     var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
     const len = std.Io.Dir.cwd().realPathFile(io, path, buf[0 .. buf.len - 1]) catch return;
     buf[len] = 0;
     const file_manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
     const absolute = send(file_manager, "stringWithFileSystemRepresentation:length:", ?*Id, .{ buf[0..len :0].ptr, len }) orelse return;
+    // Serialize the read-modify-write across players sharing the recent ROM list.
+    const dir = std.Io.Dir.cwd().createDirPathOpen(io, root, .{}) catch return;
+    defer dir.close(io);
+    const lock = dir.createFile(io, "Recent ROMs.lock", .{
+        .truncate = false,
+        .lock = .exclusive,
+    }) catch return;
+    defer lock.close(io);
     const defaults = recentDefaults();
+    _ = send(defaults, "synchronize", bool, .{});
     const key = string("ZazaRecentROMPaths");
     const paths = send(class("NSMutableArray"), "array", *Id, .{});
     if (send(defaults, "stringArrayForKey:", ?*Id, .{key})) |saved|
@@ -295,6 +433,7 @@ pub fn rememberRom(menu: @This(), io: std.Io, path: []const u8) void {
     while (send(paths, "count", usize, .{}) > menu.recent_items.len)
         send(paths, "removeLastObject", void, .{});
     send(defaults, "setObject:forKey:", void, .{ paths, key });
+    _ = send(defaults, "synchronize", bool, .{});
     menu.refreshRecent();
 }
 
@@ -309,6 +448,44 @@ pub fn updateChannels(menu: @This(), muted: ?u6) void {
         const checked = (muted orelse 0) & (@as(u6, 1) << @intCast(i)) != 0;
         send(item, "setState:", void, .{@as(isize, @intFromBool(checked))});
     }
+}
+
+const VolumeControl = struct {
+    slider: *Id,
+    label: *Id,
+
+    fn frame(x: f64, y: f64, width: f64, height: f64) objc.core_graphics.Rect {
+        return .{ .origin = .{ .x = x, .y = y }, .size = .{ .width = width, .height = height } };
+    }
+
+    fn add(menu: *Id, target: *Class, action: Selector) VolumeControl {
+        const item = send(class("NSMenuItem"), "new", *Id, .{});
+        defer item.release();
+        const view = send(send(class("NSView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame(0, 0, 208, 52)});
+        defer view.release();
+        const label = send(class("NSTextField"), "labelWithString:", *Id, .{string("Volume")});
+        send(label, "setFrame:", void, .{frame(16, 28, 176, 18)});
+        send(view, "addSubview:", void, .{label});
+        const slider = send(class("NSSlider"), "sliderWithValue:minValue:maxValue:target:action:", *Id, .{ @as(f64, 30), @as(f64, 0), @as(f64, 100), target, action });
+        send(slider, "setFrame:", void, .{frame(14, 4, 180, 22)});
+        send(slider, "setTag:", void, .{@intFromEnum(Action.preview_volume)});
+        send(slider, "setContinuous:", void, .{true});
+        send(slider, "setAccessibilityLabel:", void, .{string("Volume")});
+        send(view, "addSubview:", void, .{slider});
+        send(item, "setView:", void, .{view});
+        send(menu, "addItem:", void, .{item});
+        return .{ .slider = slider, .label = label };
+    }
+};
+
+pub fn updateVolume(menu: @This(), value: ?u8) void {
+    send(menu.volume.slider, "setEnabled:", void, .{value != null});
+    var buf: [20]u8 = undefined;
+    const label = if (value) |percent| blk: {
+        send(menu.volume.slider, "setIntegerValue:", void, .{@as(isize, percent)});
+        break :blk std.fmt.bufPrintZ(&buf, "Volume  {d}%", .{percent}) catch unreachable;
+    } else "Volume";
+    send(menu.volume.label, "setStringValue:", void, .{string(label)});
 }
 
 pub fn updateMute(menu: @This(), muted: ?bool) void {
@@ -370,6 +547,16 @@ fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
     return menu;
 }
 
+fn addChoices(parent: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8, labels: anytype) [labels.len]*Id {
+    const menu = addSubmenu(parent, title);
+    var items: [labels.len]*Id = undefined;
+    for (&items, labels, 0..) |*item, label, i| {
+        item.* = addCommand(menu, target, selector, action, label, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    return items;
+}
+
 fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, title: [:0]const u8, key: [:0]const u8) *Id {
     const item = send(menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
         string(title), selector, string(key),
@@ -382,10 +569,14 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, backup, replay, replay_rom, replay_bios }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .rom => "Open ROM",
+        .backup => "Restore Zaza Backup",
+        .replay => "Open Replay",
+        .replay_rom => "Locate Matching ROM",
+        .replay_bios => "Locate Matching BIOS",
         .patch => "Apply ROM Patch",
         .mgba_state => "Import mGBA State",
         .link_parent => "Choose Player 1 ROM",
@@ -395,11 +586,11 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
         send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
     }
-    if (kind == .mgba_state) {
+    if (kind == .mgba_state or kind == .replay_bios) {
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});
@@ -408,29 +599,87 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state }
     return std.mem.span(url.fileSystemRepresentation());
 }
 
-pub fn movieActive(menu: @This(), active: bool) void {
-    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Gameplay Recording" else "Record Gameplay…")});
+pub fn chooseExistingCapture(kind: @import("../library/game_files.zig").Capture) ?[]const u8 {
+    const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
+    const ext = string(if (kind == .screenshot) "png" else "mov");
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{ext});
+    const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
+    send(panel, "setAllowedContentTypes:", void, .{types});
+    send(panel, "setPrompt:", void, .{string("Link to Game")});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *objc.foundation.URL, .{});
+    return std.mem.span(url.fileSystemRepresentation());
 }
 
-pub fn chooseCapturePath(kind: enum { native, processed, movie }) ?[]const u8 {
+pub fn movieActive(menu: @This(), active: bool) void {
+    send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Video Recording" else "Record Video…")});
+}
+
+pub fn chooseCapturePath(kind: enum { native, processed, movie, backup }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
-        .movie => "Record Gameplay",
+        .movie => "Record Video",
+        .backup => "Export Zaza Backup",
         .native => "Save Screenshot",
         .processed => "Save Processed Screenshot",
     })});
     send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
         .movie => "Gameplay.mov",
+        .backup => "Zaza Backup.zip",
         .native => "Screenshot.png",
         .processed => "Processed Screenshot.png",
     })});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else "png")});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else if (kind == .backup) "zip" else "png")});
     const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *ns.URL, .{});
     return std.mem.span(url.fileSystemRepresentation());
+}
+
+pub const ReplayExport = struct { path: []const u8, display: bool };
+
+pub fn chooseReplayExport(a: std.mem.Allocator, game: []const u8) !?ReplayExport {
+    const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
+    send(panel, "setTitle:", void, .{string("Export Replay")});
+    const suggested = try std.fmt.allocPrintSentinel(a, "{s} Replay.zip", .{game}, 0);
+    for (suggested) |*c| if (c.* == '/' or c.* == ':') {
+        c.* = '-';
+    };
+    send(panel, "setNameFieldStringValue:", void, .{string(suggested)});
+    const zip_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("zip")});
+    send(panel, "setAllowedContentTypes:", void, .{send(class("NSArray"), "arrayWithObject:", *Id, .{zip_type})});
+    const checkbox = send(class("NSButton"), "checkboxWithTitle:target:action:", *Id, .{
+        string("Include my display settings"), @as(?*Id, null), @as(?Selector, null),
+    });
+    send(checkbox, "sizeToFit", void, .{});
+    send(panel, "setAccessoryView:", void, .{checkbox});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *ns.URL, .{});
+    return .{ .path = try a.dupe(u8, std.mem.span(url.fileSystemRepresentation())), .display = send(checkbox, "state", isize, .{}) == 1 };
+}
+
+pub fn replayPrompt(title: [:0]const u8, detail: [:0]const u8, action: [:0]const u8) bool {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(title)});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string(action)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+    return send(alert, "runModal", isize, .{}) == 1000;
+}
+
+pub fn backupAlert(title: [:0]const u8, detail: [:0]const u8, confirm: bool) bool {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(title)});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    if (confirm) {
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string("Restore")});
+    }
+    return send(alert, "runModal", isize, .{}) == 1001;
 }
 
 pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
@@ -441,6 +690,19 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.InvalidReplay, error.DamagedReplay => "Choose a complete ZIP created with Export Replay in Game Details.",
+            error.UnsupportedReplayVersion => "This replay was made with a different replay format.",
+            error.ReplayRomMismatch => "Choose the exact game revision used to record this replay, including any patches.",
+            error.IncompleteTranscript => "Finish recording before exporting the replay.",
+            error.BackupPlayerBusy => "Open an empty player with File → New Player Window, then close the game window and restore from the empty player.",
+            error.BackupOtherPlayers => "Close the other Zaza player windows and try again.",
+            error.BackupRecordingActive => "Finish the current recording before exporting a backup.",
+            error.BackupTooLarge => "Zaza backups support up to 32,000 files and a total ZIP size below 4 GiB.",
+            error.DamagedBackup, error.InvalidBackupEntry, error.InvalidBackup => "Choose an intact ZIP created by Export Backup.",
+            error.UnsupportedBackupVersion => "This backup uses a different format version.",
+            error.SaveAlreadyOpen => "Another player is using this battery save. Close that game or open a different cartridge.",
+            error.BatterySaveChanged => "The battery save changed since this session was saved. Open the ROM normally to use its current save.",
+            error.DamagedSession, error.InvalidLastSession => "The session checkpoint could not be read. Open the ROM normally to continue.",
             error.DifferentCartridge => "Open the exact ROM revision used to create this state.",
             error.DifferentSaveHardware => "The cartridge save type differs from the one in this state.",
             error.UnsupportedMgbaVersion => "This mGBA state uses an unsupported format.",
@@ -481,7 +743,7 @@ fn droppedRom(sender: *Id) ?[]const u8 {
     const url = send(class("NSURL"), "URLWithString:", ?*Id, .{raw}) orelse return null;
     if (!send(url, "isFileURL", bool, .{}) or send(url, "hasDirectoryPath", bool, .{})) return null;
     const path = std.mem.span(send(url, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return null);
-    return if (std.ascii.endsWithIgnoreCase(path, ".gba")) path else null;
+    return if (std.ascii.endsWithIgnoreCase(path, ".gba") or std.ascii.endsWithIgnoreCase(path, ".zip")) path else null;
 }
 
 fn draggingEntered(_: *Id, _: Selector, sender: *Id) callconv(.c) usize {
