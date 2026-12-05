@@ -40,8 +40,7 @@ fn sourceFor(arena: std.mem.Allocator, folder: []const u8, entry: index.Entry) !
 }
 
 pub const Launch = struct {
-    rom: Source,
-    patch: ?Source = null,
+    sources: []const Source,
     pair_key: ?[:0]const u8 = null,
     pair_value: [:0]const u8,
 
@@ -138,6 +137,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     }
     var entries: ?[]index.Entry = null;
     var selecting: ?usize = null;
+    var order: @import("library_action.zig").PatchOrder = .{};
     var dirty = false;
     var stream = ShelfStream{};
     var finished = false;
@@ -206,7 +206,23 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             },
             .back => {
                 selecting = null;
+                order.len = 0;
                 dirty = true;
+                continue;
+            },
+            .launch_order => |requested| valid: {
+                if (!finished or selecting != null) continue;
+                const games = entries orelse continue;
+                for (requested.rows[0..requested.len], 0..) |i, pos| {
+                    if (i >= games.len or games[i].kind != .patch) break;
+                    for (requested.rows[0..pos]) |earlier| {
+                        if (std.mem.eql(u8, games[earlier].content_hash, games[i].content_hash)) break;
+                    } else continue;
+                    break;
+                } else {
+                    order = requested;
+                    break :valid order.rows[0];
+                }
                 continue;
             },
             .extract_patch, .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
@@ -275,10 +291,14 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             base = known.?;
         }
 
+        var sources: std.ArrayList(Source) = .empty;
+        try sources.append(result, try sourceFor(result, folder, entries.?[base]));
+        if (order.len > 0) {
+            for (order.rows[0..order.len]) |i| try sources.append(result, try sourceFor(result, folder, entries.?[i]));
+        } else if (patch) |i| try sources.append(result, try sourceFor(result, folder, entries.?[i]));
         return .{ .launch = .{
-            .rom = try sourceFor(result, folder, entries.?[base]),
+            .sources = sources.items,
             .pair_value = if (patch != null) try pairValue(result, entries.?[base]) else "",
-            .patch = if (patch) |i| try sourceFor(result, folder, entries.?[i]) else null,
             .pair_key = if (patch) |i| try pairKey(result, entries.?[i].content_hash) else null,
         } };
     }

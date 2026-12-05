@@ -77,6 +77,7 @@ if (location.origin === 'https://library.zaza.invalid') {
             const present = entry && loose.has(entry.dataset.hash);
             button.disabled = !entry || present || scanning || extracting;
             get('#archive-back').disabled = extracting;
+            get('#order-archive').disabled = scanning || extracting || !entry;
             get('#extract-status').textContent = extracting ? 'Extracting…' : present ? 'Already in your library' : scanning ? 'Finishing library scan…' : '';
         }
         globalThis.libraryExtracted = html => {
@@ -177,6 +178,73 @@ if (location.origin === 'https://library.zaza.invalid') {
                 actions.open = false;
                 actions.querySelector('summary').focus();
             }
+        };
+        const orderDialog = get('#patch-order');
+        const available = get('#order-add-file');
+        const ordered = get('#order-files');
+        let candidates = [], sequence = [];
+        function patchName(entry) {
+            return entry.dataset.member || names.get(entry) + '.' + entry.querySelector('small').textContent.split(' ')[0].toLowerCase();
+        }
+        function updateOrderButtons() {
+            const at = ordered.selectedIndex;
+            get('#order-up').disabled = at < 1;
+            get('#order-down').disabled = at < 0 || at === sequence.length - 1;
+            get('#order-remove').disabled = at < 0;
+            get('#order-add').disabled = !available.value || sequence.length >= 64;
+            get('#order-play').disabled = sequence.length < 2;
+        }
+        function drawOrder(at) {
+            const prompt = new Option('Choose a patch…', '');
+            prompt.disabled = true;
+            available.replaceChildren(prompt);
+            const used = new Set(sequence.map(entry => entry.dataset.hash));
+            for (const entry of candidates) {
+                if (!used.has(entry.dataset.hash)) available.add(new Option(patchName(entry), entry.dataset.row));
+            }
+            available.selectedIndex = 0;
+            ordered.replaceChildren();
+            sequence.forEach((entry, i) => ordered.add(new Option((i + 1) + '. ' + patchName(entry), entry.dataset.row)));
+            ordered.selectedIndex = at;
+            updateOrderButtons();
+        }
+        function editOrder() {
+            const first = entries[index];
+            const source = first.dataset.archive;
+            const seen = new Set();
+            candidates = allEntries.filter(entry => {
+                if (entry.dataset.patch !== 'yes' || entry.dataset.archive !== source || seen.has(entry.dataset.hash)) return false;
+                seen.add(entry.dataset.hash);
+                return true;
+            }).sort((a,b) => collator.compare(patchName(a), patchName(b)));
+            sequence = [first];
+            drawOrder(0);
+            orderDialog.showModal();
+            available.focus();
+        }
+        get('#order-archive').onclick = get('#order-loose').onclick = editOrder;
+        available.onchange = ordered.onchange = updateOrderButtons;
+        get('#order-add').onclick = () => {
+            sequence.push(byRow.get(available.value));
+            drawOrder(sequence.length - 1);
+        };
+        function movePatch(step) {
+            const at = ordered.selectedIndex;
+            [sequence[at], sequence[at + step]] = [sequence[at + step], sequence[at]];
+            drawOrder(at + step);
+        }
+        get('#order-up').onclick = () => movePatch(-1);
+        get('#order-down').onclick = () => movePatch(1);
+        get('#order-remove').onclick = () => {
+            const at = ordered.selectedIndex;
+            sequence.splice(at, 1);
+            drawOrder(Math.min(at, sequence.length - 1));
+        };
+        get('#order-cancel').onclick = () => orderDialog.close();
+        get('#order-play').onclick = () => {
+            const rows = sequence.map(entry => Number(entry.dataset.row));
+            orderDialog.close();
+            window.webkit.messageHandlers.zaza.postMessage(JSON.stringify({action:'launch_order', rows}));
         };
         const catalogById = new Map(rhdnCatalog.map(row => [String(row[0]), row]));
         const picker = get('#hack-picker'), query = get('#hack-query'), results = get('#hack-results');
@@ -382,6 +450,8 @@ if (location.origin === 'https://library.zaza.invalid') {
             actions.open = false;
             const folder = folderFor(entry);
             actions.hidden = folder;
+            get('#order-loose').hidden = folder || data.patch !== 'yes';
+            get('#order-loose').disabled = scanning;
             root.classList.toggle('archive-folder', folder);
             get('#open-archive').hidden = !folder;
             get('#play').hidden = get('#flip').hidden = get('#inspect').hidden = folder;

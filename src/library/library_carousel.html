@@ -5,8 +5,18 @@
     <h2 id="archive-name"></h2>
     <p id="archive-count"></p>
     <select id="archive-members" size="11" aria-label="Patch files"></select>
-    <div class="controls"><button class="game" id="extract-patch">Extract patch</button><span id="extract-status" role="status"></span></div>
+    <div class="controls"><button class="game" id="extract-patch">Extract patch</button><button id="order-archive">Patch order…</button><span id="extract-status" role="status"></span></div>
   </section>
+  <dialog id="patch-order" aria-labelledby="order-heading">
+    <h2 id="order-heading">Patch order</h2>
+    <p>Put the main patch first, then add optional patches in the author’s order.</p>
+    <label for="order-add-file">Available patches</label>
+    <div class="order-add"><select id="order-add-file"></select><button id="order-add">Add</button></div>
+    <label for="order-files">Apply in this order</label>
+    <select id="order-files" size="5"></select>
+    <div class="controls"><button id="order-up">Move up</button><button id="order-down">Move down</button><button id="order-remove">Remove</button></div>
+    <div class="controls order-footer"><button id="order-cancel">Cancel</button><button class="game" id="order-play">Play with patches</button></div>
+  </dialog>
   <div class="preview"><div class="showcase">
     <button class="neighbor previous" aria-label="Previous game"><span></span></button>
     <button class="neighbor next" aria-label="Next game"><span></span></button>
@@ -41,6 +51,7 @@
       <details id="game-actions"><summary>Actions</summary><div>
         <button id="game-details" data-action="game_details">Game details…</button>
         <button id="flip">Flip box</button><button id="inspect">View cartridge</button>
+        <button id="order-loose" hidden>Patch order…</button>
         <button id="choose-cover" hidden>Choose cover…</button>
         <button id="match-hack" hidden></button><button class="pair" hidden data-action="choose_patch_base"></button>
       </div></details>

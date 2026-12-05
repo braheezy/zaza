@@ -120,7 +120,7 @@ const Game = struct {
     next_rewind_ns: ?i96 = null,
     rewind_strip: ?History.Strip = null,
 
-    const PatchBase = struct { rom: []const u8, sources: []const Source };
+    const PatchBase = LastSession.PatchBase;
 
     const Loaded = struct { game: Game, reused_save: ?SaveSession = null };
 
@@ -147,10 +147,12 @@ const Game = struct {
                 else => return err,
             };
             defer gpa.free(patch);
-            _ = fingerprint(patch, &library_hash);
+            if (base.primary_hash) |hash| library_hash = hash else _ = fingerprint(patch, &library_hash);
             break :patched try LastSession.applyPatch(allocator, base.rom, patch);
         } else try source.read(io, allocator, @import("libzaza").max_rom_size);
-        const title = if (patch_base != null)
+        const title = if (patch_base != null and patch_base.?.sources.len > 1)
+            try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s} (+{d})", .{ rom_name, patch_base.?.sources[1].name(), patch_base.?.sources.len - 1 }, 0)
+        else if (patch_base != null)
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s} · {s}", .{ rom_name, filename }, 0)
         else
             try std.fmt.allocPrintSentinel(allocator, "Zaza — {s}", .{rom_name}, 0);
@@ -467,7 +469,7 @@ const App = struct {
             app.pending_finder_rom = owned;
             return true;
         }
-        app.openCartridge(.{ .path = path }, .rom, null) catch |err| {
+        app.openCartridge(.{ .path = path }, .rom) catch |err| {
             Menu.showError("Couldn’t open the ROM", path, err);
             return false;
         };
@@ -539,9 +541,9 @@ const App = struct {
             return;
         };
         if (chosen) |launch| {
-            const path = launch.patch orelse launch.rom;
-            app.openCartridge(path, if (launch.patch != null) .patch else .rom, if (launch.patch != null) launch.rom else null) catch |err| {
-                Menu.showError("Couldn’t launch the game", path.name(), err);
+            var reading = launch.sources[0];
+            app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, &reading) catch |err| {
+                Menu.showError("Couldn’t launch the game", reading.name(), err);
                 return;
             };
             launch.remember();
@@ -635,11 +637,11 @@ const App = struct {
             .library => app.openLibrary(.desktop),
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
-                app.openCartridge(.{ .path = path }, .rom, null) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
+                app.openCartridge(.{ .path = path }, .rom) catch |err| Menu.showError("Couldn’t open the ROM", path, err);
             },
             .apply_patch => {
                 const path = Menu.chooseFile(.patch) orelse return;
-                app.openCartridge(.{ .path = path }, .patch, null) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
+                app.openCartridge(.{ .path = path }, .patch) catch |err| Menu.showError("Couldn’t apply the patch", path, err);
             },
             .toggle_movie => app.toggleMovie() catch |err| Menu.showError("Gameplay recording", "Gameplay movie", err),
             .save_processed_screenshot => app.saveProcessedScreenshot() catch |err|
@@ -881,15 +883,17 @@ const App = struct {
         }
     }
 
-    fn openCartridge(app: *App, source: Source, kind: Menu.FileKind, base_path: ?Source) !void {
+    fn openCartridge(app: *App, source: Source, kind: Menu.FileKind) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
-        const disk_base = if (base_path) |base| try base.read(core.io, core.allocator, @import("libzaza").max_rom_size) else null;
-        defer if (disk_base) |rom| core.allocator.free(rom);
         const patch_base: ?Game.PatchBase = switch (kind) {
             .rom => null,
-            .patch => if (disk_base) |rom| .{ .rom = rom, .sources = &.{base_path.?} } else if (app.game) |*current| .{ .rom = current.machine.machine.bus.rom, .sources = current.cartridge_source.sources } else return error.NoCartridge,
+            .patch => if (app.game) |*current| .{
+                .rom = current.machine.machine.bus.rom,
+                .sources = current.cartridge_source.sources,
+                .primary_hash = if (current.cartridge_source.sources.len > 1) current.library_hash else null,
+            } else return error.NoCartridge,
         };
         try app.replaceCartridgeLocked(source, patch_base, app.options, null);
     }
@@ -899,14 +903,19 @@ const App = struct {
         var arena = std.heap.ArenaAllocator.init(core.allocator);
         defer arena.deinit();
         const session = try LastSession.read(arena.allocator(), core.io, app.storage.root);
-        const saved = session.meta.cartridge;
+        var reading: Source = undefined;
+        try app.openRecipe(session.meta.cartridge, session, &reading);
+    }
+
+    fn openRecipe(app: *App, saved: LastSession.Cartridge, session: ?LastSession, reading: *Source) !void {
+        const core = app.core;
         const sources = saved.sources;
-        const base = if (sources.len > 1) try saved.readPatchBase(core.allocator, core.io) else null;
-        defer if (base) |rom| core.allocator.free(rom);
+        const base = if (sources.len > 1) try saved.readPatchBase(core.allocator, core.io, reading) else null;
+        defer if (base) |patched| core.allocator.free(patched.rom);
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
-        const patch_base: ?Game.PatchBase = if (base) |rom| .{ .rom = rom, .sources = sources[0 .. sources.len - 1] } else null;
-        try app.replaceCartridgeLocked(sources[sources.len - 1], patch_base, saved.options, session);
+        reading.* = sources[sources.len - 1];
+        try app.replaceCartridgeLocked(reading.*, base, saved.options, session);
     }
 
     fn replaceCartridgeLocked(app: *App, source: Source, patch_base: ?Game.PatchBase, options: cartridge.Options, session: ?LastSession) !void {

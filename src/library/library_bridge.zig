@@ -58,7 +58,7 @@ fn receive(handler: *Id, _: *anyopaque, _: *Id, message: *Id) callconv(.c) void 
     const body = send(message, "body", *Id, .{});
     if (!send(body, "isKindOfClass:", bool, .{class("NSString")})) return;
     const n = send(body, "lengthOfBytesUsingEncoding:", usize, .{@as(usize, 4)}); // UTF-8
-    if (n > 128) return;
+    if (n > 2048) return;
     const bytes = send(body, "UTF8String", ?[*]const u8, .{}) orelse return;
     if (std.mem.eql(u8, bytes[0..n], "{\"action\":\"batch_ready\"}")) {
         self.batch_ready = true;

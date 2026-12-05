@@ -49,7 +49,7 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
             @embedFile("library_carousel.html") ++ @embedFile("library_search.html"));
     }
     if (selecting == null) try w.writeAll(
-        \\<dialog id="library-menu" aria-labelledby="menu-title"><h2 id="menu-title">Library menu</h2><button id="menu-details">Game details…</button><button id="menu-settings">Settings…</button></dialog>
+        \\<dialog id="library-menu" aria-labelledby="menu-title"><h2 id="menu-title">Library menu</h2><button id="menu-details">Game details…</button><button id="menu-order" hidden>Patch order…</button><button id="menu-settings">Settings…</button></dialog>
     );
     try w.writeAll("</main>");
     return output.toOwnedSliceSentinel(0);

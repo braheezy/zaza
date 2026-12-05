@@ -12,6 +12,12 @@ const magic = "ZAZARESUME\x01";
 const max_header = 1024 * 1024;
 const max_state = 2 * 1024 * 1024;
 
+pub const PatchBase = struct {
+    rom: []const u8,
+    sources: []const Source,
+    primary_hash: ?[40]u8 = null,
+};
+
 pub const Cartridge = struct {
     // The base ROM is first. Subsequent sources are patches in application order.
     sources: []const Source,
@@ -39,18 +45,27 @@ pub const Cartridge = struct {
     }
 
     // The normal cartridge loader applies the final patch to this image.
-    pub fn readPatchBase(self: Cartridge, gpa: std.mem.Allocator, io: std.Io) ![]u8 {
+    pub fn readPatchBase(self: Cartridge, gpa: std.mem.Allocator, io: std.Io, reading: *Source) !PatchBase {
         std.debug.assert(self.sources.len >= 2);
-        var image = try self.sources[0].read(io, gpa, @import("libzaza").max_rom_size);
+        reading.* = self.sources[0];
+        var image = try reading.read(io, gpa, @import("libzaza").max_rom_size);
         errdefer gpa.free(image);
-        for (self.sources[1 .. self.sources.len - 1]) |source| {
+        const applied = self.sources[0 .. self.sources.len - 1];
+        var primary_hash: ?[40]u8 = null;
+        for (applied[1..], 0..) |source, i| {
+            reading.* = source;
             const patch = try source.read(io, gpa, 64 * 1024 * 1024);
             defer gpa.free(patch);
+            if (i == 0) {
+                var hex: [40]u8 = undefined;
+                _ = @import("../library/library.zig").fingerprint(patch, &hex);
+                primary_hash = hex;
+            }
             const next = try applyPatch(gpa, image, patch);
             gpa.free(image);
             image = next;
         }
-        return image;
+        return .{ .rom = image, .sources = applied, .primary_hash = primary_hash };
     }
 };
 
@@ -182,8 +197,10 @@ test "last session reapplies patches in order from original files" {
         .{ .path = try std.fs.path.join(a, &.{ root, "base.gba" }) },
         .{ .path = try std.fs.path.join(a, &.{ root, "first.ips" }) },
     }, .{ .path = try std.fs.path.join(a, &.{ root, "second.ips" }) }, .{});
-    const base = try cartridge.readPatchBase(std.testing.allocator, io);
-    defer std.testing.allocator.free(base);
+    var reading: Source = undefined;
+    const base = try cartridge.readPatchBase(std.testing.allocator, io, &reading);
+    defer std.testing.allocator.free(base.rom);
+    try std.testing.expect(base.primary_hash != null);
     const patch = try cartridge.sources[2].read(io, a, 128);
-    try std.testing.expectEqualStrings("Azy", try applyPatch(a, base, patch));
+    try std.testing.expectEqualStrings("Azy", try applyPatch(a, base.rom, patch));
 }

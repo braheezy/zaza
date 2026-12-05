@@ -65,26 +65,52 @@ if (location.origin === 'https://library.zaza.invalid') {
         document.body.classList.add('using-gamepad');
         const modal = document.querySelector('dialog[open]');
         if (modal) {
-            if (modal.id === 'library-menu') {
-                const buttons = [...modal.querySelectorAll('button:not([disabled])')];
+            if (modal.id === 'patch-order') {
+                const controls = [...modal.querySelectorAll('button:enabled,select:enabled')];
+                const current = document.activeElement;
+                if (command === 'back') modal.close();
+                else if (command === 'play' && current.tagName === 'BUTTON') current.click();
+                else if (command === 'start') modal.querySelector('#order-play').click();
+                else if (['next','previous'].includes(command) && current.tagName === 'SELECT' && current.length) {
+                    const step = command === 'next' ? 1 : -1;
+                    const options = [...current.options].filter(o => !o.disabled);
+                    if (!options.length) return;
+                    const at = options.indexOf(current.selectedOptions[0]);
+                    const next = at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length;
+                    current.selectedIndex = options[next].index;
+                    current.dispatchEvent(new Event('change'));
+                } else if (['up','down','next','previous','play'].includes(command)) {
+                    const step = ['up','previous'].includes(command) ? -1 : 1;
+                    controls[(controls.indexOf(current) + step + controls.length) % controls.length].focus();
+                }
+            } else if (modal.id === 'library-menu') {
+                const buttons = [...modal.querySelectorAll('button:enabled:not([hidden])')];
                 if (command === 'back' || command === 'menu') modal.close();
                 else if (command === 'play') document.activeElement.click();
                 else if (['up','down','previous','next'].includes(command))
-                    buttons[(buttons.indexOf(document.activeElement) + 1) % buttons.length].focus();
+                    buttons[(buttons.indexOf(document.activeElement) + (['up','previous'].includes(command) ? -1 : 1) + buttons.length) % buttons.length].focus();
             } else if (modal.id === 'pad-search') keyboardCommand(command, modal);
             else if (command === 'back') modal.close();
             return;
         }
         if (command === 'menu') {
             const menu = document.querySelector('#library-menu');
-            if (!menu || document.querySelector('#archive-nav:not([hidden])')) return;
+            if (!menu) return;
+            if (document.querySelector('#archive-nav:not([hidden])')) {
+                document.querySelector('#order-archive').click();
+                return;
+            }
+            const order = document.querySelector('#carousel:not([hidden]) #order-loose:not([hidden]):enabled');
+            const orderButton = menu.querySelector('#menu-order');
+            orderButton.hidden = !order;
+            orderButton.onclick = () => { menu.close(); order.click(); };
             const details = document.querySelector('#carousel:not([hidden]) #game-details:not([hidden]):enabled');
             const detailButton = menu.querySelector('#menu-details');
             detailButton.disabled = !details;
             detailButton.onclick = () => { menu.close(); details.click(); };
             menu.querySelector('#menu-settings').onclick = () => { menu.close(); document.querySelector('[data-action=settings]').click(); };
             menu.showModal();
-            menu.querySelector('button:enabled').focus();
+            menu.querySelector('button:enabled:not([hidden])').focus();
             return;
         }
         if (command === 'back') {
