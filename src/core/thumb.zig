@@ -15,7 +15,7 @@ const addWithCarry = Cpu.addWithCarry;
 const conditionPassed = Cpu.conditionPassed;
 const evaluateCondition = Cpu.evaluateCondition;
 
-pub fn stepQueuedThumb(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedInstruction }!void {
+pub fn stepQueuedThumb(self: *Cpu, bus: anytype) error{PipelineNotReady}!void {
     const queued = self.pipeline orelse return error.PipelineNotReady;
     return stepThumb(self, bus, @truncate(queued[0]));
 }
@@ -33,7 +33,7 @@ pub fn thumbOpcode(bits: u16) u16 {
 
 fn ThumbDispatch(comptime BusPtr: type) type {
     return struct {
-        const Handler = *const fn (*Cpu, BusPtr, u16) error{UnsupportedInstruction}!void;
+        const Handler = *const fn (*Cpu, BusPtr, u16) void;
         const table = blk: {
             @setEvalBranchQuota(20000);
             var handlers: [1024]Handler = undefined;
@@ -45,7 +45,7 @@ fn ThumbDispatch(comptime BusPtr: type) type {
 
         fn handler(comptime opcode: u16) Handler {
             return &struct {
-                fn run(cpu: *Cpu, bus: BusPtr, instruction: u16) error{UnsupportedInstruction}!void {
+                fn run(cpu: *Cpu, bus: BusPtr, instruction: u16) void {
                     return stepThumbDecoded(cpu, bus, opcode, instruction);
                 }
             }.run;
@@ -133,7 +133,7 @@ inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, bud
             // The stream keeps PC local. Leave PC operands and redirects to the timed step.
             const source: u4 = @truncate(op >> 3);
             if (source == program_counter or op & 0x87 == 0x87) return null;
-            _ = executeThumbHighAlu(self, op, op) catch unreachable;
+            _ = executeThumbHighAlu(self, op, op);
             return 0;
         },
         0x4800...0x9FFF => {
@@ -243,7 +243,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
     if (opcode >= 0x4400 and opcode < 0x4700) {
         // High-register ADD and MOV may write PC. CMP only updates flags.
         if (opcode != 0x4500 and op & 0x87 == 0x87) return .{ .flow = .handoff };
-        _ = executeThumbHighAlu(self, opcode, op) catch unreachable;
+        _ = executeThumbHighAlu(self, opcode, op);
         return .{};
     }
     // Immediate STRB in byte-copy loops needs only a low register and an unscaled offset.
@@ -746,7 +746,7 @@ inline fn pollOperation(op: u16) enum { compute, load, other } {
 // A rejected instruction is left queued for the normal timed interpreter.
 inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *PollOperands) bool {
     switch (pollOperation(op)) {
-        .compute => stepThumb(self, bus, op) catch unreachable,
+        .compute => stepThumb(self, bus, op),
         .load => {
             const transfer = decodeThumbTransfer(self, op, op, self.instruction_address +% 4).?;
             const region = transfer.address >> 24;
@@ -771,7 +771,7 @@ inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64,
     return true;
 }
 
-fn stepThumb(self: *Cpu, bus: anytype, instruction: u16) error{UnsupportedInstruction}!void {
+fn stepThumb(self: *Cpu, bus: anytype, instruction: u16) void {
     return ThumbDispatch(@TypeOf(bus)).table[instruction >> 6](self, bus, instruction);
 }
 
@@ -793,7 +793,7 @@ inline fn thumbBranchTarget(pc: u32, instruction: u16, unconditional: bool) u32 
     return pc +% @as(u32, @bitCast(displacement * 2));
 }
 
-pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, instruction: u16) error{UnsupportedInstruction}!void {
+pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, instruction: u16) void {
     const pc = self.instruction_address +% 4;
     if (decodeThumbTransfer(self, opcode, instruction, pc)) |transfer| {
         advanceThumbPipeline(self, bus, pc);
@@ -816,7 +816,7 @@ pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, i
         const source: u4 = @truncate(instruction >> 3);
         target = self.readRegister(source);
     } else if (opcode >> 10 == 0b010001) {
-        target = try executeThumbHighAlu(self, opcode, instruction);
+        target = executeThumbHighAlu(self, opcode, instruction);
     } else if (opcode >> 12 == 0xD) {
         const condition: u4 = @truncate(opcode >> 8);
         // The pinned ARM7TDMI vectors take the reserved 0xE condition as AL.
@@ -831,7 +831,11 @@ pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, i
             // Bit zero marks the return address as Thumb for BX.
             self.writeGeneralRegister(link_register, (self.instruction_address +% 2) | 1);
         },
-        else => try executeThumbLowAlu(self, opcode, instruction),
+        else => executeThumbLowAlu(self, opcode, instruction) catch {
+            advanceThumbPipeline(self, bus, pc);
+            self.enterException(bus, .undefined_instruction, 0x04, self.instruction_address);
+            return;
+        },
     }
 
     // A taken branch still performs the sequential fetch before refilling.
@@ -999,9 +1003,9 @@ fn executeThumbBlockTransfer(self: *Cpu, bus: anytype, instruction: u16, stack: 
     }
 }
 
-inline fn executeThumbHighAlu(self: *Cpu, opcode: u16, instruction: u16) error{UnsupportedInstruction}!?u32 {
+inline fn executeThumbHighAlu(self: *Cpu, opcode: u16, instruction: u16) ?u32 {
     const operation: u2 = @truncate(opcode >> 8);
-    if (operation == 3) return error.UnsupportedInstruction;
+    std.debug.assert(operation != 3); // BX is dispatched separately.
     const source: u4 = @truncate(instruction >> 3);
     const destination: u4 = (@as(u4, @truncate(instruction >> 4)) & 8) |
         @as(u3, @truncate(instruction));

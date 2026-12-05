@@ -15,11 +15,20 @@ const ShifterResult = Cpu.ShifterResult;
 const conditionPassed = Cpu.conditionPassed;
 
 const longMultiplyCarry = @import("multiply_carry.zig").longMultiplyCarry;
-pub fn stepArm(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedInstruction }!void {
+pub fn stepArm(self: *Cpu, bus: anytype) error{PipelineNotReady}!void {
     const queued = self.pipeline orelse return error.PipelineNotReady;
     const instruction = queued[0];
     const key: u8 = @truncate(instruction >> 20);
-    return ArmDispatch(@TypeOf(bus)).table[key](self, bus, instruction);
+    stepArmDecoded(self, bus, key, instruction);
+}
+
+/// Retire a rejected encoding with ARM7TDMI condition and exception semantics.
+pub inline fn stepArmDecoded(self: *Cpu, bus: anytype, key: u8, instruction: u32) void {
+    ArmDispatch(@TypeOf(bus)).table[key](self, bus, instruction) catch {
+        _ = advanceArmPipeline(self, bus);
+        if (conditionPassed(@truncate(instruction >> 28), self.readFlags()))
+            self.enterException(bus, .undefined_instruction, 0x04, self.instruction_address);
+    };
 }
 
 // Bits 27..20 encode the ALU operation and operand form. Other families
@@ -1393,8 +1402,7 @@ pub inline fn decodeArmDataProcessing(instruction: u32) error{UnsupportedInstruc
     }
     if (decoded.registerShift() and decoded.operand & 0x80 != 0) return null; // Multiply or extra transfer.
     if (decoded.condition == 0xF) return error.UnsupportedInstruction;
-    if ((decoded.operation == .mov or decoded.operation == .mvn) and decoded.source != 0)
-        return error.UnsupportedInstruction;
+    // MOV and MVN ignore the Rn field.
     return decoded;
 }
 

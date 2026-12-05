@@ -1927,7 +1927,29 @@ test "streamed Thumb copy instructions match timed bus and register updates" {
     }
 }
 
-test "Thumb decode fault preserves timing of earlier instructions in the batch" {
+test "ARM condition gates undefined instructions and MOV ignores Rn" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x00, 0x68, 0x05, 0xF0, // Never executed on ARM7TDMI.
+        0x2A, 0x00, 0xA1, 0xE3, // MOV r0, #42 with nonzero Rn.
+        0x10, 0x00, 0x00, 0x07, // Undefined transfer with EQ false.
+        0x10, 0x00, 0x00, 0xE7, // Same encoding with AL.
+    };
+    var m: Machine = undefined;
+    m.initCartridgeWithBios(&rom, &([_]u8{0} ** Bus.bios_size_bytes));
+    m.cpu.cpsr &= ~@as(u32, 1 << 30);
+    const flags = m.cpu.cpsr;
+    for (0..3) |_| try m.stepTimed();
+    try std.testing.expectEqual(Bus.rom_base + 12, m.cpu.instruction_address);
+    try std.testing.expectEqual(@as(u32, 42), m.cpu.registers[0]);
+    try m.stepTimed();
+    try std.testing.expectEqual(.undefined_instruction, m.cpu.mode());
+    try std.testing.expectEqual(@as(u32, 4), m.cpu.instruction_address);
+    try std.testing.expectEqual(Bus.rom_base + 16, m.cpu.readRegister(14));
+    try std.testing.expectEqual(flags, m.cpu.readSpsr());
+}
+
+test "Thumb undefined exception preserves timing of earlier instructions in the batch" {
     const std = @import("std");
     const rom = [_]u8{
         0x01, 0x20, // MOVS r0, #1
@@ -1936,7 +1958,7 @@ test "Thumb decode fault preserves timing of earlier instructions in the batch" 
         0x00, 0x00,
     };
     var batched: Machine = undefined;
-    batched.initCartridge(&rom);
+    batched.initCartridgeWithBios(&rom, &([_]u8{0} ** Bus.bios_size_bytes));
     batched.cpu.registers[1] = Bus.ewram_base;
     const pc = Bus.rom_base + 0x0200_0000;
     batched.cpu.cpsr |= 1 << 5;
@@ -1945,8 +1967,11 @@ test "Thumb decode fault preserves timing of earlier instructions in the batch" 
     var reference = batched;
     try reference.stepTimed();
     try reference.stepTimed();
-    try std.testing.expectError(error.UnsupportedInstruction, reference.stepTimed());
-    try std.testing.expectError(error.UnsupportedInstruction, batched.stepBatch(16));
+    try reference.stepTimed();
+    try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(3));
+    try std.testing.expectEqual(.undefined_instruction, reference.cpu.mode());
+    try std.testing.expectEqual(@as(u32, 4), reference.cpu.instruction_address);
+    try std.testing.expectEqual(pc + 6, reference.cpu.readRegister(14));
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqualDeep(reference.bus, batched.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);

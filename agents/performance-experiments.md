@@ -4,7 +4,7 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-WarioWare’s mixer improvement leaves frames 2–100 as its largest remaining measured window gap at 27.42 ms for Zaza vs 21.10 ms for mGBA. A guest and host profile of that interval would distinguish startup work from the later mixer. [Window timings](performance-experiments-archive.md#translating-signed-rom-reads-and-mla-in-warioware)
+Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 
 ## Recent results on ARM64 macOS
 

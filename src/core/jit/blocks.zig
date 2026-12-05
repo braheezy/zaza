@@ -53,7 +53,6 @@ const Context = struct {
     epoch: u64,
     previous: ?*Entry = null,
     stopped: bool = false,
-    failed: bool = false,
 };
 
 fn key(m: *const Machine) u32 {
@@ -114,17 +113,12 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
             const before_cpu = m.cpu.internal_cycles;
             bus.instruction_bus_origin = before_bus;
             bus.executing_bios = m.cpu.instruction_address < Bus.bios_size_bytes;
-            const result = if (is_thumb)
+            if (is_thumb)
                 thumb.stepThumbDecoded(&m.cpu, bus, opcode, @truncate(word))
             else
-                arm.ArmDispatch(*Bus).table[opcode](&m.cpu, bus, word);
+                arm.stepArmDecoded(&m.cpu, bus, opcode, word);
             bus.executing_bios = false;
             bus.instruction_bus_origin = null;
-            result catch {
-                ctx.failed = true;
-                ctx.stopped = true;
-                return;
-            };
             bus.dma_bus_word = null;
             const internal = m.cpu.internal_cycles - before_cpu;
             m.finishInternalCycles(internal);
@@ -314,7 +308,6 @@ pub fn execute(m: *Machine, limit: usize, generation: u64) !usize {
         ctx.previous = null;
         e.body.?(&ctx);
     }
-    if (ctx.failed) return error.UnsupportedInstruction;
     return limit - ctx.remaining;
 }
 

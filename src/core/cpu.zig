@@ -81,7 +81,7 @@ pub fn refillArmPipeline(self: *Cpu, bus: anytype) void {
     self.pipeline = .{ current, next };
 }
 
-pub fn step(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedInstruction }!void {
+pub fn step(self: *Cpu, bus: anytype) error{PipelineNotReady}!void {
     if (self.cpsr & thumb_bit != 0) {
         return thumb.stepQueuedThumb(self, bus);
     }

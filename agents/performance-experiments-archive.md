@@ -3876,3 +3876,41 @@ Six rotated runs per control, in whole-process CPU FPS. [Control timings](../.zi
 | Dora | 17,815 | 17,793 | 19,860 | -0.3% |
 | interrupts | 4,463 | 4,442 | 4,592 | +1.1% |
 | audio | 5,352 | 5,347 | 3,805 | -0.3% |
+
+### WarioWare idle detection during frames 2–100
+
+Twelve rotated runs on ARM64 macOS at `3acd2e4` measured median process CPU time after frame 1. WarioWare (USA) ran without input. Zaza took 26.81 ms, mGBA with idle detection took 20.51 ms, and mGBA with idle detection disabled took 35.96 ms. The 15.45 ms difference measures the effect within mGBA. It does not estimate how much Zaza can recover.
+
+| Frames | Zaza ms | mGBA detect ms | mGBA ignore ms |
+| --- | ---: | ---: | ---: |
+| 2–10 | 1.802 | 2.119 | 3.271 |
+| 11–20 | 1.986 | 1.320 | 3.078 |
+| 21–30 | 1.964 | 1.340 | 3.082 |
+| 31–40 | 1.798 | 1.238 | 3.029 |
+| 41–50 | 2.926 | 1.876 | 3.389 |
+| 51–60 | 1.241 | 0.930 | 2.901 |
+| 61–70 | 2.731 | 2.099 | 3.657 |
+| 71–80 | 4.301 | 3.351 | 4.585 |
+| 81–90 | 4.304 | 3.356 | 4.584 |
+| 91–100 | 3.689 | 2.933 | 4.369 |
+
+At frame 100 mGBA had identified the Thumb loop at `0x08000F62`, which reads a halfword at `0x03000000` and branches back while it is zero. Zaza's host profile had 113 of 919 samples directly in Thumb interval dispatch, 19 in Thumb poll learning and 56 in ordinary JIT trace discovery. These samples cover the whole window and do not attribute those functions to this guest PC. Count Zaza's poll hits, completed iterations per hit and wake reasons at this address in frames 11–50 before changing the scheduler.
+
+### Second random commercial opening sample
+
+Seed 20261205 sampled ten distinct paths from 952 eligible unpacked ROMs. ARM64 macOS, Zaza `3acd2e4`, shared emibios, software video, no input or save, 3,000 frames from boot. FPS uses median process CPU time across three alternating pairs. Compilation carts measure the unattended opening. Positive gap means more CPU time on Zaza.
+
+| ROM | Zaza FPS | mGBA FPS | Relative | Gap ms | SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Power Rangers - Time Force (USA, Europe) | 3,204 | 4,714 | 68.0% | +300 | `34de738b4486d7a539548048592e1f75b5577b18163a31ddba3e7667e33d1e0d` |
+| Three-in-One Pack - Risk + Battleship + Clue (USA) (Rev 1) | 2,416 | 3,433 | 70.4% | +368 | `5b7d27e6fa58fc84bd3a448a014dd9b1b243fac9225b27bca16d47a18ddb4868` |
+| Island Xtreme Stunts (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da) | 8,412 | 10,835 | 77.6% | +80 | `194cb107f1355292c86b56b76c937fd853ba8eb81cc2637aa56c3a2e47bcf4d1` |
+| 2 Games in One! - Dr. Mario + Puzzle League (USA) | 10,907 | 13,600 | 80.2% | +54 | `aa5326dd9110b3309e5e19408e2c4d5cbb15899292d502d4976bbe56f12ede07` |
+| R-Type III - The Third Lightning (USA) | 8,294 | 9,087 | 91.3% | +32 | `0acbd966e7009e80320a517d11184bba8d7703ed1d194b6f23d223828d5ca10c` |
+| Justice League Heroes - The Flash (USA) | 8,704 | 9,061 | 96.1% | +14 | `88c2b9dba992542566e5ece5ec80ae88a7985c5378b27df1ff0cbe244e2a6a78` |
+| 2 Games in 1 - Scooby-Doo! - Mystery Mayhem + Scooby-Doo and the Cyber Chase (USA) (En,Fr,De+En) | 8,262 | 6,124 | 134.9% | -127 | `c1b8c1ba5ab376563a91829ac4e8801382219854919e96208070a1ff5dbb0ada` |
+| Sonic Advance 3 (USA) (En,Ja,Fr,De,Es,It) | 4,778 | 3,231 | 147.9% | -301 | `f937fa93b97b14b9fb9fce98844c534f936222d21d1fdb5f1af42292bad32c85` |
+| 2 Games in One! - Spy Hunter + Super Sprint (USA) | 7,833 | 3,094 | 253.1% | -587 | `6e1eec252d093ccb1c94bac0b97296b1d410d3ab1157e9ee9b3630f376ca839c` |
+| Legends of Wrestling II (USA, Europe) | failed | 1,892 | — | — | `07ebf45c939725cbbc89d446c1a0a95f1456f305fb7b7e2de9ecd9b8d40d88aa` |
+
+Legends of Wrestling II first returned `UnsupportedInstruction` during frame 3 in fresh-process bisection. mGBA completed three runs. No cross-emulator output verification was performed.
