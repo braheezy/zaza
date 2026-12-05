@@ -3998,3 +3998,42 @@ An isolated 600-frame run of the cartridge's pixel-copy inner loop used a repeat
 Six-run fresh boots including startup for three controls gave stock and combined FPS of 4,727 and 4,713 in Power Rangers, 3,403 and 3,402 in WarioWare, and 4,715 and 4,700 in Sonic Advance 3. On all four ROMs, the two builds produced identical final framebuffer and WAV files across 3,000 frames (1,645,711 stereo frames per ROM). The machine differential test checks CPU and bus state, clock and destination pixels against timed stepping across multiple wait states and a change to the polled RAM word.
 
 Final production check with six alternating 3,000-frame boots including startup: 2,214 FPS before, 3,740 FPS after, and 3,424 FPS for mGBA. All six Zaza pairs improved. The final board-game replay matched the baseline WAV and framebuffer, and all 269 ReleaseFast tests passed.
+
+### Island Xtreme Stunts opening
+
+Measured bd8a45e on ARM64 macOS with shared BIOS, software rendering, no input and six rotated runs from boot. Frame 200 shows the LEGO and EA publisher screen. Frames 1,500 and 3,000 show the English language selector. CPU times exclude frame 1.
+
+| Frames | Zaza ms | mGBA ms | mGBA with idle detection disabled ms |
+| --- | ---: | ---: | ---: |
+| 2–100 | 48.24 | 28.57 | 28.77 |
+| 101–200 | 18.42 | 12.10 | 12.31 |
+| 201–300 | 33.87 | 19.59 | 19.49 |
+| 301–400 | 70.12 | 41.95 | 42.05 |
+| 401–500 | 21.31 | 11.45 | 11.54 |
+| 2–3,000 | 354.84 | 253.09 | 253.10 |
+
+During frames 301–400, Zaza's Thumb interval runner held 175 of 690 host samples. mGBA's ARMRunLoop held 108 of 435. Single-stepping mGBA every tenth frame starting at frame index 305 counted 275,926 of 781,155 guest instructions between 0x08008100 and 0x080082FF. The loop at 0x08008298 accumulates bits from a source byte, shifts a memory-backed mask, and increments the source pointer when the mask reaches zero. Measure time spent in this region on both emulators before extending Thumb translation. Guest instruction share alone cannot establish its share of the host-time gap.
+
+Framebuffers matched at GBA color depth at 29 of 30 checkpoints spaced 100 frames apart. At frame 400, 6,998 of 38,400 pixels differed. The mGBA image had no exact Zaza match within three frames in either direction. The cause remains open.
+
+A follow-up sampled the live guest PC during 32 runs per emulator across frames 301–400. Scaling sample shares by the uninstrumented CPU medians gives 28.6 ms for Zaza and 16.8 ms for mGBA in 0x08008100–0x080082FF. The bit loop at 0x08008298–0x080082CE accounted for only 3.5 and 2.5 ms respectively. These estimates include host work while the guest PC remains in range, including device calls. Zaza had 69 unresolved samples out of 2,160, retained in the denominator.
+
+The hottest 32-byte block, 0x08008240–0x0800825F, accounted for roughly 6.8 versus 3.9 ms. At 0x08008256 all 3,113 executions traced across the ten sampled frames had r2 = 0x040000D4 and r12 = 0x80000001. The following stores program DMA3 source, destination and control for one immediate halfword transfer, then read the control register. Measure transfer setup and execution separately from Thumb dispatch before choosing an optimization.
+
+Splitting the same 32-run samples by host stack yielded 211 Zaza and 131 mGBA samples in the DMA setup block. Estimated milliseconds for Zaza / mGBA were 2.69 / 1.04 in Thumb execution, 0.81 / 1.01 in generic bus reads and writes, 0.58 / 1.21 programming DMA, 0.36 / 0.27 servicing DMA, 1.04 / 0.24 advancing clock and devices, and 1.36 / 0.12 elsewhere. Transfer service takes precedence over register programming in stack attribution. The figures apply only while the guest PC is in the block. Asynchronous work can fall outside it. Only 11 and 9 samples landed in transfer service, respectively.
+
+Of the 48 Zaza samples in runThumbInterval, inline symbols placed 24 directly in streamRomThumb. Other samples included timed single steps, instruction fetches and deferred bus flushes. Count stream exits, fallback instructions and retired instructions per stream by guest PC to test whether repeated handoffs around MMIO explain this excess.
+
+Counted device updates directly in diagnostic builds of both emulators across frames 301–400 from boot with the same BIOS and no input. Zaza counts nonzero calls to advanceTimers. mGBA counts mTimingTick calls and cycles passed to its event scheduler. These measure how frequently the two implementations account for elapsed time at those entry points. Individual calls perform different work.
+
+| ROM | Zaza updates | mGBA ticks | Guest cycles per update, Zaza / mGBA | Zaza updates of 16 cycles or fewer | mGBA ticks of 16 cycles or fewer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Island Xtreme Stunts | 1,154,296 | 463,457 | 24 / 61 | 938,367 | 214,173 |
+| ziggba interrupts | 156,877 | 164,651 | 179 / 171 | 87,801 | 22,609 |
+| Yu-Gi-Oh! Dungeon Dice Monsters | 11,663 | 99,121 | 2,408 / 283 | 8,158 | 27,284 |
+
+Island spent 1,134,923 of its updates on the before-overflow fast path (98.3%). It flushed previously deferred cycles 451,838 times. mGBA dispatched 401,210 event callbacks. Both accounted for exactly 28,089,600 cycles in Island. The two controls agreed on elapsed guest cycles within seven cycles. The excess update frequency is workload-dependent.
+
+The retained change writes the source and destination registers of disabled DMA channels without flushing deferred device cycles or ending the CPU batch. Bus arbitration and access charges precede the write. Count/control and enabled-channel accesses follow the existing synchronization path. Ten alternating stock/candidate pairs on frames 301–400 measured 69.35 / 65.13 ms on Island (all ten faster), 24.07 / 23.92 ms on interrupts and 3.98 / 3.95 ms on Yu-Gi-Oh. Frame 400 matched stock for each ROM. Island's 3,000-frame replay matched the stock framebuffer and WAV with 1,645,711 stereo samples.
+
+Recounting after the change confirmed 850,189 timer updates and 351,586 deferred flushes on Island, with the same 28,089,600 guest cycles. Interrupts kept exactly the same counts. Yu-Gi-Oh removed 400 timer updates. All 269 unit tests passed.

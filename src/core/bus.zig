@@ -1016,6 +1016,15 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     self.chargeDataAccess(T, aligned_address);
+    // Address writes only configure a disabled channel. The enable write latches
+    // both addresses and synchronizes devices before scheduling the transfer.
+    if (DMA.contains(aligned_address)) {
+        const offset = aligned_address - DMA.base;
+        if (offset % 12 < 8 and self.dma.channels[offset / 12].control & DMA.enable == 0) {
+            self.dma.write(T, aligned_address, value);
+            return;
+        }
+    }
     self.syncPeripheralAccess(aligned_address, false);
     if (self.debug_port.write(T, aligned_address, value)) return;
     if (SaveMemory.containsParallel(address)) {

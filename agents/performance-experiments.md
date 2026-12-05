@@ -4,7 +4,7 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-Profile Island Xtreme Stunts. It had the largest remaining absolute deficit among completing titles in the second random sample following the Power Rangers and board-game improvements. [Board-game optimization](performance-experiments-archive.md#batching-arm-ram-polls-and-streaming-cartridge-pixel-copy-instructions)
+In Island Xtreme Stunts, skipping device synchronization for disabled DMA channel address writes reduced frames 301–400 from 69.35 to 65.13 ms. Next, trace remaining clock flushes by triggering register and batch exit. [Opening profile](performance-experiments-archive.md#island-xtreme-stunts-opening)
 
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 
