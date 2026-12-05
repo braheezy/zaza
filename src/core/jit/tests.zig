@@ -515,3 +515,88 @@ test "native signed sample loop matches IRQ stepping at both exits and guarded b
         try std.testing.expectEqualSlices(u8, &reference_bus.iwram, &bus.iwram);
     }
 }
+
+test "native EWRAM lookup loop preserves store order and yields before unsafe iterations" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const reference_bus = try alloc.create(Bus);
+    defer alloc.destroy(reference_bus);
+    const words = [_]u32{
+        0xe8b00030, // LDMIA r0!,{r4,r5}
+        0xe7dc62c4, // LDRB r6,[r12,r4,ASR #5]
+        0xe4816004, // STR r6,[r1],#4
+        0xe7dc72c5, // LDRB r7,[r12,r5,ASR #5]
+        0xe4827004, // STR r7,[r2],#4
+        0xe2533001, // SUBS r3,r3,#1
+        0x1afffff8, // BNE start
+    };
+    const Case = enum { finish, equal_outputs, input_overlap, read_after_store, unmapped_read, deadline, limit, stale };
+    for (std.enums.values(Case)) |case| {
+        bus.* = .{ .rom = &.{} };
+        for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(i * 4)), w);
+        var cpu = Cpu{ .instruction_address = base, .pipeline = words[0..2].*, .cpsr = 0x1f };
+        var q = cpu.pipeline.?;
+        cache.discover(bus, base, q, 32);
+        cpu.registers[0] = Bus.ewram_base + 0x400;
+        cpu.registers[1] = Bus.ewram_base + 0x1000;
+        cpu.registers[2] = Bus.ewram_base + 0x2000;
+        cpu.registers[3] = 2;
+        cpu.registers[12] = Bus.ewram_base + 0x800;
+        bus.writeData(u8, cpu.registers[12] - 1, 0x7b);
+        bus.writeData(u8, cpu.registers[12] + 1, 0xca);
+        for (0..2) |i| {
+            const pos = cpu.registers[0] + @as(u32, @intCast(i * 8));
+            bus.writeData(u32, pos, 0xffffffe0);
+            bus.writeData(u32, pos + 4, 32);
+        }
+        var limit: usize = 14;
+        var budget: u64 = 200;
+        const steps: usize = switch (case) {
+            .finish => 14,
+            .equal_outputs => blk: {
+                cpu.registers[2] = cpu.registers[1] + 0x40000;
+                break :blk 14;
+            },
+            .input_overlap => blk: {
+                cpu.registers[1] = cpu.registers[0] + 8;
+                break :blk 14;
+            },
+            .read_after_store => blk: {
+                cpu.registers[1] = cpu.registers[12] + 0x40000;
+                break :blk 0;
+            },
+            .unmapped_read => blk: {
+                bus.writeData(u32, cpu.registers[0] + 4, 0x40000000);
+                break :blk 0;
+            },
+            .deadline => blk: {
+                budget = 48;
+                break :blk 7;
+            },
+            .limit => blk: {
+                limit = 13;
+                break :blk 7;
+            },
+            .stale => blk: {
+                bus.writeData(u32, base, 0xe3a00000);
+                break :blk 7;
+            },
+        };
+        reference_bus.* = bus.*;
+        var ref = cpu;
+        const before = reference_bus.bus_cycles;
+        for (0..steps) |_| try ref.step(reference_bus);
+        const result = Native.execute(cache, &cpu, bus, &q, limit, budget);
+        try std.testing.expectEqual(steps, if (result) |r| r.steps else 0);
+        try std.testing.expectEqual(reference_bus.bus_cycles - before + ref.internal_cycles, if (result) |r| r.cycles else 0);
+        cpu.pipeline = q;
+        try std.testing.expectEqualDeep(ref, cpu);
+        try std.testing.expectEqualSlices(u8, &reference_bus.ewram, &bus.ewram);
+    }
+}

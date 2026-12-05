@@ -3778,3 +3778,52 @@ Six fresh-process comparisons over all 3,000 frames on ARM64 macOS took Crash fr
 | Van Helsing | 6,888 | 6,774 | 6,781 | -1.8% |
 | Dora the Explorer - Dora's World Adventure! | 16,406 | 15,707 | 20,432 | -4.2% |
 | Bratz - The Movie (USA) | 14,259 | 13,968 | 17,589 | -2.2% |
+
+### Dora’s World Adventure after the Crash mixer change
+
+At `498c365` on ARM64 macOS, twelve rotated 3,000-frame boot comparisons on the USA cartridge measured 16,542 CPU FPS for Zaza and 21,172 for mGBA. The parent build reached 16,601. The earlier 4.2% regression varied across runs. A scratch build disabling IRQ admission while retaining the sample translator reached 16,292 FPS and beat current in only three pairs. Every build used an empty save, no input, the bundled BIOS and software rendering. All 30 framebuffers sampled at 100-frame intervals matched mGBA at GBA color depth. [Boot timings](../.zig-cache/bench/dora-opening/comparison.json) · [Screens](../.zig-cache/bench/dora-opening/pixels.log)
+
+Five separate rotations measured process CPU time inside the running cores:
+
+| Frames | Parent ms | Current ms | mGBA ms |
+| --- | ---: | ---: | ---: |
+| 2–100 | 10.09 | 10.98 | 7.07 |
+| 101–1,000 | 49.75 | 54.60 | 36.75 |
+| 1,001–3,000 | 110.56 | 115.42 | 85.80 |
+| 2–3,000 | 170.36 | 181.00 | 129.34 |
+
+Across 3,000 frames, only 39,908 of 5,955,826 mapped ARM dispatch visits were in IRQ-mode IWRAM and zero matched the two-word sample-loop signature. Most of the gap persisted in the parent build. During frames 101–3,000 the largest Zaza leaf symbols were the mapped ARM runner (241 of 1,386 samples in its hottest specialization) and clock advancement (217). mGBA’s ARMRunLoop had 85 of 501 samples. [Window timings](../.zig-cache/bench/dora-opening/full-windows.json) · [Host profiles](../.zig-cache/bench/dora-opening/profile.log) · [Admission counts](../.zig-cache/bench/dora-opening/census/counts.log)
+
+The system-mode IWRAM loop at `0x03002478–0x03002500` accounted for 1,936,944 of 3,986,310 mapped ARM dispatch visits during frames 1,001–3,000. Its 953,353 native entries retired 3,801,222 instructions, about four per entry. It loads four packed words, performs eight indexed byte lookups, packs the results, stores two output words through separate pointers and decrements a loop counter. The dispatch counts establish frequency. They do not measure the loop’s share of host time. [Guest PCs](../.zig-cache/bench/dora-opening/guest.log)
+
+
+At three sampled loop entries, r0 pointed into IWRAM, both output pointers pointed into EWRAM, and r12 held the lookup base `0x02000CB2`. All 819,024 observed effective addresses at the four r10-indexed lookup sites were in EWRAM. The existing multi-read trace guards its byte reads against cartridge ROM. The next experiment is a guarded work-RAM lookup loop that preserves read/write order and both output streams. [Live addresses](../.zig-cache/bench/dora-opening/census/regions.log)
+
+### Translating work-RAM lookup loops in Dora and Bratz
+
+Starting from `498c365`, the ARM64 JIT recognizes a counted IWRAM loop that loads a list of words, looks up bytes in EWRAM using signed shifted indices, and writes two output streams. The compiler follows the guest instructions and their register dependencies. Each iteration checks its RAM mappings and device budget. It defers both word stores until the byte lookups succeed, then commits them in guest order. A byte lookup that would read the first deferred store yields to ordinary execution before any guest state changes. [Compiler and guards](../src/core/jit/lookup_loop.zig)
+
+A diagnostic build recorded 5,585,930 guest instructions in 41,956 trace entries across Dora’s 3,000-frame opening and 5,595,835 in 40,028 entries for Bratz. The other eight retail controls recorded zero entries. The new differential test compares CPU, memory and cycles with timed stepping at loop exit, across a deadline, with overlapping and mirrored pointers, and after prefetched code changes. All 265 ReleaseSafe tests passed with linked blocks enabled. Fourteen serialized checkpoints per game across ten games matched stock. Dora and The Ant Bully also matched stock on the final framebuffer and all 1,645,711 stereo samples. [Replay checks and counts](../.zig-cache/bench/dora-opening/lookup-checks.log)
+
+Twelve rotated 3,000-frame boot comparisons on ARM64 macOS, using empty saves, no input, software video and the shared BIOS, measured 15,468 CPU FPS for stock, 17,831 for the lookup build and 20,056 for mGBA. Dora gained throughput in all twelve pairs (median paired gain 15.6%) and reached 88.9% of mGBA. Five separate rotations in running cores gave these median CPU times:
+
+| Dora frames | Stock ms | Lookup ms | mGBA ms |
+| --- | ---: | ---: | ---: |
+| 2–100 | 10.80 | 10.02 | 7.52 |
+| 101–1,000 | 55.96 | 47.40 | 39.69 |
+| 1,001–3,000 | 123.20 | 105.30 | 87.79 |
+| 2–3,000 | 189.96 | 162.69 | 134.83 |
+
+Across frames 2–3,000 the change closed about half the gap in CPU time. In a separate frames 101–3,000 profile the most sampled Zaza leaf symbol was clock advancement (145/848), followed by the mapped ARM runner’s busiest specialization (111/848). [Boot timings](../.zig-cache/bench/dora-opening/lookup-boot.json) · [Window timings](../.zig-cache/bench/dora-opening/lookup-windows.json) · [Host profile](../.zig-cache/bench/dora-opening/lookup-profile.log)
+
+Six rotated comparisons per control, in whole-process CPU FPS. [Raw timings](../.zig-cache/bench/dora-opening/lookup-controls.json)
+
+| Opening | Stock | Lookup | mGBA | Median paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Crash | 3,616 | 3,606 | 3,384 | -0.3% |
+| Ant Bully | 3,581 | 3,573 | 3,865 | -0.3% |
+| Yu-Gi-Oh! | 27,186 | 26,996 | 25,392 | -0.7% |
+| Bratz | 13,826 | 15,590 | 17,214 | +13.2% |
+| WarioWare | 2,953 | 2,967 | 3,528 | +0.1% |
+| interrupts | 4,402 | 4,413 | 4,570 | +0.3% |
+| audio | 5,423 | 5,447 | 3,935 | +0.5% |

@@ -15,6 +15,7 @@ pub const Trace = struct {
     multiplies: u8 = 0,
     flags: bool = false,
     loop: ?Loop = null,
+    lookup: ?@import("lookup_loop.zig").Loop = null,
     sample: ?@import("sample_loop.zig").Loop = null,
     fields: ?field_trace.Fields = null,
     function: Function = undefined,
@@ -27,6 +28,7 @@ pub const Trace = struct {
     }
 
     pub fn run(self: *const Trace, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64) ?Run {
+        if (self.lookup) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.sample) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
         if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.rtc != null))) return null;
@@ -120,7 +122,7 @@ pub const Transfer = struct {
         return .{ .base = base, .count = @popCount(list) };
     }
 
-    fn span(self: Transfer, cpu: anytype, bus: anytype) ?struct { bytes: []u8, cycles: u32, iwram: bool } {
+    pub fn span(self: Transfer, cpu: anytype, bus: anytype) ?struct { bytes: []u8, cycles: u32, iwram: bool } {
         const address = cpu.registers[self.base];
         const region = address >> 24;
         if (region != 2 and region != 3) return null;
@@ -192,6 +194,10 @@ pub fn mayStart(word: u32) bool {
 pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
     if (pc & 0x7fff > 0x7ff0) return null;
     if (@import("sample_loop.zig").starts(queue)) return @import("sample_loop.zig").compile(e, bus, pc, queue);
+    if (queue[0] & 0xffd00000 == 0xe8900000) {
+        if (@import("lookup_loop.zig").compile(e, bus, pc, queue)) |t| return t;
+        e.* = .{};
+    }
     if (field_trace.listLoad(queue[0])) return field_trace.compileList(e, bus, pc, queue);
     if (field_trace.starts(queue)) return field_trace.compile(e, bus, pc, queue);
     var trace: Trace = .{};

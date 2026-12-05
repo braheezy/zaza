@@ -4,12 +4,13 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-Dora’s World Adventure reached 76.9% of mGBA and lost 4.2% against stock in the Crash controls. Profile its opening and check whether it pays for IRQ trace lookup. Yu-Gi-Oh! had the largest control regression at 4.8%. [Control timings](performance-experiments-archive.md#compiling-the-full-irq-sample-mixing-iteration)
+WarioWare has the lowest throughput relative to mGBA in the latest comparison (2,967 vs 3,528 CPU FPS, 84.1%). Split its 3,000-frame opening into matched scenes and profile the window with the largest absolute CPU-time gap. [Control timings](performance-experiments-archive.md#translating-work-ram-lookup-loops-in-dora-and-bratz)
 
 ## Recent results on ARM64 macOS
 
 | Opening | Finding |
 | --- | --- |
+| Dora and Bratz | Translating counted EWRAM lookup loops with two output streams raised boot throughput 15.6% in Dora and 13.2% in Bratz. [Measurements](performance-experiments-archive.md#translating-work-ram-lookup-loops-in-dora-and-bratz) |
 | Crash Bandicoot | Translating the signed sample loop took frames 1,001–3,000 from 679 to 340 ms against mGBA’s 428 ms. Boot throughput reached 106.4% of mGBA. [Measurements](performance-experiments-archive.md#compiling-the-full-irq-sample-mixing-iteration) |
 | Yu-Gi-Oh! Dungeon Dice Monsters | A recognized Thumb RAM poll returned to the scheduler at every LCD edge. Batching through quiet scanlines took Zaza from 17,679 to 29,153 FPS against mGBA’s 25,868. Excluding startup, frames 2–3,000 reached 95.4% of mGBA. [Measurements](performance-experiments-archive.md#batching-work-ram-polls-in-yu-gi-oh-dungeon-dice-monsters) |
 | Cartoon Network Speedway | The ROM compiled no ARM memory loop in the diagnostic run. Following its RAM record updates exposed a separate target. Speedway reached 109.2% of mGBA in the later Yu-Gi-Oh! control runs. [Investigation](performance-experiments-archive.md#following-ram-record-updates-in-cartoon-network-speedway) |
