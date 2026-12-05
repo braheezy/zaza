@@ -118,6 +118,12 @@ pub inline fn accessRam(
     const aligned = address & ~@as(u32, @sizeOf(T) - 1);
     const region: u8 = @truncate(address >> 24);
     const bytes = bus.workRamBytes(T, aligned) orelse blk: {
+        if (T == u32 and !load and region == 4) {
+            const cost = timing.ramAccessCycles(T, 4);
+            if (cost > budget or bus.immediate_dma_at != null) return null;
+            if (!bus.writeDisabledDmaAddress(T, aligned, self.readRegister(register))) return null;
+            return cost;
+        }
         if (load and region == 4) {
             const value = bus.readPassiveIo(T, aligned) orelse return null;
             if (bus.readEndsBatch(aligned)) return null;

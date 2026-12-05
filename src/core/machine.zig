@@ -1512,6 +1512,43 @@ test "an idle Thumb branch spans quiet scanlines and resumes at the timer IRQ" {
     try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
 }
 
+test "Thumb DMA setup and enable match timed instructions across HBlank" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x60, // STR r0, [r1]       (DMA3 source)
+        0x4a, 0x60, // STR r2, [r1, #4]   (DMA3 destination)
+        0x8b, 0x60, // STR r3, [r1, #8]   (count and enable)
+        0x8c, 0x68, // LDR r4, [r1, #8]
+        0xfe, 0xe7, // B to self
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var batched: Machine = undefined;
+        batched.initCartridge(&rom);
+        batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        batched.bus.writeData(u16, Bus.iwram_base, 0xbeef);
+        batched.cpu.registers[0] = Bus.iwram_base;
+        batched.cpu.registers[1] = Dma.end - 12;
+        batched.cpu.registers[2] = Bus.ewram_base;
+        batched.cpu.registers[3] = 0x8000_0001;
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.refillThumbPipeline(&batched.bus);
+        batched.elapsed_cycles = timing.hblank_start - 13;
+        batched.bus.display_phase = batched.elapsed_cycles;
+        batched.next_display_edge = timing.hblank_start;
+        var reference = batched;
+        var remaining: usize = 6;
+        while (remaining != 0) {
+            const steps = try batched.stepBatch(remaining);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            remaining -= steps;
+        }
+        try std.testing.expectEqual(@as(u16, 0xbeef), batched.bus.readData(u16, Bus.ewram_base));
+    }
+}
+
 test "cartridge Thumb VRAM batches match single stepping through HBlank" {
     const std = @import("std");
     const rom = [_]u8{

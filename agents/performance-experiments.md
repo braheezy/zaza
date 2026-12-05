@@ -4,7 +4,7 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-In Island Xtreme Stunts, skipping device synchronization for disabled DMA channel address writes reduced frames 301–400 from 69.35 to 65.13 ms. Next, trace remaining clock flushes by triggering register and batch exit. [Opening profile](performance-experiments-archive.md#island-xtreme-stunts-opening)
+Island Xtreme’s DMA setup now stays in the CPU instruction stream. Frames 301–400 closed 18% of their CPU-time gap to mGBA. Next, test whether the IRQ wrapper can cross CPU runner boundaries on its existing deadline. [DMA results](performance-experiments-archive.md#streaming-disabled-dma-address-writes-in-island-xtreme-stunts)
 
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 

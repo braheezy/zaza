@@ -1006,6 +1006,15 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     return self.readRom(T, aligned_address);
 }
 
+/// A disabled channel latches its source and destination only on the enable write.
+pub inline fn writeDisabledDmaAddress(self: *Bus, comptime T: type, address: u32, value: T) bool {
+    if (!DMA.contains(address)) return false;
+    const offset = address - DMA.base;
+    if (offset % 12 >= 8 or self.dma.channels[offset / 12].control & DMA.enable != 0) return false;
+    self.dma.write(T, address, value);
+    return true;
+}
+
 pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
@@ -1016,15 +1025,7 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     self.chargeDataAccess(T, aligned_address);
-    // Address writes only configure a disabled channel. The enable write latches
-    // both addresses and synchronizes devices before scheduling the transfer.
-    if (DMA.contains(aligned_address)) {
-        const offset = aligned_address - DMA.base;
-        if (offset % 12 < 8 and self.dma.channels[offset / 12].control & DMA.enable == 0) {
-            self.dma.write(T, aligned_address, value);
-            return;
-        }
-    }
+    if (self.writeDisabledDmaAddress(T, aligned_address, value)) return;
     self.syncPeripheralAccess(aligned_address, false);
     if (self.debug_port.write(T, aligned_address, value)) return;
     if (SaveMemory.containsParallel(address)) {

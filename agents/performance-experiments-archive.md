@@ -4037,3 +4037,27 @@ Island spent 1,134,923 of its updates on the before-overflow fast path (98.3%). 
 The retained change writes the source and destination registers of disabled DMA channels without flushing deferred device cycles or ending the CPU batch. Bus arbitration and access charges precede the write. Count/control and enabled-channel accesses follow the existing synchronization path. Ten alternating stock/candidate pairs on frames 301–400 measured 69.35 / 65.13 ms on Island (all ten faster), 24.07 / 23.92 ms on interrupts and 3.98 / 3.95 ms on Yu-Gi-Oh. Frame 400 matched stock for each ROM. Island's 3,000-frame replay matched the stock framebuffer and WAV with 1,645,711 stereo samples.
 
 Recounting after the change confirmed 850,189 timer updates and 351,586 deferred flushes on Island, with the same 28,089,600 guest cycles. Interrupts kept exactly the same counts. Yu-Gi-Oh removed 400 timer updates. All 269 unit tests passed.
+
+### What still flushes the clock in Island Xtreme Stunts
+
+At d4c5eb8, counters attributed all 351,586 nonempty deferred-clock flushes during frames 301–400. Of these, 108,753 occurred on return from the CPU batch, 46,906 when a streamed instruction reached the deadline, 23,456 when a timed instruction ended its interval, and 172,471 at peripheral accesses. Every batch-return flush happened while guest time was still below the current deadline.
+
+DMA3 count/control (0x040000DC) caused 102,543 flushes. Separate read and write counters recorded 102,240 writes and only 303 reads. Other frequent register offsets were IE at 0x200 (23,332), WIN0H at 0x040 (22,595) and VCOUNT at 0x006 (19,878). A diagnostic variant allowed passive count/control reads on disabled DMA channels with no pending or active immediate transfer and no read observer. It matched Island’s stock 3,000-frame WAV and final framebuffer. In ten alternating pairs the median on frames 301–400 was 68.12 ms stock and 67.92 ms with the variant, with only five pairs improving. Dropped the variant.
+
+Exit PCs identify 85,484 of 108,753 early flushes (78.6%) in Island’s IRQ wrapper and BIOS return. IWRAM 0x03005000 (wrapper entry) accounted for 19,600, 0x030050F4 (after switching CPU mode) for 19,910, 0x0300510C (return from the callback) for 23,010, and BIOS 0x00000138 for 22,964. The frame-351 IWRAM dump confirms the mode switch and callback branch. These are counts of host batch boundaries, not host-time measurements. The next experiment is to retain the existing absolute deadline across those runner transitions and measure the whole interval, checking IRQ delivery and checkpoint parity against stock.
+
+### Comparing Island Xtreme directly with mGBA after the DMA change
+
+On d4c5eb8, six rotated no-input openings with the same BIOS and software video gave 336.63 ms Zaza versus 252.73 ms mGBA across frames 2–3,000. Frames 2–500 took 179.47 versus 114.79 ms. Frames 301–400 had the largest absolute gap, 65.10 versus 42.61 ms. mGBA with idle detection disabled took 42.07 ms there.
+
+Across 192 sampling runs per emulator in that interval, scaling host leaf-symbol shares by those uninstrumented times put CPU dispatch and instruction handlers at about 42.8 versus 22.3 ms, clock/audio at 4.1 versus 2.6 ms and DMA at 3.8 versus 3.2 ms. Inlining and differences in function boundaries limit this host comparison.
+
+For comparable guest regions, restricting to runs with a valid guest PC in at least 95% of samples left 101 Zaza runs (2,428 samples) and 173 mGBA runs (1,699 samples). The IRQ wrapper at 0x03005000–0x03005137 plus BIOS 0x128–0x140 took an estimated 13.8 versus 5.0 ms. The cartridge decoder region at 0x08008100–0x080082FF took 23.5 versus 15.2 ms. Unfiltered runs left 31% of Zaza PCs and 4% of mGBA PCs unattributed, so treat the two regions as comparable leads. Neither comparison isolates the cost of a clock flush or a runner switch.
+
+### Streaming disabled DMA address writes in Island Xtreme Stunts
+
+The cartridge routine repeatedly programs DMA source and destination addresses with word stores. At d4c5eb8 these writes already avoided a clock flush, but they still caused the CPU instruction stream to hand off to the full bus path. The stream now handles a word write when the addressed channel is disabled, the data beat fits the budget and no immediate DMA is pending. The enable write still uses the timed bus. Aligned DMA word writes update the whole register, sharing channel masks and enable latching with narrower stores.
+
+In 12 rotated three-way runs of frames 301–400, stock took 65.03 ms, whole-register word writes took 64.29 ms, and keeping the address writes in the stream as well took 61.24 ms. The combined change beat stock in all 12 pairs. The same interval took 24.06 / 23.81 ms on ziggba interrupts and 4.01 / 3.97 ms on Yu-Gi-Oh (stock / combined). Island, Power Rangers, WarioWare and Sonic Advance 3 each matched stock on their final framebuffer and all 1,645,711 stereo samples from a 3,000-frame replay. All 270 tests passed, including comparing DMA setup, enable and readback across HBlank against single stepping with cartridge prefetch on and off.
+
+In a separate nine-run rotated comparison including mGBA, frames 301–400 took 66.64 / 62.39 / 43.22 ms and frames 2–3,000 took 343.95 / 335.69 / 255.71 ms (stock / combined / mGBA). The peak interval closed 18% of the CPU-time gap.
