@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const memory = @import("irq_memory.zig");
 
+const word_update = @import("irq_word_update.zig");
+
 const minimum = 6;
 const maximum = 96;
 
@@ -93,6 +95,7 @@ const Entry = struct {
     cycles: u64,
     costs: Counters,
     ram: memory.Effects,
+    update: ?word_update.Update,
 };
 
 /// A frame owns the code mappings and the cache. State restoration starts a new frame run.
@@ -137,6 +140,12 @@ pub const Cache = struct {
                 if (step >= minimum) cap = @min(cap, step);
                 continue;
             }
+            if (e.update) |update| {
+                if (!update.apply(b)) {
+                    cap = @min(cap, update.step);
+                    continue;
+                }
+            }
             e.ram.apply(b);
             const internal = m.cpu.internal_cycles;
             m.cpu = e.after;
@@ -166,11 +175,13 @@ fn learn(e: *Entry, m: anytype, cap: usize, interval: u64) !usize {
     e.initial = BusState.get(b);
     e.waitcnt = b.waitcnt;
     e.steps = 0;
+    var instructions: [maximum]u16 = undefined;
     var valid_log: usize = 0;
     var retired: usize = 0;
     // Single-step MMIO synchronizes at its actual bus beat. Each step advances its own clock.
     b.batch_deadline = 0;
     while (retired < cap) {
+        instructions[retired] = word_update.instruction(&m.cpu);
         rec.step = @intCast(retired);
         try m.recordIrqInstruction(&rec);
         retired += 1;
@@ -183,7 +194,13 @@ fn learn(e: *Entry, m: anytype, cap: usize, interval: u64) !usize {
         valid_log = rec.len;
         if ((!m.cpu.irqMasked() and b.irqLine()) or m.cpu.instruction_address == e.before.banked.irq[1] -% 4) break;
     }
-    if (e.steps >= minimum and !e.ram.compile(rec.log[0..valid_log])) e.steps = 0;
+    e.update = null;
+    if (e.steps >= minimum) {
+        const log = rec.log[0..valid_log];
+        if (e.ram.compile(log)) {
+            e.update = word_update.extract(instructions[0..e.steps], log, &e.ram);
+        } else e.steps = 0;
+    }
     return retired;
 }
 

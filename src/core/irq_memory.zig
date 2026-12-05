@@ -3,15 +3,20 @@ const std = @import("std");
 const Bus = @import("bus.zig");
 const Access = @import("timing.zig").Access;
 
+/// A recorded location is relative to the current Bus, so copies and restores can reuse it.
+pub inline fn wordBytes(bus: *Bus, offset: u32) *[4]u8 {
+    return std.mem.asBytes(bus)[offset..][0..4];
+}
+
 const Word = struct {
-    address: u32,
+    offset: u32,
     value: u32,
     mask: u32,
     step: u8,
 };
 
-const AccessLog = struct {
-    address: u32,
+pub const AccessLog = struct {
+    offset: u32,
     mask: u32,
     value: u32,
     write: bool,
@@ -31,7 +36,7 @@ pub const Effects = struct {
         for (log) |op| {
             var mask = op.mask;
             for (self.outputs[0..self.writes]) |*word| {
-                if (word.address != op.address) continue;
+                if (word.offset != op.offset) continue;
                 if (op.write) {
                     word.value = (word.value & ~mask) | (op.value & mask);
                     word.mask |= mask;
@@ -40,14 +45,14 @@ pub const Effects = struct {
                 break;
             }
             if (mask == 0) continue;
-            const word: Word = .{ .address = op.address, .mask = mask, .value = op.value & mask, .step = op.step };
+            const word: Word = .{ .offset = op.offset, .mask = mask, .value = op.value & mask, .step = op.step };
             if (op.write) {
                 if (self.writes == self.outputs.len) return false;
                 self.outputs[self.writes] = word;
                 self.writes += 1;
             } else {
                 for (self.inputs[0..self.reads]) |*input| {
-                    if (input.address != op.address) continue;
+                    if (input.offset != op.offset) continue;
                     input.value |= word.value;
                     input.mask |= mask;
                     break;
@@ -61,10 +66,26 @@ pub const Effects = struct {
         return true;
     }
 
+    /// The live update supplies both the dependency and the write for this isolated word.
+    pub fn removeUpdatedWord(self: *Effects, offset: u32) void {
+        removeWord(&self.inputs, &self.reads, offset);
+        removeWord(&self.outputs, &self.writes, offset);
+    }
+
+    fn removeWord(words: []Word, len: *usize, offset: u32) void {
+        for (words[0..len.*], 0..) |word, i| {
+            if (word.offset != offset) continue;
+            len.* -= 1;
+            std.mem.copyForwards(Word, words[i..len.*], words[i + 1 .. len.* + 1]);
+            return;
+        }
+        unreachable; // The recorded full-word read and write both survived compilation.
+    }
+
     /// Return the first instruction whose live memory dependency changed.
     pub fn mismatch(self: *const Effects, bus: *Bus) ?u8 {
         for (self.inputs[0..self.reads]) |word| {
-            const bytes = bus.workRamBytes(u32, word.address).?;
+            const bytes = wordBytes(bus, word.offset);
             if (std.mem.readInt(u32, bytes, .little) & word.mask != word.value) return word.step;
         }
         return null;
@@ -72,7 +93,7 @@ pub const Effects = struct {
 
     pub fn apply(self: *const Effects, bus: *Bus) void {
         for (self.outputs[0..self.writes]) |word| {
-            const bytes = bus.workRamBytes(u32, word.address).?;
+            const bytes = wordBytes(bus, word.offset);
             const preserved = if (word.mask == 0xffffffff) 0 else std.mem.readInt(u32, bytes, .little) & ~word.mask;
             std.mem.writeInt(u32, bytes, preserved | word.value, .little);
         }
@@ -97,7 +118,8 @@ pub const Recorder = struct {
             const size = if (region == 2) self.bus.ewram.len else self.bus.iwram.len;
             const shift: u5 = @intCast(8 * (aligned & 3));
             self.log[self.len] = .{
-                .address = (region << 24) | ((aligned & ~@as(u32, 3)) % @as(u32, @intCast(size))),
+                .offset = @as(u32, if (region == 2) @offsetOf(Bus, "ewram") else @offsetOf(Bus, "iwram")) +
+                    ((aligned & ~@as(u32, 3)) % @as(u32, @intCast(size))),
                 .mask = @as(u32, std.math.maxInt(T)) << shift,
                 .value = @as(u32, value) << shift,
                 .write = write,

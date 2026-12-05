@@ -3315,3 +3315,59 @@ test "IRQ replay derives stack and register outputs from live status words" {
         try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
     }
 }
+
+test "IRQ replay updates an isolated live RAM word only while flags and dependencies match" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0x18..0x1c], 0xe12f_ff10, .little); // BX r0
+    for (0..6) |scenario| {
+        var rom: [32]u8 = @splat(0);
+        const ops = [_]u16{
+            0x6822, 0x1cd1, 0x6021, // LDR r2,[r4]; ADDS r1,r2,#3; STR r1,[r4]
+            0x2100, 0x2205, // Overwrite both changing registers.
+            0x6031, 0xe7fe, // STR r1,[r6]; B .
+        };
+        for (ops, 0..) |op, i| std.mem.writeInt(u16, rom[8 + 2 * i ..][0..2], op, .little);
+        var vector: Machine = undefined;
+        vector.initCartridgeWithBios(&rom, &bios);
+        vector.cpu.registers[0] = Bus.rom_base + 9;
+        vector.cpu.registers[4] = Bus.ewram_base;
+        vector.cpu.registers[6] = Bus.ewram_base + 8;
+        switch (scenario) {
+            1 => vector.cpu.registers[4] += 1, // Rotated load.
+            2 => vector.cpu.registers[6] += 0x40000 - 8, // Mirrored store to the live word.
+            3 => std.mem.writeInt(u16, rom[14..16], 0x6032, .little), // STR r2,[r6] leaks the input.
+            4 => std.mem.writeInt(u16, rom[16..18], 0x6812, .little), // LDR r2,[r2] uses a live address.
+            5 => {
+                std.mem.writeInt(u16, rom[10..12], 0x3203, .little); // ADDS r2,#3
+                std.mem.writeInt(u16, rom[12..14], 0x6022, .little); // STR r2,[r4]
+            },
+            else => {},
+        }
+        vector.bus.irq_enable = 2;
+        vector.bus.irq_flags = 2;
+        vector.bus.ime_enabled = true;
+        try vector.stepTimed();
+        var cache: BatchCache(.standard) = .{};
+        cache.irq.last_return = vector.cpu.banked.irq[1];
+        var trained = vector;
+        _ = try trained.stepBatchCached(8, .standard, &cache);
+        try std.testing.expect(cache.irq.len != 0);
+        const reusable = scenario == 0 or scenario == 5;
+        try std.testing.expectEqual(reusable, cache.irq.entries[0].update != null);
+        cache.irq.attempts = 8;
+        for ([_]u32{ 11, 0x7ffffffe, 0xffffffff }) |initial| {
+            var candidate = vector;
+            std.mem.writeInt(u32, candidate.bus.ewram[0..4], initial, .little);
+            var reference = candidate;
+            var probe = candidate;
+            const hits = try cache.irq.run(&probe, 8, candidate.next_display_edge - candidate.elapsed_cycles);
+            try std.testing.expectEqual(reusable and initial == 11, hits != 0);
+            const count = try candidate.stepBatchCached(8, .standard, &cache);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, candidate.cpu);
+            try std.testing.expectEqualDeep(reference.bus, candidate.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, candidate.elapsed_cycles);
+        }
+    }
+}

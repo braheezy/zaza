@@ -25,7 +25,7 @@ pub const Plan = struct {
             return (raw & expr.keep_mask) | expr.set_bits;
         }
     };
-    const Save = struct { address: u32, source: u4, status: ?Status };
+    const Save = struct { offset: u32, source: u4, status: ?Status };
     pub const Step = struct {
         killed: u16 = 0,
         stack: u16 = 0,
@@ -102,7 +102,7 @@ pub const Plan = struct {
         const old_len = self.len;
         var list = step.stack;
         for (rec.log[first..rec.len]) |op| {
-            for (self.saves[0..old_len]) |save| if (op.address == save.address) {
+            for (self.saves[0..old_len]) |save| if (op.offset == save.offset) {
                 self.len = old_len;
                 return false;
             };
@@ -115,7 +115,7 @@ pub const Plan = struct {
                 return false;
             }
             self.saves[self.len] = .{
-                .address = op.address,
+                .offset = op.offset,
                 .source = reg,
                 .status = if (self.status_regs & bit(reg) != 0) self.status[reg] else null,
             };
@@ -140,7 +140,7 @@ pub const Plan = struct {
         var kept: usize = 0;
         for (effects.outputs[0..effects.writes]) |word| {
             for (self.saves[0..self.len]) |save| {
-                if (save.address == word.address) break;
+                if (save.offset == word.offset) break;
             } else {
                 effects.outputs[kept] = word;
                 kept += 1;
@@ -152,7 +152,7 @@ pub const Plan = struct {
     pub fn apply(self: *const Plan, cpu: *Cpu, bus: *Bus, after: *const Cpu) void {
         for (self.saves[0..self.len]) |save| {
             const value = if (save.status) |expr| expr.value(cpu) else cpu.readRegister(save.source);
-            std.mem.writeInt(u32, bus.workRamBytes(u32, save.address).?, value, .little);
+            std.mem.writeInt(u32, memory.wordBytes(bus, save.offset), value, .little);
         }
         var statuses = self.status_regs;
         while (statuses != 0) {

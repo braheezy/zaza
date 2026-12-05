@@ -2875,3 +2875,77 @@ combined build. They do not isolate a single operation as its cause.
 [charBlock repeat](../.zig-cache/bench/arm-interpreter/region-check-charBlock.log) ·
 [charBlock variants](../.zig-cache/bench/arm-interpreter/region-check-charBlock-split.log) ·
 [soundDemo repeat](../.zig-cache/bench/arm-interpreter/region-check-soundDemo.log)
+
+### Carrying a live RAM update through IRQ replay
+
+At `901a040`, Van Helsing frequently interrupted the BIOS wait loop with the
+same return address and CPU state. Its Thumb HBlank callback incremented a RAM
+word. The changed word invalidated the exact replay entry, so the interpreter
+ran the callback and ARM return again. Earlier sampling identified where the
+two paths converged. [Earlier handoff measurements](#van-helsing-after-shared-irq-replay)
+
+The IRQ recorder now recognizes an aligned full-word load, immediate addition
+and store to the same physical RAM word in Thumb cartridge code. It checks that
+the loaded and added values are overwritten before either can influence another
+store, address or branch. Any other access to the word disqualifies the update,
+including code fetches and mirrored addresses. Replay reads the live word and
+checks all four arithmetic flags before applying any effect. A change in flags,
+an imminent device event or a failed dependency check returns control to the
+existing execution paths. The code has no cartridge identifiers or guest PC
+constants. [Live-word analysis](../src/core/irq_word_update.zig) ·
+[Replay admission](../src/core/irq_replay.zig)
+
+In frames 2,701–2,800, 18,100 accepted live updates each covered 76 guest
+instructions, or 1,375,600 instructions in 100 frames. The first prototype
+raised fresh-boot throughput from 4,245 to 6,442 FPS in nine rotated runs,
+against 6,621 for mGBA. Compiling work RAM locations to offsets within the
+current machine also removed repeated address-region checks on replay. The
+offsets retain mirror aliasing and remain valid when a machine is copied.
+[Counter run](../.zig-cache/bench/arm-interpreter/live-audit.log) ·
+[First timing](../.zig-cache/bench/arm-interpreter/live-word-van.log) ·
+[Offset experiment](../.zig-cache/bench/arm-interpreter/live-offset-van.log)
+
+A separate seven-round run measured 100-frame windows with process CPU
+counters. In frames 701–800, the previous default, live-word build with
+offsets and mGBA took 28.25, 18.24 and 16.74 ms. In frames 2,701–2,800 the
+same builds took 23.77, 14.58 and 14.48 ms. Four host profiles per core and
+window attributed about 3.94 ms to Zaza display rendering versus 2.13 ms
+to mGBA in the early window. Late-window display costs were below 0.1 ms in
+both. The previously observed pixel differences on frames 701–763 matter
+when comparing early rendering work. In both windows, Zaza's BIOS wait code
+still cost about 1 ms more per 100 frames than mGBA's.
+[All 30 windows](../.zig-cache/bench/arm-interpreter/live-windows.log) ·
+[Host samples](../.zig-cache/bench/arm-interpreter/live-profile/profile.log)
+
+For the final fresh-boot comparison, each engine ran 3,000 frames with the
+same emibios, software video and no input. Twelve rounds rotated the order
+of the previous default, updated default, an experimental contiguous-memory
+guard and mGBA. Median whole-process CPU throughput was 4,278, 6,667, 6,694
+and 6,674 FPS respectively. The updated default beat the previous default in
+all twelve rounds (+55.7% median paired throughput) and beat mGBA in seven.
+The grouped guard added only 0.3% in the paired comparison and remains a
+local experiment. [Fresh-boot timings](../.zig-cache/bench/arm-interpreter/live-final-van.log)
+
+All 65 full-state comparisons with the reference runner matched across five
+ROMs. A separate comparison against the preceding default checked every
+command boundary around frames 701–800 and 2,701–2,800, including keypad
+changes and replay after a restore. All 236 checks matched. The machine-level
+test also compares CPU state, bus state and elapsed cycles with ordinary
+execution at signed overflow, unsigned wraparound, unaligned loads,
+mirrored writes and uses of a changing register.
+[Five-ROM comparison](../.zig-cache/bench/arm-interpreter/live-final-states.log) ·
+[Van Helsing windows and restores](../.zig-cache/bench/arm-interpreter/live-verify.log)
+
+A five-round repeat during the commercial controls measured 4,265 → 6,678 FPS
+on Van Helsing, with mGBA at 6,581. Advance Wars 2, Golden Sun, Shrek video
+and LeafGreen all moved less than 0.3% relative to the previous default.
+The seven-round ziggba interrupts control measured 4,069 → 4,068 FPS,
+with mGBA at 4,512. The next Van Helsing investigation is the early display
+difference. Compare the first differing scanline and the compositor path
+that produces it in frames 701–763.
+[Commercial controls](../.zig-cache/bench/arm-interpreter/live-controls.log) ·
+[Interrupt control](../.zig-cache/bench/arm-interpreter/live-control-interrupts.log)
+
+A CLI feature for future profiling would be a session command that exports
+the current native state. It would let a stock executable supply the same
+per-command evidence as the local diagnostic build.
