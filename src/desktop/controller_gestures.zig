@@ -5,7 +5,7 @@ const Button = @import("libzaza").input.Button;
 const Gestures = @This();
 
 mode: enum { play, rewind, wait_for_release } = .play,
-save_started_ns: ?i96 = null,
+save_hold: union(enum) { idle, waiting_until_ns: i96, fired } = .idle,
 load_down: bool = false,
 direction: ?Action = null,
 next_repeat_ns: i96 = 0,
@@ -25,7 +25,7 @@ pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
         return .{ .capture_input = true };
     }
     if (state.fast and state.save) {
-        self.save_started_ns = null;
+        self.save_hold = .idle;
         if (self.mode != .rewind) {
             self.mode = .rewind;
             self.direction = null;
@@ -49,10 +49,16 @@ pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
         return .{ .action = .finish, .capture_input = true };
     }
     if (state.save) {
-        if (self.save_started_ns == null) self.save_started_ns = now_ns;
-    } else if (self.save_started_ns) |started| {
-        self.save_started_ns = null;
-        if (now_ns - started >= 500 * std.time.ns_per_ms) return .{ .action = .save, .fast = state.fast };
+        switch (self.save_hold) {
+            .idle => self.save_hold = .{ .waiting_until_ns = now_ns + 500 * std.time.ns_per_ms },
+            .waiting_until_ns => |deadline| if (now_ns >= deadline) {
+                self.save_hold = .fired;
+                return .{ .action = .save };
+            },
+            .fired => {},
+        }
+    } else {
+        self.save_hold = .idle;
     }
     return .{ .action = if (load_pressed and !state.save and !state.fast) .load else .none, .fast = state.fast };
 }
@@ -67,12 +73,16 @@ test "controller gestures distinguish quick save, quick load, and held fast-forw
     try std.testing.expectEqual(Action.none, gestures.sample(save, 10 * ms).action);
     try std.testing.expectEqual(Action.none, gestures.sample(.{}, 499 * ms).action);
     _ = gestures.sample(save, 500 * ms);
-    try std.testing.expectEqual(Action.none, gestures.sample(save, 1000 * ms).action);
-    try std.testing.expectEqual(Action.save, gestures.sample(.{}, 1010 * ms).action);
-    try std.testing.expectEqual(Action.none, gestures.sample(.{}, 1020 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(save, 999 * ms).action);
+    try std.testing.expectEqual(Action.save, gestures.sample(save, 1000 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(save, 2000 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(.{}, 2010 * ms).action);
+    _ = gestures.sample(save, 2020 * ms);
+    try std.testing.expectEqual(Action.save, gestures.sample(save, 2530 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(.{}, 2540 * ms).action);
     const load = layout.map(Layout.face(12));
-    try std.testing.expectEqual(Action.load, gestures.sample(load, 1030 * ms).action);
-    try std.testing.expectEqual(Action.none, gestures.sample(load, 1040 * ms).action);
+    try std.testing.expectEqual(Action.load, gestures.sample(load, 2550 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(load, 2560 * ms).action);
 }
 
 test "controller rewind chord owns both triggers and navigation until released" {

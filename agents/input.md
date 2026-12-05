@@ -122,14 +122,15 @@ The carousel uses its default browse and confirm controls across games.
 | Select | Options / Back or left face button | Button 9 or 3 |
 | Open game library | Top face button | Button 4 |
 | Hold fast-forward (4×) | Left trigger (ZL on Switch Pro) | Button 7 |
-| Quick save | Hold right trigger (ZR) for half a second, then release | Hold and release button 8 |
+| Quick save | Hold right trigger (ZR) for half a second | Hold button 8 for half a second |
 | Quick load | Click the right stick | Button 12 |
 | Browse rewind checkpoints | Hold both triggers | Hold buttons 7 and 8 |
 
 With both triggers held, the player zooms out to show the selected frame above
 its checkpoint strip. Press or hold Left/Right on the D-pad or left stick to
-browse. Release either trigger to resume from that checkpoint. Adding the
-second trigger cancels the pending quick save. These shortcuts follow the
+browse. Release either trigger to resume from that checkpoint. Holding ZR alone
+saves once and shows **QUICK SAVED** while you hold it. Adding ZL before the
+save fires opens rewind and cancels the pending save. These shortcuts follow the
 bindings in Controller Settings, including per-game overrides.
 
 On your first visit, press the top face button (USB button 4) to open the
