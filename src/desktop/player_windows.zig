@@ -22,13 +22,19 @@ fn current() *Id {
 }
 
 pub fn launch(io: std.Io, gpa: std.mem.Allocator) !void {
+    return launchWindow(io, gpa, null);
+}
+
+pub fn launchWindow(io: std.Io, gpa: std.mem.Allocator, replay: ?[]const u8) !void {
     const path = try std.process.executablePathAlloc(io, gpa);
     defer gpa.free(path);
     const url = send(class("NSURL"), "fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:", *Id, .{ path.ptr, false, @as(?*Id, null) });
     const task = send(class("NSTask"), "new", *Id, .{});
     defer task.release();
     send(task, "setExecutableURL:", void, .{url});
-    const args = send(class("NSArray"), "arrayWithObject:", *Id, .{string("--new-window")});
+    const arg = if (replay) |zip| try gpa.dupeZ(u8, zip) else null;
+    defer if (arg) |owned| gpa.free(owned);
+    const args = send(class("NSArray"), "arrayWithObject:", *Id, .{string(arg orelse "--new-window")});
     send(task, "setArguments:", void, .{args});
     var failure: ?*Id = null;
     if (!send(task, "launchAndReturnError:", bool, .{&failure})) {

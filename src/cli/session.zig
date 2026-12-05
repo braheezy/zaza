@@ -155,25 +155,7 @@ pub fn verifyTranscript(
     var freezes: std.ArrayList(Operation) = .empty;
     var state: State = .{ .machine = machine };
     while (try reader.takeDelimiter('\n')) |line| {
-        if (desktop_recording and std.mem.eql(u8, line, "freeze-clear")) {
-            freezes.clearRetainingCapacity();
-            state.cheats = freezes.items;
-            continue;
-        }
-        if (desktop_recording and std.mem.startsWith(u8, line, "cheat-op ")) {
-            const op = try std.json.parseFromSliceLeaky(Operation, arena, line[9..], .{});
-            try op.validate();
-            try freezes.append(arena, op);
-            state.cheats = freezes.items;
-            continue;
-        }
-        if (desktop_recording and std.mem.startsWith(u8, line, "freeze ")) {
-            var fields = std.mem.tokenizeScalar(u8, line[7..], ' ');
-            const width = std.meta.stringToEnum(Operation.Width, fields.next() orelse return error.InvalidTranscriptCommand) orelse return error.InvalidTranscriptCommand;
-            const address = try std.fmt.parseInt(u32, fields.next() orelse return error.InvalidTranscriptCommand, 16);
-            const value = try std.fmt.parseInt(u16, fields.next() orelse return error.InvalidTranscriptCommand, 16);
-            if (fields.next() != null) return error.InvalidTranscriptCommand;
-            try freezes.append(arena, try Operation.init(width, address, value));
+        if (desktop_recording and try recordedCheats(arena, &freezes, line)) {
             state.cheats = freezes.items;
             continue;
         }
@@ -196,6 +178,31 @@ pub fn verifyTranscript(
         }
     }
     return error.IncompleteTranscript;
+}
+
+pub fn recordedCheats(arena: std.mem.Allocator, freezes: *std.ArrayList(Operation), line: []const u8) !bool {
+    if (std.mem.eql(u8, line, "freeze-clear")) {
+        freezes.clearRetainingCapacity();
+        return true;
+    }
+    if (std.mem.startsWith(u8, line, "cheat-op ")) {
+        const parsed = try std.json.parseFromSlice(Operation, arena, line[9..], .{});
+        defer parsed.deinit();
+        const op = parsed.value;
+        try op.validate();
+        try freezes.append(arena, op);
+        return true;
+    }
+    if (std.mem.startsWith(u8, line, "freeze ")) {
+        var fields = std.mem.tokenizeScalar(u8, line[7..], ' ');
+        const width = std.meta.stringToEnum(Operation.Width, fields.next() orelse return error.InvalidTranscriptCommand) orelse return error.InvalidTranscriptCommand;
+        const address = try std.fmt.parseInt(u32, fields.next() orelse return error.InvalidTranscriptCommand, 16);
+        const value = try std.fmt.parseInt(u16, fields.next() orelse return error.InvalidTranscriptCommand, 16);
+        if (fields.next() != null) return error.InvalidTranscriptCommand;
+        try freezes.append(arena, try Operation.init(width, address, value));
+        return true;
+    }
+    return false;
 }
 
 const State = struct {

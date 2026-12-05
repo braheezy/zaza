@@ -374,6 +374,14 @@ Shortcuts use physical key names such as `F3`, `X`, and `Left`, with optional
 disables that action’s binding. A matching emulator shortcut takes precedence
 over a GBA button on the same key. Toggling affects the current session.
 
+## Sharing a replay
+
+Start and stop an input recording with **backtick**. In **Game Library → Game Details → Recordings**, choose **Export Replay…** beside the finished recording. Give the ZIP a name such as `First battle.zip`. Select **Include my display settings** to share the current per-game appearance with it. The ZIP contains the starting checkpoint (including in-game save memory), recorded inputs, and game fingerprints. The recipient supplies the ROM and any custom BIOS.
+
+Choose **File → Open Replay…**, drop the ZIP on a player, or use Finder’s **Open With → Zaza**. Zaza checks the local library for the exact playable revision, including a matching base ROM and patch when available. If prompted, use **Locate ROM…** to select the matching `.gba`. For a recording made with additional stacked patches, the fully patched ROM works even if the original patch recipe is unavailable.
+
+Choose **Play Replay** to watch in a separate player window. Space pauses and resumes. The viewer uses the normal audio and graphics pipeline. Included display settings apply for this viewing only. Playback verifies the final frame and leaves the campaign’s battery save, state slots, and last session available to the game player.
+
 ## Recording desktop sessions for bug reports
 
 Press **backtick (`)**, the unshifted tilde key on a US keyboard, to start or

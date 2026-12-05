@@ -29,6 +29,7 @@ test {
     _ = @import("state/state_file.zig");
     _ = @import("state/mgba_state.zig");
     _ = @import("desktop/portable_backup.zig");
+    _ = @import("desktop/shared_replay.zig");
     _ = @import("state/named_states.zig");
     _ = @import("cheats/cheats.zig");
     _ = @import("desktop/desktop_recording.zig");

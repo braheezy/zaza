@@ -102,7 +102,7 @@ pub const Location = struct {
     }
 };
 
-pub const File = struct { kind: enum { save, state, screenshot, recording }, name: []const u8, path: []const u8 };
+pub const File = struct { replay_state: ?[]const u8 = null, kind: enum { save, state, screenshot, recording }, name: []const u8, path: []const u8 };
 pub const Variant = struct {
     hash: [32]u8,
     base: []const u8,
@@ -120,6 +120,7 @@ pub const Variant = struct {
         if (stat.kind != .file) return;
         try self.files.append(a, .{
             .kind = file.kind,
+            .replay_state = file.replay_state,
             .name = try a.dupe(u8, file.name),
             .path = try a.dupe(u8, file.path),
         });
@@ -250,7 +251,7 @@ fn findReplays(a: std.mem.Allocator, io: std.Io, root: []const u8, variants: []V
                 const quick = try std.fmt.bufPrint(&buf, "{s}/Quick.state", .{id});
                 bundle.access(io, quick, .{}) catch continue;
                 const path = try std.fs.path.join(a, &.{ recordings, item.name, "recording.zaza-session" });
-                try v.add(a, io, .{ .kind = .recording, .name = try std.fmt.allocPrint(a, "Input recording · {s}", .{item.name}), .path = path });
+                try v.add(a, io, .{ .kind = .recording, .name = try std.fmt.allocPrint(a, "Input recording · {s}", .{item.name}), .path = path, .replay_state = if (@import("../desktop/shared_replay.zig").finished(io, path)) id else null });
                 break;
             }
         }

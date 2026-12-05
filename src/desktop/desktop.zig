@@ -21,6 +21,7 @@ const GameplayInput = @import("gameplay_input.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Store = @import("../state/state_file.zig");
 const AudioSettings = @import("audio_settings.zig");
+const Replay = @import("shared_replay.zig");
 const Backup = @import("portable_backup.zig");
 const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
@@ -87,12 +88,14 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     };
     app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
     defer app.closeAudio();
-    if (path) |initial| {
+    if (path) |initial| if (std.ascii.endsWithIgnoreCase(initial, ".zip")) {
+        app.replay_path = initial;
+    } else {
         const loaded = try Game.load(init.gpa, init.io, .{ .path = initial }, null, options, null, storage, config.rewind_seconds, null);
         app.game = loaded.game;
         app.initial_rom = initial;
         app.options.save = .{};
-    }
+    };
     defer if (app.game) |*game| game.deinit(init.io);
     try Menu.installFinderHandler(app, App.openFromFinder);
     defer if (app.pending_finder_rom) |pending| init.gpa.free(pending);
@@ -330,6 +333,13 @@ const App = struct {
     finder_ready: bool = false,
     pending_finder_rom: ?[]u8 = null,
     initial_rom: ?[]const u8 = null,
+    replay_path: ?[]const u8 = null,
+    replay_arena: ?std.heap.ArenaAllocator = null,
+    replay: ?Replay.Player = null,
+    replay_paused: bool = false,
+    replay_done: bool = false,
+    replay_title: []const u8 = "",
+
     new_window: bool,
     profile_lock: std.Io.File,
     config: Config,
@@ -404,7 +414,7 @@ const App = struct {
         app.window_id = window_id;
         app.player_window = window;
         Players.setFullScreenRole(window, .primary);
-        app.menu = try Menu.install(app, performCommand, window);
+        app.menu = try Menu.install(app, performCommand, window, app.replay_path != null);
         app.syncOutput();
         Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
         app.syncSettingsLocked();
@@ -421,7 +431,14 @@ const App = struct {
         app.finder_ready = true;
         const has_session = app.sessionAvailable();
         app.menu.enableResume(has_session);
-        if (app.pending_finder_rom) |path| {
+        var cancel_replay = false;
+        if (app.replay_path) |path| {
+            Players.bringForward();
+            cancel_replay = !(app.startReplay(path) catch |err| failed: {
+                Menu.showError("Couldn’t open replay", path, err);
+                break :failed false;
+            });
+        } else if (app.pending_finder_rom) |path| {
             app.pending_finder_rom = null;
             defer app.finder_allocator.free(path);
             _ = app.openFromFinder(path);
@@ -432,6 +449,7 @@ const App = struct {
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
         app.gamepad.hid.start();
         app.controller_timer = Gamepad.startPolling(app, pollController);
+        if (cancel_replay) core.exit();
     }
 
     fn sessionAvailable(app: *const App) bool {
@@ -449,6 +467,7 @@ const App = struct {
             app.output_revision = revision;
             app.syncOutput();
         }
+        if (app.replay_path != null) return;
         if (!Gamepad.focused(app.player_window)) {
             app.player_focused = false;
             app.releaseController();
@@ -535,13 +554,25 @@ const App = struct {
 
     fn openFromFinder(app: *App, path: []const u8) bool {
         // AppKit also offers file-valued command-line options such as --save and --bios.
-        if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".gba")) return false;
+        const zip = std.ascii.endsWithIgnoreCase(path, ".zip");
+        if (!zip and !std.ascii.endsWithIgnoreCase(path, ".gba")) return false;
+        if (app.replay_path) |opening| {
+            if (std.mem.eql(u8, path, opening)) return true;
+            if (!zip) return false;
+        }
         // AppKit can deliver the initial document before Mach creates the player window.
         if (!app.finder_ready) {
             const allocator = app.finder_allocator;
             const owned = allocator.dupe(u8, path) catch return false;
             if (app.pending_finder_rom) |old| allocator.free(old);
             app.pending_finder_rom = owned;
+            return true;
+        }
+        if (zip) {
+            Players.launchWindow(app.core.io, app.finder_allocator, path) catch |err| {
+                Menu.showError("Couldn’t open replay", path, err);
+                return false;
+            };
             return true;
         }
         app.openCartridge(.{ .path = path }, .rom) catch |err| {
@@ -702,6 +733,68 @@ const App = struct {
         app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
     }
 
+    fn startReplay(app: *App, path: []const u8) !bool {
+        const io = app.core.io;
+        app.replay_arena = std.heap.ArenaAllocator.init(app.finder_allocator);
+        const a = app.replay_arena.?.allocator();
+        const bundle = try Replay.Bundle.open(a, io, path);
+        const manifest = bundle.manifest;
+        const window = @import("../library/library_window.zig");
+        var image: ?[]const u8 = null;
+        if (window.libraryFolder()) |folder| {
+            image = @import("../library/replay_match.zig").find(app.finder_allocator, io, manifest, folder, try window.cacheRoot(a)) catch |err| missing: {
+                std.log.warn("matching replay against library: {s}", .{@errorName(err)});
+                break :missing null;
+            };
+        }
+        const matched = image;
+        defer if (matched) |bytes| app.finder_allocator.free(bytes);
+        if (matched) |bytes| image = try a.dupe(u8, bytes);
+        const title = try a.dupeZ(u8, manifest.title);
+        const seconds = bundle.frames *| @as(u64, @intCast(frame_period_ns)) / std.time.ns_per_s;
+        const detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s{s}", .{ manifest.game, seconds / 60, seconds % 60, @as([]const u8, if (image == null) "\nChoose the matching ROM, including any patches used for this recording." else "") }, 0);
+        if (image == null) {
+            if (!Menu.replayPrompt(title, detail, "Locate ROM…")) return false;
+            while (true) {
+                const rom_path = Menu.chooseFile(.replay_rom) orelse return false;
+                const candidate = (Source{ .path = rom_path }).read(io, app.finder_allocator, @import("libzaza").max_rom_size) catch |err| {
+                    Menu.showError("Couldn’t read ROM", rom_path, err);
+                    continue;
+                };
+                defer app.finder_allocator.free(candidate);
+                if (manifest.matches(candidate)) {
+                    image = try a.dupe(u8, candidate);
+                    break;
+                }
+                Menu.showError("Different ROM revision", rom_path, error.ReplayRomMismatch);
+            }
+        }
+        const playback_detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s", .{ manifest.game, seconds / 60, seconds % 60 }, 0);
+        if (!Menu.replayPrompt(title, playback_detail, "Play Replay")) return false;
+        var options = app.options;
+        while (true) {
+            const player = Replay.Player.init(a, bundle, image.?, try options.emulatorOptions(io, a)) catch |err| {
+                if (err != error.DifferentCartridge) return err;
+                if (!Menu.replayPrompt(title, "This recording used a different BIOS. Choose the matching BIOS to play it.", "Locate BIOS…")) return false;
+                options.bios_path = try a.dupe(u8, Menu.chooseFile(.replay_bios) orelse return false);
+                continue;
+            };
+            app.replay = player;
+            break;
+        }
+        var digest: [32]u8 = undefined;
+        _ = try std.fmt.hexToBytes(&digest, manifest.image);
+        var settings = Settings.load(digest);
+        if (manifest.display) |display| try display.apply(&settings);
+        app.applyDisplayLocked(settings);
+        app.replay_title = title;
+        app.core.windows.lock();
+        defer app.core.windows.unlock();
+        try app.core.fmtTitle(app.window_id, "{s} · Replay", .{title});
+        Players.publishTitle(title);
+        return true;
+    }
+
     fn manageBackup(app: *App, restoring: bool) !void {
         const io = app.core.io;
         const gpa = app.core.allocator;
@@ -745,7 +838,26 @@ const App = struct {
     }
 
     fn handleCommand(app: *App, action: Menu.Action, slot: usize) !void {
+        if (app.replay_path != null) {
+            switch (action) {
+                .quit => app.core.exit(),
+                .toggle_pause => {
+                    app.game_mutex.lockUncancelable(app.core.io);
+                    defer app.game_mutex.unlock(app.core.io);
+                    if (app.replay_done) return;
+                    app.replay_paused = !app.replay_paused;
+                    app.core.windows.lock();
+                    defer app.core.windows.unlock();
+                    try app.core.fmtTitle(app.window_id, "{s} · {s}", .{ app.replay_title, @as([]const u8, if (app.replay_paused) "Paused" else "Replay") });
+                },
+                else => {},
+            }
+            return;
+        }
         switch (action) {
+            .open_replay => if (Menu.chooseFile(.replay)) |path| {
+                Players.launchWindow(app.core.io, app.core.allocator, path) catch |err| Menu.showError("Couldn’t open replay", path, err);
+            },
             .export_backup, .restore_backup => app.manageBackup(action == .restore_backup) catch |err| Menu.showError("Couldn’t complete backup", "Zaza Backup", err),
             .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
             .preview_volume => {
@@ -1349,6 +1461,15 @@ const App = struct {
         };
         var events = core.events(.default);
         while (events.next()) |event| {
+            if (app.replay_path != null) {
+                switch (event) {
+                    .close => core.exit(),
+                    .key_press => |key| if (key.key == .space and !key.mods.super)
+                        app.handleCommand(.toggle_pause, 0) catch |err| std.log.warn("pausing replay: {s}", .{@errorName(err)}),
+                    else => {},
+                }
+                continue;
+            }
             switch (event) {
                 .close => core.exit(),
                 .mouse_press => |mouse| if (mouse.button == .left) app.clickRewind(mouse.pos),
@@ -1404,6 +1525,32 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        if (app.replay_path != null) {
+            if (app.replay_paused or app.replay_done) return;
+            const replay = if (app.replay) |*player| player else return;
+            replay.machine.setAudioCapture(if (app.audio) |audio| &audio.capture else null);
+            const advanced = replay.next() catch |err| {
+                app.replay_done = true;
+                core.windows.lock();
+                defer core.windows.unlock();
+                core.fmtTitle(app.window_id, "Replay stopped · {s}", .{@errorName(err)}) catch {};
+                return;
+            };
+            if (advanced) {
+                if (app.audio) |audio| audio.publish();
+            } else {
+                app.replay_done = true;
+                core.windows.lock();
+                defer core.windows.unlock();
+                core.fmtTitle(app.window_id, "{s} · Replay finished", .{app.replay_title}) catch {};
+            }
+            var pixels: video.Frame = undefined;
+            replay.machine.snapshotFrame(&pixels) catch {
+                pixels = @splat(@splat(black));
+            };
+            app.pending = pixels;
+            return;
+        }
         if (app.bindings_changed) app.keys = .{};
         app.pending_meters = null;
         if (app.audio) |audio| {
@@ -1584,6 +1731,7 @@ const App = struct {
         defer Players.forgetTitle();
         app.gamepad.hid.stop();
         app.app_thread.join();
+        if (app.replay_arena) |*arena| arena.deinit();
         defer app.closeAudio();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {

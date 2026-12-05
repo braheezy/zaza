@@ -509,6 +509,8 @@ The application shall support exporting portable diagnostic bundles containing r
 
 Users shall be able to export and import compatible input recordings, rendering presets, and emulator configurations.
 
+Game Details exports finished input replays as ZIPs with optional display settings. The desktop player opens them in an isolated viewer and matches local ROMs by fingerprint. Standalone preset and configuration sharing remain open. [Sharing a replay](./input.md#sharing-a-replay)
+
 - [ ] **REQ-103 — Library analytics**
 
 The game library shall track optional local statistics including playtime, sessions, last played, and completion status.

@@ -35,6 +35,17 @@ fn setPref(key: [:0]const u8, value: [:0]const u8) void {
 }
 
 const Source = @import("library_archive.zig").Source;
+pub fn libraryFolder() ?[]const u8 {
+    return pref("ZazaLibraryFolder");
+}
+
+pub fn cacheRoot(temp: std.mem.Allocator) !?[]const u8 {
+    const manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
+    const urls = send(manager, "URLsForDirectory:inDomains:", *Id, .{ @as(usize, 13), @as(usize, 1) }); // User caches directory.
+    const cache_url = send(urls, "firstObject", ?*objc.foundation.URL, .{});
+    return if (cache_url) |url| try std.fs.path.join(temp, &.{ std.mem.span(url.fileSystemRepresentation()), "Zaza", "Library" }) else null;
+}
+
 fn sourceFor(arena: std.mem.Allocator, folder: []const u8, entry: index.Entry) !Source {
     return .{ .path = try std.fs.path.join(arena, &.{ folder, entry.archive_path orelse entry.path }), .member = if (entry.member) |m| try arena.dupe(u8, m) else null };
 }
@@ -125,10 +136,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     }
 
     var host = Host{ .panel = panel, .web = web, .session = session, .pad = gamepad };
-    const manager = send(class("NSFileManager"), "defaultManager", *Id, .{});
-    const urls = send(manager, "URLsForDirectory:inDomains:", *Id, .{ @as(usize, 13), @as(usize, 1) }); // User caches directory.
-    const cache_url = send(urls, "firstObject", ?*objc.foundation.URL, .{});
-    const cache_root = if (cache_url) |url| try std.fs.path.join(temp, &.{ std.mem.span(url.fileSystemRepresentation()), "Zaza", "Library" }) else null;
+    const cache_root = try cacheRoot(temp);
     var worker_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer worker_arena.deinit();
     var job: Scan = .{ .arena = worker_arena.allocator(), .io = io, .folder = folder, .cache_root = cache_root };

@@ -6,6 +6,8 @@ const Entry = @import("library.zig").Entry;
 const Source = @import("library_archive.zig").Source;
 const escaped = @import("library_page.zig").escaped;
 const Web = @import("../desktop/windows/web_dialog.zig");
+const Replay = @import("../desktop/shared_replay.zig");
+const Menu = @import("../desktop/macos_menu.zig");
 const Id = objc.objc.Id;
 
 pub fn show(gpa: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?*Web.Host, ?[32]u8, ?[]const u8) anyerror!void) !void {
@@ -61,7 +63,9 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
                 try escaped(w, file.name);
                 try w.writeAll("</strong><small>");
                 try escaped(w, file.path);
-                try w.print("</small></div><button data-command='file:{d}:{d}'>Show in Finder</button></article>", .{ i, j });
+                try w.writeAll("</small></div>");
+                if (file.replay_state != null) try w.print("<button data-command='export:{d}:{d}'>Export Replay…</button>", .{ i, j });
+                try w.print("<button data-command='file:{d}:{d}'>Show in Finder</button></article>", .{ i, j });
             }
             if (count == 0) try w.writeAll("<p class=empty>None found</p>");
         }
@@ -74,6 +78,43 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         title: []const u8,
         variants: []const Files.Variant,
         allocator: std.mem.Allocator,
+        io: std.Io,
+        source_hash: []const u8,
+        rom: ?Source,
+        patch: ?Source,
+
+        fn exportReplay(self: *@This(), variant: Files.Variant, file: Files.File) !void {
+            const state = file.replay_state orelse return;
+            var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer scratch.deinit();
+            const temp = scratch.allocator();
+            const destination = try Menu.chooseReplayExport(temp, self.title) orelse return;
+            const hex = std.fmt.bytesToHex(variant.hash, .lower);
+            var manifest: Replay.Manifest = .{
+                .game = self.title,
+                .title = std.fs.path.stem(destination.path),
+                .image = &hex,
+                .source = self.source_hash,
+                .display = if (destination.display) Replay.Display.from(@import("../desktop/scoped_settings.zig").load(variant.hash)) else null,
+            };
+            // Older recordings carry only their state identity. Their indexed image
+            // hash still allows manual matching when the original sources have moved.
+            if (self.rom) |source| self.identifySources(temp, &manifest, source) catch |err|
+                std.log.info("replay source hints unavailable: {s}", .{@errorName(err)});
+            try Replay.write(temp, self.io, destination.path, manifest, file.path, state);
+        }
+
+        fn identifySources(self: *@This(), temp: std.mem.Allocator, manifest: *Replay.Manifest, source: Source) !void {
+            const bytes = try source.read(self.io, temp, @import("libzaza").max_rom_size);
+            const fingerprint = @import("library.zig").fingerprint;
+            var hex: [40]u8 = undefined;
+            if (self.patch) |patch_source| {
+                manifest.base = try temp.dupe(u8, fingerprint(bytes, &hex));
+                const delta = try patch_source.read(self.io, temp, 64 * 1024 * 1024);
+                const image = try @import("../desktop/last_session.zig").applyPatch(temp, bytes, delta);
+                if (manifest.matches(image)) manifest.playable_sha1 = try temp.dupe(u8, fingerprint(image, &hex));
+            } else if (manifest.matches(bytes)) manifest.playable_sha1 = self.source_hash;
+        }
 
         fn action(self: *@This(), request: []const u8, _: *Id) !void {
             var parts = std.mem.splitScalar(u8, request, ':');
@@ -83,6 +124,10 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             const v = self.variants[i];
             if (std.mem.eql(u8, verb, "settings")) {
                 if (parts.next() == null) try edit(self.owner, self.host, v.hash, self.title);
+            } else if (std.mem.eql(u8, verb, "export")) {
+                const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
+                if (j >= v.files.items.len or parts.next() != null) return;
+                self.exportReplay(v, v.files.items[j]) catch |err| Menu.showError("Couldn’t export replay", self.title, err);
             } else if (std.mem.eql(u8, verb, "file")) {
                 const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
                 if (j >= v.files.items.len or parts.next() != null) return;
@@ -97,7 +142,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             }
         }
     };
-    var context = Context{ .owner = app, .host = host, .title = entry.title, .variants = variants, .allocator = a };
+    var context = Context{ .owner = app, .host = host, .title = entry.title, .variants = variants, .allocator = a, .io = io, .source_hash = entry.content_hash, .rom = rom, .patch = patch };
     const reply = try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "attach:", &context, Context.action, null) orelse return false;
     var parts = std.mem.splitScalar(u8, reply, ':');
     const kind = std.meta.stringToEnum(Files.Capture, parts.next() orelse return false) orelse return false;

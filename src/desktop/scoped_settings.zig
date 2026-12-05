@@ -53,10 +53,14 @@ pub const presets = [_]Preset{
     .{ .label = "Backlit SP", .values = .{ .profile = 2, .pixel_grid = 1, .sharpness = 1 } },
 };
 
+pub fn maximum(comptime field: Field) u8 {
+    return @field(specs, @tagName(field)).max;
+}
+
 pub fn validate(self: Settings) !void {
     inline for (std.enums.values(Field)) |field| {
         const name = @tagName(field);
-        const max = @field(specs, name).max;
+        const max = maximum(field);
         if (@field(self.defaults, name) > max or (@field(self.overrides, name) orelse 0) > max)
             return error.InvalidSetting;
     }

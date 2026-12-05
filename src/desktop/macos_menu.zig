@@ -19,6 +19,7 @@ pub const Action = enum(isize) {
     toggle_channel,
     toggle_meters,
     open_rom,
+    open_replay,
     new_player,
     export_backup,
     restore_backup,
@@ -101,7 +102,7 @@ recent_menu_item: *Id,
 resume_item: *Id,
 auto_resume_item: *Id,
 
-pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void, window: *objc.app_kit.Window) !@This() {
+pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action, usize) void, window: *objc.app_kit.Window, viewer: bool) !@This() {
     // Register one target for the application's lifetime. Each item's tag selects its action.
     const Target = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
@@ -154,6 +155,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const file_menu = addSubmenu(bar, "File");
     _ = addCommand(file_menu, target, action, .new_player, "New Player Window", "n");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
+    _ = addCommand(file_menu, target, action, .open_replay, "Open Replay…", "");
     send(file_menu, "setAutoenablesItems:", void, .{false});
     const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
     const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
@@ -267,6 +269,19 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
             send(item, "setRepresentedObject:", void, .{number});
     }
     try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
+    if (viewer) {
+        // Keep the normal menu objects alive for audio and display synchronization.
+        const count = send(bar, "numberOfItems", usize, .{});
+        for (1..count - 1) |i|
+            send(send(bar, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
+        const app_items = send(application_menu, "numberOfItems", usize, .{});
+        for (0..app_items - 1) |i|
+            send(send(application_menu, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
+        const replay_menu = addSubmenu(bar, "Replay");
+        _ = addCommand(replay_menu, target, action, .toggle_pause, "Pause / Resume Replay", "p");
+        _ = addCommand(replay_menu, target, action, .quit, "Close Replay", "w");
+        _ = addCommand(replay_menu, target, action, .quit, "Quit Zaza", "q");
+    }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
         .scaling_items = scaling_items,
@@ -554,11 +569,14 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, backup }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, backup, replay, replay_rom, replay_bios }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .rom => "Open ROM",
         .backup => "Restore Zaza Backup",
+        .replay => "Open Replay",
+        .replay_rom => "Locate Matching ROM",
+        .replay_bios => "Locate Matching BIOS",
         .patch => "Apply ROM Patch",
         .mgba_state => "Import mGBA State",
         .link_parent => "Choose Player 1 ROM",
@@ -568,11 +586,11 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, 
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
         send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
     }
-    if (kind == .mgba_state) {
+    if (kind == .mgba_state or kind == .replay_bios) {
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else if (kind == .backup) "zip" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});
@@ -620,6 +638,38 @@ pub fn chooseCapturePath(kind: enum { native, processed, movie, backup }) ?[]con
     return std.mem.span(url.fileSystemRepresentation());
 }
 
+pub const ReplayExport = struct { path: []const u8, display: bool };
+
+pub fn chooseReplayExport(a: std.mem.Allocator, game: []const u8) !?ReplayExport {
+    const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
+    send(panel, "setTitle:", void, .{string("Export Replay")});
+    const suggested = try std.fmt.allocPrintSentinel(a, "{s} Replay.zip", .{game}, 0);
+    for (suggested) |*c| if (c.* == '/' or c.* == ':') {
+        c.* = '-';
+    };
+    send(panel, "setNameFieldStringValue:", void, .{string(suggested)});
+    const zip_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("zip")});
+    send(panel, "setAllowedContentTypes:", void, .{send(class("NSArray"), "arrayWithObject:", *Id, .{zip_type})});
+    const checkbox = send(class("NSButton"), "checkboxWithTitle:target:action:", *Id, .{
+        string("Include my display settings"), @as(?*Id, null), @as(?Selector, null),
+    });
+    send(checkbox, "sizeToFit", void, .{});
+    send(panel, "setAccessoryView:", void, .{checkbox});
+    if (send(panel, "runModal", isize, .{}) != 1) return null;
+    const url = send(panel, "URL", *ns.URL, .{});
+    return .{ .path = try a.dupe(u8, std.mem.span(url.fileSystemRepresentation())), .display = send(checkbox, "state", isize, .{}) == 1 };
+}
+
+pub fn replayPrompt(title: [:0]const u8, detail: [:0]const u8, action: [:0]const u8) bool {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(title)});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string(action)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+    return send(alert, "runModal", isize, .{}) == 1000;
+}
+
 pub fn backupAlert(title: [:0]const u8, detail: [:0]const u8, confirm: bool) bool {
     const alert = send(class("NSAlert"), "new", *Id, .{});
     defer alert.release();
@@ -640,6 +690,10 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.InvalidReplay, error.DamagedReplay => "Choose a complete ZIP created with Export Replay in Game Details.",
+            error.UnsupportedReplayVersion => "This replay was made with a different replay format.",
+            error.ReplayRomMismatch => "Choose the exact game revision used to record this replay, including any patches.",
+            error.IncompleteTranscript => "Finish recording before exporting the replay.",
             error.BackupPlayerBusy => "Open an empty player with File → New Player Window, then close the game window and restore from the empty player.",
             error.BackupOtherPlayers => "Close the other Zaza player windows and try again.",
             error.BackupRecordingActive => "Finish the current recording before exporting a backup.",
@@ -689,7 +743,7 @@ fn droppedRom(sender: *Id) ?[]const u8 {
     const url = send(class("NSURL"), "URLWithString:", ?*Id, .{raw}) orelse return null;
     if (!send(url, "isFileURL", bool, .{}) or send(url, "hasDirectoryPath", bool, .{})) return null;
     const path = std.mem.span(send(url, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return null);
-    return if (std.ascii.endsWithIgnoreCase(path, ".gba")) path else null;
+    return if (std.ascii.endsWithIgnoreCase(path, ".gba") or std.ascii.endsWithIgnoreCase(path, ".zip")) path else null;
 }
 
 fn draggingEntered(_: *Id, _: Selector, sender: *Id) callconv(.c) usize {
