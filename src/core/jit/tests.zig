@@ -106,3 +106,42 @@ test "native register blocks match interpreter arithmetic and multiply cycles" {
         try std.testing.expectEqualDeep(ref, c);
     }
 }
+
+test "native block reads a shifted Game Pak byte before running arithmetic" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    bus.* = .{ .rom = &.{ 0, 0x80, 0x42, 0 } };
+    const words = [_]u32{
+        0xe7d1_85c4, // LDRB r8, [r1, r4, ASR #11]
+        0xe288_0001, // ADD r0, r8, #1
+    };
+    for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(i)) * 4, w);
+    bus.writeData(u32, base + 8, 0xef00_0000);
+    cache.discover(bus, base, words, 32);
+    for ([_]u16{ 0, 0x45B7 }) |waitcnt| {
+        bus.waitcnt = waitcnt;
+        var cpu = Cpu{ .instruction_address = base, .pipeline = words, .cpsr = 0x1f };
+        cpu.registers[1] = Bus.rom_base + 2;
+        cpu.registers[4] = 0xffff_f800;
+        const initial = cpu;
+        var reference = cpu;
+        const start = bus.bus_cycles;
+        for (words) |_| try reference.step(bus);
+        const cycles = bus.bus_cycles - start + reference.internal_cycles;
+        var queue = words;
+        try std.testing.expect(Native.execute(cache, &cpu, bus, &queue, 2, cycles - 1) == null);
+        try std.testing.expectEqualDeep(initial, cpu);
+        try std.testing.expectEqual(words, queue);
+        const run = Native.execute(cache, &cpu, bus, &queue, 2, cycles) orelse return error.ExpectedHit;
+        cpu.pipeline = queue;
+        try std.testing.expectEqual(cycles, run.cycles);
+        try std.testing.expectEqualDeep(reference, cpu);
+        try std.testing.expectEqual(@as(u32, 0x81), cpu.registers[0]);
+    }
+}

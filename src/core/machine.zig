@@ -1316,6 +1316,95 @@ test "cartridge Thumb VRAM batches match single stepping through HBlank" {
     }
 }
 
+test "timed EEPROM reads see write completion inside a Thumb batch" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x08, 0x88, // LDRH r0, [r1]
+        0x0A, 0x88, // LDRH r2, [r1]
+        0xFE, 0xE7, // B to self
+    };
+    for ([_]bool{ false, true }) |observed| {
+        var batched: Machine = undefined;
+        batched.initCartridge(&rom);
+        batched.bus.save.kind = .eeprom512;
+        batched.bus.save.eeprom.busy_cycles = 1;
+        batched.cpu.registers[1] = 0x0D00_0000;
+        if (observed) batched.bus.observed_read = batched.cpu.registers[1];
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        const count = try batched.stepBatch(2);
+        try std.testing.expectEqual(@as(usize, if (observed) 1 else 2), count);
+        if (observed) try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        for (0..2) |_| try reference.stepTimed();
+        try std.testing.expectEqual(@as(u32, 0), batched.cpu.registers[0]);
+        try std.testing.expectEqual(@as(u32, 1), batched.cpu.registers[2]);
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
+}
+
+test "EEPROM polling yields to a cartridge minute IRQ" {
+    const std = @import("std");
+    const rom = [_]u8{ 0x08, 0x88, 0x0A, 0x88, 0xFE, 0xE7 };
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    var batched: Machine = undefined;
+    batched.initCartridgeWithBios(&rom, &bios);
+    const bus = &batched.bus;
+    bus.save.kind = .eeprom512;
+    bus.rtc = .{ .seconds = 59, .phase = std.math.maxInt(u24), .battery = .{ .status = 8 } };
+    bus.writeData(u16, Bus.ie_address, 1 << 13);
+    bus.writeData(u16, Bus.ime_address, 1);
+    batched.cpu.registers[1] = 0x0D00_0000;
+    batched.cpu.cpsr |= 1 << 5;
+    batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+    var reference = batched;
+    for (0..2) |_| {
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(2));
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+    }
+    try std.testing.expectEqual(@as(u32, 0x18), batched.cpu.instruction_address);
+}
+
+test "VCOUNT halfword reads yield to HBlank DMA and IRQ before the next load" {
+    const std = @import("std");
+    const rom = [_]u8{ 0x08, 0x88, 0x0A, 0x88, 0xFE, 0xE7 };
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    var batched: Machine = undefined;
+    batched.initCartridgeWithBios(&rom, &bios);
+    const bus = &batched.bus;
+    bus.writeData(u16, Bus.dispstat_address, 1 << 4);
+    bus.writeData(u16, Bus.ie_address, 1 << 1);
+    bus.writeData(u16, Bus.ime_address, 1);
+    bus.writeData(u32, Bus.iwram_base, 0x1234_5678);
+    bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+    bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+    batched.elapsed_cycles = timing.hblank_start - 1;
+    bus.display_phase = batched.elapsed_cycles;
+    batched.next_display_edge = timing.hblank_start;
+    batched.cpu.registers[1] = Bus.vcount_address;
+    batched.cpu.registers[2] = 42;
+    batched.cpu.cpsr |= 1 << 5;
+    batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+    var reference = batched;
+    // The first load crosses HBlank, DMA owns the next step, then the CPU enters IRQ.
+    for (0..3) |_| {
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(2));
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+    }
+    try std.testing.expectEqual(@as(u32, 0x18), batched.cpu.instruction_address);
+    try std.testing.expectEqual(@as(u32, 42), batched.cpu.registers[2]);
+    try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
+}
+
 test "Thumb display polling samples the correct bus beat across display edges" {
     const std = @import("std");
     var rom = [_]u8{
@@ -2116,6 +2205,7 @@ test "IWRAM Game Pak byte reads preserve writeback, timing and the last data acc
     const std = @import("std");
     const rom = [_]u8{ 0, 0x80, 0x7F, 0xFE };
     const words = [_]u32{
+        0xE7D5_9646, // LDRB r9, [r5, r6, ASR #12] with a negative offset.
         0xE555_A001, // LDRB r10, [r5, #-1]
         0xE5D5_B001, // LDRB r11, [r5, #1]
         0x0555_C001, // LDRBEQ r12, [r5, #-1] (condition fails)
@@ -2128,9 +2218,10 @@ test "IWRAM Game Pak byte reads preserve writeback, timing and the last data acc
         var machine: Machine = undefined;
         machine.initCartridge(&rom);
         machine.bus.waitcnt = waitcnt;
-        machine.cpu.cpsr = 0x11; // FIQ banks the destinations of the first two reads.
+        machine.cpu.cpsr = 0x11; // FIQ banks the high registers used by these reads.
         machine.cpu.registers[3] = Bus.rom_base;
         machine.cpu.registers[4] = 1;
+        machine.cpu.registers[6] = 0xFFFF_F000;
         machine.cpu.registers[5] = Bus.rom_base + 2;
         for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.iwram_base + @as(u32, @intCast(i * 4)), word);
         machine.cpu.instruction_address = Bus.iwram_base;

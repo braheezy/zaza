@@ -38,10 +38,14 @@ pub noinline fn advance(self: *Rtc, cycles: u64) bool {
     return self.setSeconds(self.seconds +| @as(i64, @intCast(ticks >> 24)));
 }
 
+pub fn minuteIrqEnabled(self: *const Rtc) bool {
+    return self.battery.status & 8 != 0;
+}
+
 pub fn setSeconds(self: *Rtc, seconds: i64) bool {
     const previous = self.seconds;
     self.seconds = seconds;
-    if (self.battery.status & 8 == 0 or seconds <= previous) return false;
+    if (!self.minuteIrqEnabled() or seconds <= previous) return false;
     const adjustment: i128 = self.battery.offset;
     return @divFloor(@as(i128, previous) + adjustment, 60) !=
         @divFloor(@as(i128, seconds) + adjustment, 60);

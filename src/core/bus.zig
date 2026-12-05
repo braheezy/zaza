@@ -202,13 +202,21 @@ inline fn chargeControlAccess(self: *Bus, comptime T: type, address: u32) void {
     // IRQ register accesses before the next device event can use the live flags.
     if (address & ~@as(u32, 3) != waitcnt_address and self.batch_deadline != 0 and
         self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
-    self.syncPeripheralAccess(address);
+    self.syncPeripheralAccess(address, false);
 }
 
-fn syncPeripheralAccess(self: *Bus, address: u32) void {
+fn syncPeripheralAccess(self: *Bus, address: u32, comptime halfword_read: bool) void {
     const region = address >> 24;
     if (region != 0x04 and region < 0x0D) return;
     self.flushDeferred();
+    // VCOUNT and EEPROM readiness can change as time passes. Catch them up for
+    // this read, then let instruction retirement check the existing deadline.
+    if (halfword_read and self.instruction_bus_origin != null and !self.dma_active and
+        (address == vcount_address or self.hasEepromAt(address)) and !self.readEndsBatch(address))
+    {
+        // The cartridge's minute IRQ has no entry in the CPU's device deadline.
+        if (self.rtc == null or !self.rtc.?.minuteIrqEnabled()) return;
+    }
     self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
     if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and (address < ie_address or address > ime_address + 3)) return;
@@ -926,10 +934,10 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     }
     self.chargeDataAccess(T, aligned_address);
     if (self.readPassiveIo(T, aligned_address)) |value| {
-        if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address);
+        if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address, false);
         return value;
     }
-    self.syncPeripheralAccess(aligned_address);
+    self.syncPeripheralAccess(aligned_address, T == u16);
     if (self.debug_port.read(T, aligned_address)) |value| return value;
     // The no$gba identification probe sees open bus on a GBA without that extension.
     if (aligned_address >= 0x04FF_FA00 and aligned_address < 0x04FF_FA08) {
@@ -1013,7 +1021,7 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
         return;
     }
     self.chargeDataAccess(T, aligned_address);
-    self.syncPeripheralAccess(aligned_address);
+    self.syncPeripheralAccess(aligned_address, false);
     if (self.debug_port.write(T, aligned_address, value)) return;
     if (SaveMemory.containsParallel(address)) {
         const shift: std.math.Log2Int(T) = @intCast((address - aligned_address) * 8);

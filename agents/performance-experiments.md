@@ -3009,3 +3009,220 @@ many display boundaries return to the polling runner while the watched word
 is unchanged, and how many actually run DMA or deliver an IRQ. That measures
 how many scheduler returns a similar optimization could remove.
 [Commercial controls](../.zig-cache/bench/ziggba-abc446b/idle-controls.jsonl)
+
+### The Ant Bully after quiet-scanline idle batching
+
+At `b2d2919`, the USA ROM (SHA-256
+`4f52192abda8957a85cac09e6c94d359a58b620959a7f31e6002f57662aaa274`)
+booted with emibios and no input. Twelve runs per configuration rotated the
+default ARM64 CLI, a scratch RAM-polling build, a build with the IWRAM JIT
+compiled out, and mGBA Release with idle detection. Both cores rendered in
+software. Each value is the median process CPU time in milliseconds for the
+specified window. The 2–3,000 total excludes startup and frame one.
+[Per-run timings](../.zig-cache/bench/ant-b2d2919/trial-slices.json) ·
+[All 100-frame windows](../.zig-cache/bench/ant-b2d2919/paired.log)
+
+| Frames from boot | Zaza default | Batch RAM polls | IWRAM JIT off | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 101–200 | 19.40 | 18.72 | 18.55 | 11.19 |
+| 501–600 | 20.56 | 19.62 | 19.39 | 11.53 |
+| 1,401–1,500 | 49.89 | 49.25 | 47.41 | 33.90 |
+| 2–3,000 | 1,098.07 | 1,074.84 | 1,051.02 | 754.90 |
+
+**The RAM polling opportunity.** In frames 101–200, 37,155 scheduler batches
+started in the four-instruction loop at `0x08044088–0x0804408E` and crossed a
+display edge. The word at `0x0201146C` stayed unchanged across all of them.
+None ran DMA. Of those batches, 114 ended with an unmasked IRQ ready for the
+CPU, and 37,041 ended back in the loop with no ready IRQ, DMA, timer overflow,
+serial completion or word change. Across the entire window the CPU entered
+an IRQ from this loop 200 times, and the watched word changed across 200
+batches elsewhere. The ordinary polling cache already accounted for 4.74
+million guest instructions across 56,389 hits. [Per-window device and loop counts](../.zig-cache/bench/ant-b2d2919/counts.log)
+
+The scratch runner extended verified RAM-only iterations up to the next
+enabled display interrupt, timer, serial, capture or frame boundary, subject
+to the instruction budget and DMA guards. In all twelve pairs it saved CPU
+time in frames 101–200 and across the full opening. It recovered about
+0.67 ms of the early 8.21 ms gap, with a median paired throughput gain of
+3.7% early and 2.0% overall. All 82 native-state checkpoints matched the
+default, including every second frame from 102 through 200. Cross-core
+framebuffers matched at GBA color precision at frames 200 and 1,500. The
+previously recorded frame-1,600 mismatch persisted at 7,049 pixels.
+[State comparison](../.zig-cache/bench/ant-b2d2919/states.log) ·
+[Cross-core pixels at 30 checkpoints](../.zig-cache/bench/ant-b2d2919/pixels.log)
+
+**Writable ARM code.** Batches starting at `0x03006400–0x030067FF` took
+an estimated 7.85 ms in frames 101–200, versus 4.17 ms for batches starting
+in the wait loop. These wall-clock estimates sample one in sixteen batches
+and include device and rendering work within the batch. In the same window
+eight nearby entry points accounted for 688 JIT publications. At each entry
+the guest alternated the condition on an ARM branch between MI and PL,
+producing two distinct instruction sequences, each published 43 times. Four
+entries never completed a JIT block and four completed about 13,600 each.
+All JIT discovery and publication combined took 0.12 ms in this window and
+0.43 ms in frames 1,401–1,500, measured directly in five diagnostic runs.
+Signal-based host samples frequently landed inside discovery or its copy
+routine and overrepresented their cost. [JIT counts](../.zig-cache/bench/ant-b2d2919/jit-summary.log) ·
+[Guest instruction variants and timing buckets](../.zig-cache/bench/ant-b2d2919/clock-1.log) ·
+[Host stacks in both cores](../.zig-cache/bench/ant-b2d2919/stacks.log)
+
+Eight order-rotated runs used a single diagnostic executable with selectable
+JIT entry points. Bypassing the four entries that never completed a block
+saved a median paired 0.65 ms early. Bypassing all eight saved 0.89 ms
+early and 1.91 ms in frames 1,401–1,500. Bypassing the whole IWRAM JIT in
+that executable saved 0.86 and 2.21 ms respectively. The cost of attempting
+and executing these short blocks matters more here than compiling the two
+versions of each block. [Same-binary timings](../.zig-cache/bench/ant-b2d2919/select-slices.json)
+
+A separate six-run comparison disabled pixel drawing in each core. In
+frames 1,401–1,500 drawing cost 12.98 ms in Zaza and 13.08 ms in mGBA
+(median paired differences). With drawing disabled the gap was 15.61 ms,
+versus 15.49 ms with it enabled. The larger absolute gap persists in CPU
+and device execution. The scratch Zaza control retains scanline timing and
+OAM latching. mGBA used its headless perf runner's `-N` option.
+[Drawing controls](../.zig-cache/bench/ant-b2d2919/draw-slices.json)
+
+The four unproductive blocks start with `LDRB Rd, [r1, r4, ASR #11]`. Their
+native load helper declined 54,216 attempts in frames 101–200 and 122,816
+in frames 1,401–1,500. Every declined address was in Game Pak region
+`0x08`. The interpreter's existing unsigned ROM-byte shortcut accepts an
+immediate offset. The next experiment is a shared path for register-offset
+byte loads from backed cartridge ROM during IWRAM execution. Reuse the
+existing Game Pak timing and mapping checks, then compare interpreter-only
+and JIT-enabled builds on the same two windows. The current measurements
+establish the fallback frequency and the cost of probing blocks. The
+throughput gain from supporting the loads is still open.
+[Load refusals by PC and memory region](../.zig-cache/bench/ant-b2d2919/rejects.log) ·
+[Mapped ROM byte loads](../src/core/arm.zig)
+
+### Shifted cartridge byte reads in The Ant Bully
+
+Starting from `b2d2919`, the mapped ARM interpreter and IWRAM JIT can
+complete a pre-indexed unsigned byte load from backed Game Pak ROM using
+a shifted register offset. Both use the existing transfer decoder, mapping
+checks and wait-state cost. The four translated entries that previously
+failed at their leading load completed 53,524 times in frames 101–200 and
+121,260 times in frames 1,401–1,500. [ARM byte loads](../src/core/arm.zig) ·
+[Block completions](../.zig-cache/bench/ant-offset/jit.log)
+
+Twelve order-rotated fresh boots per build used the same ROM, BIOS,
+no-input session and software rendering as the preceding profile. Times
+are median process CPU milliseconds. The interpreter-change column keeps
+the default IWRAM JIT enabled with its original load helper.
+
+| Frames | Previous default | Interpreter change | Both changes | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 2–100 | 37.31 | 36.31 | 35.48 | 22.28 |
+| 101–200 | 19.01 | 17.03 | 16.14 | 11.03 |
+| 1,401–1,500 | 48.85 | 46.01 | 44.50 | 33.52 |
+| 2–3,000 | 1,071.00 | 1,003.29 | 967.88 | 744.57 |
+
+The combined change improved throughput in all twelve pairs in the two
+profiled windows and across the opening. Median paired gains were 18.2%,
+9.9% and 10.6%, respectively. With the JIT compiled out in both builds,
+the interpreter change alone gained 9.6%, 5.5% and 5.8%. Across frames
+2–3,000 the retained change closed 32% of the CPU-time gap to mGBA. The
+largest remaining difference was in frames 2–100 at 13.19 ms, where Zaza
+reached 62.8% of mGBA. Compare guest routines and device work during that
+startup window before extending the load path further.
+[Raw paired timings](../.zig-cache/bench/ant-offset/timings.json)
+
+Both the JIT and interpreter-only variants matched the old default at all
+82 serialized state checkpoints. Eight paired 3,000-frame controls measured
+throughput changes of −0.7% on Van Helsing, −0.6% on Golden Sun, −0.1% on
+The Minish Cap, +1.4% on ziggba audio and +0.3% on ziggba interrupts.
+[State comparisons](../.zig-cache/bench/ant-offset/states.log) ·
+[Control timings](../.zig-cache/bench/ant-offset/controls.jsonl)
+
+### The Ant Bully initializes EEPROM in frames 10–40
+
+With the shifted cartridge-byte change above, frames 10–40 accounted for
+10.56 ms of the 13.42 ms CPU-time gap over frames 2–100 (79%). Twenty
+order-rotated fresh boots per condition used the USA ROM, emibios, empty
+save memory, software video and no input. Both cores recorded process CPU
+time at frame boundaries inside the runner. Each row is a window median.
+Frame one and process startup are excluded. [Per-frame timings](../.zig-cache/bench/ant-boot/timings.json) ·
+[Window summary](../.zig-cache/bench/ant-boot/summary.log)
+
+| Frames from boot | Zaza CPU ms | mGBA CPU ms | Gap ms |
+| --- | ---: | ---: | ---: |
+| 2–9 | 3.15 | 2.94 | 0.22 |
+| 10–40 | 19.59 | 9.04 | 10.56 |
+| 41–100 | 13.63 | 10.90 | 2.73 |
+| 2–100 | 36.37 | 22.95 | 13.42 |
+
+In frames 10–40 both cores ran a Thumb save routine in cartridge ROM.
+It reads VCOUNT at `0x08058140`, saves the halfword on the guest stack,
+compares it to the previous line, and tests the EEPROM ready bit at
+`0x080581C4`. Across 45 separately sampled boots the `0x08058100` page
+accounted for 3,801 of 3,850 Zaza CPU/bus samples and 1,848 of 1,881 in
+mGBA. Disabling pixel drawing left a 10.48 ms gap in these frames. mGBA
+with idle detection disabled took 8.88 ms. The two framebuffers agreed at
+GBA color precision on every frame from 10 through 100. Frames 1–9
+differed and the cause is open. [Guest disassembly](../.zig-cache/bench/ant-boot/routine.asm) ·
+[Host stacks and guest PCs](../.zig-cache/bench/ant-boot/stacks.log) ·
+[Per-frame pixel comparisons](../.zig-cache/bench/ant-boot/pixels.log)
+
+Zaza completed 50 EEPROM writes during frames 10–40. The VCOUNT instruction
+fell back to timed execution 124,445 times and the ready-bit instruction
+68,075 times. Both reads cleared the CPU batch deadline on each fallback
+with time still left before the scheduled device event. mGBA executed the
+same two loads 128,189 and 74,791 times. With the same initialized 512-byte
+save copied into both cores, Zaza performed zero EEPROM writes in this
+window, and the two cores took 8.00 and 6.81 ms. Initializing the save
+changes what the game executes on the next boot.
+[Access and write counts](../.zig-cache/bench/ant-boot/counts.log) ·
+[Initialized-save control](../.zig-cache/bench/ant-boot/controls.json)
+
+A scratch Zaza executable kept the existing CPU deadline after selected
+timed CPU halfword reads. It still flushed deferred device time and sampled
+the live register or cartridge state. In 24 order-rotated runs with blank
+save memory, frames 10–40 took 19.38 ms with the ordinary behavior, 17.63 ms
+when preserving the deadline for VCOUNT, 17.32 ms for EEPROM ready reads,
+and 15.55 ms for both. The combined option improved all 24 pairs. Median
+paired throughput rose 24.7% in those frames and 12.0% over frames 2–100.
+Each option matched the current build's serialized machine state at all 100
+frame boundaries. The experiment stayed in the benchmark cache. The next
+change to test in the shared scheduler is retaining the deadline for these
+two reads, with instruction-level checks at a VCOUNT transition, EEPROM
+write completion, pending DMA and IRQ entry. EEPROM serial transfers through
+DMA need their existing bit-shift behavior. [Timing controls](../.zig-cache/bench/ant-boot/controls.json) ·
+[State comparisons](../.zig-cache/bench/ant-boot/states.log)
+
+### Keep the CPU deadline across VCOUNT and EEPROM ready reads
+
+The shared bus now advances deferred device time before a timed CPU halfword
+read of VCOUNT or the cartridge's EEPROM ready bit. Both reads sample live
+state. Instruction retirement checks the existing device deadline, so a
+read that crosses HBlank still yields to DMA and IRQ delivery. An observed
+read still ends the batch. The RTC minute interrupt also keeps the original
+batch boundary because the CPU deadline does not include that alarm.
+[Bus synchronization](../src/core/bus.zig) · [Instruction tests](../src/core/machine.zig)
+
+Twelve order-rotated fresh boots on ARM64 macOS compared default ReleaseFast
+builds before and after the bus change with mGBA using idle detection. Each
+ran The Ant Bully (USA) with emibios, blank save memory, software video and
+no input. Times are median process CPU milliseconds. Zaza was measured at
+session step boundaries. mGBA was measured inside the frame loop.
+
+| Frames from boot | Previous Zaza | New Zaza | mGBA | Paired Zaza throughput change |
+| --- | ---: | ---: | ---: | ---: |
+| 10–40 | 19.08 | 15.53 | 8.89 | +23.0% |
+| 2–100 | 35.45 | 31.75 | 22.45 | +11.7% |
+| 1,401–1,500 | 44.44 | 44.49 | 33.30 | −0.2% |
+
+All twelve pairs improved in frames 10–40 and 2–100. Across frames 2–3,000
+Zaza went from 970.36 to 966.70 ms (+0.4% paired throughput). Serialized
+states matched the previous build at every frame through 100 and every
+hundredth frame thereafter through 3,000, for 129 comparisons. The largest
+remaining 100-frame gap was 11.19 ms in frames 1,401–1,500. The next profile
+should identify which guest routines account for that gap now that shifted
+cartridge byte loads can complete in the JIT.
+[Window timings](../.zig-cache/bench/ant-deadline/windows.log) ·
+[State comparisons](../.zig-cache/bench/ant-deadline/states.log)
+
+Eight alternating-order pairs per control measured process CPU time for
+3,000 frames from boot, including startup. Median paired throughput changed
+by +0.4% for Van Helsing, −0.1% for Golden Sun, +0.7% for The Minish Cap,
++0.5% for ziggba interrupts and +0.1% for ziggba audio.
+[Control timings](../.zig-cache/bench/ant-deadline/controls.json)

@@ -871,13 +871,12 @@ noinline fn loadMappedUnsignedByte(
     word: u32,
     budget: u64,
 ) ?MappedRomByte {
-    if (word & 0x0F70_0000 != 0x0550_0000) return null;
+    // Pre-indexed LDRB without writeback accepts an immediate or shifted register offset.
+    if (word & 0x0D70_0000 != 0x0550_0000) return null;
     const register: u4 = @truncate(word >> 12);
     if (register == program_counter) return null;
-    const base = self.readRegister(@truncate(word >> 16));
-    const offset = word & 0xFFF;
-    const address = if (word & (1 << 23) != 0) base +% offset else base -% offset;
-    return loadMappedRomByte(self, bus, address, register, false, budget);
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, false }) catch return null;
+    return loadMappedRomByte(self, bus, transfer.address, register, false, budget);
 }
 
 // Decode LDRSB once for both sample ROM and work RAM.
@@ -1631,6 +1630,12 @@ pub fn nativeAlu(cpu: *Cpu, word: u32) void {
 }
 pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
     if (!nativeCondition(cpu, word)) return 0;
-    if (word & 0x0c000000 != 0) return runArmRamTransfer(cpu, bus, word, false, budget);
+    if (word & 0x0c000000 != 0) {
+        if (runArmRamTransfer(cpu, bus, word, false, budget)) |cycles| return cycles;
+        if (word & (1 << 25) == 0) return null;
+        // The next IWRAM instruction in this block ends the ROM data sequence.
+        const read = loadMappedUnsignedByte(cpu, bus, word, budget) orelse return null;
+        return read.cycles;
+    }
     return runArmRamTransfer(cpu, bus, word, true, budget);
 }
