@@ -42,6 +42,7 @@ pub const Cache = struct {
     tags: [8192]u8 = @splat(0),
     rejected: [8192][2]u32 = undefined,
     entries: [8192]Entry = undefined,
+    blocks: @import("blocks.zig").Store = .{},
     code: [*]u32,
     used: usize = 0,
     disabled: bool = false,
@@ -51,6 +52,7 @@ pub const Cache = struct {
     }
 
     pub fn deinit(c: *Cache) void {
+        c.blocks.deinit();
         zaza_jit_free(c.code, capacity);
     }
 

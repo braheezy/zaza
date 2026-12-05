@@ -63,6 +63,23 @@ to compare against an earlier Zaza build.
 
 Pass `--zaza /path/to/zaza-cli` to benchmark an existing candidate executable against mGBA or the selected baseline.
 
+### Linked native block experiment
+
+On ARM64 macOS or Linux, build the BIOS and cartridge JIT separately from the
+default executable and pass it to the comparison script.
+
+```bash
+zig build cli -Doptimize=ReleaseFast -Dblock-jit=true -p .zig-cache/bench/linked
+python3 scripts/bench.py --zaza .zig-cache/bench/linked/bin/zaza-cli ../ziggba/zig-out/interrupts.gba
+```
+
+The default build still enables the IWRAM JIT on supported hosts. The optional
+backend discovers blocks by instruction bytes and links their successors on
+the executing thread. In cartridge Thumb code, the idle detector runs first
+and the stream can enter a block at a taken backward branch. A failed memory
+or deadline guard returns control to the scheduler. [Implementation](../src/core/jit/blocks.zig) ·
+[Measurements](./performance-experiments.md#linked-native-blocks-in-bios-and-cartridge-rom)
+
 ## Instruction fetch and device deadlines
 
 At batch entry the machine checks pending interrupts and DMA, computes the next device deadline, and asks the bus which memory backs the guest PC. ARM and Thumb each have a dispatch loop shared by EWRAM, IWRAM and VRAM. The selected mapping supplies the live bytes, address mirroring and fetch cost. The CPU fetches the lookahead before performing a store, so a write can change future instructions while the two prefetched opcodes keep their original values. In standard frames, BIOS and cartridge execution share a device deadline. An ARM/Thumb exchange selects the next instruction loop within that interval. Entry into accelerated RAM, a newly deliverable IRQ, or a peripheral access that ends the interval returns control to the scheduler. [Batch scheduler](../src/core/machine.zig) · [Instruction mappings](../src/core/bus.zig) · [CPU dispatch](../src/core/cpu.zig)

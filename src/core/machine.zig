@@ -7,6 +7,8 @@ const Bus = @import("bus.zig");
 const MatrixMemory = @import("../hardware/matrix_memory.zig");
 const Audio = @import("../audio/audio.zig");
 const Machine = @This();
+const blocks = @import("jit/blocks.zig");
+const linked_blocks = if (@import("jit/target.zig").supported) @import("jit_options").linked_blocks else false;
 const video = @import("../display/video.zig");
 const Display = @import("../display/compositor.zig").Display;
 const VerticalWindows = @import("../display/compositor.zig").VerticalWindows;
@@ -191,7 +193,7 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
     return bus_cycles + internal_cycles;
 }
 
-inline fn finishInternalCycles(self: *Machine, cycles: u64) void {
+pub inline fn finishInternalCycles(self: *Machine, cycles: u64) void {
     if (cycles == 0) return;
     self.bus.cpu_internal_cycles += cycles;
     self.bus.next_fetch_nonsequential = true;
@@ -226,6 +228,7 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
         timing.cycles_per_frame,
     );
     var cache: BatchCache(profile) = .{};
+    if (linked_blocks and profile == .standard) cache.block_epoch = blocks.beginFrame();
     var remaining = instruction_budget;
     while (remaining != 0) {
         remaining -= try self.stepBatchCached(remaining, profile, &cache);
@@ -248,6 +251,7 @@ fn BatchCache(comptime profile: CartridgeProfile) type {
     return struct {
         // Keep IWRAM-only frames on the indexed-jump runner.
         ran_vram_arm: bool = false,
+        block_epoch: u64 = 0,
         irq: @import("irq_replay.zig").Cache = .{},
         arm: [8]Cpu.ArmDispatchHint = @splat(.{}),
         thumb: Cpu.PollCache = .{},
@@ -295,6 +299,10 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
             return 1;
         }
     }
+    if (linked_blocks and profile == .standard and cache.block_epoch != 0 and arm and (mapping == .bios or mapping == .rom)) {
+        const n = try blocks.execute(self, limit, cache.block_epoch);
+        if (n != 0) return n;
+    }
     const region = mapping orelse return if (arm) self.runArmForMapping(limit, null, pending_irq) else self.runScalarThumb(limit);
     // RAM runners observe writable code and can consult the host JIT.
     // A masked pending IRQ can become visible after a guest status change.
@@ -312,7 +320,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
         },
         .bios, .rom => blk: {
             if (profile == .standard or arm or region != .rom or pending_irq)
-                break :blk self.runCodeInterval(limit, region, pending_irq, &cache.thumb, profile == .standard);
+                break :blk self.runCodeInterval(limit, region, pending_irq, &cache.thumb, profile == .standard, cache.block_epoch);
             if (profile != .standard) {
                 if (try trace.run(self, next, limit, interval)) |run| {
                     if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
@@ -324,14 +332,16 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
             defer if (profile.observedRead() != null) {
                 bus.observed_read = null;
             };
-            break :blk self.runThumbInterval(.rom, limit, interval, &cache.thumb);
+            break :blk self.runThumbInterval(.rom, limit, interval, &cache.thumb, 0);
         },
     };
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.
 // The ordinary handler executes any instruction that needs the full bus.
-fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usize, interval: u64, cache: *Cpu.PollCache) !usize {
+fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usize, interval: u64, cache: *Cpu.PollCache, generation: u64) !usize {
+    // Polling gets the first pass. Probe at most one taken back edge per stream.
+    var probe = linked_blocks and generation != 0 and !self.bus.prefetchEnabled();
     const bus = &self.bus;
     const code = bus.codeMapping(mapping);
     var count: usize = 0;
@@ -343,9 +353,19 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
     while (count < limit) {
         const remaining = bus.batch_deadline - self.elapsed_cycles;
         if (mapping == .rom) {
-            const run = self.cpu.runRomThumb(bus, code, limit - count, remaining);
+            const run = if (probe)
+                @import("thumb.zig").runRomThumbToBackedge(&self.cpu, bus, code, limit - count, remaining, true)
+            else
+                self.cpu.runRomThumb(bus, code, limit - count, remaining);
             count += run.steps;
             if (self.retireStream(run.cycles, run.edge_cycles)) break;
+            if (linked_blocks and run.backedge and count < limit) {
+                probe = false;
+                count += try blocks.execute(self, limit - count, generation);
+                if (self.elapsed_cycles >= bus.batch_deadline or self.cpu.inArmState() or
+                    bus.codeRegion(self.cpu.instruction_address) != .rom or (bus.irqLine() and !self.cpu.irqMasked())) break;
+                continue;
+            }
         } else {
             const run = self.cpu.runMappedThumb(bus, code, limit - count, remaining -| 1);
             self.elapsed_cycles += run.cycles;
@@ -381,7 +401,7 @@ inline fn retireStream(self: *Machine, cycles: u64, edge_cycles: u64) bool {
 }
 
 /// Execute BIOS and cartridge code against one device deadline, including ISA exchanges.
-fn runCodeInterval(self: *Machine, limit: usize, entry_mapping: Bus.CodeRegion, entry_irq: bool, poll: *Cpu.PollCache, comptime follow: bool) !usize {
+fn runCodeInterval(self: *Machine, limit: usize, entry_mapping: Bus.CodeRegion, entry_irq: bool, poll: *Cpu.PollCache, comptime follow: bool, generation: u64) !usize {
     var count: usize = 0;
     var mapping = entry_mapping;
     var pending_irq = entry_irq;
@@ -390,9 +410,9 @@ fn runCodeInterval(self: *Machine, limit: usize, entry_mapping: Bus.CodeRegion, 
         if (self.cpu.inArmState()) {
             count += try self.runArmForMapping(limit - count, mapping, pending_irq);
         } else if (mapping == .rom) {
-            count += try self.runThumbInterval(.rom, limit - count, remaining, poll);
+            count += try self.runThumbInterval(.rom, limit - count, remaining, poll, generation);
         } else {
-            count += try self.runThumbInterval(.bios, limit - count, remaining, poll);
+            count += try self.runThumbInterval(.bios, limit - count, remaining, poll, generation);
         }
         if (!follow or count == limit or self.elapsed_cycles >= self.bus.batch_deadline) break;
         pending_irq = self.bus.irqLine();
@@ -522,7 +542,7 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
 }
 
 /// Commit a timed instruction and signal when device service ends the interval.
-inline fn retireTimedInstruction(self: *Machine, cycles: u64) bool {
+pub inline fn retireTimedInstruction(self: *Machine, cycles: u64) bool {
     if (self.elapsed_cycles + cycles >= self.bus.batch_deadline) {
         self.bus.flushDeferred();
         self.advanceClock(cycles);

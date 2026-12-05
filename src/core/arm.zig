@@ -24,10 +24,10 @@ pub fn stepArm(self: *Cpu, bus: anytype) error{ PipelineNotReady, UnsupportedIns
 
 // Bits 27..20 encode the ALU operation and operand form. Other families
 // share a handler and use the full instruction for their addressing fields.
-fn ArmDispatch(comptime BusPtr: type) type {
+pub fn ArmDispatch(comptime BusPtr: type) type {
     return struct {
         const Handler = *const fn (*Cpu, BusPtr, u32) error{UnsupportedInstruction}!void;
-        const table = blk: {
+        pub const table = blk: {
             @setEvalBranchQuota(5000);
             var handlers: [256]Handler = undefined;
             for (&handlers, 0..) |*entry, key| {

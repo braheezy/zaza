@@ -2738,3 +2738,81 @@ instruction reads SPSR. Extending parameter tracking to saved status and
 bank changes would carry the execution model farther into this handler.
 [IRQ timings](../.zig-cache/bench/arm-interpreter/param-final-irq.log) ·
 [Van Helsing repeat](../.zig-cache/bench/arm-interpreter/param-confirm-van.log)
+
+### Linked native blocks in BIOS and cartridge ROM
+
+At `b6e919a`, an opt-in AArch64 backend discovers ARM and Thumb blocks from
+live code. Each compiled block can tail-jump to two learned successors,
+including targets in the other ISA. Entry validates the prefetched words,
+and the first visit each frame checks the backing bytes. The native arithmetic
+prefix keeps guest registers in host registers. Thumb SP-relative loads
+require aligned, backed IWRAM. An ordinary trailing instruction uses its
+existing timed handler. Grouped cartridge fetches currently require Game Pak
+prefetch to be off. [Block compilation and links](../src/core/jit/blocks.zig) ·
+[Lowering and timing](../src/core/jit/groups.zig)
+
+The original ziggba interrupt ROM ran from boot for 3,000 software-rendered
+frames with emibios and no input. FPS is frames per second of whole-process
+CPU time. An unrestricted prototype calling a predecoded handler for every
+instruction reached 2,131 FPS, and directly lowering arithmetic prefixes
+raised that to 2,428. Stock ran at 3,890 and mGBA at 4,559 in the same
+three-round pilot. A mixed-block counter run through frame 2,999 recorded
+27.60 million direct successor hits, 29.10 million directly lowered guest
+instructions and 89.51 million guest instructions in timed helpers. The
+links worked, but three quarters of the instructions in those blocks still
+called the interpreter. [Pilot timings](../.zig-cache/bench/arm-interpreter/block-pilot.log)
+
+Selective entry compiles arithmetic prefixes and uses branches to connect
+them. Keeping branch-only loops with the interpreter recovered the bulk of
+the first candidate's regression on ziggba swiDemo, from 3,411 to 49,147 FPS
+in separate sweeps. On the IRQ ROM this policy ran only 6,467 instructions
+in native arithmetic groups and followed 21 direct successors through frame
+2,999. A scratch variant also tried entering on the first taken backward
+branch inside the Thumb stream after idle detection. It ran 957,593 native
+arithmetic instructions and followed 48,203 direct successors. In six rotated
+rounds stock reached 3,980 FPS, the selective backend 4,024, the back-edge
+variant 3,885, and mGBA 4,528. [Back-edge timings](../.zig-cache/bench/arm-interpreter/block-edge-irq.log)
+
+Giving the Thumb idle detector the first pass before probing backward branches
+recovered most of a large helloWorld regression. In seven fresh
+rotations, stock reached 12,251 FPS, JIT-first entry 5,977, and polling-first
+entry 11,916. The retained polling-first backend retired 953,404 guest
+instructions in native groups on the original IRQ ROM through frame 2,999.
+It invoked 311,834 trailing instruction handlers and followed 47,203 direct
+successors. [Idle-loop comparison](../.zig-cache/bench/arm-interpreter/block-ordered-hello.log) ·
+[Retained backend counters](../.zig-cache/bench/arm-interpreter/block-retained-counts.log)
+
+The backend stays opt-in. The IRQ comparison below used nine
+order-rotated runs per engine. The five commercial controls used five
+runs each. All used separate temporary cartridge copies and the same
+3,000-frame budget.
+
+| ROM | Default Zaza FPS | Linked blocks FPS | mGBA FPS |
+| --- | ---: | ---: | ---: |
+| ziggba interrupts | 3,925 | 3,924 | 4,592 |
+| Van Helsing | 4,326 | 4,340 | 6,752 |
+| Advance Wars 2 | 4,481 | 4,492 | 4,789 |
+| Golden Sun | 3,769 | 3,753 | 3,933 |
+| Shrek video | 6,697 | 6,655 | 6,271 |
+| LeafGreen | 3,561 | 3,574 | 3,538 |
+
+Across all 32 local ziggba ROMs (three rounds per title), the default build
+beat mGBA on 25 and the linked build on 24. The median per-title throughput
+change against default was -1.1%. The largest loss was hello, from
+53,090 to 49,012 FPS. Some commercial profiles bypass the optional backend.
+[IRQ comparison](../.zig-cache/bench/arm-interpreter/block-retained-irq.log) ·
+[All ziggba results](../.zig-cache/bench/arm-interpreter/block-retained-corpus.log) ·
+[Commercial controls](../.zig-cache/bench/arm-interpreter/block-retained-games.log)
+
+All 65 serialized reference states matched across interrupts, Van Helsing,
+Advance Wars 2, Golden Sun and Shrek, including keypad input and restoring a
+checkpoint. Differential tests also exercise device boundaries, stale pipeline
+words, cartridge replacement and ARM BIOS to Thumb ROM exchanges. The Linux
+ARM64 backend and x86-64 interpreter fallback both cross-compiled. Execution and throughput tests used macOS ARM64.
+[Frame comparisons](../.zig-cache/bench/arm-interpreter/block-ordered-states.log)
+
+A region compiler could keep guest registers and flags in host registers
+across both arms of a branch. Today's block exit writes them back before
+checking the successor and the next group reloads them. The redraw loop
+provides a concrete first region for that experiment. Compare complete-loop
+and full-ROM throughput against the default build before expanding coverage.

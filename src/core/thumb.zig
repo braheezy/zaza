@@ -22,7 +22,7 @@ pub fn stepQueuedThumb(self: *Cpu, bus: anytype) error{ PipelineNotReady, Unsupp
 
 // Bits 15..6 identify every Thumb operation. Ignore operand bits within that
 // index so entries for different registers or offsets share the same handler.
-fn thumbOpcode(bits: u16) u16 {
+pub fn thumbOpcode(bits: u16) u16 {
     return switch (bits) {
         0x1800...0x1fff, 0x5000...0x5fff => bits & 0xfe00,
         0x4000...0x43ff => bits & 0xffc0,
@@ -363,12 +363,17 @@ inline fn loadCartridge(
     return .{ .flow = .rom_load, .cost = if (T == u32) 2 else 1 };
 }
 
-const ThumbRun = struct { steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+const ThumbRun = struct { backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
 
 /// Stream immutable cartridge instructions while fetch timing is predictable.
 /// RAM operands can change on every visit. An access that can observe devices,
 /// a complex control transfer or an unsupported opcode stays queued for step.
 pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
+    return runRomThumbToBackedge(self, bus, code, limit, deadline, false);
+}
+
+/// Optionally hand control back to the machine at a loop entry with a coherent pipeline.
+pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool) ThumbRun {
     const pc = self.instruction_address;
     const offset = @TypeOf(code).offset(pc);
     const mapped = code.bytes.len;
@@ -419,6 +424,10 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadli
         run.cycles += cycles;
         if (run.cycles >= deadline) {
             run.edge_cycles = cycles;
+            break;
+        }
+        if (probe and executed.flow == .branch and self.instruction_address < address - 4 and !prefetch) {
+            run.backedge = true;
             break;
         }
     }
@@ -704,7 +713,7 @@ inline fn thumbBranchTarget(pc: u32, instruction: u16, unconditional: bool) u32 
     return pc +% @as(u32, @bitCast(displacement * 2));
 }
 
-inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, instruction: u16) error{UnsupportedInstruction}!void {
+pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, instruction: u16) error{UnsupportedInstruction}!void {
     const pc = self.instruction_address +% 4;
     if (decodeThumbTransfer(self, opcode, instruction)) |transfer| {
         advanceThumbPipeline(self, bus, pc);
