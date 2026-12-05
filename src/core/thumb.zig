@@ -437,9 +437,12 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
     // A ROM data load takes the cartridge bus and stops that stream.
     var continues = fifo.next_address == pc + 4;
     var run: ThumbRun = .{};
-    while (run.steps < limit and self.instruction_address <= last) {
-        const address = self.instruction_address + 4;
-        const op = std.mem.readInt(u16, code.bytes[self.instruction_address - base ..][0..2], .little);
+    // Keep sequential fetches independent of writes made by a branch handler.
+    var cursor = pc;
+    while (run.steps < limit and cursor <= last) {
+        self.instruction_address = cursor;
+        const address = cursor + 4;
+        const op = std.mem.readInt(u16, code.bytes[cursor - base ..][0..2], .little);
         var executed = RomThumbDispatch(@TypeOf(bus)).table[op >> 6](self, bus, op);
         var data_first = first;
         if (executed.flow == .handoff) {
@@ -454,9 +457,10 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
         else
             fifo.fetch(u16, address, .sequential, miss, sequential);
         if (executed.flow == .branch) {
+            cursor = self.instruction_address;
             const refill = first + sequential;
             fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
-        } else self.instruction_address += 2;
+        } else cursor += 2;
         var other: u8 = executed.cost;
         continues = executed.flow != .rom_load;
         if (!continues) {
@@ -473,12 +477,13 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             run.edge_cycles = cycles;
             break;
         }
-        if (probe and executed.flow == .branch and self.instruction_address < address - 4 and !prefetch) {
+        if (probe and executed.flow == .branch and cursor < address - 4 and !prefetch) {
             run.backedge = true;
             break;
         }
     }
 
+    self.instruction_address = cursor;
     if (run.steps != 0) {
         // Only the last two fetched halfwords are visible to the next instruction.
         const next_offset = self.instruction_address - base;

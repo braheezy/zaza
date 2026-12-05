@@ -240,7 +240,8 @@ const Template = struct {
         while (retired < @min(budget, maximum)) {
             const pc = m.cpu.instruction_address;
             const region = b.codeRegion(pc);
-            if (region != .bios and region != .rom) break;
+            // The recorder guards fetched RAM words, including the branch refill.
+            if (region != .bios and region != .rom and region != .iwram) break;
             const step = self.parameters.decode(&m.cpu) orelse break;
             b.batch_deadline = 0;
             rec.step = @intCast(retired);

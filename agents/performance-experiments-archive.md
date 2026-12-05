@@ -4061,3 +4061,22 @@ The cartridge routine repeatedly programs DMA source and destination addresses w
 In 12 rotated three-way runs of frames 301–400, stock took 65.03 ms, whole-register word writes took 64.29 ms, and keeping the address writes in the stream as well took 61.24 ms. The combined change beat stock in all 12 pairs. The same interval took 24.06 / 23.81 ms on ziggba interrupts and 4.01 / 3.97 ms on Yu-Gi-Oh (stock / combined). Island, Power Rangers, WarioWare and Sonic Advance 3 each matched stock on their final framebuffer and all 1,645,711 stereo samples from a 3,000-frame replay. All 270 tests passed, including comparing DMA setup, enable and readback across HBlank against single stepping with cartridge prefetch on and off.
 
 In a separate nine-run rotated comparison including mGBA, frames 301–400 took 66.64 / 62.39 / 43.22 ms and frames 2–3,000 took 343.95 / 335.69 / 255.71 ms (stock / combined / mGBA). The peak interval closed 18% of the CPU-time gap.
+
+### Replaying IRQ selection in Island Xtreme’s internal work RAM
+
+Starting at 56924cd, Zaza attempted IRQ-vector replay 23,015 times during frames 301–400. mGBA reached the vector 22,994 times in the same interval. Zaza’s old replay returned zero steps on 19,626 entries. A changing foreground return address selected a parameterized recording that stopped when the BIOS jumped into writable handler code.
+
+The recorder now guards IWRAM instruction fetches using its RAM dependencies. It tracks the flags that ANDS immediate overwrites, follows EQ/NE branches with a known Z, and preserves incoming C or V when a status read or the final CPU state needs them. MOV can overwrite a register holding an interrupted status word. This let 15,703 entries reach the mode-switch instruction at 0x030050F0 after 31 guest instructions. The zero-step count fell to 4,300. A separate Thumb change maintains the sequential fetch address in a local variable and takes branch redirects from the handler.
+
+In 12 rotated comparisons on ARM64 macOS, the Island interval took 62.62 ms stock, 58.09 ms with IRQ replay alone and 56.99 ms with both changes. Every pair improved. Ziggba interrupts took 24.29 versus 23.76 ms with both changes, and Yu-Gi-Oh took 4.07 versus 3.93 ms. The initial longer-replay trial rejected previously supported writeback forms and regressed on interrupts; the retained version preserves those forms.
+
+| Island frames, nine rotated no-input openings | Stock Zaza CPU ms | New Zaza CPU ms | mGBA CPU ms |
+| --- | ---: | ---: | ---: |
+| 301–400 | 61.53 | 55.89 | 42.52 |
+| 2–3,000 | 328.61 | 316.03 | 252.23 |
+
+Sharing the device deadline across runner transitions took 62.50 versus 62.51 ms stock. Streaming masked IWRAM ARM instructions, wider direct Thumb dispatch, and enabling existing short native Thumb groups with cartridge prefetch also failed to improve Island. Comparing adjacent replay dependencies as a contiguous span added no benefit. The game used WAITCNT 0x4314 in the profiled scene.
+
+All 271 tests passed. A differential test covers a writable handler, a changed instruction that reverses a branch, all 16 incoming flag combinations, saved status and elapsed cycles. Serialized machine state matched stock at 144 checkpoints over eight ROMs. Island, Van Helsing, WarioWare and Power Rangers each matched the stock final framebuffer and all 1,645,711 stereo samples over 3,000 frames.
+
+Across 30 further runs per build over frames 301–400, the largest host symbol in Zaza was runThumbInterval (310/1,131 samples stock, 273/1,105 after). The largest in mGBA was ARMRunLoop (158/824). These functions have different boundaries. Attribute the samples inside runThumbInterval to individual host instructions and guest blocks before choosing another optimization. The profiler did not resolve guest PCs in this run.

@@ -4,7 +4,7 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
-Island Xtreme’s DMA setup now stays in the CPU instruction stream. Frames 301–400 closed 18% of their CPU-time gap to mGBA. Next, test whether the IRQ wrapper can cross CPU runner boundaries on its existing deadline. [DMA results](performance-experiments-archive.md#streaming-disabled-dma-address-writes-in-island-xtreme-stunts)
+Island Xtreme’s writable IRQ wrapper can now replay its flag tests and branches. Together with sequential cartridge Thumb fetches, this closed 30% of the remaining CPU-time gap in frames 301–400. Passing the deadline across runner boundaries was flat. [IRQ replay and comparison with mGBA](performance-experiments-archive.md#replaying-irq-selection-in-island-xtremes-internal-work-ram)
 
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 

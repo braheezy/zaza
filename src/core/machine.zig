@@ -3786,6 +3786,59 @@ test "IRQ template replays live foreground registers across different return add
     try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
 }
 
+test "IRQ replay guards writable handler code and preserves live flags across branches" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0x18..0x1c], 0xe59f_f000, .little); // LDR pc,[pc]
+    std.mem.writeInt(u32, bios[0x20..0x24], Bus.iwram_base, .little);
+    const words = [_]u32{
+        0xe14f0000, // MRS r0,SPSR
+        0xe3a00001, // MOV r0,#1 overwrites the live status value
+        0xe3a01002, // MOV r1,#2
+        0xe00120a1, // AND r2,r1,r1,LSR #1
+        0xe2103001, // ANDS r3,r0,#1 preserves carry
+        0x0a000000, // BEQ skips the next instruction if Z is set
+        0xe10f4000, // MRS r4,CPSR captures live C and V
+        0xe2123102, // ANDS r3,r2,#0x80000000 replaces carry
+        0x0a000000, // BEQ skips MOV
+        0xe3a06007, // MOV r6,#7
+        0xe10f5000, // MRS r5,CPSR captures the updated flags
+        0xe129f000, // MSR ends the reusable prefix
+    };
+    var entry: Machine = undefined;
+    const rom: [64]u8 = @splat(0);
+    entry.initCartridgeWithBios(&rom, &bios);
+    for (words, 0..) |word, i| std.mem.writeInt(u32, entry.bus.iwram[4 * i ..][0..4], word, .little);
+    entry.bus.irq_enable = 2;
+    entry.bus.ime_enabled = true;
+    entry.bus.requestInterrupt(2);
+    try entry.stepTimed();
+
+    var cache: BatchCache(.standard) = .{};
+    cache.irq.last_return = 0;
+    var training = entry;
+    const steps = try training.stepBatchCached(32, .standard, &cache);
+    try std.testing.expectEqual(@as(usize, 11), steps);
+    try std.testing.expectEqual(@as(usize, 1), cache.irq.template_count);
+    for (0..17) |i| {
+        var live = entry;
+        live.cpu.banked.irq[1] += @intCast(4 * (i + 1));
+        live.cpu.cpsr = (live.cpu.cpsr & 0x0fffffff) | (@as(u32, @intCast(i % 16)) << 28);
+        live.cpu.spsr[3] = ~live.cpu.cpsr;
+        if (i == 16) {
+            // Changing the MOV immediate reverses the first branch on this entry.
+            std.mem.writeInt(u32, live.bus.iwram[4..8], 0xe3a00000, .little);
+        }
+        var reference = live;
+        const actual = try live.stepBatchCached(32, .standard, &cache);
+        if (i < 16) try std.testing.expectEqual(steps, actual);
+        for (0..actual) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, live.cpu);
+        try std.testing.expectEqualDeep(reference.bus, live.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
+    }
+}
+
 test "IRQ replay derives stack and register outputs from live status words" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);

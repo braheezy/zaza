@@ -1,4 +1,4 @@
-//! Tracks which interrupted registers pass through an unconditional ARM IRQ prefix.
+//! Tracks live foreground values and flags through a verified ARM IRQ prefix.
 //! Stack saves and masked CPSR/SPSR reads use the current interrupted state on replay.
 const std = @import("std");
 const Cpu = @import("cpu.zig");
@@ -13,6 +13,8 @@ pub const Plan = struct {
 
     // A set bit names a live low or unbanked register derived from CPSR or SPSR.
     status_regs: u16 = 0,
+    // Flags set by instructions whose operands the replay guards.
+    flag_mask: u32 = 0,
     status: [13]Status = undefined,
 
     const Status = struct {
@@ -27,6 +29,7 @@ pub const Plan = struct {
     };
     const Save = struct { offset: u32, source: u4, status: ?Status };
     pub const Step = struct {
+        flag_mask: u32 = 0,
         killed: u16 = 0,
         stack: u16 = 0,
         status: ?Status = null,
@@ -40,18 +43,26 @@ pub const Plan = struct {
     pub fn decode(self: *const Plan, cpu: *const Cpu) ?Step {
         const queue = cpu.pipeline orelse return null;
         const op = queue[0];
-        if (op >> 28 != 14) return null;
+        const opcode: u4 = @truncate(op >> 21);
+        if (op >> 28 != 14) {
+            // EQ and NE consult only Z. Replay has the same Z for this branch.
+            const branch = op & 0x0f00_0000 == 0x0a00_0000;
+            if (branch and op >> 28 <= 1 and self.flag_mask & (@as(u32, 1) << 30) != 0) return .{};
+            return null;
+        }
         const rn: u4 = @truncate(op >> 16);
         const rd: u4 = @truncate(op >> 12);
         const rm: u4 = @truncate(op);
         if (rd < 13 and op & 0x0fbf_0fff == 0x010f_0000) {
-            return .{ .killed = bit(rd), .status = .{ .saved = op & (1 << 22) != 0 } };
+            const saved = op & (1 << 22) != 0;
+            const fixed = if (saved) 0 else self.flag_mask;
+            return .{ .killed = bit(rd), .status = .{ .saved = saved, .keep_mask = ~fixed, .set_bits = cpu.cpsr & fixed } };
         }
         // Fold an immediate mask without baking the interrupted program's flags into the template.
-        if (rd < 13 and op & 0x0e10_0000 == 0x0200_0000 and self.status_regs & bit(rn) != 0) {
+        if (rd < 13 and op & 0x0e10_0000 == 0x0200_0000 and self.status_regs & bit(rn) != 0 and opcode != 13 and opcode != 15) {
             var expr = self.status[rn];
             const imm = @import("arm.zig").armImmediateValue(@truncate(op));
-            switch (op >> 21 & 15) {
+            switch (opcode) {
                 0 => {
                     expr.keep_mask &= imm;
                     expr.set_bits &= imm;
@@ -85,15 +96,18 @@ pub const Plan = struct {
             if (!load and self.live & bit(rd) != 0) return null;
             return .{ .killed = if (load) bit(rd) else 0 };
         }
-        // Unshifted register or rotated-immediate ALU, without flag or carry inputs.
+        // ANDS immediate always replaces N/Z. A rotated immediate also supplies C.
+        if (op & 0x0ff0_0000 == 0x0210_0000 and rd < 13 and rn < 13 and self.live & bit(rn) == 0) {
+            return .{ .killed = bit(rd), .flag_mask = if (op & 0xf00 == 0) 0xc000_0000 else 0xe000_0000 };
+        }
+        // Immediate shifts use known registers. RRX consumes the live carry.
         if (op & 0x0c10_0000 != 0 or rd == 15) return null;
-        const opcode: u4 = @truncate(op >> 21);
         switch (opcode) {
             0, 1, 2, 3, 4, 12, 14 => if (self.live & bit(rn) != 0) return null,
             13, 15 => {},
             else => return null,
         }
-        if (op & (1 << 25) == 0 and (op & 0xff0 != 0 or self.live & bit(rm) != 0)) return null;
+        if (op & (1 << 25) == 0 and (op & 0x10 != 0 or op & 0xff0 == 0x60 or self.live & bit(rm) != 0)) return null;
         return .{ .killed = bit(rd) };
     }
 
@@ -125,6 +139,7 @@ pub const Plan = struct {
             self.len = old_len;
             return false;
         }
+        self.flag_mask |= step.flag_mask;
         self.live &= ~step.killed;
         self.status_regs &= ~step.killed;
         if (step.status) |expr| {
@@ -168,6 +183,7 @@ pub const Plan = struct {
         }
         cpu.banked.irq[0] = after.banked.irq[0];
         if (self.live & bit(14) == 0) cpu.banked.irq[1] = after.banked.irq[1];
+        cpu.cpsr = (cpu.cpsr & ~self.flag_mask) | (after.cpsr & self.flag_mask);
         cpu.pipeline = after.pipeline;
         cpu.instruction_address = after.instruction_address;
     }
