@@ -282,7 +282,30 @@ pub fn savedStatusIndex(self: *Cpu) ?usize {
     };
 }
 
-pub fn addWithCarry(left: u32, right: u32, carry_in: bool) struct { value: u32, flags: Flags } {
+const Arithmetic = struct { value: u32, flags: Flags };
+
+/// Add both operands and carry-in, returning the ARM result and its NZCV bits.
+pub fn addWithCarry(left: u32, right: u32, carry_in: bool) Arithmetic {
+    if (!@inComptime() and @import("builtin").cpu.arch == .aarch64) {
+        // a + b + 1 is a - ~b, including ARM carry and signed overflow.
+        return if (carry_in) nativeArithmetic("subs", left, ~right) else nativeArithmetic("adds", left, right);
+    }
+    return portableAddWithCarry(left, right, carry_in);
+}
+
+inline fn nativeArithmetic(comptime opcode: []const u8, left: u32, right: u32) Arithmetic {
+    var value: u32 = undefined;
+    var nzcv: u64 = undefined;
+    asm (opcode ++ " %[value:w], %[left:w], %[right:w]\n mrs %[flags], nzcv"
+        : [value] "=r" (value),
+          [flags] "=r" (nzcv),
+        : [left] "r" (left),
+          [right] "r" (right),
+        : .{ .nzcv = true });
+    return .{ .value = value, .flags = @bitCast(@as(u4, @truncate(nzcv >> flags_shift))) };
+}
+
+fn portableAddWithCarry(left: u32, right: u32, carry_in: bool) Arithmetic {
     const wide = @as(u64, left) + right + @intFromBool(carry_in);
     const result: u32 = @truncate(wide);
     return .{
@@ -469,6 +492,17 @@ test "ARM conditions across all NZCV combinations" {
             const flags: Flags = @bitCast(bits);
             const expected = (mask >> bits) & 1 != 0;
             try std.testing.expectEqual(expected, conditionPassed(condition, flags));
+        }
+    }
+}
+
+test "arithmetic result and NZCV match wide addition at carry and overflow boundaries" {
+    const values = [_]u32{ 0, 1, 2, 0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff };
+    for (values) |left| {
+        for (values) |right| {
+            for ([_]bool{ false, true }) |carry| {
+                try std.testing.expectEqualDeep(portableAddWithCarry(left, right, carry), addWithCarry(left, right, carry));
+            }
         }
     }
 }

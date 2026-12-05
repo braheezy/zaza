@@ -2816,3 +2816,62 @@ across both arms of a branch. Today's block exit writes them back before
 checking the successor and the next group reloads them. The redraw loop
 provides a concrete first region for that experiment. Compare complete-loop
 and full-ROM throughput against the default build before expanding coverage.
+
+### Compiling Thumb loops and replaying live IRQ status
+
+Starting from `d26036c`, an ARM64 region compiler kept guest registers and
+flags in host registers across a conditional backward branch. It learned
+arithmetic loops from their instructions and charged each exit its guest
+cycles. On the redraw-enabled interrupts ROM, 502,380 native calls executed
+5,958,812 guest instructions but took only 576,497 backward branches.
+Sampled exits agreed with ordinary execution on registers, flags, successor
+and cycles. Looking for a region once per execution interval gave the best
+full-ROM result, 3,875 FPS against 3,950 for the default build and 4,673 for
+mGBA over ten rounds. The compiler remains a local experiment. A future
+attempt should measure how many times the proposed region actually repeats
+per native call before implementing its backend.
+[Region timings](../.zig-cache/bench/arm-interpreter/region-final-irq.log)
+
+Two independent changes helped the same workload in ordinary execution.
+The shared ARM/Thumb arithmetic helper on ARM64 obtains the guest flags
+from host NZCV. Other hosts use the existing wide addition. The IRQ replay
+cache now evaluates reads of CPSR and SPSR and immediate masks against the
+current interrupt. Stack saves retain the expression that was live at the
+push, even if the guest later overwrites that register. The recorded memory
+effects omit stack words that replay already supplies. Neither change
+depends on the installed ROM or a guest address.
+[Arithmetic](../src/core/cpu.zig) · [IRQ parameter tracking](../src/core/irq_parameters.zig)
+
+Median FPS below uses 3,000 frames from boot on macOS ARM64 with software
+video, no input, and whole-process CPU time. Run order rotated across engines.
+The interrupt comparison used eleven rounds and the commercial games used five.
+
+| ROM | Previous default | Updated default | mGBA |
+| --- | ---: | ---: | ---: |
+| ziggba interrupts | 3,935 | 4,152 | 4,607 |
+| Van Helsing | 4,202 | 4,230 | 6,608 |
+| Advance Wars 2 | 4,373 | 4,350 | 4,681 |
+| Golden Sun | 3,688 | 3,678 | 3,828 |
+| Shrek video | 6,521 | 6,551 | 6,081 |
+| LeafGreen | 3,473 | 3,477 | 3,451 |
+
+The updated build won ten of eleven paired interrupt runs. Each commercial
+control moved less than 1%. All 65 serialized state comparisons matched,
+including keypad input and restoring checkpoints. The x86-64 Linux CLI
+cross-compiled with the portable arithmetic path.
+[Interrupt timings](../.zig-cache/bench/arm-interpreter/region-retained-irq.log) ·
+[Commercial controls](../.zig-cache/bench/arm-interpreter/region-retained-games.log) ·
+[State comparisons](../.zig-cache/bench/arm-interpreter/region-retained-states.log)
+
+Across the 32 ziggba programs, the median per-title change was −1.2% in the
+three-round sweep. The previous build beat mGBA on 25 and the updated build
+on 24. The title that crossed below mGBA, soundDemo, was back above it on a
+nine-round repeat (6,659 → 6,643 FPS, mGBA 6,558). The charBlock slowdown
+repeated (18,680 → 18,007 FPS, −3.6%). A separate nine-round test measured
+18,292 FPS for stock, 18,136 with host flags alone, 18,530 with IRQ changes
+alone and 17,593 with both. Those results establish a tradeoff for the
+combined build. They do not isolate a single operation as its cause.
+[Corpus](../.zig-cache/bench/arm-interpreter/region-retained-corpus.log) ·
+[charBlock repeat](../.zig-cache/bench/arm-interpreter/region-check-charBlock.log) ·
+[charBlock variants](../.zig-cache/bench/arm-interpreter/region-check-charBlock-split.log) ·
+[soundDemo repeat](../.zig-cache/bench/arm-interpreter/region-check-soundDemo.log)

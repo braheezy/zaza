@@ -3272,3 +3272,46 @@ test "IRQ template replays live foreground registers across different return add
     try std.testing.expectEqualDeep(reference.bus, live.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
 }
+
+test "IRQ replay derives stack and register outputs from live status words" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    const words = [_]u32{
+        0xe14f1000, // MRS r1,SPSR
+        0xe92d0002, // PUSH {r1} before masking
+        0xe3c110df, // BIC r1,r1,#0xdf
+        0xe381201f, // ORR r2,r1,#0x1f
+        0xe20234ff, // AND r3,r2,#0xff000000
+        0xe92d000c, // PUSH {r2,r3}
+        0xe10f4000, // MRS r4,CPSR
+        0xe3a03000, // MOV r3,#0 after saving it
+        0xe129f002, // MSR CPSR_fc,r2 ends the reusable prefix
+    };
+    for (words, 0..) |word, i| std.mem.writeInt(u32, bios[0x18 + 4 * i ..][0..4], word, .little);
+    const rom: [64]u8 = @splat(0);
+    var entry: Machine = undefined;
+    entry.initCartridgeWithBios(&rom, &bios);
+    entry.bus.irq_enable = 2;
+    entry.bus.ime_enabled = true;
+    entry.bus.requestInterrupt(2);
+    try entry.stepTimed();
+    entry.cpu.banked.irq[0] = Bus.iwram_base + 128;
+    var cache: BatchCache(.standard) = .{};
+    cache.irq.last_return = 0;
+    var training = entry;
+    const length = words.len - 1;
+    try std.testing.expectEqual(length, try training.stepBatchCached(32, .standard, &cache));
+    try std.testing.expectEqual(@as(usize, 1), cache.irq.template_count);
+    for (0..16) |i| {
+        var live = entry;
+        live.cpu.banked.irq[1] += @intCast(4 * (i + 1));
+        live.cpu.cpsr = (live.cpu.cpsr & 0x0fffffff) | (@as(u32, @intCast(i)) << 28);
+        live.cpu.spsr[3] = ~live.cpu.cpsr;
+        var reference = live;
+        try std.testing.expectEqual(length, try live.stepBatchCached(32, .standard, &cache));
+        for (0..length) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, live.cpu);
+        try std.testing.expectEqualDeep(reference.bus, live.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
+    }
+}

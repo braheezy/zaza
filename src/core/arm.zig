@@ -1377,7 +1377,8 @@ const ArmDataProcessing = packed struct(u32) {
     }
 };
 
-inline fn armImmediateValue(operand: u12) u32 {
+/// Decode the rotated immediate operand used by ARM data-processing instructions.
+pub inline fn armImmediateValue(operand: u12) u32 {
     const rotation: u5 = @as(u5, @intCast(operand >> 8)) * 2;
     return std.math.rotr(u32, @as(u8, @truncate(operand)), rotation);
 }

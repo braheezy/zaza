@@ -80,6 +80,26 @@ and the stream can enter a block at a taken backward branch. A failed memory
 or deadline guard returns control to the scheduler. [Implementation](../src/core/jit/blocks.zig) ·
 [Measurements](./performance-experiments.md#linked-native-blocks-in-bios-and-cartridge-rom)
 
+### macOS JIT signing
+
+The local ARM64 benchmark CLI is ad-hoc signed. Check the executable you are
+actually timing with `codesign -dvv --entitlements - /path/to/zaza-cli`.
+The benchmark binary's code-directory flags were `adhoc,linker-signed`,
+with Hardened Runtime disabled and no entitlements. Zaza allocates executable
+memory with `MAP_JIT`, switches the current thread to write mode to publish
+instructions, restores execute mode and invalidates the instruction cache.
+[Host implementation](../src/core/jit/platform.c)
+
+A macOS app signed with Hardened Runtime needs the
+`com.apple.security.cs.allow-jit` entitlement for JIT execution. Apple documents support for
+one `MAP_JIT` region in that configuration. Zaza currently requests an IWRAM
+arena per executing thread and a second arena for optional linked blocks.
+Allocation failure falls back to ordinary execution. On macOS 27.2.1 a hardened test executable could allocate two regions with
+the entitlement. Both allocations failed without it. On the same interrupt ROM,
+the entitled CLI executed 953,404 guest instructions through linked native
+blocks and the unentitled hardened CLI executed zero. Use a shared arena to
+stay within Apple's documented limit when shipping both backends. [Apple's JIT porting guide](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
+
 ## Instruction fetch and device deadlines
 
 At batch entry the machine checks pending interrupts and DMA, computes the next device deadline, and asks the bus which memory backs the guest PC. ARM and Thumb each have a dispatch loop shared by EWRAM, IWRAM and VRAM. The selected mapping supplies the live bytes, address mirroring and fetch cost. The CPU fetches the lookahead before performing a store, so a write can change future instructions while the two prefetched opcodes keep their original values. In standard frames, BIOS and cartridge execution share a device deadline. An ARM/Thumb exchange selects the next instruction loop within that interval. Entry into accelerated RAM, a newly deliverable IRQ, or a peripheral access that ends the interval returns control to the scheduler. [Batch scheduler](../src/core/machine.zig) · [Instruction mappings](../src/core/bus.zig) · [CPU dispatch](../src/core/cpu.zig)
@@ -88,7 +108,7 @@ BIOS and cartridge code use the same mapping interface with fetch logic for BIOS
 
 At the BIOS IRQ vector, the frame runner can learn a prefix when successive interrupts return to the same guest address. Before replay it checks the CPU and fetch state, interrupt registers, work RAM inputs and instruction bytes fetched from writable memory. An accepted prefix applies its CPU, bus and RAM effects and advances devices by its recorded cycles. The instruction that reaches a deadline or accesses another device runs through ordinary execution. A change to a RAM input can shorten the next recording to end before that read. [IRQ replay](../src/core/irq_replay.zig) · [Memory dependencies](../src/core/irq_memory.zig)
 
-When IRQs return to different addresses, the frame runner can record a parameterized ARM prefix. It tracks the interrupted register values that reach guest stack saves and uses their current values on replay. Each entry guards the IRQ stack pointer, pipeline, bus state, memory dependencies and cycle budget. Predication, status-register operations, and reads from a stack slot holding a live parameter end the prefix. [Parameter tracking](../src/core/irq_parameters.zig) · [Template admission and replay](../src/core/irq_replay.zig)
+When IRQs return to different addresses, the frame runner can record a parameterized ARM prefix. It tracks the interrupted registers and status values that reach guest stack saves. Unconditional reads of CPSR and SPSR and their immediate AND, ORR and BIC masks use the current interrupt's values on replay. Each entry guards the IRQ stack pointer, pipeline, bus state, memory dependencies and cycle budget. Predication, status-register writes and reads from a stack slot holding a live parameter end the prefix. [Parameter tracking](../src/core/irq_parameters.zig) · [Template admission and replay](../src/core/irq_replay.zig)
 
 For cartridge Thumb code, the runner learns read-only loops from live execution. When a loop returns to the same registers, flags, pipeline and fetch state, it can repeat whole iterations before the next device deadline. The frame-local cache watches up to two operands, each an aligned work RAM word, DISPSTAT or VCOUNT. It checks their live values on reuse, including after DMA or an IRQ handler. Stores, arbitrary MMIO and loops that keep changing registers still require instruction execution. [Thumb polling detector](../src/core/thumb.zig) · [Machine-level timing tests](../src/core/machine.zig)
 

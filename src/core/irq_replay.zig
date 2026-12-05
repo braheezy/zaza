@@ -239,7 +239,9 @@ const Template = struct {
             valid = rec.len;
         }
         if (retired == 0) b.batch_deadline = deadline;
-        if (e.steps >= minimum and !e.ram.compile(rec.log[0..valid])) e.steps = 0;
+        if (e.steps >= minimum) {
+            if (e.ram.compile(rec.log[0..valid])) self.parameters.pruneSavedWords(&e.ram) else e.steps = 0;
+        }
         return retired;
     }
 };

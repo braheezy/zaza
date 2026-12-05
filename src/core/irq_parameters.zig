@@ -1,5 +1,5 @@
 //! Tracks which interrupted registers pass through an unconditional ARM IRQ prefix.
-//! Saved foreground values are copied into the live stack when the prefix is reused.
+//! Stack saves and masked CPSR/SPSR reads use the current interrupted state on replay.
 const std = @import("std");
 const Cpu = @import("cpu.zig");
 const memory = @import("irq_memory.zig");
@@ -11,10 +11,25 @@ pub const Plan = struct {
     saves: [16]Save = undefined,
     len: usize = 0,
 
-    const Save = struct { address: u32, source: u4 };
+    // A set bit names a live low or unbanked register derived from CPSR or SPSR.
+    status_regs: u16 = 0,
+    status: [13]Status = undefined,
+
+    const Status = struct {
+        saved: bool,
+        keep_mask: u32 = 0xffffffff,
+        set_bits: u32 = 0,
+
+        fn value(expr: Status, cpu: *Cpu) u32 {
+            const raw = if (expr.saved) cpu.readSpsr() else cpu.cpsr;
+            return (raw & expr.keep_mask) | expr.set_bits;
+        }
+    };
+    const Save = struct { address: u32, source: u4, status: ?Status };
     pub const Step = struct {
         killed: u16 = 0,
         stack: u16 = 0,
+        status: ?Status = null,
     };
 
     fn bit(reg: u4) u16 {
@@ -29,6 +44,27 @@ pub const Plan = struct {
         const rn: u4 = @truncate(op >> 16);
         const rd: u4 = @truncate(op >> 12);
         const rm: u4 = @truncate(op);
+        if (rd < 13 and op & 0x0fbf_0fff == 0x010f_0000) {
+            return .{ .killed = bit(rd), .status = .{ .saved = op & (1 << 22) != 0 } };
+        }
+        // Fold an immediate mask without baking the interrupted program's flags into the template.
+        if (rd < 13 and op & 0x0e10_0000 == 0x0200_0000 and self.status_regs & bit(rn) != 0) {
+            var expr = self.status[rn];
+            const imm = @import("arm.zig").armImmediateValue(@truncate(op));
+            switch (op >> 21 & 15) {
+                0 => {
+                    expr.keep_mask &= imm;
+                    expr.set_bits &= imm;
+                },
+                12 => expr.set_bits |= imm,
+                14 => {
+                    expr.keep_mask &= ~imm;
+                    expr.set_bits &= ~imm;
+                },
+                else => return null,
+            }
+            return .{ .killed = bit(rd), .status = expr };
+        }
         // An unconditional B never consults condition flags or writes LR.
         if (op >> 24 == 0xea) return .{};
         if (op >> 16 == 0xe92d) {
@@ -78,7 +114,11 @@ pub const Plan = struct {
                 self.len = old_len;
                 return false;
             }
-            self.saves[self.len] = .{ .address = op.address, .source = reg };
+            self.saves[self.len] = .{
+                .address = op.address,
+                .source = reg,
+                .status = if (self.status_regs & bit(reg) != 0) self.status[reg] else null,
+            };
             self.len += 1;
         }
         if (list != 0) {
@@ -86,12 +126,39 @@ pub const Plan = struct {
             return false;
         }
         self.live &= ~step.killed;
+        self.status_regs &= ~step.killed;
+        if (step.status) |expr| {
+            self.status[@ctz(step.killed)] = expr;
+            self.live |= step.killed;
+            self.status_regs |= step.killed;
+        }
         return true;
+    }
+
+    /// Drop recorded words that replay will supply from live foreground registers.
+    pub fn pruneSavedWords(self: *const Plan, effects: *memory.Effects) void {
+        var kept: usize = 0;
+        for (effects.outputs[0..effects.writes]) |word| {
+            for (self.saves[0..self.len]) |save| {
+                if (save.address == word.address) break;
+            } else {
+                effects.outputs[kept] = word;
+                kept += 1;
+            }
+        }
+        effects.writes = kept;
     }
 
     pub fn apply(self: *const Plan, cpu: *Cpu, bus: *Bus, after: *const Cpu) void {
         for (self.saves[0..self.len]) |save| {
-            std.mem.writeInt(u32, bus.workRamBytes(u32, save.address).?, cpu.readRegister(save.source), .little);
+            const value = if (save.status) |expr| expr.value(cpu) else cpu.readRegister(save.source);
+            std.mem.writeInt(u32, bus.workRamBytes(u32, save.address).?, value, .little);
+        }
+        var statuses = self.status_regs;
+        while (statuses != 0) {
+            const reg = @ctz(statuses);
+            statuses &= statuses - 1;
+            cpu.registers[reg] = self.status[reg].value(cpu);
         }
         var changed = ~self.live & @as(u16, 0x1fff);
         while (changed != 0) {
@@ -115,7 +182,7 @@ test "template stops before live addressing, carry inputs, predication and statu
         0x13a0_1000, // MOVNE r1,#0
         0xe2ad_0000, // ADC r0,sp,#0
         0xe1a0_006d, // MOV r0,sp,RRX
-        0xe14f_2000, // MRS r2,SPSR
+        0xe14f_f000, // MRS pc,SPSR redirects execution.
         0xe129_f003, // MSR CPSR_fc,r3
     }) |op| {
         cpu.pipeline = .{ op, 0 };
