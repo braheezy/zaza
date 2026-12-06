@@ -152,6 +152,23 @@ pub inline fn accessRam(
     return cycles;
 }
 
+pub const CartridgeRead = struct { cycles: u8, next_address: u32 };
+
+/// An opcode fetch in work RAM ends the previous Game Pak data sequence before this load.
+pub inline fn readCartridgeFromRam(self: *Cpu, bus: anytype, comptime op: TransferOperation, address: u32, register: u4, budget: u64) ?CartridgeRead {
+    const T = op.Data();
+    const aligned = address & ~@as(u32, @sizeOf(T) - 1);
+    if (aligned < 0x0800_0000 or aligned >= 0x0d00_0000 or bus.matrix != null) return null;
+    const offset = aligned & 0x01ff_ffff;
+    if (offset + @sizeOf(T) > bus.rom.len or bus.gpioRegister(aligned)) return null;
+    const cycles = timing.gamePakAccessCycles(T, .nonsequential, bus.waitcnt, @truncate(address >> 25)) + 1;
+    if (cycles > budget) return null;
+    const value = std.mem.readInt(T, bus.rom[offset..][0..@sizeOf(T)], .little);
+    self.writeGeneralRegister(register, op.loadValue(value, address));
+    self.internal_cycles += 1;
+    return .{ .cycles = cycles, .next_address = (aligned & ~@as(u32, 1)) + @max(2, @sizeOf(T)) };
+}
+
 /// Execute arithmetic from the live pipeline while sequential fetch timing is constant.
 pub fn runRomAluSpan(self: *Cpu, bus: anytype, code: anytype, comptime T: type, limit: usize, cycles_left: u64) InstructionRun {
     var queue = self.pipeline orelse return .{ .steps = 0, .cycles = 0 };

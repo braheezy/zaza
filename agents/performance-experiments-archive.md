@@ -4533,3 +4533,50 @@ workloads. All six commercial openings matched stock byte for byte on their
 full WAV and final framebuffer. Differential tests cover IRQ and system register
 blocks, banked memory-trace operands, short budgets, failed guards and a
 banked load followed by arithmetic and BL.
+
+### Streaming Thumb sample reads and accumulator transfers
+
+Animal Snap mixes signed samples in Thumb cartridge code at `0x080008F0`.
+The default ROM runner handed off its single-register STMIA on every loop
+iteration. Thumb code in IWRAM also handed off register-list transfers and
+ordinary cartridge loads. The shared RAM transfer path now handles nonempty
+LDMIA and STMIA lists within one backed work RAM span. The IWRAM Thumb runner
+also uses the same guarded Game Pak read logic as mapped ARM byte loads,
+with width, alignment, sign extension and wait-state timing supplied by the
+decoded operation. Instructions that touch special mappings return to the bus.
+
+A checked cartridge called Animal Snap’s original Thumb mixer 32,768 times
+with 64 samples per call. The driver verified the accumulated output and
+ran the same instructions from either cartridge ROM or IWRAM. Median retired
+host instructions per call over six runs on ARM64 macOS:
+
+| Code placement | Stock | Register transfers only | Shared transfers and cartridge reads | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| IWRAM | 140,235 | 119,925 | 97,290 | 64,099 |
+| Cartridge ROM | 119,960 | 97,714 | 97,709 | 67,488 |
+
+Median wall-clock FPS in six alternating runs, 3,000 frames from boot,
+fresh save, shared BIOS, software rendering and no input. Stock is `fbe7a35`.
+
+| Opening | Stock Zaza | Updated Zaza | mGBA |
+| --- | ---: | ---: | ---: |
+| Animal Snap | 8,627 | 9,244 | 12,115 |
+| F1 2002 | 8,735 | 8,581 | 7,361 |
+| WarioWare, Inc. | 3,598 | 3,543 | 3,511 |
+| Yu-Gi-Oh! Ultimate Masters | 3,024 | 3,003 | 3,154 |
+| Power Rangers: Time Force | 5,359 | 5,340 | 4,597 |
+| Crash Bandicoot: The Huge Adventure | 4,558 | 4,518 | 3,377 |
+| The Ant Bully | 3,603 | 3,606 | 3,868 |
+| ziggba interrupts | 4,094 | 4,091 | 4,647 |
+
+Animal Snap improved 7.5% in the median paired comparison. F1 and WarioWare
+lost 1.8% each. A second build restored the narrower first-window address
+and timing checks for ARM reads. It still lost 1.8% and 1.7% respectively,
+so the shared implementation retains the full backed-window check.
+
+All 311 tests passed. Differential coverage includes base-in-list writeback,
+misaligned addresses, a RAM mirror boundary, cartridge wait-state windows
+and the data bus state immediately after each signed or unsigned load. All
+seven retail openings matched stock on the entire audio capture and final
+framebuffer. Animal Snap’s four-byte ARM copy loop at `0x08000328` was the
+second hotspot in the original profile and should be remeasured on this build.

@@ -2012,6 +2012,41 @@ test "streamed Thumb execution matches single steps across Game Pak pages and de
     }
 }
 
+test "Thumb register lists in ROM and IWRAM match timed steps through base writeback" {
+    const std = @import("std");
+    const words = [_]u16{
+        0xc103, // STMIA r1!,{r0,r1}: store updated base second
+        0xc206, // STMIA r2!,{r1,r2}
+        0xc40f, // STMIA r4!,{r0-r3}
+        0xc501, // STMIA r5!,{r0}
+        0xce0f, // LDMIA r6!,{r0-r3}
+        0xcfa0, // LDMIA r7!,{r5,r7}: loaded base wins
+        0xe7fe,
+        0,
+        0,
+    };
+    for ([_]u32{ Bus.rom_base, Bus.iwram_base }) |code| {
+        for ([_]u32{ Bus.iwram_base + 0x202, Bus.ewram_base + 0x3fff9 }) |buffer| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&words));
+            if (code == Bus.iwram_base) @memcpy(batched.bus.iwram[0 .. words.len * 2], std.mem.asBytes(&words));
+            batched.bus.writeData(u16, Bus.waitcnt_address, 0x4317);
+            batched.cpu.cpsr = 0xf2;
+            batched.cpu.registers[0..8].* = .{ 0x12345678, buffer, buffer + 8, 42, buffer, buffer + 20, buffer, buffer + 4 };
+            batched.cpu.instruction_address = code;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(code);
+            var reference = batched;
+            for ([_]usize{ 1, 1, 2, 1, 17 }) |limit| {
+                const count = try batched.stepBatch(limit);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
+        }
+    }
+}
+
 test "streamed Thumb calls and stack returns match timed execution" {
     const std = @import("std");
     const rom = comptime blk: {
@@ -2108,22 +2143,26 @@ test "streamed Thumb ROM data loads match timed reads at each alignment and widt
         0xA2, 0xB3,
         0xC4,
     };
-    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
-        for ([_]u32{ 0x0800_0010, 0x0800_0011, 0x0800_0012, 0x0800_0013, 0x0800_0014, 0x0A00_0011 }) |address| {
-            var batched: Machine = undefined;
-            batched.initCartridge(&rom);
-            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
-            batched.cpu.cpsr |= 1 << 5;
-            batched.cpu.registers[0] = address;
-            batched.cpu.pipeline = batched.bus.fetchThumbPair(Bus.rom_base);
-            var reference = batched;
-            // Observe the prefetch FIFO and next Game Pak data address after every width.
-            for (0..5) |_| {
-                try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
-                try reference.stepTimed();
-                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
-                try std.testing.expectEqualDeep(reference.bus, batched.bus);
-                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    for ([_]u32{ Bus.rom_base, Bus.iwram_base }) |pc| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            for ([_]u32{ 0x0800_0010, 0x0800_0011, 0x0800_0012, 0x0800_0013, 0x0800_0014, 0x0A00_0011, 0x0C00_0011 }) |address| {
+                var batched: Machine = undefined;
+                batched.initCartridge(&rom);
+                batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+                batched.cpu.cpsr |= 1 << 5;
+                batched.cpu.registers[0] = address;
+                if (pc == Bus.iwram_base) @memcpy(batched.bus.iwram[0..rom.len], &rom);
+                batched.cpu.instruction_address = pc;
+                batched.cpu.pipeline = batched.bus.fetchThumbPair(pc);
+                var reference = batched;
+                // Observe the prefetch FIFO and next Game Pak data address after every width.
+                for (0..5) |_| {
+                    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+                    try reference.stepTimed();
+                    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                }
             }
         }
     }

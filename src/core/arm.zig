@@ -863,39 +863,19 @@ noinline fn runIwramProducts(
     return .{ .steps = steps, .cycles = cycles };
 }
 
-const MappedRomByte = struct { cycles: u8, next_address: u32 };
-
-inline fn loadMappedRomByte(
-    self: *Cpu,
-    bus: anytype,
-    address: u32,
-    register: u4,
-    comptime signed: bool,
-    budget: u64,
-) ?MappedRomByte {
-    const offset = address -% @TypeOf(bus.*).rom_base;
-    if (offset >= 0x0200_0000 or offset >= bus.rom.len or bus.matrix != null) return null;
-    const cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0) + 1;
-    if (cycles > budget or bus.gpioRegister(address)) return null;
-    const byte = bus.rom[offset];
-    self.writeGeneralRegister(register, if (signed) signExtendByte(byte) else byte);
-    self.internal_cycles += 1;
-    return .{ .cycles = cycles, .next_address = (address & ~@as(u32, 1)) + 2 };
-}
-
 // The IWRAM opcode fetch ends any previous cartridge data sequence.
 noinline fn loadMappedUnsignedByte(
     self: *Cpu,
     bus: anytype,
     word: u32,
     budget: u64,
-) ?MappedRomByte {
+) ?Cpu.CartridgeRead {
     // Pre-indexed LDRB without writeback accepts an immediate or shifted register offset.
     if (word & 0x0D70_0000 != 0x0550_0000) return null;
     const register: u4 = @truncate(word >> 12);
     if (register == program_counter) return null;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, false }) catch return null;
-    return loadMappedRomByte(self, bus, transfer.address, register, false, budget);
+    return self.readCartridgeFromRam(bus, .byte, transfer.address, register, budget);
 }
 
 // Decode LDRSB once for both sample ROM and work RAM.
@@ -903,7 +883,7 @@ fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struc
     const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
-    const rom = loadMappedRomByte(self, bus, transfer.address, transfer.data_register, true, budget);
+    const rom = self.readCartridgeFromRam(bus, .signed_byte, transfer.address, transfer.data_register, budget);
     const cycles = if (rom) |read| read.cycles else self.accessRam(bus, .work, .signed_byte, transfer.address, transfer.data_register, true, budget) orelse return null;
     if (transfer.writeback and transfer.base_register != transfer.data_register)
         self.writeGeneralRegister(transfer.base_register, transfer.updated_base);

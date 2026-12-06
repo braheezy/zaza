@@ -61,6 +61,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
     var pc = self.instruction_address;
     var queue = self.pipeline orelse return run;
     var latch = bus.prefetch_word;
+    var last_cartridge_end: ?u32 = null;
     var nonsequential = false;
     const internal_before = self.internal_cycles;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
@@ -73,6 +74,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         const shift: u5 = @intCast((fetch & 2) * 8);
         var next_latch = if (region != .iwram) @as(u32, next) * 0x0001_0001 else (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
         var extra: u8 = 0;
+        var cartridge_end: ?u32 = null;
         const available = budget - run.cycles - fetch_cycles;
         const branch = op >= 0xD000 and op < 0xDE00 or op >> 11 == 0x1C;
         if (op < 0x4000 or op & 0xFFC0 == 0x4280) {
@@ -82,6 +84,12 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
             const reg: u3 = @truncate(op);
             const load = op & 0x0800 != 0;
             extra = self.accessRam(bus, .work, .byte, address, reg, load, available) orelse blk: {
+                if (region == .iwram and load) {
+                    if (self.readCartridgeFromRam(bus, .byte, address, reg, available)) |read| {
+                        cartridge_end = read.next_address;
+                        break :blk read.cycles;
+                    }
+                }
                 // The opcode fetch has already stopped cartridge prefetch.
                 const cycles = timing.saveAccessCycles(bus.waitcnt) + 1;
                 if (!load or cycles > available) break;
@@ -99,11 +107,12 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 extra = 2 * fetch_cycles;
             }
         } else if (region == .iwram) {
-            extra = iwramThumbOperation(self, bus, op, fetch, available) orelse break;
+            extra = iwramThumbOperation(self, bus, op, fetch, available, &cartridge_end) orelse break;
         } else if (region == .bios) {
             extra = biosThumbOperation(self, bus, code, op, fetch, available) orelse break;
         } else break;
         if (region == .bios) nonsequential = extra != 0 and !branch;
+        last_cartridge_end = cartridge_end;
         latch = next_latch;
         queue = next_queue;
         pc = next_pc;
@@ -117,6 +126,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         // BIOS fetches drive the entire aligned word, including on a branch refill.
         if (region == .bios) latch = code.read(u32, (pc + 2) & ~@as(u32, 3));
         bus.finishRamCodeRun(run.cycles - internal, internal, latch);
+        if (region == .iwram) bus.next_rom_data_address = last_cartridge_end;
         if (region == .bios) {
             bus.bios_fetch_word = latch;
             bus.next_fetch_nonsequential = nonsequential;
@@ -126,7 +136,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
 }
 
 /// Continue register operations and RAM transfers that fit before the next device event.
-inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, budget: u64) ?u8 {
+inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, budget: u64, cartridge_end: *?u32) ?u8 {
     switch (op) {
         0x4000...0x43FF => return executeThumbRegisterAlu(self, op, op, budget),
         0x4400...0x46FF => {
@@ -139,9 +149,16 @@ inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, bud
         0x4800...0x9FFF => {
             const transfer = decodeThumbTransfer(self, op, op, fetch).?;
             return switch (transfer.width()) {
-                inline else => |width| self.accessRam(bus, .work, width, transfer.address, transfer.register, transfer.isLoad(), budget),
+                inline else => |width| self.accessRam(bus, .work, width, transfer.address, transfer.register, transfer.isLoad(), budget) orelse blk: {
+                    if (!transfer.isLoad()) return null;
+                    const read = self.readCartridgeFromRam(bus, width, transfer.address, transfer.register, budget) orelse return null;
+                    cartridge_end.* = read.next_address;
+                    break :blk read.cycles;
+                },
             };
         },
+        0xc000...0xc7ff => return mappedRegisterTransfer(self, bus, op, false, false, budget),
+        0xc800...0xcfff => return mappedRegisterTransfer(self, bus, op, false, true, budget),
         else => return null,
     }
 }
@@ -238,7 +255,8 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         return branchRomThumb(self, bus, target & ~@as(u32, 1));
     }
     if (opcode == 0xB400 or opcode == 0xB500 or opcode == 0xBC00) {
-        return romThumbStack(self, bus, op, opcode == 0xBC00);
+        const cost = mappedRegisterTransfer(self, bus, op, true, opcode == 0xBC00, budget) orelse return .{ .flow = .handoff };
+        return .{ .cost = @intCast(cost) };
     }
     if (opcode >= 0x4400 and opcode < 0x4700) {
         // High-register ADD and MOV may write PC. CMP only updates flags.
@@ -256,19 +274,16 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
             return .{ .flow = .handoff };
         return .{ .cost = @intCast(cycles) };
     }
-    if (opcode == 0xC800) {
+    if (opcode == 0xC000 or opcode == 0xC800) {
+        const load = opcode == 0xC800;
+        if (mappedRegisterTransfer(self, bus, op, false, load, budget)) |cost| return .{ .cost = @intCast(cost) };
+        // A single-register cartridge load uses the same fetch timing as LDR.
         const list: u8 = @truncate(op);
-        if (@popCount(list) != 1) return .{ .flow = .handoff };
+        if (!load or @popCount(list) != 1) return .{ .flow = .handoff };
         const destination: u3 = @intCast(@ctz(list));
         const base: u3 = @truncate(op >> 8);
         const address = self.registers[base];
-        // LDM reads the aligned word and retains the original low bits on writeback.
-        const aligned = address & ~@as(u32, 3);
-        const cycles = self.accessRam(bus, .work, .word, aligned, destination, true, budget);
-        const result: ThumbStep = if (cycles) |cost|
-            .{ .cost = @intCast(cost) }
-        else
-            loadCartridge(self, bus, .word, aligned, destination);
+        const result = loadCartridge(self, bus, .word, address & ~@as(u32, 3), destination);
         if (result.flow != .handoff and base != destination) self.registers[base] = address +% 4;
         return result;
     }
@@ -324,16 +339,24 @@ inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
     return .{ .flow = .branch };
 }
 
-fn romThumbStack(self: *Cpu, bus: anytype, op: u16, comptime load: bool) ThumbStep {
+/// Transfer a complete register list when all aligned beats fit in one work RAM bank.
+fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: bool, comptime load: bool, budget: u64) ?u8 {
     var list: u8 = @truncate(op);
-    const link = op & 0x100 != 0;
+    const link = stack and op & 0x100 != 0;
     const count: u32 = @as(u32, @popCount(list)) + @intFromBool(link);
-    if (count == 0) return .{ .flow = .handoff };
-    const sp = self.readRegister(stack_pointer);
-    const start = if (load) sp else sp -% (count * 4);
+    if (count == 0) return null; // An empty list transfers PC.
+    const base_reg: u4 = if (stack) stack_pointer else @as(u3, @truncate(op >> 8));
+    const base = self.readRegister(base_reg);
+    const push = stack and !load;
+    const start = if (push) base -% (count * 4) else base;
     const region: u8 = @truncate(start >> 24);
-    if (region != 2 and region != 3) return .{ .flow = .handoff };
-    const bytes = bus.ramWordSpan(start, count) orelse return .{ .flow = .handoff };
+    if (region != 2 and region != 3) return null;
+    const data_cycles = count * timing.ramAccessCycles(u32, region);
+    const cycles = data_cycles + @intFromBool(load);
+    if (cycles > budget) return null;
+    const bytes = bus.ramWordSpan(start, count) orelse return null;
+    const writeback = if (push) start else base +% (count * 4);
+    const update_base = !load or stack or list & (@as(u8, 1) << @as(u3, @truncate(base_reg))) == 0;
     var offset: usize = 0;
     while (list != 0) : (list &= list - 1) {
         const reg = @ctz(list);
@@ -341,16 +364,16 @@ fn romThumbStack(self: *Cpu, bus: anytype, op: u16, comptime load: bool) ThumbSt
         if (load) {
             self.registers[reg] = std.mem.readInt(u32, word, .little);
         } else {
-            std.mem.writeInt(u32, word, self.registers[reg], .little);
+            const value = if (!stack and reg == base_reg and offset != 0) writeback else self.registers[reg];
+            std.mem.writeInt(u32, word, value, .little);
         }
         offset += 4;
     }
     if (link) std.mem.writeInt(u32, bytes[offset..][0..4], self.readRegister(link_register), .little);
-    self.writeGeneralRegister(stack_pointer, if (load) sp +% (count * 4) else start);
-    const data_cycles = count * timing.ramAccessCycles(u32, region);
+    if (update_base) self.writeGeneralRegister(base_reg, writeback);
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);
-    return .{ .cost = @intCast(data_cycles + @intFromBool(load)) };
+    return @intCast(cycles);
 }
 
 inline fn loadCartridge(
