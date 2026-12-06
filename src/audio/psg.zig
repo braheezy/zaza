@@ -254,18 +254,31 @@ pub fn waveBank(self: *const Psg) u1 {
     return @truncate(self.regs[8] >> 6);
 }
 
-pub fn mix(self: *const Psg, left: bool, ratio: u2, ram: *const [2][16]u8, audible: u4) i16 {
+/// Route each active generator to both speakers and optionally meter its pre-mute output.
+pub fn mixStereo(self: *const Psg, ratio: u2, ram: *const [2][16]u8, audible: u4, peaks: ?*[6]u8) [2]i16 {
+    var sums: [2]i16 = .{ 0, 0 };
+    if (self.active == 0 or ratio == 3) return sums;
     const control = self.regs[16];
-    const routes: u4 = @truncate(control >> @as(u4, if (left) 12 else 8));
-    var sum: i16 = 0;
+    const routes = [2]u4{ @truncate(control >> 12), @truncate(control >> 8) };
+    const gains = [2]i16{ @intCast(1 + ((control >> 4) & 7)), @intCast(1 + (control & 7)) };
+    const shift: u4 = 2 - ratio;
+    const wanted = self.active & (routes[0] | routes[1]) & (if (peaks == null) audible else 0xf);
     for (0..4) |ch| {
-        if (routes & audible & self.active & bit(ch) != 0) sum += self.output(ch, ram);
+        const mask = bit(ch);
+        if (wanted & mask == 0) continue;
+        const level: i16 = self.output(ch, ram);
+        var peak_gain: i16 = 0;
+        inline for (0..2) |side| {
+            if (routes[side] & mask != 0) {
+                if (audible & mask != 0) sums[side] += level;
+                peak_gain = @max(peak_gain, gains[side]);
+            }
+        }
+        if (peaks) |meters| {
+            const amplitude: u16 = @intCast((level * peak_gain) >> shift);
+            meters[ch] = @max(meters[ch], @as(u8, @intCast(amplitude * 255 / 120)));
+        }
     }
-    const gain: i16 = @intCast(1 + ((control >> @as(u4, if (left) 4 else 0)) & 7));
-    return switch (ratio) {
-        0 => (sum * gain) >> 2,
-        1 => (sum * gain) >> 1,
-        2 => sum * gain,
-        3 => 0,
-    };
+    inline for (0..2) |side| sums[side] = (sums[side] * gains[side]) >> shift;
+    return sums;
 }

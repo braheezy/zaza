@@ -4258,3 +4258,37 @@ whole-process runs gave 2,216 FPS stock, 2,368 with the change, and
 At frame 500 the differences concentrate in the title and copyright
 shadows. The display registers sampled at the frame boundary showed
 alpha blending with equal weights (BLDCNT 0x1842, BLDALPHA 0x0808).
+
+### Ultimate Masters mixer after the masked-HBlank change
+
+At `7a3f30f`, seven alternating ARM64 macOS runs timed frames 501–1,000
+from boot with software video and no input. Both cores returned from the
+guest mixer 11,000 times. The probes bracketed the entry push at
+`0x03004C0C` and the return pop at `0x03004DDC`. Zaza's block-transfer
+hooks missed 1,373 entries. Comparing the other 9,627 calls by return
+ordinal gave median elapsed times of 124.4 ms on Zaza and 72.6 ms on
+mGBA. The whole instrumented window took 223.2 and 156.5 ms respectively.
+These are inclusive timings, including device work during each call.
+
+A separate 400,000-instruction mGBA trace at frame 700 contained 3,706
+signed sample loads at `0x03004E20` with a cartridge base, and 7,195
+right-channel accumulator loads at `0x03004E44` with an IWRAM base.
+Unlike WarioWare's paired MLA interpolation, the voice loop computes two
+gains using flag-setting multiplies and conditionally corrects their signs.
+Its inner loop at `0x03004E3C–0x03004E64` updates two signed halfwords
+and can reuse the sample until the phase crosses a boundary. A bounded
+native translation of that inner loop is a smaller first experiment than
+translating the whole mixer. Verify the early count exit, phase exit, RAM
+writeback and device deadline against timed execution.
+
+### Shared stereo PCM mixing
+
+The output mixer evaluates each routed PSG generator once per sample for
+both speakers and the optional pre-mute channel meter. In a synthetic
+12-million-sample capture with all six channels routed, seven alternating
+ARM64 ReleaseFast runs took 183 → 83 ms of median process CPU time without
+meters and 569 → 90 ms with meters. Five paired 1,000-frame WAV captures
+each of Ultimate Masters, Power Rangers: Time Force and WarioWare, Inc.
+produced byte-identical WAV and final BMP files. These measurements cover
+the emulator's output stage. The ARM routines games use to prepare FIFO
+data execute separately and retain their original cost.
