@@ -847,6 +847,30 @@ pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
     return self.iwram[offset..][0 .. count * 4];
 }
 
+/// Expose consecutive words within one physical RAM, palette, VRAM or OAM mapping.
+pub fn mappedWordSpan(self: *Bus, aligned: u32, count: u32) ?[]u8 {
+    const region = aligned >> 24;
+    if (region != 5 and region != 7) return self.ramWordSpan(aligned, count);
+    const memory = if (region == 5) &self.palette else &self.oam;
+    const offset = aligned % memory.len;
+    if (count > (memory.len - offset) / 4) return null;
+    return memory[offset..][0 .. count * 4];
+}
+
+/// Apply the display invalidations for a completed contiguous store.
+pub fn noteWordWrites(self: *Bus, aligned: u32, count: u32) void {
+    switch (aligned >> 24) {
+        5 => if (aligned % self.palette.len < 512) {
+            self.bg_palette_dirty = true;
+        },
+        6 => self.noteVramWrite(aligned, count, 4),
+        7 => if (self.oam_latch == .clean) {
+            self.oam_latch = .dirty;
+        },
+        else => {},
+    }
+}
+
 // A contiguous LDM/STM can share address decoding across its data beats. Keep
 // per-beat arbitration when DMA could become ready inside this instruction.
 pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool) bool {
@@ -868,23 +892,13 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         @memcpy(std.mem.sliceAsBytes(words), self.rom[offset..][0..size]);
         return true;
     }
-    const bytes = switch (region) {
-        5, 7 => blk: {
-            const memory = if (region == 5) &self.palette else &self.oam;
-            const offset = aligned % memory.len;
-            if (offset + size > memory.len) return false;
-            if (!load and region == 5 and offset < 512) self.bg_palette_dirty = true;
-            break :blk memory[offset..][0..size];
-        },
-        else => self.ramWordSpan(aligned, count) orelse return false,
-    };
+    const bytes = self.mappedWordSpan(aligned, count) orelse return false;
     const cycles = count * timing.ramAccessCycles(u32, region);
     if (load) {
         @memcpy(std.mem.sliceAsBytes(words), bytes);
     } else {
         @memcpy(bytes, std.mem.sliceAsBytes(words));
-        if (region == 7 and self.oam_latch == .clean) self.oam_latch = .dirty;
-        if (region == 6) self.noteVramWrite(address & ~@as(u32, 3), count, 4);
+        self.noteWordWrites(aligned, count);
     }
     self.next_fetch_nonsequential = true;
     self.next_rom_data_address = null;

@@ -1180,6 +1180,37 @@ test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     try std.testing.expectEqualSlices(u8, &expected, machine.bus.vram[0..expected.len]);
 }
 
+test "BIOS CpuSet word copies and fills match timed steps across memory and display boundaries" {
+    const std = @import("std");
+    const bios = @embedFile("emibios");
+    const rom = [_]u8{ 0, 0, 0x0b, 0xef, 0xfe, 0xff, 0xff, 0xea }; // SWI CpuSet, then B .
+    const destinations = [_]u32{
+        Bus.ewram_base,           Bus.iwram_base + 4,     Bus.iwram_base + 0x8004,
+        Bus.palette_base + 0x1e0, Bus.vram_base + 0xffe0, Bus.oam_base + 0x3e0,
+    };
+    for (destinations) |dest| {
+        for ([_]bool{ false, true }) |fill| {
+            var machine: Machine = undefined;
+            machine.initCartridgeWithBios(&rom, bios);
+            machine.bus.oam_latch = .clean;
+            machine.bus.bg_palette_dirty = false;
+            machine.cpu.registers[0..3].* = .{ Bus.iwram_base, dest, (1 << 26) | (@as(u32, @intFromBool(fill)) << 24) | 64 };
+            for (machine.bus.iwram[0..256], 0..) |*v, j| v.* = @truncate(j + 1);
+            machine.advanceClock(timing.hblank_start - 90);
+            var reference = machine;
+            for (0..256) |j| {
+                const limits = [_]usize{ 1, 7, 81, 26 };
+                const count = try machine.stepBatch(limits[j % limits.len]);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+                if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+            } else return error.BiosDidNotReturn;
+        }
+    }
+}
+
 test "BIOS conditional block copy matches timed execution at transfer boundaries" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);

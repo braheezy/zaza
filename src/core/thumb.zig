@@ -5,6 +5,7 @@ const std = @import("std");
 const timing = @import("timing.zig");
 const arm = @import("arm.zig");
 const halfword_copy = @import("thumb_halfword_copy.zig");
+const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
 const conditional_loop = @import("jit/conditional_loop.zig");
 const stack_pointer = Cpu.stack_pointer;
@@ -108,8 +109,14 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 const pair = next_queue[0] | (next_queue[1] << 16);
                 next_latch = if (region != .iwram) next_queue[1] * 0x0001_0001 else if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
                 extra = 2 * fetch_cycles;
-                if (region == .bios and op == halfword_copy.back_edge) {
-                    const copies = halfword_copy.repeat(self, bus, code, next_pc, next_queue, limit - run.steps - 1, available - extra);
+                if (region == .bios) {
+                    const steps = limit - run.steps - 1;
+                    const cycles = available - extra;
+                    const copies: InstructionRun = switch (op) {
+                        halfword_copy.back_edge => halfword_copy.repeat(self, bus, code, next_pc, next_queue, steps, cycles),
+                        word_copy.copy_branch, word_copy.fill_branch => word_copy.repeat(self, bus, code, next_pc, next_queue, op, steps, cycles),
+                        else => .{},
+                    };
                     run.steps += copies.steps;
                     run.cycles += copies.cycles;
                 }
