@@ -98,6 +98,14 @@ test "fast boot starts with RCNT in the BIOS serial mode" {
     );
 }
 
+test "direct cartridge boot exposes the handoff scanline and schedules its HBlank" {
+    var machine: Machine = undefined;
+    const bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    machine.initCartridgeWithBios(&.{}, &bios);
+    try std.testing.expectEqual(126, machine.bus.readData(u16, Bus.vcount_address));
+    try std.testing.expectEqual(117, machine.next_display_edge - machine.elapsed_cycles);
+}
+
 test "cold boot executes BIOS reset code before the cartridge reads POSTFLG and the latch" {
     const rom = [_]u8{
         0x00, 0x20, 0xD1, 0xE5, // LDRB r2, [r1] (POSTFLG)
@@ -153,25 +161,26 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     machine.bus.requestInterrupt(1); // A pending VBlank cannot wake without IE.
     machine.bus.writeData(u32, 0x0400_0100, 0x0081_FFFF); // Timer 0 ticks every 64 cycles.
     machine.bus.writeData(u32, 0x0400_0104, 0x00C4_FFFE); // Timer 1 overflows on the second cascade tick.
-    // Timer 0 samples the free-running divider at cycles 64 and 128.
+    // Timer 0 samples the free-running divider on successive 64-cycle boundaries.
+    const first_tick = (machine.elapsed_cycles / 64 + 1) * 64;
     const bus_cycles = machine.bus.bus_cycles;
 
     try machine.stepTimed();
-    try std.testing.expectEqual(@as(u64, 64), machine.elapsed_cycles);
+    try std.testing.expectEqual(first_tick, machine.elapsed_cycles);
     try std.testing.expect(!machine.bus.hasEnabledInterrupt());
     try machine.stepTimed();
-    try std.testing.expectEqual(@as(u64, 128), machine.elapsed_cycles);
+    try std.testing.expectEqual(first_tick + 64, machine.elapsed_cycles);
     try machine.stepTimed();
-    try std.testing.expectEqual(@as(u64, 129), machine.elapsed_cycles);
+    try std.testing.expectEqual(first_tick + 65, machine.elapsed_cycles);
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
     try std.testing.expectEqual(bus_cycles, machine.bus.bus_cycles);
     try std.testing.expectEqual(@as(u32, 12), machine.cpu.instruction_address);
 
     try machine.stepTimed();
-    try std.testing.expectEqual(@as(u64, 130), machine.elapsed_cycles);
+    try std.testing.expectEqual(first_tick + 66, machine.elapsed_cycles);
     try std.testing.expectEqual(.halt, machine.bus.power_mode);
     try machine.stepTimed();
-    try std.testing.expectEqual(@as(u64, 131), machine.elapsed_cycles);
+    try std.testing.expectEqual(first_tick + 67, machine.elapsed_cycles);
     try std.testing.expectEqual(.running, machine.bus.power_mode);
     try std.testing.expectEqual(bus_cycles, machine.bus.bus_cycles);
     try std.testing.expectEqual(@as(u32, 12), machine.cpu.instruction_address);

@@ -78,6 +78,9 @@ pub fn initCartridgeWithBios(
     self.cpu.banked.supervisor[0] = 0x0300_7FE0;
     self.bus.serial.write(u16, Serial.rcnt_address, 0x8000);
     self.bus.post_boot = true;
+    // Match mGBA's cartridge handoff on line 126, 117 cycles before HBlank.
+    // Starting at line zero can deliver VBlank while a game installs its IRQ callbacks.
+    self.advanceClock(126 * timing.cycles_per_line + timing.hblank_start - 117);
 }
 
 pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_bytes]u8) void {
@@ -990,7 +993,7 @@ test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     for (0..1024) |i| {
         if (!entered and !machine.cpu.inArmState()) {
             entered = true;
-            const advance = timing.hblank_start - machine.elapsed_cycles - 32;
+            const advance = timing.cyclesUntil(machine.elapsed_cycles % timing.cycles_per_line, timing.hblank_start - 32, timing.cycles_per_line);
             machine.advanceClock(advance);
             reference.advanceClock(advance);
         }
@@ -1391,7 +1394,8 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         batched.initCartridgeWithBios(&rom, &bios);
         const bus = &batched.bus;
         // Start near VBlank so both event cases have several quiet scanlines first.
-        batched.advanceClock(timing.vblank_start - 8 * timing.cycles_per_line);
+        const start = timing.vblank_start - 8 * timing.cycles_per_line;
+        batched.advanceClock(start - batched.elapsed_cycles);
         const address = if (vblank_dma) Bus.iwram_base else Bus.ewram_base;
         if (vblank_dma) {
             bus.writeData(u32, Bus.ewram_base, 1);

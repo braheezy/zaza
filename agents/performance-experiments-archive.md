@@ -4082,3 +4082,41 @@ All 271 tests passed. A differential test covers a writable handler, a changed i
 Across 30 further runs per build over frames 301–400, the largest host symbol in Zaza was runThumbInterval (310/1,131 samples stock, 273/1,105 after). The largest in mGBA was ARMRunLoop (158/824). These functions have different boundaries. Attribute the samples inside runThumbInterval to individual host instructions and guest blocks before choosing another optimization. The profiler did not resolve guest PCs in this run.
 
 A host-instruction profile of the updated build across 100 no-input openings placed 451 of 555 runThumbInterval samples in the ROM Thumb interpreter's inner loop during frames 301–400. Of those, 151 landed around the loop bounds and deadline checks, 146 around opcode fetch and handler dispatch, and 143 after dispatch in flow and fetch timing code. The handler-table load alone collected 88 samples. These are sampled PC locations, not independent latency measurements. In a second 100 openings, reading the live guest cursor from ARM64 register w22 only at verified dispatch PCs placed 84 of 235 samples in 0x08008100–0x080082FF. The busiest individual 32-byte block was 0x08007DE0 (17 samples). The overhead spans multiple guest blocks. Test amortizing the per-instruction checks across straight-line Thumb sequences with predictable timing and a fallback near device deadlines. Compare the complete window against stock with prefetch enabled.
+
+### Earthworm Jim 2 dispatches a null VBlank callback on direct cartridge startup
+
+On ARM64 macOS at `bf25f38`, Earthworm Jim 2 (USA), SHA-256
+`548f4dc97231e3c4ccf844600eecdb6a119cf85df82f7eaf99357c3288cf38d4`,
+reached 1,144 FPS to mGBA’s 5,766 in the standard 3,000-frame benchmark.
+Zaza showed solid white at frame 3,000 while mGBA rendered the game. The
+direct-start comparison measures different guest execution.
+
+Frames 101–200 took 86.56 ms of CPU on Zaza, 4.23 ms on mGBA with idle
+detection and 4.24 ms with it disabled (three runs). In that window, 295 of
+641 Zaza host samples landed in `runArmInterval`. A single-instruction trace
+identified the repeated work. At emulated cycle 777,303 the guest IRQ
+dispatcher executed `bx r0` at `0x080001E8` with a zero target from VBlank
+callback slot `0x030067E8`. The next eleven observed calls to address zero
+were 68 cycles apart. In the normal batched build, the CPU was still in the
+bundled BIOS delay loop at the boundaries of frames 150 and 300.
+
+Starting both emulators at BIOS reset instead gave 3,729 FPS on Zaza and
+5,032 on mGBA (three paired whole-process runs). Seven of twelve sampled
+framebuffers matched at GBA color precision. Five differed, including 14,139
+of 38,400 pixels at frame 500 and 312 at frame 3,000. Keep this separate from
+a verified same-workload speed comparison.
+
+A scratch direct-start build advanced the device clock to scanline 126,
+117 cycles before HBlank, before executing cartridge code. This mirrors the
+LCD phase chosen by mGBA’s GBASkipBIOS. That single change let the game start.
+Its frame 500 matched mGBA’s direct-start image pixel for pixel at GBA color
+precision. At frame 3,000, 569 pixels still differed. The direct-start path now uses this phase for all cartridges. In the
+first level, branching from a checkpoint at frame 2,416 and holding Right
+for 60 frames moved Jim and scrolled the camera compared with an idle branch.
+
+Across the other nine ROMs in the same sample, all reached frame 3,000. The
+pixel difference counts against mGBA at frames 500 and 3,000 held steady in
+eight. Tekken Advance still matched at frame 500, while its frame 3,000
+difference grew from 16,806 to 18,850 pixels. Searching mGBA frames 2,970–3,030 put the closest match at
+frame 3,002 before the change (6,554 differing pixels) and frame 3,003 after
+(6,524 differing pixels). A timing offset explains part of the discrepancy.

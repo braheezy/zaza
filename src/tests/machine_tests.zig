@@ -196,9 +196,10 @@ test "Direct Sound cartridge produces a stereo ramp across repeated DMA refills"
     var writer = std.Io.Writer.fixed(&pcm);
     var capture: Audio.Capture = .{ .writer = &writer };
     machine.bus.audio.capture = &capture;
+    const first_sample = machine.elapsed_cycles / Audio.sample_period;
     try machine.runFrame(0);
     try std.testing.expect(capture.failure == null);
-    try std.testing.expectEqual(machine.elapsed_cycles / Audio.sample_period * 4, capture.bytes);
+    try std.testing.expectEqual((machine.elapsed_cycles / Audio.sample_period - first_sample) * 4, capture.bytes);
 
     const data = writer.buffered();
     var first_left: ?usize = null;
