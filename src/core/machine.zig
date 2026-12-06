@@ -423,7 +423,9 @@ noinline fn extendRamPoll(
 ) usize {
     const bus = &self.bus;
     if (steps_left < loop.steps or frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
-        bus.rtc != null or bus.sound_dma_requests != 0 or bus.dispstat & (1 << 4) != 0) return 0;
+        bus.rtc != null or bus.sound_dma_requests != 0) return 0;
+    // A masked HBlank still latches IF during advanceClock. This RAM-only loop cannot read it.
+    if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) return 0;
 
     // frame_end is the next VBlank. HBlank DMA could change RAM on every line.
     for (bus.dma.channels) |channel| {
@@ -1477,6 +1479,8 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         batched.advanceClock(start - batched.elapsed_cycles);
         const address = if (vblank_dma) Bus.iwram_base else Bus.ewram_base;
         if (vblank_dma) {
+            // HBlank sets IF every line, but IE masks it throughout this RAM wait.
+            bus.writeData(u16, Bus.dispstat_address, 1 << 4);
             // Timer 0 clocks FIFO A every 512 cycles without raising an interrupt.
             bus.audio.master_enabled = true;
             bus.audio.direct_control = 0x0100;

@@ -4224,3 +4224,37 @@ and elapsed cycles against single stepping through the VCOUNT change.
 Seven rotating runs of the final release CLI gave 1,784 FPS before, 6,673
 after and 3,616 on mGBA. All twelve CodeBreaker frame captures and the full
 3,000-frame PCM recording matched stock.
+
+### Yu-Gi-Oh! Ultimate Masters waits on an IWRAM flag
+
+At `39f778c`, the USA ROM ran its first 3,000 display frames without
+input at 2,204 FPS on Zaza and 3,026 FPS on mGBA (ARM64 macOS, software
+video, median of three paired whole-process runs). In a separate CPU-time
+profile of frames 2–3,000, Zaza took 1,287 ms, mGBA took 849 ms, and
+mGBA with idle detection disabled took 1,291 ms.
+
+mGBA identified the Thumb loop at `0x080F4BB6`. It reads a halfword at
+`0x03000184`, copies the mask from r3 with `adds r0,r3,#0`, tests bit
+zero with AND and CMP, and branches back while clear. Trace the flag's
+writers and count Zaza's loop iterations and skipped cycles before
+changing the recognizer. Active execution also spends time in the IWRAM
+sample mixer. The mGBA toggle measures the benefit of its idle detection
+across the run and does not isolate the cost of this individual loop.
+
+Both cores reached the New Game screen. At frame 500, all 4,556 differing
+pixels fell into four color pairs, each within one RGB555 level per
+channel. Samples at frames 10, 50, 100, 200 and 300 matched exactly.
+
+Tracing the title sequence showed the guest clearing bit zero at
+`0x080F4BA6` and setting it again at `0x080F4A2C`. Over 3,000 frames,
+1,333,434 of 1,388,308 interval entries inside the loop returned a cached
+RAM poll. None extended across scanlines. DISPSTAT requested HBlank on
+every visit, but the title's IE snapshot (0x2601) masked that source.
+Allowing a RAM-only wait to span masked HBlanks preserves the IF latch
+and retains the existing DMA, timer and IRQ boundaries. Five rotated
+whole-process runs gave 2,216 FPS stock, 2,368 with the change, and
+3,071 on mGBA. All twelve sampled framebuffers matched stock.
+
+At frame 500 the differences concentrate in the title and copyright
+shadows. The display registers sampled at the frame boundary showed
+alpha blending with equal weights (BLDCNT 0x1842, BLDALPHA 0x0808).
