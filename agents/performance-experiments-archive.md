@@ -4499,3 +4499,37 @@ Cubix wrote WAITCNT 0x4014 in frame 2 and 0x4314 in frame 1,022. Both select 4/2
 The fixed replay completed in frame 140 with prefetch off and frame 123 with it on. Including the driver, its median host cycles per call were 1,069 → 1,199 on Zaza and 921 → 934 on mGBA. The switch changes guest fetch timing and where device boundaries land, as well as the host work for FIFO accounting. [Game register writes](../.zig-cache/bench/cubix/wait-register.log) · [Matched prefetch pairs](../.zig-cache/bench/cubix/replay/game-prefetch.json)
 
 Census runs were separate from timing. On the arithmetic fixture the ROM stream retired 13,355,851 instructions with prefetch off and 13,355,804 with it on. The batched ALU span retired 4,065,127 and 4,065,177 respectively. Of the enabled stream's instructions, 12,967,907 continued an empty FIFO with no branch, data transfer to the cartridge, or extra cycles. In Cubix's actual callback, 8,734,487 of 19,854,596 streamed instructions met the same conditions (44.0%). The IWRAM kernel behaved differently: enabling prefetch moved about 2.3 million instructions into the ordinary ROM stream. Use the arithmetic fixture to test charging a sequence of empty-FIFO fetches together, with the game as the transfer test. An early exit added to every individual FIFO advance already regressed Fusion. [Execution-path counts](../.zig-cache/bench/cubix/wait-visits.json)
+
+### Running the IWRAM ARM JIT in IRQ mode
+
+All 1,283 guest-PC samples inside F1 2002’s main mixer loop during frames
+501–2,000 had IRQ mode set. At `239ebad`, IRQ dispatch only tried native
+execution when the entry queue matched the signed-sample loop recognizer.
+F1's unsigned indexed loads and accumulator transfers already had native
+implementations. Making the ordinary block and memory-trace paths available
+in IRQ mode let them translate the loop. Generated code sees the IRQ stack
+and link registers during each call. Interpreted loads, arithmetic tails and
+BL use the active bank directly.
+
+Median wall-clock FPS, six runs per binary in alternating order, ARM64 macOS,
+3,000 frames from boot with software rendering, shared BIOS and no input:
+
+| Opening | Stock Zaza | IRQ JIT | mGBA |
+| --- | ---: | ---: | ---: |
+| F1 2002 | 4,981 | 8,728 | 7,389 |
+| WarioWare, Inc. | 3,572 | 3,579 | 3,530 |
+| Yu-Gi-Oh! Ultimate Masters | 2,934 | 2,995 | 3,161 |
+| Power Rangers: Time Force | 4,691 | 5,355 | 4,608 |
+| Crash Bandicoot: The Huge Adventure | 4,157 | 4,561 | 3,373 |
+| The Ant Bully | 3,584 | 3,575 | 3,859 |
+| ziggba interrupts | 4,056 | 4,067 | 4,609 |
+
+A separate counter build counted guest instructions retired by the IWRAM JIT
+in IRQ mode during those openings. F1 ran 45.0 million, including 31.1 million
+in blocks entered at `0x030013C8`. Power Rangers ran 81.0 million and Crash
+116.1 million, including their previously supported loops. WarioWare retired
+16 and Ultimate Masters 22. IRQ compilation explains little of those two
+workloads. All six commercial openings matched stock byte for byte on their
+full WAV and final framebuffer. Differential tests cover IRQ and system register
+blocks, banked memory-trace operands, short budgets, failed guards and a
+banked load followed by arithmetic and BL.

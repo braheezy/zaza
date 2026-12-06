@@ -628,8 +628,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const jit = @import("jit/cache.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
-        if ((unbanked or @import("jit/sample_loop.zig").starts(queue)) and cache != null) {
-            const native = cache.?;
+        if (cache) |native| {
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
                 run.steps += part.steps;
                 run.cycles += part.cycles;
@@ -1649,7 +1648,7 @@ pub fn nativeCondition(cpu: *const Cpu, word: u32) bool {
     return cond == 14 or conditionPassed(cond, cpu.readFlags());
 }
 pub fn nativeAlu(cpu: *Cpu, word: u32) void {
-    if (nativeCondition(cpu, word)) ArmAlu.init(cpu, true).run(cpu, word);
+    if (nativeCondition(cpu, word)) ArmAlu.init(cpu, cpu.mode() == .system or cpu.mode() == .user).run(cpu, word);
 }
 pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
     if (!nativeCondition(cpu, word)) return 0;

@@ -5,8 +5,8 @@ const Emitter = @import("aarch64.zig").Emitter;
 const trace = @import("memory_trace.zig");
 const capacity = 512 * 1024;
 pub const max_words = 20;
-// The emitted body can only access the 15 unbanked registers. Its low return
-// word counts internal MUL cycles. The high word carries NZCV after a flag write.
+// Generated arithmetic sees R0–R14 of the active bank. Its low return word
+// counts internal MUL cycles. The high word carries NZCV after a flag write.
 const Function = *const fn (*[15]u32) callconv(.c) u64;
 extern fn zaza_jit_alloc(usize) ?[*]u32;
 extern fn zaza_jit_free([*]u32, usize) void;
@@ -169,7 +169,6 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
     const off = pc & 0x7fff;
     const slot = off >> 2;
     const tag = c.tags[slot];
-    if (cpu.mode() == .irq and tag == Cache.compiled_tag) return null;
     if (tag != Cache.compiled_tag) {
         switch (tag) {
             0...Cache.warm_threshold - 1 => c.tags[slot] += 1,
@@ -201,7 +200,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
     }
     var extra: u32 = 0;
     if (e.head != 0) extra = arm.nativeLoad(cpu, bus, e.head, budget - e.max_cycles) orelse return null;
-    const result: u64 = if (e.call) |function| function(&cpu.registers) else 0;
+    const result: u64 = if (e.call) |function| callArithmetic(cpu, function) else 0;
     const internal: u32 = @truncate(result);
     cpu.cpsr = (cpu.cpsr & ~e.flag_mask) | (@as(u32, @truncate(result >> 32)) & e.flag_mask);
     cpu.internal_cycles += internal;
@@ -210,7 +209,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
         arm.nativeAlu(cpu, e.tail);
     }
     if (e.branch != 0 and arm.nativeCondition(cpu, e.branch)) {
-        if (e.branch & (1 << 24) != 0) cpu.registers[14] = dest;
+        if (e.branch & (1 << 24) != 0) cpu.writeGeneralRegister(14, dest);
         dest = taken_dest;
         extra += 2;
     }
@@ -222,16 +221,15 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
 noinline fn executeTrace(c: *Cache, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64, slot: usize) ?trace.Run {
     const following = bus.iwram[(cpu.instruction_address & 0x7fff) + 8 ..];
     for (&c.traces[slot % c.traces.len]) |*t| {
-        if (cpu.mode() == .irq and t.sample == null) continue;
         if (!t.matches(queue.*, following)) continue;
-        if (t.run(cpu, bus, queue, limit, budget)) |run| {
+        if (runTrace(t, cpu, bus, queue, limit, budget)) |run| {
             t.consecutive_misses = 0;
             return run;
         }
         // The instruction pattern alone cannot tell whether its live addresses and
         // event budgets suit native execution. Reuse the ordinary block for this PC.
-        // IRQ code cannot use an ordinary compiled entry. Keep the validated
-        // mixer available when a later voice or device interval can use it.
+        // Keep a validated IRQ trace warm across short device intervals.
+        if (cpu.mode() == .irq and limit < t.length) return null;
         if (cpu.mode() == .irq and t.sample != null) return null;
         t.consecutive_misses += 1;
         if (t.consecutive_misses == 32) {
@@ -242,4 +240,26 @@ noinline fn executeTrace(c: *Cache, cpu: anytype, bus: anytype, queue: *[2]u32, 
     }
     c.tags[slot] = 0;
     return null;
+}
+
+// Generated bodies address a contiguous register file. Expose the IRQ bank only
+// while the body runs. Interpreter helpers resolve banked operands themselves.
+fn swapIrqBank(cpu: anytype) void {
+    const saved = cpu.registers[13..15].*;
+    cpu.registers[13..15].* = cpu.banked.irq;
+    cpu.banked.irq = saved;
+}
+
+inline fn callArithmetic(cpu: anytype, function: Function) u64 {
+    if (cpu.mode() != .irq) return function(&cpu.registers);
+    swapIrqBank(cpu);
+    defer swapIrqBank(cpu);
+    return function(&cpu.registers);
+}
+
+inline fn runTrace(t: *const trace.Trace, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64) ?trace.Run {
+    if (cpu.mode() != .irq) return t.run(cpu, bus, queue, limit, budget);
+    swapIrqBank(cpu);
+    defer swapIrqBank(cpu);
+    return t.run(cpu, bus, queue, limit, budget);
 }

@@ -63,7 +63,7 @@ test "native register blocks match interpreter arithmetic and multiply cycles" {
     bus.* = .{ .rom = &.{} };
     var prng = std.Random.DefaultPrng.init(0x12345678);
     const random = prng.random();
-    for (0..1024) |_| {
+    for (0..1024) |trial| {
         var words: [12]u32 = undefined;
         var have_flags = false;
         for (&words) |*w| {
@@ -96,6 +96,10 @@ test "native register blocks match interpreter arithmetic and multiply cycles" {
             2 => ~@as(u32, random.int(u24)),
             else => random.int(u32),
         };
+        if (trial % 2 == 0) {
+            c.cpsr = (c.cpsr & ~@as(u32, 31)) | 0x12;
+            c.banked.irq = .{ random.int(u32), random.int(u32) };
+        }
         var ref = c;
         const bus_start = bus.bus_cycles;
         for (words) |_| try ref.step(bus);
@@ -108,6 +112,41 @@ test "native register blocks match interpreter arithmetic and multiply cycles" {
         try std.testing.expectEqual(cycles, b.cycles);
         try std.testing.expectEqualDeep(ref, c);
     }
+}
+
+test "native IRQ load, arithmetic tail and branch use the IRQ stack and link" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    bus.* = .{ .rom = &.{} };
+    const words = [_]u32{
+        0xe59d0000, // LDR r0,[sp]
+        0xe28ee001, // ADD lr,lr,#1
+        0xe0ae1000, // ADC r1,lr,r0
+        0xeb000001, // BL forward
+    };
+    for (words, 0..) |word, i| bus.writeData(u32, base + @as(u32, @intCast(4 * i)), word);
+    bus.writeData(u32, Bus.ewram_base, 41);
+    var cpu = Cpu{ .instruction_address = base, .pipeline = words[0..2].*, .cpsr = 0x20000092 };
+    cpu.banked.irq = .{ Bus.ewram_base, 99 };
+    var reference = cpu;
+    const reference_bus = try alloc.create(Bus);
+    defer alloc.destroy(reference_bus);
+    reference_bus.* = bus.*;
+    const before = reference_bus.bus_cycles;
+    for (words) |_| try reference.step(reference_bus);
+    cache.discover(bus, base, cpu.pipeline.?, (base & 0x7fff) / 4);
+    var queue = cpu.pipeline.?;
+    const result = Native.execute(cache, &cpu, bus, &queue, words.len, 128) orelse return error.ExpectedHit;
+    cpu.pipeline = queue;
+    try std.testing.expectEqual(words.len, result.steps);
+    try std.testing.expectEqual(reference_bus.bus_cycles - before + reference.internal_cycles, result.cycles);
+    try std.testing.expectEqualDeep(reference, cpu);
 }
 
 test "native block reads a shifted Game Pak byte before running arithmetic" {
@@ -162,16 +201,16 @@ test "native memory loops commit complete iterations and resume at the precise e
     defer alloc.destroy(reference_bus);
 
     const words = [_]u32{
-        0xe7d1_5004, // LDRB r5,[r1,r4]
+        0xe7dd_5004, // LDRB r5,[sp,r4]
         0xe294_4001, // ADDS r4,r4,#1
         0x4b00_0009, // BLMI out of the loop
-        0xe7d1_6004, // LDRB r6,[r1,r4]
+        0xe7dd_6004, // LDRB r6,[sp,r4]
         0xe355_0002, // CMP r5,#2
         0x5065_5086, // RSBPL r5,r5,r6,LSL #1
         0xe8b0_0180, // LDMIA r0!,{r7,r8}
         0xe087_7005, // ADD r7,r7,r5
         0xe088_8006, // ADD r8,r8,r6
-        0xe8a2_0180, // STMIA r2!,{r7,r8}
+        0xe8ae_0180, // STMIA lr!,{r7,r8}
         0xe253_3001, // SUBS r3,r3,#1
         0x1aff_fff3, // BNE to the first LDRB
     };
@@ -184,8 +223,9 @@ test "native memory loops commit complete iterations and resume at the precise e
             var queue = cpu.pipeline.?;
             cache.discover(bus, base, queue, 32);
             cpu.registers[0] = Bus.ewram_base + 1;
-            cpu.registers[1] = Bus.rom_base;
-            cpu.registers[2] = Bus.iwram_base + 0x1002;
+            if (waitcnt != 0) cpu.cpsr = 0x92;
+            cpu.writeGeneralRegister(13, Bus.rom_base);
+            cpu.writeGeneralRegister(14, Bus.iwram_base + 0x1002);
             cpu.registers[3] = 3;
             for (0..6) |i| bus.writeData(u32, Bus.ewram_base + @as(u32, @intCast(i * 4)), @as(u32, @intCast(11 + i)));
             var limit: usize = 3 * words.len;
@@ -197,9 +237,9 @@ test "native memory loops commit complete iterations and resume at the precise e
                 .last_byte => cpu.registers[4] = 3,
                 .taken_call => {
                     cpu.registers[4] = 0x7fff_ffff;
-                    cpu.registers[1] = 0x8800_0001;
+                    cpu.writeGeneralRegister(13, 0x8800_0001);
                 },
-                .code_alias => cpu.registers[2] = base + 0x8000 + 8,
+                .code_alias => cpu.writeGeneralRegister(14, base + 0x8000 + 8),
                 .crosses_ram => cpu.registers[0] = Bus.ewram_base + 0x3fffc,
                 .prefetched => bus.writeData(u32, base, 0xe3a0_507f),
                 .patched => bus.writeData(u32, base + 12, 0xe3a0_607f),
