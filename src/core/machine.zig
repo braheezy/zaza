@@ -2198,6 +2198,43 @@ test "native counted Thumb loops preserve every timed bus beat across a deadline
     }
 }
 
+test "conditional Thumb byte stores match timed steps across both paths and memory guards" {
+    const std = @import("std");
+    var rom = [_]u8{0} ** 256;
+    const words = [_]u16{
+        0x18a8, 0x7841, 0x2955, 0xd002, // ADD r0,r5,r2; LDRB r1,[r0,#1]; CMP #0x55; BEQ skip
+        0x18b0, 0x7041, 0x3101, // ADD r0,r6,r2; STRB r1,[r0,#1]; ADD r1,#1
+        0x3201, 0x42ba, 0xdbf5, // ADD r2,#1; CMP r2,r7; BLT loop
+        0xe7fe, 0,      0,
+    };
+    @memcpy(rom[0 .. words.len * 2], std.mem.asBytes(&words));
+    for (rom[65..129], 0..) |*pixel, i| pixel.* = if (i % 3 == 0) 0x55 else @intCast(i + 1);
+    for ([_]u16{ 0, 0x4014, 0x4317 }) |waitcnt| {
+        for ([_]u32{ Bus.ewram_base, Bus.ewram_base + 0x3fff8 }) |dest| {
+            // Replace the loop at the same PC to exercise both conditional exits and cache validation.
+            const unsigned = dest != Bus.ewram_base;
+            std.mem.writeInt(u16, rom[6..8], if (unsigned) 0xd102 else 0xd002, .little);
+            std.mem.writeInt(u16, rom[18..20], if (unsigned) 0xd3f5 else 0xdbf5, .little);
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            machine.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            machine.cpu.cpsr = 0xf2;
+            machine.cpu.registers[5..8].* = .{ Bus.rom_base + 64, dest, 64 };
+            machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
+            var reference = machine;
+            for (0..128) |i| {
+                const limits = [_]usize{ 93, 8, 7, 1, 18 };
+                const steps = try machine.stepBatch(limits[i % limits.len]);
+                for (0..steps) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+                if (machine.cpu.instruction_address == Bus.rom_base + 20) break;
+            } else return error.ExpectedLoopExit;
+        }
+    }
+}
+
 test "Thumb register lists in ROM and IWRAM match timed steps through base writeback" {
     const std = @import("std");
     const words = [_]u16{

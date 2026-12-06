@@ -6,6 +6,7 @@ const timing = @import("timing.zig");
 const arm = @import("arm.zig");
 const halfword_copy = @import("thumb_halfword_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
+const conditional_loop = @import("jit/conditional_loop.zig");
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
 const program_counter = Cpu.program_counter;
@@ -259,15 +260,21 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         var branch = branchRomThumb(self, bus, target);
-        if (@import("jit/target.zig").supported and opcode == 0xd100 and branch.flow == .branch) {
-            // BNE encodes the displacement from PC+4. Only compact loops ending in CMP #0 qualify.
-            const displacement: u8 = @truncate(op);
-            const instructions = 255 - displacement;
-            if (instructions >= native_loop.min_ops and instructions <= native_loop.max_ops) {
-                const length: u6 = @intCast(instructions * 2);
-                const end = (target & 0x01ff_ffff) + length;
-                if (end <= bus.rom.len and std.mem.readInt(u16, bus.rom[end - 4 ..][0..2], .little) & 0xf8ff == 0x2800)
-                    branch.cost = length;
+        const counted = opcode == 0xd100 or opcode == 0xdb00 or opcode == 0xd300;
+        if (@import("jit/target.zig").supported and counted and branch.flow == .branch) {
+            // Thumb encodes the branch displacement relative to PC+4.
+            const count = 255 - @as(u8, @truncate(op));
+            if (count >= native_loop.min_ops and count <= native_loop.max_ops) {
+                const length: u6 = @intCast(2 * count);
+                const offset = target & 0x01ff_ffff;
+                if (offset + length <= bus.rom.len) {
+                    const bytes = bus.rom[offset..][0..length];
+                    const candidate = if (opcode == 0xd100)
+                        std.mem.readInt(u16, bytes[bytes.len - 4 ..][0..2], .little) & 0xf8ff == 0x2800
+                    else
+                        conditional_loop.candidate(bytes);
+                    if (candidate) branch.cost = length;
+                }
             }
         }
         return branch;
@@ -478,16 +485,11 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
             const offset = @TypeOf(code).offset(pc);
             const internal_before = self.internal_cycles;
             const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
-            const extra = native_loop.run(
-                self,
-                bus,
-                pc,
-                code.bytes[offset..][0..part.native_bytes],
-                limit - total.steps,
-                deadline - total.cycles,
-                first,
-                sequential,
-            );
+            const bytes = code.bytes[offset..][0..part.native_bytes];
+            const extra = if (bytes[bytes.len - 1] == 0xd1)
+                native_loop.run(self, bus, pc, bytes, limit - total.steps, deadline - total.cycles, first, sequential)
+            else
+                conditional_loop.run(self, bus, pc, bytes, limit - total.steps, deadline - total.cycles, first, sequential);
             const internal = self.internal_cycles - internal_before;
             bus.cpu_internal_cycles += internal;
             bus.bus_cycles += extra.cycles - internal;

@@ -46,6 +46,7 @@ pub const Cache = struct {
     entries: [8192]Entry = undefined,
     traces: [64][2]trace.Trace = @splat(@splat(.{})),
     thumb_loops: [32]@import("thumb_loop.zig").Entry = @splat(.{}),
+    conditional_loops: [32]@import("conditional_loop.zig").Entry = @splat(.{}),
     blocks: @import("blocks.zig").Store = .{},
     code: [*]u32,
     used: usize = 0,
@@ -141,6 +142,7 @@ pub const Cache = struct {
                 t.length = 0;
             };
             @memset(&c.thumb_loops, .{});
+            @memset(&c.conditional_loops, .{});
             c.used = 0;
         }
         const dest = c.code[c.used..][0..code.len];
@@ -153,6 +155,20 @@ pub const Cache = struct {
         return dest.ptr;
     }
 };
+
+test "recycling the native arena invalidates both Thumb loop tables" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const cache = try std.testing.allocator.create(Cache);
+    defer std.testing.allocator.destroy(cache);
+    cache.* = Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    cache.thumb_loops[1].len = 16;
+    cache.conditional_loops[2].len = 18;
+    cache.used = capacity / 4;
+    _ = cache.publish(&.{0xd65f03c0}) orelse return error.CannotPublishNativeCode;
+    try std.testing.expectEqual(@as(usize, 0), cache.thumb_loops[1].len);
+    try std.testing.expectEqual(@as(usize, 0), cache.conditional_loops[2].len);
+}
 
 const Entry = struct {
     words: [max_words]u32,
