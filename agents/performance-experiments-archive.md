@@ -4686,3 +4686,15 @@ The ARM stereo mixer at `0x03000880–0x030008C4` accounted for a further estima
 The BIOS Thumb runner now executes high-register CMP and register-offset LDRH and STRH directly. Each halfword still goes through the mapped bus access with its own cycle budget. Across four rotated ReleaseFast runs on ARM64 macOS, median process CPU time for frames 2,501–2,700 fell from 194.81 to 149.76 ms (mGBA 79.69 ms). Across six rotated 3,000-frame boots with fresh saves, median wall throughput rose from 1,929 to 2,055 FPS (mGBA 3,995). The updated build won every pair in both comparisons.
 
 Seven framebuffer captures, including six from frames 2,500–2,700, and all 1,645,956 stereo frames matched the previous build byte for byte.
+
+At `072fb4a`, samples in the stereo mixer showed ordinary ARM instruction dispatch while the CPU masked a pending IRQ. Extending the ARM64 halfword translator alone left frames 2,501–2,700 at 141.84 ms in both builds. Letting the existing IWRAM ARM runner execute up to the device deadline made that translation reachable. CPSR writes and exception returns still return control to the scheduler for IRQ sampling. The translator can now read a signed cartridge byte and follow successive halfword stores through one checked work-RAM range. Both paths use the live instructions and memory mapping.
+
+Six fresh runs per configuration on ARM64 macOS gave the following median process CPU times with the same BIOS, software video and no input.
+
+| Frames | Previous Zaza | Mapped ARM with masked IRQ | Mapped ARM and extended JIT | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 101–1,100 | 275.66 ms | 259.49 ms | 257.02 ms | 130.27 ms |
+| 2,501–2,700 | 142.05 ms | 106.58 ms | 100.07 ms | 73.76 ms |
+| 2–3,000 | 1,376.83 ms | 1,059.42 ms | 999.33 ms | 701.35 ms |
+
+Median wall throughput over six 3,000-frame boots rose from 2,168 to 2,969 FPS, against 4,104 on mGBA. All six pairs improved. Across four pairs per control, Van Helsing went from 6,731 to 6,690 FPS, Island Xtreme from 9,092 to 9,102, F1 2002 from 8,672 to 8,670, and Animal Snap from 14,839 to 14,860. Seven framebuffer captures per game and each complete stereo recording matched the previous release. The machine timing test covers HBlank DMA partway through masked IWRAM execution and IRQ entry immediately after exception return. The native execution test compares register state, memory and cycle counts against timed steps and checks that failed ROM, RAM, live-code and deadline guards leave the block untouched.

@@ -230,6 +230,10 @@ pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
         e.* = .{};
     }
     if (halfwords.starts(queue[0])) return halfwords.compile(e, bus, pc, queue);
+    if (halfwords.startsWithByte(queue[0])) {
+        if (halfwords.compile(e, bus, pc, queue)) |t| return t;
+        e.* = .{};
+    }
     if (field_trace.listLoad(queue[0])) return field_trace.compileList(e, bus, pc, queue);
     if (field_trace.starts(queue)) return field_trace.compile(e, bus, pc, queue);
     var trace: Trace = .{};

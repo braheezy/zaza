@@ -725,6 +725,8 @@ test "native halfword arithmetic preserves ordered writes and guarded exits" {
             bus.* = .{ .rom = &.{} };
             const addr = bank + 0x1000;
             for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(4 * i)), w);
+            // End this six-instruction block explicitly. Zero-filled ARM code decodes as ANDEQ.
+            bus.writeData(u32, base + words.len * 4, 0xe12f_ff1e); // BX lr
             bus.writeData(u16, addr + 2, 0x8001);
             var queue = words[0..2].*;
             cache.discover(bus, base, queue, (base & 0x7fff) >> 2);
@@ -759,6 +761,60 @@ test "native halfword arithmetic preserves ordered writes and guarded exits" {
             try std.testing.expectEqualSlices(u8, &ref_bus.iwram, &bus.iwram);
             try std.testing.expectEqualSlices(u8, &ref_bus.ewram, &bus.ewram);
         }
+    }
+}
+
+test "native ROM byte and advancing RAM halfwords guard the entire span before writing" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const reference_bus = try alloc.create(Bus);
+    defer alloc.destroy(reference_bus);
+    const words = [_]u32{
+        0xe1d2_00d1, // LDRSB r0,[r2,#1]
+        0xe006_0490, // MUL r6,r0,r4
+        0xe1d3_50f0, // LDRSH r5,[r3]
+        0xe085_5006, // ADD r5,r5,r6
+        0xe0c3_50b2, // STRH r5,[r3],#2
+        0xe1d3_70f0, // LDRSH r7,[r3]
+        0xe087_7000, // ADD r7,r7,r0
+        0xe0c3_70b2, // STRH r7,[r3],#2
+        0xe283_3010, // ADD r3,r3,#16 ends the checked span.
+    };
+    const Case = enum { exact, deadline, rom_end, ram_end, patched };
+    for (std.enums.values(Case)) |case| {
+        bus.* = .{ .rom = &.{ 0, 0x81 } };
+        for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(i * 4)), w);
+        bus.writeData(u32, base + words.len * 4, 0xe1c3_70b0); // STRH r7,[r3] after the base changed.
+        var q = words[0..2].*;
+        cache.discover(bus, base, q, (base & 0x7fff) >> 2);
+        var cpu = Cpu{ .instruction_address = base, .pipeline = q, .cpsr = 0x1f };
+        cpu.registers[2] = Bus.rom_base + @as(u32, @intFromBool(case == .rom_end));
+        cpu.registers[3] = Bus.iwram_base + @as(u32, if (case == .ram_end) 0x7ffe else 0x1000);
+        cpu.registers[4] = 0x0100_0103; // Four MUL cycles make the budget exact.
+        bus.writeData(u32, Bus.iwram_base + 0x1000, 0x8001_fffe);
+        if (case == .patched) bus.writeData(u32, base + 4 * 7, 0xe1a0_0000);
+        reference_bus.* = bus.*;
+        var reference = cpu;
+        const cost = words.len + 4 + 3 + 4 + @as(u64, @import("../timing.zig").gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0));
+        const run = Native.execute(cache, &cpu, bus, &q, words.len + 1, cost - @intFromBool(case == .deadline));
+        if (case == .exact) {
+            const result = run orelse return error.ExpectedNativeHalfwords;
+            const before = reference_bus.bus_cycles;
+            for (words) |_| try reference.step(reference_bus);
+            try std.testing.expectEqual(words.len, result.steps);
+            try std.testing.expectEqual(cost, result.cycles);
+            try std.testing.expectEqual(reference_bus.bus_cycles - before + reference.internal_cycles, result.cycles);
+        } else try std.testing.expect(run == null);
+        cpu.pipeline = q;
+        try std.testing.expectEqualDeep(reference, cpu);
+        try std.testing.expectEqual(reference_bus.iwram_data_cycles, bus.iwram_data_cycles);
+        try std.testing.expectEqualSlices(u8, &reference_bus.iwram, &bus.iwram);
     }
 }
 

@@ -590,6 +590,16 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
     defer bus.irq_access_deadline = 0;
     var count: usize = 0;
     while (count < limit) {
+        if (pending_irq and mapping == .iwram) {
+            // The mapped runner hands CPSR writes and exception returns to the
+            // timed instruction below, which checks the IRQ mask before continuing.
+            const budget = bus.batch_deadline - self.elapsed_cycles -| 1;
+            const span = self.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit - count, budget, true);
+            count += span.steps;
+            self.elapsed_cycles += span.cycles;
+            bus.deferred_cycles += span.cycles;
+            if (count == limit) break;
+        }
         if (!pending_irq and mapping == .rom) {
             const remaining = bus.batch_deadline - self.elapsed_cycles -| 1;
             const queue = self.cpu.pipeline orelse return error.PipelineNotReady;
@@ -3235,6 +3245,53 @@ test "masked ARM batches preserve BIOS read protection and sample IRQ on unmask"
             try std.testing.expectEqualDeep(reference.bus, batched.bus);
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         }
+    }
+}
+
+test "masked IWRAM execution observes HBlank DMA and takes a pending IRQ on exception return" {
+    const std = @import("std");
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    const words = [_]u32{
+        0xe1d0_20f0, // LDRSH r2,[r0]
+        0xe282_2003, // ADD r2,r2,#3
+        0xe0c0_20b2, // STRH r2,[r0],#2
+        0xe253_3001, // SUBS r3,r3,#1
+        0x1aff_fffa, // BNE to LDRSH
+        0xe25e_f004, // SUBS pc,lr,#4 restores the unmasked CPSR.
+    };
+    const data = Bus.iwram_base + 0x1000;
+    for ([_]u32{ 2, 7, 31 }) |until_hblank| {
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&.{}, &bios);
+        for (words, 0..) |word, i| std.mem.writeInt(u32, batched.bus.iwram[4 * i ..][0..4], word, .little);
+        std.mem.writeInt(u32, batched.bus.iwram[0x100..][0..4], 0xe284_4001, .little); // ADD r4,r4,#1
+        batched.cpu.instruction_address = Bus.iwram_base;
+        batched.cpu.refillArmPipeline(&batched.bus);
+        batched.cpu.cpsr = 0x92;
+        batched.cpu.spsr[3] = 0x1f;
+        batched.cpu.banked.irq[1] = Bus.iwram_base + 0x104;
+        batched.cpu.registers[0] = data;
+        batched.cpu.registers[3] = 32;
+        batched.bus.writeData(u32, data + 64, 0xfedc_1234);
+        batched.bus.writeData(u32, 0x0400_00d4, data + 64);
+        batched.bus.writeData(u32, 0x0400_00d8, data + 32);
+        batched.bus.writeData(u32, 0x0400_00dc, 0xa400_0001);
+        batched.bus.irq_enable = 2;
+        batched.bus.ime_enabled = true;
+        batched.bus.requestInterrupt(2);
+        batched.advanceClock(timing.hblank_start - until_hblank);
+        var reference = batched;
+        for (0..256) |_| {
+            const steps = try batched.stepBatch(29);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (batched.cpu.instruction_address == 0x18) break;
+        } else return error.ExpectedIrq;
+        try std.testing.expectEqual(0, batched.cpu.registers[4]);
+        try std.testing.expectEqual(0xfedf_1237, std.mem.readInt(u32, batched.bus.iwram[0x1020..][0..4], .little));
     }
 }
 
