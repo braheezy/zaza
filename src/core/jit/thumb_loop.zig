@@ -4,7 +4,8 @@ const std = @import("std");
 const timing = @import("../timing.zig");
 const Thumb = @import("thumb_aarch64.zig");
 const Native = @import("cache.zig");
-const max_ops = 24;
+pub const min_ops = 6;
+pub const max_ops = 24;
 const Beat = enum { alu, rom_byte, ram_load, ram_store, multiply };
 const Body = *const fn (*[15]u32, u32, *[4]u8, [*]const u8, u32) callconv(.c) u64;
 const Cost = struct { fetch: u16 = 0, total: u16 = 0 };
@@ -127,9 +128,9 @@ fn costs(e: *Entry, pc: u32, waitcnt: u16, first: u8, seq: u8) void {
 
 pub const Run = struct { steps: usize = 0, cycles: u64 = 0, fetch: u64 = 0 };
 
-pub fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limit: usize, budget: u64, first: u8, seq: u8) Run {
+pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limit: usize, budget: u64, first: u8, seq: u8) Run {
     const n = bytes.len / 2;
-    if (n < 6 or n > max_ops or limit < n or budget < n or pc >> 25 != 4 or
+    if (n < min_ops or n > max_ops or limit < n or budget < n or pc >> 25 != 4 or
         (pc & 0x1ffff) + bytes.len + 4 >= 0x20000 or bus.rtc != null or bus.matrix != null) return .{};
     const cache = Native.current() orelse return .{};
     if (cache.disabled) return .{};

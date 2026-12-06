@@ -4650,3 +4650,19 @@ Final ReleaseFast build on ARM64 macOS, same BIOS, fresh save, no input, softwar
 Zaza beat mGBA in all 12 alternating full-opening comparisons. CPU window medians use eight runs per binary. The checked mixer and copy fixtures use six and eight runs respectively. Final framebuffers and complete PCM captures matched stock on Animal Snap, F1 2002, Nancy Drew and The Ant Bully. All 120 intermediate and final framebuffer comparisons across eight commercial ROMs matched. All 313 tests passed.
 
 Six paired control runs per title showed wall-throughput regressions against stock. F1 2002 lost 5.7%, Nancy Drew lost 1.7%, The Ant Bully lost 1.8% and ziggba interrupts lost 14.0%. A separate rotating-order CPU-throughput comparison localized the largest interrupts drop to the first native Thumb-loop build (4,138 to 3,760 FPS). The subsequent bulk-copy and early-row builds measured 3,736 and 3,747 FPS. The final build measured 3,558 FPS. Check rejected loop probes and host instruction counts in that workload before extending the compiler.
+
+### Native Thumb loop handoff in the interrupt demo
+
+Over 3,000 frames, an instrumented build of `1e4fbbc` counted zero entries to native Thumb loop discovery or execution for ziggba interrupts. Animal Snap entered the probe 167,973 times, compiled one loop and ran 1,082,368 native iterations. The interrupt regression came from extra work in ordinary Thumb dispatch. Merely outlining the native function left interrupts at 20.07 billion retired host instructions, versus 20.51 billion on that commit. Moving candidate identification into the taken BNE handler and returning a fully retired branch to the outer runner reduced the final count to 17.97 billion over frames 2–3,000. The build before native Thumb loops used 17.82 billion. The six-run CPU window medians were 897.11 ms on the regressed build, 778.43 ms after the fix and 779.40 ms before native loops.
+
+ReleaseFast on ARM64 macOS. Median wall FPS for 3,000 frames from boot, same BIOS, software rendering and no input. Ten rotated runs per build on interrupts and Animal Snap, five on the controls.
+
+| ROM | Before native loops | Previous Zaza | Updated Zaza | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| ziggba interrupts | 3,845 | 3,293 | 3,824 | 4,453 |
+| Animal Snap | 9,221 | 12,862 | 14,053 | 11,426 |
+| F1 2002 | | 7,634 | 8,230 | 6,929 |
+| Nancy Drew | | 5,815 | 6,003 | 5,335 |
+| The Ant Bully | | 3,441 | 3,444 | 3,658 |
+
+Both primary ROMs improved over the previous build in every paired run. All five final framebuffers and complete stereo captures matched the previous release, and all 313 tests passed. A separate regular/native stream prototype retained more dispatch overhead (19.70 billion instructions on interrupts). For the residual gap to mGBA, compare the now-restored ordinary Thumb execution on the demo with its HBlank callback and text redraw measured separately.

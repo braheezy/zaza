@@ -4,6 +4,7 @@ const Cpu = @import("cpu.zig");
 const std = @import("std");
 const timing = @import("timing.zig");
 const arm = @import("arm.zig");
+const native_loop = @import("jit/thumb_loop.zig");
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
 const program_counter = Cpu.program_counter;
@@ -201,7 +202,8 @@ inline fn biosThumbOperation(
 
 const ThumbStep = packed struct(u8) {
     // The runner charges Game Pak cycles after the handler returns.
-    // ROM loads use this field for the number of Game Pak halfword transfers.
+    // ROM loads carry the number of halfword transfers. Taken branches carry
+    // the byte length of a native-loop candidate, or zero for an ordinary branch.
     cost: u6 = 0,
     flow: enum(u2) { next, branch, rom_load, handoff } = .next,
 };
@@ -237,7 +239,19 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
     if (opcode >= 0xD000 and opcode < 0xDF00 or opcode == 0xE000) {
         if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
-        return branchRomThumb(self, bus, target);
+        var branch = branchRomThumb(self, bus, target);
+        if (@import("jit/target.zig").supported and opcode == 0xd100 and branch.flow == .branch) {
+            // BNE encodes the displacement from PC+4. Only compact loops ending in CMP #0 qualify.
+            const displacement: u8 = @truncate(op);
+            const instructions = 255 - displacement;
+            if (instructions >= native_loop.min_ops and instructions <= native_loop.max_ops) {
+                const length: u6 = @intCast(instructions * 2);
+                const end = (target & 0x01ff_ffff) + length;
+                if (end <= bus.rom.len and std.mem.readInt(u16, bus.rom[end - 4 ..][0..2], .little) & 0xf8ff == 0x2800)
+                    branch.cost = length;
+            }
+        }
+        return branch;
     }
     if (opcode == 0xF000) {
         thumbLinkPrefix(self, op);
@@ -396,7 +410,7 @@ inline fn loadCartridge(
     return .{ .flow = .rom_load, .cost = if (T == u32) 2 else 1 };
 }
 
-const ThumbRun = struct { backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+const ThumbRun = struct { native_bytes: u6 = 0, backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
 
 /// Sample a CPU halfword status read wholly inside the current device interval.
 inline fn streamStatusRead(self: *Cpu, bus: anytype, op: u16, elapsed: u64, remaining: u64) ?ThumbStep {
@@ -428,7 +442,42 @@ pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadli
 
 /// Optionally hand control back to the machine at a loop entry with a coherent pipeline.
 pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool) ThumbRun {
-    return streamRomThumb(self, bus, code, limit, deadline, probe, false);
+    var total: ThumbRun = .{};
+    while (true) {
+        const part = streamRomThumb(self, bus, code, limit - total.steps, deadline - total.cycles, probe, false);
+        total.steps += part.steps;
+        total.cycles += part.cycles;
+        total.edge_cycles = part.edge_cycles;
+        total.backedge = part.backedge;
+        if (!@import("jit/target.zig").supported or part.native_bytes == 0) return total;
+        const pc = self.instruction_address;
+        const fifo = bus.cartridge_prefetch;
+        const window: u2 = @truncate(pc >> 25);
+        const sequential = timing.gamePakAccessCycles(u16, .sequential, bus.waitcnt, window);
+        const prefetch = bus.prefetchEnabled();
+        if ((!prefetch and fifo.next_address == null) or (prefetch and fifo.progress == 0 and fifo.next_address == pc + 4 and fifo.halfword_cycles == sequential)) {
+            const offset = @TypeOf(code).offset(pc);
+            const internal_before = self.internal_cycles;
+            const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
+            const extra = native_loop.run(
+                self,
+                bus,
+                pc,
+                code.bytes[offset..][0..part.native_bytes],
+                limit - total.steps,
+                deadline - total.cycles,
+                first,
+                sequential,
+            );
+            const internal = self.internal_cycles - internal_before;
+            bus.cpu_internal_cycles += internal;
+            bus.bus_cycles += extra.cycles - internal;
+            bus.rom_fetch_cycles += extra.fetch;
+            total.steps += extra.steps;
+            total.cycles += extra.cycles;
+        }
+        if (total.steps == limit or part.backedge) return total;
+    }
 }
 
 /// Continue past a status load when an EEPROM write has sent guest code into a polling loop.
@@ -483,6 +532,20 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             cursor = self.instruction_address;
             const refill = first + sequential;
             fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
+            if (executed.cost != 0) {
+                if (!save_pending and run.cycles + fetch < deadline and run.steps + 1 < limit) {
+                    // Retire the taken branch and publish its refill before invoking native code.
+                    run.native_bytes = executed.cost;
+                    run.backedge = probe and !prefetch;
+                    fetch_total += fetch;
+                    run.cycles += fetch;
+                    run.steps += 1;
+                    nonsequential = false;
+                    continues = true;
+                    break;
+                }
+                executed.cost = 0;
+            }
         } else cursor += 2;
         var other: u8 = executed.cost;
         continues = executed.flow != .rom_load;
@@ -499,16 +562,6 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
         if (run.cycles >= deadline) {
             run.edge_cycles = cycles;
             break;
-        }
-        if (@import("jit/target.zig").supported and !save_pending and executed.flow == .branch and
-            op >> 8 == 0xd1 and cursor + 10 <= address - 4 and address - 4 - cursor <= 46 and
-            std.mem.readInt(u16, code.bytes[address - base - 6 ..][0..2], .little) & 0xf8ff == 0x2800 and
-            ((!prefetch and fifo.next_address == null) or (prefetch and fifo.progress == 0 and fifo.next_address == cursor + 4 and fifo.halfword_cycles == sequential)))
-        {
-            const extra = @import("jit/thumb_loop.zig").run(self, bus, cursor, code.bytes[cursor - base .. address - base - 2], limit - run.steps, deadline - run.cycles, first, sequential);
-            run.steps += extra.steps;
-            run.cycles += extra.cycles;
-            fetch_total += extra.fetch;
         }
         if (probe and executed.flow == .branch and cursor < address - 4 and !prefetch) {
             run.backedge = true;

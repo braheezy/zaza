@@ -14,6 +14,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| ziggba interrupts and Animal Snap | Moving loop detection into taken BNE handling recovered the interrupt regression (3,293 → 3,824 FPS, previously 3,845) and raised Animal Snap to 14,053 FPS against mGBA’s 11,426. [Probe counts, timings and controls](performance-experiments-archive.md#native-thumb-loop-handoff-in-the-interrupt-demo) |
 | Animal Snap | Counted Thumb loops, batched ARM copies, Mode 0 row reuse and longer-lived IRQ replay raised wall throughput from 10,152 to 13,694 FPS, ahead of mGBA at 12,405. ziggba interrupts regressed 14.0%. [Timings, validation and regressions](performance-experiments-archive.md#compiling-counted-thumb-loops-and-reusing-mode-0-rows-in-animal-snap) |
 | Animal Snap | Streaming ARM cartridge transfers and writing OAM directly raised opening throughput by 6.8%. [Copy controls and frame timings](performance-experiments-archive.md#streaming-arm-cartridge-transfers-and-oam-writes) |
 | Animal Snap | Thumb register-list transfers now stay in the ROM and IWRAM runners, and IWRAM Thumb sample reads share the ARM cartridge-read path. The checked mixer used 31% fewer host instructions in IWRAM and 19% fewer in ROM. [Measurements](performance-experiments-archive.md#streaming-thumb-sample-reads-and-accumulator-transfers) |
