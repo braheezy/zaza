@@ -4120,3 +4120,38 @@ eight. Tekken Advance still matched at frame 500, while its frame 3,000
 difference grew from 16,806 to 18,850 pixels. Searching mGBA frames 2,970–3,030 put the closest match at
 frame 3,002 before the change (6,554 differing pixels) and frame 3,003 after
 (6,524 differing pixels). A timing offset explains part of the discrepancy.
+
+### Deal or No Deal spends its opening in a BIOS copy and a RAM poll
+
+At `407ffb9` on ARM64 macOS, Deal or No Deal (USA) reached 7,669 FPS against
+mGBA’s 9,745 over 3,000 frames from direct cartridge startup (three paired
+whole-process runs, no input). All twelve sampled frames matched at GBA color
+precision. ROM SHA-256: `325d8ed603759f5c5d566bb6d10b7f8493daef1b132c4144391367df75d719c6`.
+
+Across frames 2–3,000, median process CPU time was 366.5 ms on Zaza and
+277.5 ms on mGBA. Turning off mGBA idle detection raised its time to
+812.6 ms. Its detected loop at `0x08000332` polls a signed halfword at
+`0x03000590` until it becomes nonzero. Both the CPU-time gap and the poll
+persist well beyond startup.
+
+In frames 1,001–2,000, 265 of 495 resolved Zaza guest-PC samples fell in
+the bundled BIOS copy loop at `0x448–0x454`. Another 161 fell in the RAM
+poll. These are sampled guest locations and can include device work while
+the guest PC is stationary. Independent host samples placed 321 of 1,795
+directly in ARM block-transfer dispatch or the register-word transfer helper.
+The BIOS ARM runner exits to generic dispatch for the conditional eight-word
+LDM/STM pair. Test keeping those transfers in the BIOS runner when the
+memory mapping and remaining device budget permit. Measure the poll separately.
+
+The BIOS ARM runner now reuses the mapped block-transfer implementation for
+LDM and STM. Unsupported transfers or insufficient cycle budgets fall back
+before changing guest state. In nine rotating runs with the same settings,
+the median went from 7,493 to 8,152 FPS against mGBA’s 9,441. All nine pairs
+improved. The 3,000-frame wall-time gap fell from 82.6 to 50.3 ms.
+
+All 303 unit tests passed, including a conditional eight-word EWRAM-to-VRAM
+copy compared with single stepping at the exact cycle budgets and one cycle
+short. The final framebuffer and full WAV matched stock byte for byte.
+Across ten commercial ROMs the pixel difference counts against mGBA at
+frames 500 and 3,000 were unchanged. The next target is the signed-halfword
+poll at `0x08000332`.

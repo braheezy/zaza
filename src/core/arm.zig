@@ -1116,6 +1116,10 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
                 run.steps += 1;
                 continue;
             }
+        } else if (word & 0x0e00_0000 == 0x0800_0000) {
+            if (execute) {
+                extra = runArmRamBlock(self, bus, word, budget - run.cycles - 1) orelse break;
+            }
         } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e50_00f0 == 0x0040_00b0) {
             if (execute) {
                 extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after) orelse break;

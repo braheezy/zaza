@@ -1009,6 +1009,36 @@ test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     try std.testing.expectEqualSlices(u8, &expected, machine.bus.vram[0..expected.len]);
 }
 
+test "BIOS conditional block copy matches timed execution at transfer boundaries" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0..4], 0x38b0_03fc, .little); // LDMLOIA r0!, {r2-r9}
+    std.mem.writeInt(u32, bios[4..8], 0x38a1_03fc, .little); // STMLOIA r1!, {r2-r9}
+    for ([_]bool{ false, true }) |carry| {
+        var machine: Machine = undefined;
+        machine.initBios(&.{}, &bios);
+        if (carry) machine.cpu.cpsr |= 1 << 29;
+        machine.cpu.registers[0] = Bus.ewram_base;
+        machine.cpu.registers[1] = Bus.vram_base;
+        for (0..32) |i| machine.bus.ewram[i] = @intCast(i + 1);
+        var reference = machine;
+        for (0..2) |index| {
+            const budget: u64 = if (carry) 1 else if (index == 0) 50 else 17;
+            const code = machine.bus.codeMapping(.bios);
+            try std.testing.expectEqual(0, machine.cpu.runBiosArm(&machine.bus, code, 1, budget - 1).steps);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            const run = machine.cpu.runBiosArm(&machine.bus, code, 1, budget);
+            try std.testing.expectEqual(1, run.steps);
+            machine.advanceClock(run.cycles);
+            try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        }
+    }
+}
+
 test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);
