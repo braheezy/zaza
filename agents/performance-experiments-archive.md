@@ -4741,3 +4741,37 @@ The transfer-heavy window beat both the baseline and mGBA in every run. Six sepa
 Four paired control boots per game gave Deal or No Deal 10,153 → 10,551 FPS, WarioWare, Inc. 3,406 → 3,536, The Ant Bully 3,432 → 3,476, CodeBreaker 6,405 → 6,291 and Cubix 4,054 → 4,157. CodeBreaker split its four pairs evenly.
 
 All 318 tests passed, including copies interrupted by DMA and copies crossing the VRAM mirror in tile and bitmap modes. Nine framebuffer checkpoints per ROM and the complete stereo recordings through frame 3,000 matched the previous build byte for byte on Jurassic Park III and all five controls.
+
+### Jurassic Park III jungle gameplay
+
+A fixed input replay starts a new game, selects Mark, moves the island-map cursor onto the first mission, then enters the jungle. The player jumps near the rocks before running right past the log toward the pit. Both emulators reach these landmarks. Framebuffer comparisons between emulators differ at several checkpoints, including during movement. Use this route for workload timing and compare rendering changes against the previous Zaza build at the same frames.
+
+To reproduce the route with a fresh save and the shared emibios, start with no buttons held. All numbers below are zero-based input frames. Each new mask replaces the previous one.
+
+- From 100 through 1,550, pulse Start at multiples of 100 and A halfway between, holding each for four frames.
+- From 1,600, pulse A for six frames every 24 frames through the last pulse at 4,384. At 4,400 hold Left for ten frames, then Down for eight and A for five. At 4,503 press Start for eight frames.
+- From 4,600 through 5,980, pulse A for five frames every 30 frames. From 6,000 through 8,399, hold Right and repeat an 80-frame cycle, adding A on offsets 30–41 and B on offsets 42–51.
+
+Five host profiles per emulator in frames 4,801–6,000 found Zaza spending time on the final palette lookup and conversion to packed RGB. The baseline's inner loop expanded all three five-bit channels and issued three byte stores per pixel. In a diagnostic build, 39,671 of 192,000 visible rows failed the frame's sprite snapshot check with matching palette and VRAM. A single changed sprite descriptor or affine matrix could rule out the entire OAM snapshot for the rest of the frame.
+
+The indexed compositor expands eight BGR555 colors at a time. The OAM snapshot records the exact sprite IDs covering each row alongside its existing palette-bank mask. Drawing visits those IDs in OAM order, including offscreen sprites that consume the line's cycle budget. A changed sprite or affine matrix invalidates its affected rows. Other rows can still use the snapshot.
+
+Mode 0 can also keep the composited text pixels before OBJ drawing and palette lookup. The text and effects paths share storage for each scanline. A hit restores the outgoing text-fetch latch. Eligibility requires a verified background VRAM snapshot, matching text controls, scroll and mosaic settings, window visibility and the incoming latch. Mid-frame VRAM writes suspend reuse. A host edit between frame calls can change VRAM without incrementing the guest write counter, so the frame runner also compares the snapshot bytes.
+
+In six paired runs, the sprite and color changes alone took frames 4,801–6,600 from 767.58 to 737.73 ms, against mGBA's 695.21 ms. Testing the additional text cache with batched input commands, median retired host instructions during frames 4,801–6,000 fell from 10.09 to 9.76 billion. During frames 6,001–6,600 they fell from 5.28 to 5.24 billion.
+
+Two alternatives were slower. Keeping a second palette snapshot for mid-frame changes raised median CPU time from 791.7 to 799.4 ms over frames 4,801–6,600 in four pairs. Six further pairs found that preconverting ordinary palette entries to padded four-byte colors and packing them on output took 282.1 ms over frames 6,001–6,600, against 268.3 ms on the baseline.
+
+Seven rotated runs per build on ARM64 macOS used the same BIOS, inputs and software renderer. Median process CPU time follows.
+
+| Frames | Zaza at `08234a8` | Updated Zaza | mGBA |
+| --- | ---: | ---: | ---: |
+| 4,601–4,800 | 76.21 ms | 74.02 ms | 57.02 ms |
+| 4,801–6,000 | 522.05 ms | 484.04 ms | 449.54 ms |
+| 6,001–6,600 | 272.83 ms | 262.04 ms | 259.61 ms |
+| 4,801–6,600 | 798.25 ms | 744.57 ms | 711.66 ms |
+| 201–8,400 | 3,038.85 ms | 2,924.49 ms | 2,386.85 ms |
+
+Six 3,000-frame fresh boots with no input gave median wall throughput of 3,267 → 3,299 FPS on Jurassic Park III, with mGBA at 3,903. Four alternating control pairs per title gave Advance Wars 2 4,211 → 4,396 FPS, WarioWare 3,471 → 3,661, The Ant Bully 3,457 → 3,686 and bgAffine 26,779 → 27,669. Animal Snap split its four pairs evenly at 13,487 → 13,593 median FPS.
+
+All seven paired runs improved in the active section. All 321 tests passed. The 42 framebuffer checkpoints and the full 8,400-frame replay audio (4,608,531 stereo sample frames) matched the previous Zaza build byte for byte.

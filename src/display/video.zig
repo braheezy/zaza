@@ -1,3 +1,4 @@
+//! Native GBA frame dimensions and BGR555-to-RGB conversion.
 const std = @import("std");
 
 pub const width: usize = 240;
@@ -28,6 +29,18 @@ pub fn decodeColor(color: u16) Rgb {
         .green = expandChannel(@truncate(color >> 5)),
         .blue = expandChannel(@truncate(color >> 10)),
     };
+}
+
+/// Expand eight BGR555 pixels together into the packed RGB framebuffer.
+pub inline fn decodeColors(row: *[8]Rgb, colors: @Vector(8, u16)) void {
+    const r = expandChannels(@truncate(colors));
+    const g = expandChannels(@truncate(colors >> @splat(5)));
+    const b = expandChannels(@truncate(colors >> @splat(10)));
+    inline for (0..8) |i| row[i] = .{ .red = r[i], .green = g[i], .blue = b[i] };
+}
+
+inline fn expandChannels(values: @Vector(8, u8)) @Vector(8, u8) {
+    return (values << @splat(3)) | ((values >> @splat(2)) & @as(@Vector(8, u8), @splat(7)));
 }
 
 pub fn expandChannel(channel: u5) u8 {

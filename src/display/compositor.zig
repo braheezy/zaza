@@ -13,6 +13,7 @@ const readHalf = pixels_shared.readHalf;
 const mosaicSize = pixels_shared.mosaicSize;
 const std = @import("std");
 const video = @import("video.zig");
+const TextRow = @import("text_rows.zig");
 const DisplayRegisters = @import("registers.zig");
 
 const object_layer = 4;
@@ -47,6 +48,8 @@ pub const Display = struct {
     palette: *const [1024]u8,
     oam: *const [1024]u8,
 
+    text_generation: ?u64 = null,
+    objects: ?*Sprites.ObjectSnapshot = null,
     effects_row: ?*EffectsCache.Lookup = null,
 
     const FadedPalette = struct {
@@ -85,7 +88,8 @@ pub const Display = struct {
         };
 
         valid: std.StaticBitSet(video.height) = .initEmpty(),
-        entries: [video.height]Entry = undefined,
+        // Each row is last drawn by one compositor. Both can use the same storage.
+        entries: [video.height]union(enum) { empty, text: TextRow, effects: Entry } = @splat(.empty),
         palette: [1024]u8 = @splat(0),
 
         faded_palette: FadedPalette = .{},
@@ -110,7 +114,9 @@ pub const Display = struct {
                     cache.palette = palette.*;
                     cache.valid = .initEmpty();
                 }
-                const entry = &cache.entries[lookup.y];
+                const stored = &cache.entries[lookup.y];
+                if (!lookup.was_valid) stored.* = .{ .effects = undefined };
+                const entry = &stored.effects;
                 cache.valid.set(lookup.y);
                 if (lookup.was_valid and same_palette and std.meta.eql(entry.effect, effect) and
                     std.mem.eql(u8, &entry.ranks, &ranks) and std.mem.eql(u8, &entry.masks, masks) and
@@ -163,7 +169,21 @@ pub const Display = struct {
         const front = self.frontRow(effect, y);
         const front_mask = if (front) |plan| plan.mask else null;
         var bg_indices: [4][video.width]u8 = undefined;
-        if (text_count != 0 and self.control & 0x0F00 != 0) {
+        var pixels: [video.width]PalettePixel = undefined;
+        const text_key: ?TextRow.Key = if (self.text_generation != null and front_mask != null and
+            mode == 0 and self.control & 0x0F00 != 0 and !(front.?.brightness and effect.brightness == 16)) .{
+            .vram_generation = self.text_generation.?,
+            .registers = self.registers.values[0..12].*,
+            .enabled = @intCast((self.control >> 8) & 15),
+            .visible = front_mask.? & 15,
+            .mosaic = @truncate(mosaic),
+            .incoming_latch = latch.*,
+        } else null;
+        const reused_text = if (text_key) |key| switch (self.effects_row.?.cache.entries[y]) {
+            .text => |*text| text.reuse(key, &pixels, latch),
+            else => false,
+        } else false;
+        if (!reused_text and text_count != 0 and self.control & 0x0F00 != 0) {
             self.textFetch().fetchTextLine(backgrounds[0..text_count], &bg_indices, latch, front_mask orelse 0x0F);
         }
         // Text fetches still drive the bus when a full fade makes every output identical.
@@ -190,19 +210,21 @@ pub const Display = struct {
                 if (mask & (@as(u8, 4) << @intCast(i)) == 0) bg.* = null;
             }
         }
-        var pixels: [video.width]PalettePixel = undefined;
         const bitmap_row = mode == 4 and front_only and AffineLine.fetchMode4Row(self, affine[0], &pixels);
-        if (!bitmap_row) {
+        if (!bitmap_row and !reused_text) {
             pixels = @splat(.{});
             if (front_only) {
                 for (backgrounds[0..text_count], 0..) |layer, i| {
                     if (layer) |bg| composeTextRow(&pixels, &bg_indices[i], bg);
                 }
             }
+            if (text_key) |key| self.effects_row.?.cache.entries[y] = .{
+                .text = .{ .key = key, .pixels = pixels, .outgoing_latch = latch.* },
+            };
         }
         if (self.control & (1 << 12) != 0 and (front_mask orelse 0x1F) & 0x10 != 0) {
             const sprites: Sprites = .{ .control = self.control, .oam = self.oam, .vram = self.vram };
-            sprites.drawObjects(y, mosaic, &pixels);
+            sprites.drawObjects(y, mosaic, &pixels, self.objects);
         }
 
         if (front_only) {
@@ -241,7 +263,12 @@ pub const Display = struct {
                 return;
             }
         }
-        for (row, pixels) |*output, pixel| output.* = video.decodeColor(pixel.color(self.palette));
+        for (0..video.width / 8) |group| {
+            const x = group * 8;
+            var colors: @Vector(8, u16) = undefined;
+            inline for (0..8) |i| colors[i] = pixels[x + i].color(self.palette);
+            video.decodeColors(row[x..][0..8], colors);
+        }
         if (fade != 0) adjustBrightness(row, fade);
     }
 
@@ -621,7 +648,7 @@ pub const Display = struct {
                 }
                 colors = result;
             }
-            inline for (0..8) |lane| row[lane] = video.decodeColor(colors[lane]);
+            video.decodeColors(row, colors);
         }
     };
 

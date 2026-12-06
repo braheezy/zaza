@@ -214,6 +214,8 @@ pub fn runFrame(self: *Machine, buttons: input.Buttons) !void {
 
 /// Return at the next VBlank or yield for external input when STOP suspends the LCD clock.
 pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
+    // Only a snapshot checked during this call can supply cached text layers.
+    self.scanline_cache.tiled.text_snapshot_ready = false;
     self.scanline_cache.track_palette_writes = true;
     defer {
         self.scanline_cache.track_palette_writes = false;
@@ -803,6 +805,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
+    display.objects = &cache.tiled.objects;
     // A validated tiled row already contains its final pixels and outgoing VRAM latch.
     // Check it before fetching a single text background again on the next frame.
     // Sprite evaluation is the extra cost that favors the composited cache here.
@@ -831,6 +834,8 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
             if (early_tiled or tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
                 var lookup = self.scanline_cache.effects.begin(line);
                 display.effects_row = &lookup;
+                if (early_tiled and cache.track_palette_writes and tiled.text_snapshot_ready and !tiled.needs_snapshot and !tiled.visible_vram_write)
+                    display.text_generation = tiled.text_generation;
                 display.renderLine(line, row, &self.text_bg_latch);
                 if (!early_tiled and !tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
             }
@@ -3942,6 +3947,75 @@ test "sprite coverage follows the latched canvas across HBlank" {
         const expected = video.decodeColor(if (covered) 0x001F else 0x7C00);
         try std.testing.expectEqual(expected, machine.rendered_frame[y][0]);
         try std.testing.expectEqual(!covered, machine.scanline_cache.valid.isSet(y));
+    }
+}
+
+test "composited rows track sprite moves and matrix writes between scanlines" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x1300;
+    bus.bg_enable_ready = 3;
+    bus.bg_enable_previous = 3;
+    for (0..128) |i| bus.oam[i * 8 + 1] = 2;
+    bus.writeData(u16, Bus.palette_base + 514, 0x001f);
+    // Only the left half of the affine sprite's tile is opaque.
+    for (0..8) |y| bus.writeData(u16, Bus.vram_base + 0x10000 + @as(u32, @intCast(y)) * 4, 0x1111);
+    bus.writeData(u16, Bus.oam_base + 30, 0x100);
+
+    for (0..3) |frame| {
+        bus.writeData(u16, Bus.oam_base, 0x0104);
+        bus.writeData(u16, Bus.oam_base + 6, 0x100);
+        machine.latchOam();
+        for (0..20) |y| {
+            if (frame == 1 and y == 1) bus.writeData(u16, Bus.oam_base, 0x0108);
+            if (frame == 2 and y == 1) bus.writeData(u16, Bus.oam_base + 6, 0);
+            var reference = machine.currentDisplay();
+            reference.oam = &machine.line_oam;
+            var expected: [video.width]video.Rgb = undefined;
+            var latch = machine.text_bg_latch;
+            reference.renderLine(y, &expected, &latch);
+            machine.renderAtHBlank(frame * timing.cycles_per_frame + y * timing.cycles_per_line + timing.hblank_start);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[y]);
+            try std.testing.expectEqual(latch, machine.text_bg_latch);
+            if (frame != 0 and y == 2) try std.testing.expect(machine.scanline_cache.tiled.valid.isSet(y));
+        }
+    }
+}
+
+test "cached text layers follow tile writes, scrolling, palettes and host edits" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    bus.dispcnt = 0x1340;
+    bus.bg_enable_ready = 3;
+    bus.bg_enable_previous = 3;
+    for (0..128) |i| bus.oam[i * 8 + 1] = 2;
+    bus.writeData(u16, 0x0400_0008, 0x0100);
+    bus.writeData(u16, 0x0400_000a, 0x0201);
+    for (0..8) |y| bus.writeData(u32, Bus.vram_base + @as(u32, @intCast(y * 4)), 0x12311231);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03e0);
+    bus.writeData(u16, Bus.palette_base + 6, 0x7c00);
+    machine.scanline_cache.track_palette_writes = true;
+
+    for (0..5) |frame| {
+        bus.writeData(u16, Bus.palette_base + 2, @intCast(frame + 1));
+        if (frame == 2) bus.vram[0] = 0x22;
+        if (frame == 3) bus.writeData(u16, 0x0400_0010, 1);
+        for (0..8) |y| {
+            if (frame == 4 and y == 3) bus.writeData(u32, Bus.vram_base + 12, 0x33333333);
+            var reference = machine.currentDisplay();
+            reference.oam = &machine.line_oam;
+            var expected: [video.width]video.Rgb = undefined;
+            var latch = machine.text_bg_latch;
+            reference.renderLine(y, &expected, &latch);
+            machine.renderAtHBlank(frame * timing.cycles_per_frame + y * timing.cycles_per_line + timing.hblank_start);
+            try std.testing.expectEqualSlices(video.Rgb, &expected, &machine.rendered_frame[y]);
+            try std.testing.expectEqual(latch, machine.text_bg_latch);
+        }
+        try std.testing.expect(machine.scanline_cache.effects.entries[0] == .text);
     }
 }
 

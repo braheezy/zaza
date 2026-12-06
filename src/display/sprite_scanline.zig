@@ -20,11 +20,13 @@ vram: *const [background_vram_size + object_vram_size]u8,
 pub const ObjectSnapshot = struct {
     oam: [1024]u8 = undefined,
     palette_banks: [video.height]u16 = undefined,
-    state: enum { empty, unchecked, matching, changed } = .empty,
+    candidates: [video.height][2]u64 = undefined,
+    state: enum { empty, unchecked, matching, changed, checked_rows } = .empty,
+    matching_rows: std.StaticBitSet(video.height) = .initEmpty(),
 
     pub fn update(self: *ObjectSnapshot, oam: *const [1024]u8) void {
         self.oam = oam.*;
-        objectPaletteBanks(oam, &self.palette_banks);
+        collectCoverage(oam, &self.palette_banks, &self.candidates);
         self.state = .matching;
     }
 
@@ -37,6 +39,17 @@ pub const ObjectSnapshot = struct {
         if (self.state == .unchecked)
             self.state = if (std.mem.eql(u8, &self.oam, oam)) .matching else .changed;
         return self.state == .matching;
+    }
+
+    /// A mid-frame OAM update can leave other scanlines identical to the snapshot.
+    pub fn matchesRow(self: *ObjectSnapshot, oam: *const [1024]u8, y: usize) bool {
+        if (self.matches(oam)) return true;
+        if (self.state == .changed) {
+            self.matching_rows = .initFull();
+            invalidateObjectRows(&self.matching_rows, &self.oam, oam, 0);
+            self.state = .checked_rows;
+        }
+        return self.state == .checked_rows and self.matching_rows.isSet(y);
     }
 
     pub fn hasCandidates(self: *ObjectSnapshot, oam: *const [1024]u8, y: usize) bool {
@@ -54,14 +67,23 @@ pub fn hasObjectCandidates(oam: *const [1024]u8, y: usize) bool {
 }
 
 pub fn objectPaletteBanks(oam: *const [1024]u8, banks: *[video.height]u16) void {
+    collectCoverage(oam, banks, null);
+}
+
+fn collectCoverage(oam: *const [1024]u8, banks: *[video.height]u16, candidates: ?*[video.height][2]u64) void {
     banks.* = @splat(0);
+    if (candidates) |rows| rows.* = @splat(@splat(0));
     for (0..128) |i| {
         const y: u8 = @truncate(readHalf(oam, i * 8));
         const obj = Object.onLine(oam, i, y) orelse continue;
+        const bit = @as(u64, 1) << @as(u6, @truncate(i));
         const mask = if (obj.eight_bit) @as(u16, 0xffff) else @as(u16, 1) << @intCast(obj.third >> 12);
         for (0..obj.canvas_height) |dy| {
             const line = (@as(usize, y) + dy) & 255;
-            if (line < video.height) banks[line] |= mask;
+            if (line < video.height) {
+                banks[line] |= mask;
+                if (candidates) |rows| rows[line][i / 64] |= bit;
+            }
         }
     }
 }
@@ -75,6 +97,7 @@ pub fn invalidateObjectRows(valid: *std.StaticBitSet(video.height), old: *const 
     }
     for (0..128) |i| {
         const changed = !std.mem.eql(u8, old[i * 8 ..][0..6], new[i * 8 ..][0..6]);
+        if (!changed and pages == 0 and matrices == 0) continue;
         const y: u8 = @truncate(readHalf(old, i * 8));
         if (Object.onLine(old, i, y)) |obj| {
             const matrix = @as(u32, 1) << @intCast((obj.second >> 9) & 31);
@@ -101,23 +124,38 @@ fn invalidateCanvas(valid: *std.StaticBitSet(video.height), y: usize, height: us
 }
 
 /// Evaluate OAM in order until the scanline cycle budget is exhausted.
-pub fn drawObjects(self: Sprites, y: usize, mosaic: u16, row: *[video.width]PalettePixel) void {
+pub fn drawObjects(self: Sprites, y: usize, mosaic: u16, row: *[video.width]PalettePixel, snapshot: ?*ObjectSnapshot) void {
     var cycles: usize = if (self.control & (1 << 5) != 0) 954 else 1210;
+    if (snapshot) |objects| {
+        if (objects.matchesRow(self.oam, y)) {
+            for (objects.candidates[y], 0..) |bits, group| {
+                var mask = bits;
+                while (mask != 0) : (mask &= mask - 1) {
+                    if (cycles == 0) return;
+                    self.drawCandidate(y, mosaic, row, group * 64 + @as(usize, @ctz(mask)), &cycles);
+                }
+            }
+            return;
+        }
+    }
     for (0..16) |group| {
         var mask = objectCandidates(self.oam, group * 8, @intCast(y), false);
         while (mask != 0) : (mask &= mask - 1) {
             if (cycles == 0) return;
-            const oam_index = group * 8 + @as(usize, @ctz(mask));
-            const attributes = Object.onLine(self.oam, oam_index, y) orelse continue;
-            // Invisible columns still consume the hardware scanline budget.
-            const overhead: usize = if (attributes.matrix != null) 10 else 0;
-            const pixel_cycles: usize = if (attributes.matrix != null) 2 else 1;
-            cycles -|= overhead;
-            const pixels = @min(attributes.canvas_width, cycles / pixel_cycles);
-            cycles -|= attributes.canvas_width * pixel_cycles;
-            self.drawObjectRow(attributes, mosaic, pixels, row);
+            self.drawCandidate(y, mosaic, row, group * 8 + @as(usize, @ctz(mask)), &cycles);
         }
     }
+}
+
+inline fn drawCandidate(self: Sprites, y: usize, mosaic: u16, row: *[video.width]PalettePixel, index: usize, cycles: *usize) void {
+    const attributes = Object.onLine(self.oam, index, y) orelse return;
+    // Invisible columns still consume the hardware scanline budget.
+    const overhead: usize = if (attributes.matrix != null) 10 else 0;
+    const pixel_cycles: usize = if (attributes.matrix != null) 2 else 1;
+    cycles.* -|= overhead;
+    const pixels = @min(attributes.canvas_width, cycles.* / pixel_cycles);
+    cycles.* -|= attributes.canvas_width * pixel_cycles;
+    self.drawObjectRow(attributes, mosaic, pixels, row);
 }
 
 fn drawObjectRow(self: Sprites, attributes: Object, mosaic: u16, pixels: usize, row: *[video.width]PalettePixel) void {
@@ -443,6 +481,26 @@ test "regular OBJ tiles match individual texels through clipping and priority ti
                     }
                 }
             }
+        }
+    }
+}
+
+test "latched sprite lists preserve OAM order and scanline budgets" {
+    var random = std.Random.DefaultPrng.init(691);
+    var vram: [background_vram_size + object_vram_size]u8 = undefined;
+    var oam: [1024]u8 = undefined;
+    random.random().bytes(&vram);
+    random.random().bytes(&oam);
+    var snapshot: ObjectSnapshot = .{};
+    snapshot.update(&oam);
+    for ([_]u16{ 0, 0x60 }) |control| {
+        const sprites = Sprites{ .control = control, .vram = &vram, .oam = &oam };
+        for (0..video.height) |y| {
+            var expected: [video.width]PalettePixel = @splat(.{});
+            var actual = expected;
+            sprites.drawObjects(y, 0x4200, &expected, null);
+            sprites.drawObjects(y, 0x4200, &actual, &snapshot);
+            try std.testing.expectEqualSlices(PalettePixel, &expected, &actual);
         }
     }
 }

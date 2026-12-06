@@ -18,6 +18,8 @@ const Key = struct {
     dependencies: ?Display.RowDependencies = null,
 };
 
+text_snapshot_ready: bool = false,
+text_generation: u64 = 0,
 valid: Valid = .initEmpty(),
 keys: [video.height]Key = undefined,
 needs_snapshot: bool = true,
@@ -123,6 +125,7 @@ fn vramChanged(self: *const Rows, bus: *const Bus) bool {
 
 fn begin(self: *Rows, bus: *const Bus, display: Display) void {
     self.needs_snapshot = false;
+    self.text_snapshot_ready = display.control & 0x1007 == 0x1000 and display.control & 0x0f00 != 0;
     self.frame_bg_revision = bus.bg_vram_revision;
     self.frame_obj_revision = bus.obj_vram_revision;
     if (!self.has_snapshot) {
@@ -131,7 +134,11 @@ fn begin(self: *Rows, bus: *const Bus, display: Display) void {
         self.palette = display.palette.*;
         self.has_snapshot = true;
     } else {
-        const bg = if (self.bg_revision == self.frame_bg_revision) 0 else self.changedBackgroundPages(display.vram[0..65536]);
+        // Direct host edits between frame calls do not increment the guest write counter.
+        const same_bg = self.bg_revision == self.frame_bg_revision and
+            (!self.text_snapshot_ready or std.mem.eql(u8, self.vram[0..65536], display.vram[0..65536]));
+        const bg = if (same_bg) 0 else self.changedBackgroundPages(display.vram[0..65536]);
+        if (bg != 0) self.text_generation +%= 1;
         const obj = if (self.obj_revision == self.frame_obj_revision) 0 else changedPages(1024, self.vram[65536..], display.vram[65536..]);
         const pal = changedPages(32, &self.palette, display.palette);
         const moved = !self.objects.matches(display.oam);
@@ -189,7 +196,7 @@ pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u
     if (self.needs_snapshot) self.begin(bus, display);
     if (self.vramChanged(bus)) self.visible_vram_write = true;
     if (self.visible_vram_write or !std.mem.eql(u8, &self.palette, display.palette) or
-        (display.control & 0x1000 != 0 and !self.objects.matches(display.oam)))
+        (display.control & 0x1000 != 0 and !self.objects.matchesRow(display.oam, y)))
     {
         self.valid.unset(y);
         return false;
