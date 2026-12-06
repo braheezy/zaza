@@ -73,6 +73,17 @@ pub fn cyclesUntilOverflow(self: *const Timers) u64 {
     return self.until_overflow;
 }
 
+/// Lower bound on successive overflows of each active timer when no timer can raise an IRQ.
+pub fn quietOverflowPeriod(self: *const Timers) ?u64 {
+    var period: u64 = no_deadline;
+    for (self.channels) |timer| {
+        if (timer.control & 0x80 == 0) continue;
+        if (timer.control & 0x44 != 0) return null;
+        period = @min(period, (@as(u64, 0x10000) - timer.reload) * prescalers[timer.control & 3]);
+    }
+    return if (period == no_deadline) null else period;
+}
+
 // Cascade timers only tick when a clock-driven timer overflows.
 pub fn nextOverflow(self: *const Timers) u64 {
     var earliest: u64 = std.math.maxInt(u64);

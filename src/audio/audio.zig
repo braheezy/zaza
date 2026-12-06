@@ -82,6 +82,22 @@ fn mix(self: *const Audio, left: bool, muted: u6) i16 {
     return (std.math.clamp(level, 0, 1023) - 512) * 64;
 }
 
+const refill_threshold = 3 * @sizeOf(u32);
+
+/// Number of timer clocks the routed FIFOs can consume before requesting DMA.
+pub fn clocksBeforeRefill(self: *const Audio) u8 {
+    var clocks: u8 = std.math.maxInt(u8);
+    if (!self.master_enabled) return clocks;
+    for (self.fifos, 0..) |fifo, i| {
+        const control = self.direct_control >> @intCast(8 + i * 4);
+        if (control & 3 == 0) continue;
+        if (fifo.count <= refill_threshold) return 0;
+        // The output stage drains one byte per tick and takes four queued bytes at once.
+        clocks = @min(clocks, @as(u8, fifo.output_bytes) + 1 + (fifo.count - refill_threshold - 1) / 4 * 4);
+    }
+    return clocks;
+}
+
 // Each selected timer clocks one signed PCM byte, independently of its IRQ enable.
 pub fn clockFifos(self: *Audio, overflowed: u4) u2 {
     if (!self.master_enabled) return 0;
@@ -92,7 +108,7 @@ pub fn clockFifos(self: *Audio, overflowed: u4) u2 {
         const timer: u1 = @truncate(control >> 2);
         if (overflowed & (@as(u4, 1) << timer) == 0) continue;
         // The refill decision sees queued words before the output stage takes one.
-        if (fifo.count <= 3 * @sizeOf(u32)) requests |= @as(u2, 1) << @intCast(i);
+        if (fifo.count <= refill_threshold) requests |= @as(u2, 1) << @intCast(i);
         fifo.clock();
     }
     return requests;
@@ -431,4 +447,17 @@ test "channel meters retain routed pre-mute peaks without changing captured audi
     capture.peaks = @splat(0);
     audio.measurePeaks(&capture.peaks.?);
     try std.testing.expectEqual([_]u8{0} ** 6, capture.peaks.?);
+}
+
+test "predicted quiet FIFO clocks end immediately before the first refill request" {
+    for (0..33) |queued| {
+        for (0..4) |output| {
+            var audio: Audio = .{ .master_enabled = true, .direct_control = 0x0100 };
+            audio.fifos[0].count = @intCast(queued);
+            audio.fifos[0].output_bytes = @intCast(output);
+            const quiet = audio.clocksBeforeRefill();
+            for (0..quiet) |_| try std.testing.expectEqual(0, audio.clockFifos(1));
+            try std.testing.expectEqual(1, audio.clockFifos(1));
+        }
+    }
 }

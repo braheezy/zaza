@@ -4155,3 +4155,29 @@ short. The final framebuffer and full WAV matched stock byte for byte.
 Across ten commercial ROMs the pixel difference counts against mGBA at
 frames 500 and 3,000 were unchanged. The next target is the signed-halfword
 poll at `0x08000332`.
+
+### Deal or No Deal’s RAM poll and the Direct Sound refill deadline
+
+The four-instruction Thumb loop at `0x08000332` polls a signed halfword at
+`0x03000590`. The game increments it at `0x080007C4`. In frames 1,001–2,000,
+Zaza entered the poll at its four PCs 439,546 times. It reused a cached RAM
+loop on 230,280 entries and extended it across a display edge 178,516 times.
+Returning a newly learned loop to the scheduler immediately gained only 1.1%
+over the full opening, so that trial was dropped.
+
+Timer 0 drives Direct Sound without raising an interrupt. A verified RAM poll
+now runs across quiet timer ticks up to the earliest possible FIFO refill.
+Audio still consumes every sample through the normal device clock. An enabled
+timer IRQ or cascaded timer retains the next-overflow deadline. Serial,
+display, DMA and frame boundaries still bound the run.
+
+The timing suite compares a poll against single stepping through FIFO clocks
+and a VBlank DMA wake. A separate test checks the predicted refill against
+the FIFO implementation for all queue depths and output-stage positions. All
+304 tests passed. Across the ten commercial ROMs in the sample, the final
+framebuffer and all 3,000 frames of PCM matched the prior executable byte for byte.
+
+Nine rotating whole-process runs of the 3,000-frame opening on ARM64 macOS
+gave median throughput of 8,229 FPS before, 9,966 after, and 9,434 for mGBA.
+The updated release executable beat both references in eight of nine rounds.
+Its first run took 474 ms, and the remaining eight took 298–309 ms.

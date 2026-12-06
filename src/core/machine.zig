@@ -425,12 +425,22 @@ noinline fn extendRamPoll(
     if (steps_left < loop.steps or frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
         bus.rtc != null or bus.sound_dma_requests != 0 or bus.dispstat & (1 << 4) != 0) return 0;
 
-    // frame_end is the next VBlank. Sound DMA can run at the next timer overflow.
+    // frame_end is the next VBlank. HBlank DMA could change RAM on every line.
     for (bus.dma.channels) |channel| {
         if (channel.control & Dma.enable != 0 and
             (channel.trigger() == .immediate or channel.trigger() == .hblank)) return 0;
     }
-    var until_event = @min(frame_end - self.elapsed_cycles, self.peripheralInterval());
+    var until_event = @min(frame_end - self.elapsed_cycles, bus.serial.cyclesUntilCompletion());
+    const overflow = bus.timers.cyclesUntilOverflow();
+    if (overflow < until_event) {
+        // Timers still clock the sound FIFOs during advanceClock. A poll can span
+        // their overflows until an interrupt or a FIFO refill can claim the CPU bus.
+        var interval = overflow;
+        if (bus.timers.quietOverflowPeriod()) |period| {
+            interval +|= period * bus.audio.clocksBeforeRefill();
+        }
+        until_event = @min(until_event, interval);
+    }
     const compare: u64 = bus.dispstat >> 8;
     if (bus.dispstat & (1 << 5) != 0 and compare < timing.lines_per_frame) {
         until_event = @min(until_event, timing.cyclesUntil(
@@ -1428,6 +1438,11 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         batched.advanceClock(start - batched.elapsed_cycles);
         const address = if (vblank_dma) Bus.iwram_base else Bus.ewram_base;
         if (vblank_dma) {
+            // Timer 0 clocks FIFO A every 512 cycles without raising an interrupt.
+            bus.audio.master_enabled = true;
+            bus.audio.direct_control = 0x0100;
+            for (0..8) |_| bus.audio.write(u32, 0x0400_00a0, 0x1234_5678);
+            bus.timers.write(u32, 0x0400_0100, 0x0080_fe00);
             bus.writeData(u32, Bus.ewram_base, 1);
             bus.writeData(u32, 0x0400_00D4, Bus.ewram_base);
             bus.writeData(u32, 0x0400_00D8, address);
