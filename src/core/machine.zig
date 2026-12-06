@@ -1365,6 +1365,45 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
     }
 }
 
+test "Thumb ROM literal polls preserve the fetch state at every loop phase and observe VCOUNT" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x03, 0x4b, // LDR r3, [pc, #12]
+        0x1a, 0x88, // LDRH r2, [r3]
+        0xff, 0x23, // MOVS r3, #255
+        0x13, 0x40, // ANDS r3, r2
+        0x01, 0x2b, // CMP r3, #1
+        0xf9, 0xd1, // BNE to LDR
+        0x2a, 0x24, // MOVS r4, #42
+        0xfe, 0xe7, // B to self
+        0x06, 0x00, 0x00, 0x04, // VCOUNT
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for (0..6) |phase| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            machine.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            machine.cpu.cpsr |= Cpu.thumb_bit;
+            machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
+            for (0..6 + phase) |_| try machine.stepTimed();
+            var reference = machine;
+            var cache: BatchCache(.standard) = .{};
+            const start_pc = machine.cpu.instruction_address;
+            // Populate and reuse the entry with two whole-iteration batches.
+            for (0..64) |i| {
+                const limit: usize = if (i < 2) 24 else 7;
+                const count = try machine.stepBatchCached(limit, .standard, &cache);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+                if (i == 1) try std.testing.expect(std.mem.indexOfScalar(u32, &cache.thumb.pcs, start_pc) != null);
+                if (machine.cpu.registers[4] == 42) break;
+            } else return error.VcountChangeNotObserved;
+        }
+    }
+}
+
 test "Thumb polling rechecks mirrored work RAM after an IRQ handler writes it" {
     const std = @import("std");
     const rom = [_]u8{

@@ -4181,3 +4181,46 @@ Nine rotating whole-process runs of the 3,000-frame opening on ARM64 macOS
 gave median throughput of 8,229 FPS before, 9,966 after, and 9,434 for mGBA.
 The updated release executable beat both references in eight of nine rounds.
 Its first run took 474 ms, and the remaining eight took 298–309 ms.
+
+### CodeBreaker waits for scanline 159 with a Thumb ROM literal load
+
+At `ff40b0b`, the unlicensed USA CodeBreaker image (SHA-256
+`25f233be580c705f32f98772b58d9955feee1458183b364e2f8e4ceee0fe800c`)
+reached its game list in both cores. Nine of twelve sampled frames matched
+at GBA color precision. Frame 1 differed completely, frame 1,500 differed
+at 93 pixels and frame 3,000 at 95 of 38,400 pixels. The benchmark uses no
+attached game or input. Across frames 2–3,000 Zaza used 1,698 ms CPU, mGBA
+846 ms with idle detection, and mGBA 820 ms with detection disabled.
+
+In a separate mGBA single-instruction trace starting after frame 2,800,
+390,811 of 400,000 instructions were in the six-instruction Thumb loop at
+`0x08001B92–0x08001B9C`. Each iteration loads the VCOUNT register address
+from a ROM literal, reads the scanline, masks it to eight bits and branches
+until it equals 159. A second loop waits for the line to change. In frames
+2,801–3,000 Zaza had 286/833 host samples in the Thumb interval runner and
+98/833 in a bus read. mGBA also spent host time executing the loop. Zaza’s
+poll learner accepts a stable VCOUNT read but rejects the preceding
+PC-relative word load, so it cannot learn a complete iteration.
+
+A scratch build admitted PC-relative loads from backed, ordinary ROM into
+the read-only Thumb poll learner. It used the existing bus access and the
+existing LCD deadlines. All twelve CodeBreaker frame captures and the
+complete 3,000-frame WAV matched the stock executable byte for byte.
+
+Seven rotating 3,000-frame runs per emulator on ARM64 macOS gave median FPS
+of 1,818 stock, 6,733 in the trial and 3,679 for mGBA. Across the other nine
+ROMs in the draw (three pairs each), the median per-ROM change was -0.7%,
+ranging from -4.3% to +3.2%. Before enabling this generally, check
+full CPU, fetch and bus state against single stepping at every loop phase
+and measure unsuccessful poll-learning attempts on the slower controls.
+
+The default Thumb poll learner now admits literal loads from backed cartridge
+ROM. It also checks the next sequential ROM data address when learning or
+reusing a loop, preserving that state even when a batch starts immediately
+after the literal load. The regression test starts at all six loop phases
+with Game Pak prefetch enabled and disabled, comparing CPU state, bus state
+and elapsed cycles against single stepping through the VCOUNT change.
+
+Seven rotating runs of the final release CLI gave 1,784 FPS before, 6,673
+after and 3,616 on mGBA. All twelve CodeBreaker frame captures and the full
+3,000-frame PCM recording matched stock.

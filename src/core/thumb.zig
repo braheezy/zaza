@@ -542,6 +542,7 @@ pub const PollCache = struct {
         fifo: timing.CartridgePrefetch,
         latch: u32,
         nonsequential: bool,
+        next_rom_data_address: ?u32,
         waitcnt: u16,
         addresses: [2]u32,
         values: [2]u32,
@@ -586,6 +587,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const entry = &cache.entries[slot];
     if (cache.pcs[slot] == start_pc and self.cpsr == entry.flags and bus.waitcnt == entry.waitcnt and
         bus.next_fetch_nonsequential == entry.nonsequential and bus.prefetch_word == entry.latch and
+        bus.next_rom_data_address == entry.next_rom_data_address and
         std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
         std.mem.eql(u32, self.registers[0..8], &entry.registers) and
         (entry.addresses[0] == 0 or bus.peekPollOperand(entry.addresses[0]) == entry.values[0]) and
@@ -599,7 +601,6 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
         if (n != 0) {
             entry.repeat(self, bus, n);
             bus.dma_bus_word = null;
-            bus.next_rom_data_address = null;
             return .{
                 .instructions = entry.steps * n,
                 .cycles = entry.cycles * n,
@@ -633,6 +634,7 @@ noinline fn learnThumbPoll(
     var fifo = bus.cartridge_prefetch;
     var latch = bus.prefetch_word;
     var nonsequential = bus.next_fetch_nonsequential;
+    var next_rom_data_address = bus.next_rom_data_address;
     const start_bus = bus.bus_cycles;
     const start_internal = self.internal_cycles;
     const start_rom = bus.rom_fetch_cycles;
@@ -679,7 +681,8 @@ noinline fn learnThumbPoll(
         if (self.instruction_address == start_pc and cycles < deadline and
             self.cpsr == flags and std.mem.eql(u32, self.registers[0..8], &registers) and
             std.meta.eql(self.pipeline, pipeline) and std.meta.eql(bus.cartridge_prefetch, fifo) and
-            bus.next_fetch_nonsequential == nonsequential and bus.prefetch_word == latch)
+            bus.next_fetch_nonsequential == nonsequential and bus.prefetch_word == latch and
+            bus.next_rom_data_address == next_rom_data_address)
         {
             const iteration_cycles = cycles - loop_cycles;
             const iteration_steps = count - loop_steps;
@@ -693,6 +696,7 @@ noinline fn learnThumbPoll(
                     .fifo = fifo,
                     .latch = latch,
                     .nonsequential = nonsequential,
+                    .next_rom_data_address = next_rom_data_address,
                     .waitcnt = bus.waitcnt,
                     .addresses = watched.addresses,
                     .values = .{
@@ -723,6 +727,7 @@ noinline fn learnThumbPoll(
             fifo = bus.cartridge_prefetch;
             latch = bus.prefetch_word;
             nonsequential = bus.next_fetch_nonsequential;
+            next_rom_data_address = bus.next_rom_data_address;
             loop_steps = count;
             loop_cycles = cycles;
             loop_bus = bus.bus_cycles;
@@ -742,7 +747,7 @@ noinline fn learnThumbPoll(
 inline fn pollOperation(op: u16) enum { compute, load, other } {
     return switch (op) {
         0x0000...0x43FF, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
-        0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
+        0x4800...0x4FFF, 0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
         else => .other,
     };
 }
@@ -755,10 +760,13 @@ inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64,
         .load => {
             const transfer = decodeThumbTransfer(self, op, op, self.instruction_address +% 4).?;
             const region = transfer.address >> 24;
-            if (region == 2 or region == 3) {
+            if (op & 0xf800 == 0x4800) {
+                // A backed ROM literal is immutable. Keep the timed bus read, including prefetch.
+                const offset = transfer.address & 0x01ff_ffff;
+                if (region < 8 or region >= 0x0d or offset + 4 > bus.rom.len or
+                    bus.matrix != null or bus.gpioRegister(transfer.address)) return false;
+            } else if (region == 2 or region == 3) {
                 watched.observe(transfer.address & ~@as(u32, 3));
-                advanceThumbPipeline(self, bus, self.instruction_address + 4);
-                executeThumbTransfer(self, bus, transfer);
             } else {
                 if (transfer.operation != .ldrh and transfer.operation != .ldrb) return false;
                 if (!@TypeOf(bus.*).canReadStableDisplay(transfer.address, cycles_left)) return false;
@@ -769,7 +777,10 @@ inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64,
                 else
                     bus.readStableDisplay(u16, transfer.address);
                 finishThumbLoad(self, transfer.register, value);
+                return true;
             }
+            advanceThumbPipeline(self, bus, self.instruction_address + 4);
+            executeThumbTransfer(self, bus, transfer);
         },
         .other => return false,
     }
