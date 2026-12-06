@@ -701,7 +701,17 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             }
         } else if (decodeArmDataProcessing(word) catch break) |decoded| {
             if (execute) {
-                if (decoded.destination == program_counter) break;
+                if (decoded.destination == program_counter) {
+                    // An unshifted MOV to PC refills ARM without exchanging instruction sets.
+                    if (word & 0x0fff_fff0 != 0x01a0_f000 or budget - run.cycles < 3 * fetch_cycles) break;
+                    const target = self.readRegister(@truncate(word)) & ~@as(u32, 3);
+                    if (!code.contains(target) or !code.contains(target +% 4)) break;
+                    queue = .{ code.read(u32, target), code.read(u32, target + 4) };
+                    self.instruction_address = target;
+                    run.cycles += 3 * fetch_cycles;
+                    run.steps += 1;
+                    continue;
+                }
                 const extra: u64 = @intFromBool(decoded.registerShift());
                 if (budget - run.cycles - fetch_cycles < extra) break;
                 alu.run(self, word);

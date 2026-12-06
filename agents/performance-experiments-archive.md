@@ -4292,3 +4292,23 @@ each of Ultimate Masters, Power Rangers: Time Force and WarioWare, Inc.
 produced byte-identical WAV and final BMP files. These measurements cover
 the emulator's output stage. The ARM routines games use to prepare FIFO
 data execute separately and retain their original cost.
+
+### Register jumps inside guest ARM mixers
+
+At `f3d82c6`, routing immediate signed halfword loads through the existing
+mapped halfword fast path left Ultimate Masters flat across seven paired
+1,000-frame captures. Dropped the change. Instead, the mapped ARM runner
+now follows an unshifted MOV to PC when both refill words are in its mapping
+and the three fetches fit before the deadline. Ultimate Masters uses a
+conditional form to revisit the source-sample loop. A matched synthetic
+ROM from the Famicom Zelda experiments fell from 157.5 to 66.3 host
+instructions per guest instruction, and from 20.0 to 8.4 host cycles.
+
+On ARM64 macOS, seven rotated 3,000-frame boots of Ultimate Masters gave
+2,192 FPS stock, 2,250 candidate and 2,911 mGBA (median elapsed time).
+All seven candidate boots beat stock. Across seven 1,000-frame WAV captures,
+median process CPU time changed by 432.5 → 421.7 ms on Ultimate Masters,
+197.5 → 198.3 ms on Power Rangers: Time Force, and 364.7 → 371.4 ms on
+WarioWare, Inc. WAV and final BMP matched stock for all three games.
+The differential test checks both outcomes of a conditional MOV to an
+odd address, including rejection one cycle short of a full ARM refill.

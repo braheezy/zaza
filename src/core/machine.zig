@@ -2489,6 +2489,40 @@ test "sequential ARM dispatch preserves writable lookahead, PC operands and devi
     }
 }
 
+test "mapped ARM conditional register jumps preserve ARM state and refill timing" {
+    const std = @import("std");
+    for ([_]bool{ false, true }) |taken| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const code = Bus.iwram_base;
+        machine.bus.writeData(u32, code, 0xc1a0_f00a); // MOVGT pc, r10
+        machine.bus.writeData(u32, code + 4, 0xe3a0_0001);
+        machine.bus.writeData(u32, code + 16, 0xe3a0_0002);
+        machine.cpu.registers[10] = code + 19;
+        machine.cpu.writeFlags(.{ .negative = false, .zero = !taken, .carry = false, .overflow = false });
+        machine.cpu.instruction_address = code;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        var reference = machine;
+        if (taken) {
+            const short = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, 2, false);
+            try std.testing.expectEqual(@as(usize, 0), short.steps);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        }
+        const budget: u64 = if (taken) 4 else 2;
+        const run = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 2, budget, false);
+        try std.testing.expectEqual(@as(usize, 2), run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        machine = reference;
+        try std.testing.expectEqual(@as(usize, 2), try machine.stepBatch(2));
+        try reference.stepTimed();
+        try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    }
+}
+
 test "mixed ARM work RAM runs preserve stores to code, load timing and branch refills" {
     const std = @import("std");
     var batched: Machine = undefined;
