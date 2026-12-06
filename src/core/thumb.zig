@@ -534,6 +534,7 @@ pub const PollCache = struct {
     // Most frames visit few slots. Only the PC tags need initialization.
     pcs: [slot_count]u32 = @splat(0),
     entries: [slot_count]Entry = undefined,
+    last_search: [16]struct { pc: u32 = 0, line: u16 = 0 } = @splat(.{}),
 
     pub const Entry = struct {
         registers: [8]u32,
@@ -612,6 +613,15 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     }
     const queue = self.pipeline orelse return .{};
     if (pollOperation(@truncate(queue[0])) == .other) return .{};
+    // An entry reached once per scanline can be a display callback. Give a second
+    // visit on the same line an immediate chance to discover a real busy wait.
+    if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) {
+        const visit = &cache.last_search[(start_pc >> 1) % cache.last_search.len];
+        const line = bus.vcount;
+        const recurring = visit.pc == start_pc and visit.line + 1 == line;
+        visit.* = .{ .pc = start_pc, .line = line };
+        if (recurring) return .{};
+    }
     return learnThumbPoll(self, bus, code, limit, deadline, cache, slot);
 }
 

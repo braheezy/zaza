@@ -1309,6 +1309,31 @@ test "IWRAM Thumb transfers and register operations match timed execution across
     }
 }
 
+test "a recurring HBlank callback can start a Thumb wait on its second visit" {
+    const std = @import("std");
+    const rom = [_]u8{ 0xfe, 0xe7, 0, 0, 0, 0, 0, 0 }; // B to self.
+    var machine: Machine = undefined;
+    machine.initCartridge(&rom);
+    machine.advanceClock(timing.cycles_per_line);
+    machine.cpu.cpsr |= Cpu.thumb_bit;
+    machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
+    machine.bus.writeData(u16, Bus.dispstat_address, 1 << 4);
+    machine.bus.writeData(u16, Bus.ie_address, 1 << 1);
+    var reference = machine;
+    var cache: BatchCache(.standard) = .{};
+    // Model the entry's previous visit one scanline earlier.
+    try std.testing.expect(machine.bus.vcount > 0);
+    cache.thumb.last_search[0] = .{ .pc = Bus.rom_base, .line = machine.bus.vcount - 1 };
+    for (0..2) |visit| {
+        const count = try machine.stepBatchCached(6, .standard, &cache);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expectEqual(visit == 1, cache.thumb.pcs[0] == Bus.rom_base);
+    }
+}
+
 test "Thumb polling observes HBlank DMA at the same instruction as single stepping" {
     const std = @import("std");
     const roms = [_][]const u8{

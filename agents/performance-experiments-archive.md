@@ -4406,3 +4406,39 @@ All fourteen tests in the native-filtered run passed. The full WAV and
 final BMP matched stock after 3,000 frames each of Ultimate Masters,
 Power Rangers: Time Force, WarioWare, Inc., Crash Bandicoot: The Huge
 Adventure and Golden Sun.
+
+### Cubix scanline callback and unsuccessful Thumb poll discovery
+
+At `047d9ea`, frames 1,001–2,600 of the original USA ROM used software video, the same BIOS, and no input. A probe counted 359,520 executions of the callback's final BX on Zaza. mGBA executed it 358,215 times. The executed direct branches in the routine all went forward. Its VCOUNT halfword load at `0x080298FE` accounted for all 168,289 rejected instructions in Zaza’s ordinary ROM Thumb stream in this address range. Zaza's read-only poll learner completed 1,865,758 guest instructions here, excluding its arithmetic-span shortcut. These counts overlap some scalar instruction counters.
+
+Over 40 profiled runs per emulator, 4,672 of 15,185 Zaza samples and 3,134 of 12,685 mGBA samples had the guest PC in `0x080298F4–0x08029AA2`. Scaled to the uninstrumented CPU medians, the routine accounted for about 145 versus 90 ms. This includes device work while the guest PC was in range. Zaza's Thumb interval runner accounted for about 55 ms there and mGBA's ARMRunLoop about 23 ms. Compiler inlining affects the boundaries of those symbols. [Samples by host function and guest PC](../.zig-cache/bench/cubix/attribution-summary.txt)
+
+Each isolation test used one diagnostic executable with its switch off and on, in 16 alternating pairs. All switches preserved the final framebuffer and complete stereo output through frame 2,600. The ROM was unchanged. Costs below are median paired differences for frames 1,001–2,600.
+
+| Diagnostic enabled inside the callback | CPU ms change | Host instructions change | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Skip new read-only poll searches, retaining cache hits | −17.13 | −289 million | 14/16 |
+| Complete the VCOUNT load in the normal Thumb stream when safely before the next event | −4.05 | −111 million | 10/16 |
+| Execute a predecoded handler selected by guest PC for each instruction | +22.42 | +622 million | 1/16 |
+| Group up to eight adjacent instructions with their exact fetch timing | −27.66 | −669 million | 16/16 |
+
+The grouped version also increased the cost of the disabled interpreter. In a separate 12-run comparison against the production executable, the enabled version took 485.28 ms versus 483.78 ms for production and 377.13 ms for mGBA. [Poll control](../.zig-cache/bench/cubix/poll-ab.log) · [VCOUNT control](../.zig-cache/bench/cubix/vcount-ab.log) · [Block versus production](../.zig-cache/bench/cubix/block-production.log)
+
+Selecting the compiled stream only on entry to the callback range gave 461.95 ms versus production's 469.04 ms and mGBA's 359.08 ms. The fixed-PC diagnostics serve only to isolate costs. [Entry-selected block comparison](../.zig-cache/bench/cubix/block-entry-production.log)
+
+A ROM-independent trial retained successful poll-cache hits and skipped seven subsequent searches at a PC after discovery stopped before completing one loop. Cubix took 462.10 ms versus 481.19 ms stock and 369.71 ms for mGBA (ten of twelve paired runs improved). CodeBreaker used 3.15% more CPU across frames 2–3,000 in six paired controls. A narrower cache admitting only straight-line paths observed to reach an unsupported instruction was essentially flat in Cubix (476.59 versus 478.21 ms, six of twelve pairs improved). Both trials matched production's final frame and audio through frame 2,600. Keep the normal interpreter and test triggering discovery at observed backward branches while retaining existing hits. [Generic trial](../.zig-cache/bench/cubix/generic-poll.log) · [Controls](../.zig-cache/bench/cubix/generic-controls.log) · [Straight-line trial](../.zig-cache/bench/cubix/linear-production.log)
+
+Six alternating pairs per ROM compared four discovery changes with the same production binary. Times below are median host CPU milliseconds. Each row has its own stock measurement.
+
+| Discovery change | Cubix frames 1,001–2,600, stock → trial | CodeBreaker frames 2–3,000, stock → trial |
+| --- | ---: | ---: |
+| Track the most recent backward branch in the Thumb stream, allowing first-visit loads and self-branches | 478.11 → 499.98 | 458.47 → 465.79 |
+| Remember forward paths that ended on an unsupported opcode for the rest of the frame | 472.37 → 466.12 | 452.20 → 470.80 |
+| Start new searches only at scheduling boundaries, allowing existing hits after mid-interval transfers | 472.23 → 485.35 | 451.30 → 454.04 |
+| Copy the initial register and fetch state after the first complete loop | 502.88 → 513.20 | 468.79 → 533.62 |
+
+Deferring the snapshot forces a second real iteration before a newly discovered loop can repeat. The stricter branch-tracking prototype also missed first-visit cache opportunities in the mirrored RAM, display status and self-branch tests. [Forward-path controls](../.zig-cache/bench/cubix/forward-hint.log) · [Scheduling boundary controls](../.zig-cache/bench/cubix/interval-entry.log) · [Snapshot controls](../.zig-cache/bench/cubix/defer-snapshot.log)
+
+The retained version remembers the last scanline where each of 16 tagged PCs requested discovery while HBlank IRQ generation and delivery in IE were enabled. A visit on the next scanline defers a fresh search. A second visit on the same line can immediately start one. Existing poll-cache entries are checked first. The heuristic never skips guest instructions.
+
+Six rotated runs on ARM64 macOS gave 470.08 → 460.73 ms in Cubix frames 1,001–2,600 (all six pairs improved, mGBA 361.54 ms). Across frames 2–3,000 Cubix took 731.46 → 719.84 ms and CodeBreaker took 445.89 → 449.41 ms. Six additional alternating pairs showed median paired CPU-time increases of 0.4% for WarioWare, 0.95% for The Ant Bully and 3.7% for ziggba interrupts (all six interrupt runs slowed). Both Cubix and CodeBreaker final framebuffers and complete WAV captures through frame 3,000 matched production byte for byte. [Timings](../.zig-cache/bench/cubix/scanline-final.log) · [Additional controls](../.zig-cache/bench/cubix/scanline-controls.log)
