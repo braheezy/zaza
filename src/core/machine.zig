@@ -539,8 +539,8 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const q = cpu.pipeline.?;
     // Positive immediate offset, no writeback. Keep the address independent of the load.
     if (q[1] & 0xfff0f000 != 0xe3500000) return 0;
-    const displacement = if (q[0] & 0xfff00000 == 0xe5900000)
-        q[0] & 0xfff // LDR immediate
+    const displacement = if (q[0] & 0xffb00000 == 0xe5900000)
+        q[0] & 0xfff // LDR or LDRB immediate
     else if (q[0] & 0xfff000f0 == 0xe1d000b0)
         ((q[0] >> 4) & 0xf0) | (q[0] & 0xf) // LDRH split immediate
     else
@@ -904,34 +904,40 @@ test "ARM cartridge word copies agree with timed steps across sprite and RAM wri
     }
 }
 
-test "ARM halfword RAM poll observes HBlank DMA on the same iteration as single stepping" {
+test "ARM byte and halfword RAM polls observe HBlank DMA on the same iteration as single stepping" {
     const std = @import("std");
-    const words = [_]u32{
-        0xe1d10bb4, 0xe3500000, 0x0afffffc, // LDRH r0,[r1,#0xb4]; CMP; BEQ
-        0xe3a0402a, 0xeafffffe, 0,
-        0,
-    };
-    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |base| {
-        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
-            var batched: Machine = undefined;
-            batched.initCartridge(std.mem.asBytes(&words));
-            const bus = &batched.bus;
-            batched.cpu.registers[1] = base;
-            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
-            bus.writeData(u32, Bus.iwram_base, 1);
-            bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
-            bus.writeData(u32, 0x0400_00D8, base + 0xb4);
-            bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
-            var reference = batched;
-            for (0..64) |_| {
-                const steps = try batched.stepBatch(37);
-                for (0..steps) |_| try reference.stepTimed();
-                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
-                try std.testing.expectEqualDeep(reference.bus, batched.bus);
-                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
-                try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
-                if (batched.cpu.registers[4] == 42) break;
-            } else return error.ExpectedDmaWake;
+    for ([_]u32{ 0xe5d100b5, 0xe1d10bb4 }) |load| {
+        const words = [_]u32{
+            load,       0xe3500000, 0x0afffffc, // Load byte at +0xb5 or halfword at +0xb4; CMP; BEQ
+            0xe3a0402a, 0xeafffffe, 0,
+            0,
+        };
+        for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |base| {
+            for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+                var batched: Machine = undefined;
+                batched.initCartridge(std.mem.asBytes(&words));
+                const bus = &batched.bus;
+                batched.cpu.registers[1] = base;
+                bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+                bus.writeData(u32, Bus.iwram_base, 0x0100);
+                if (load == 0xe5d100b5) bus.writeData(u8, base + 0xb4, 0x5a);
+                bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+                bus.writeData(u32, 0x0400_00D8, base + 0xb4);
+                bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+                var reference = batched;
+                for (0..64) |_| {
+                    const steps = try batched.stepBatch(37);
+                    for (0..steps) |_| try reference.stepTimed();
+                    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                    try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+                    if (batched.cpu.registers[4] == 42) {
+                        try std.testing.expectEqual(@as(u32, if (load == 0xe5d100b5) 1 else 0x0100), batched.cpu.registers[0]);
+                        break;
+                    }
+                } else return error.ExpectedDmaWake;
+            }
         }
     }
 }

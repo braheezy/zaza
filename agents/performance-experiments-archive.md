@@ -4775,3 +4775,44 @@ Seven rotated runs per build on ARM64 macOS used the same BIOS, inputs and softw
 Six 3,000-frame fresh boots with no input gave median wall throughput of 3,267 → 3,299 FPS on Jurassic Park III, with mGBA at 3,903. Four alternating control pairs per title gave Advance Wars 2 4,211 → 4,396 FPS, WarioWare 3,471 → 3,661, The Ant Bully 3,457 → 3,686 and bgAffine 26,779 → 27,669. Animal Snap split its four pairs evenly at 13,487 → 13,593 median FPS.
 
 All seven paired runs improved in the active section. All 321 tests passed. The 42 framebuffer checkpoints and the full 8,400-frame replay audio (4,608,531 stereo sample frames) matched the previous Zaza build byte for byte.
+
+### Jurassic Park III record scan at 0x0801EE4A
+
+On the first-mission replay at `10ddbb7`, the Thumb loop walks 12-byte records at `0x020000E0`. It reads byte flags and compares halfword coordinates. On frame 5,001 it visited all 68 records. Sixty-four took the same branch at `0x0801EE62`. Neither the nested call nor the store clearing a record flag executed. Both emulators executed the same number of instructions at every PC from the loop head through its exit on that frame.
+
+| Gameplay frames | Zaza scans | mGBA scans | Zaza records | mGBA records |
+| --- | ---: | ---: | ---: | ---: |
+| 4,801–6,000 | 1,182 | 1,200 | 80,376 | 81,600 |
+| 6,001–6,600 | 599 | 599 | 40,732 | 40,732 |
+
+The first scan occurred on frame 4,789 on mGBA and 4,819 on Zaza. From 4,819 through 6,000 both called the routine at `0x0801EFF4` once per frame and completed one scan. Zaza did not enter that caller during the preceding 18 frames of the measured window. Entry, loop-tail and exit counters agreed in the normal CPU runners. Independent instruction stepping confirmed the counts for frames 4,801–6,000. Each counter build matched all 33 framebuffer checkpoints through frame 6,600 against its own uninstrumented build.
+
+To compare equal work, a local fixture restores the registers, work RAM and WAITCNT captured at the first record on frame 5,001. It repeats the original cartridge instructions with the display blank and gameplay IRQs disabled. Both cores reproduced the live scan's per-PC counts, including 3,228 Thumb instructions before the exit. Nine alternating ReleaseFast and mGBA runs on ARM64 macOS measured process CPU time over 1,000 display frames after 100 frames of warmup. The denominator is the completed scan count on each emulator. The timing includes the register reload and loop driver.
+
+| Median per completed scan | Zaza | mGBA |
+| --- | ---: | ---: |
+| CPU time per 68 records | 14.89 µs | 11.86 µs |
+| CPU time per record | 219 ns | 174 ns |
+| Retired host instructions per scan | 341,472 | 220,815 |
+
+Seven alternating runs of the uninstrumented builds isolated frames 4,819–6,000, when both performed exactly 1,182 scans. Median process CPU time was 460.28 ms on Zaza and 428.51 ms on mGBA. Matching mGBA's isolated cost per scan would recover about 3.6 ms of this 31.8 ms gap, assuming the fixture's advantage carries into gameplay. Samples taken with the guest PC inside the loop also included rendering and device service.
+
+Three input controls each produced the same first-scan frames. One removed the A press at input frame 4,780, another removed the press at 4,810, and a third added a five-frame press at 4,795. The source of the earlier mission-entry divergence remains open.
+
+CLI feature idea: allow a replay to count visits to selected guest instruction addresses over a specified frame range. This investigation needed private counter builds to distinguish execution cost from visit frequency.
+
+### Jurassic Park III briefing input and mission entry
+
+At `10ddbb7`, both emulators accepted the island-map selection on display frame 4,450, started loading the briefing on 4,523 and first updated it on 4,546. The first missed briefing update on Zaza was frame 4,565. The game draws its text incrementally and checks for a **new** A press only after the page is ready. The page became ready on mGBA on frame 4,601, when A was first pressed, and on Zaza on 4,602, when A was already held. Zaza accepted the next press on 4,631.
+
+| First jungle milestone, original replay | Zaza display frame | mGBA display frame |
+| --- | ---: | ---: |
+| Level initialization at `0x0800F59C` | 4,739 | 4,709 |
+| Final initialization at `0x0800F648` | 4,801 | 4,771 |
+| Gameplay update at `0x0800FACC` and first record scan | 4,819 | 4,789 |
+
+The one-frame difference is visible in guest cycles. During the briefing update on frame 4,564, Zaza entered the game's Timer 1 audio callback twice, consuming 35,209 guest cycles between callback entry and return. mGBA entered it once for 17,535 cycles. Both then requested the same 2 KiB BIOS CpuSet transfer from `0x02000000` to VRAM at `0x0600D800`. Zaza started the copy about 8,600 cycles before the VBlank callback set the game's flag. mGBA started about 23,900 cycles before it. After the copy, the main loop clears the flag at `0x08000464` and waits for it to be set again. mGBA cleared it about 6,900 cycles **before** the callback, and Zaza about 33,600 cycles **after** it. Zaza consequently waited one more VBlank. These timings establish the order of guest events. Which timer phase matches hardware is unverified.
+
+Two fresh-save controls changed only the five-frame A press at zero-based input frame 4,600. Moving it to 4,603 made both cores enter gameplay on display frame 4,789. Removing it made both enter on 4,819. All three schedules took 80 frames from the start of level initialization to the first gameplay update on both cores. The original instrumented runs matched their respective uninstrumented framebuffer checkpoints every 200 frames through 4,800.
+
+Use the press at 4,603 for new cross-emulator jungle benchmarks. On that schedule both cores visited the gameplay update and record-scan caller on every frame from 4,789 through 6,000. Seven alternating runs per emulator on ARM64 macOS measured median process CPU time of 471.72 ms on Zaza and 437.69 ms on mGBA over frames 4,801–6,000. That leaves a 34.03 ms gap over 1,200 aligned updates.

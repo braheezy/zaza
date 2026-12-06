@@ -192,7 +192,7 @@ in mGBA.
 Pairs below give a duration in display frames and the buttons held during that
 interval. Apply the same pairs to each core.
 
-- **Jurassic Park III jungle.** Start with a fresh save. Measure frames 4,801–6,600 during the first mission. [Frame-by-frame input schedule](performance-experiments-archive.md#jurassic-park-iii-jungle-gameplay)
+- **Jurassic Park III jungle.** Start with a fresh save and follow the [original input schedule](performance-experiments-archive.md#jurassic-park-iii-jungle-gameplay). For cross-emulator comparisons, move the five-frame A press at input frame 4,600 to 4,603. Release at 4,608 and resume the original schedule at 4,630. Both cores then enter gameplay on display frame 4,789. Frames 4,801–6,000 cover the same 1,200 jungle updates. [Mission-entry controls](performance-experiments-archive.md#jurassic-park-iii-briefing-input-and-mission-entry)
 - **Pallet Town.** Start with the local `zig-out/agent/leafgreen/pallet-town.sav`
   described in [Embedding libzaza](embedding.md). Step 700 with no input,
   repeat `4 A, 32 none` thirty times, then step 180 with no input. Measure
