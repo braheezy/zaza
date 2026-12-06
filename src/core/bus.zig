@@ -817,16 +817,20 @@ inline fn readVram(self: *Bus, comptime T: type, address: u32) T {
 
 /// Contiguous aligned words for a CPU block transfer within a single mapped RAM bank.
 pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
-    const aligned = address & ~@as(u32, 3);
+    return self.ramTransferSpan(u32, address, count);
+}
+
+/// Return a contiguous span only when all transfers fit in the same physical mapping.
+pub fn ramTransferSpan(self: *Bus, comptime T: type, address: u32, count: u32) ?[]u8 {
+    const aligned = address & ~@as(u32, @sizeOf(T) - 1);
     const tail = switch (aligned >> 24) {
         0x02 => self.ewram[aligned % ewram_size_bytes ..],
         0x03 => self.iwram[aligned % iwram_size_bytes ..],
         0x06 => self.vram[self.vramOffset(aligned) orelse return null ..],
         else => return null,
     };
-    const length = count * 4;
-    if (length > tail.len) return null;
-    return tail[0..length];
+    if (count > tail.len / @sizeOf(T)) return null;
+    return tail[0 .. @as(usize, count) * @sizeOf(T)];
 }
 
 /// Charge a stack transfer and expose its words only within one physical IWRAM bank.

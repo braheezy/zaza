@@ -1110,6 +1110,31 @@ test "BIOS CpuSet halfword copies observe HBlank DMA during the transfer" {
     }
 }
 
+test "BIOS halfword copies respect the end of mapped VRAM in tile and bitmap modes" {
+    const std = @import("std");
+    const rom = [_]u8{ 0, 0, 0x0b, 0xef, 0xfe, 0xff, 0xff, 0xea };
+    for ([_]u16{ 0, 3 }) |mode| {
+        var machine: Machine = undefined;
+        machine.initCartridgeWithBios(&rom, @embedFile("emibios"));
+        machine.bus.dispcnt = mode;
+        machine.cpu.registers[0] = Bus.iwram_base;
+        machine.cpu.registers[1] = Bus.vram_base + machine.bus.vram.len - 10;
+        machine.cpu.registers[2] = 32;
+        for (machine.bus.iwram[0..64], 0..) |*byte, i| byte.* = @intCast(i + 1);
+        var reference = machine;
+        for (0..128) |i| {
+            const count = try machine.stepBatch(17 + i % 47);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+        } else return error.BiosDidNotReturn;
+        try std.testing.expectEqualSlices(u8, machine.bus.iwram[0..10], machine.bus.vram[machine.bus.vram.len - 10 ..]);
+        try std.testing.expectEqual(@as(u8, if (mode == 0) 11 else 0), machine.bus.vram[0x10000]);
+    }
+}
+
 test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     const std = @import("std");
     const bios = @embedFile("emibios");

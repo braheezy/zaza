@@ -4718,3 +4718,26 @@ Six rotated ReleaseFast runs per build on ARM64 macOS used the same BIOS, softwa
 Kept the version that caches both outcomes so inconclusive paths can avoid rescanning. It improved on the baseline in all six pairs for each window. Six separate 3,000-frame boots gave 2,761 → 2,984 median wall FPS, with mGBA at 3,849. Four pairs per control gave Deal or No Deal 10,304 → 10,288 FPS, WarioWare, Inc. 3,365 → 3,346, The Ant Bully 3,476 → 3,433, CodeBreaker 6,610 → 6,576 and Cubix 3,861 → 3,899.
 
 All 317 tests passed. A machine test compares CPU, bus and clock state against timed steps for a forward branch that skips a store and leads to either another store or a genuine loop. On all six ROMs, seven framebuffer captures per game and the full stereo recording through frame 3,000 matched the baseline byte for byte.
+
+### Batching BIOS halfword copies to video RAM
+
+The late Jurassic Park III: The DNA Factor opening repeatedly uploads 2 KiB and 4 KiB from EWRAM to VRAM with BIOS CpuSet. At `3d1e2f4` the mapped interpreter handled the individual Thumb instructions. Each halfword still needed six instruction dispatches, two branch refill fetches, an address check for each transfer and a video revision update.
+
+The BIOS Thumb runner now verifies the six live instructions following a taken back edge and decodes their register operands. When the complete source and destination spans are contiguous work RAM and VRAM, it copies whole iterations up to the next device event or instruction limit. The copy charges the individual fetch, load, store and internal cycles and advances the BG and OBJ revisions by their respective write counts. The ordinary interpreter handles the loop exit and any partial iteration. This applies to firmware using that instruction sequence across cartridges.
+
+A separate twelve-profile comparison in frames 1,501–1,700 on the initial batching build put visible-line rendering at roughly 8 ms on each emulator. The cartridge decoder around `0x08003984` copies bytes from earlier in its output and updates a halfword index in IWRAM. Its 256-byte code region accounted for about 5.0 ms on Zaza and 3.5 ms on mGBA in a guest-PC sampling run. This was a small part of the roughly 19 ms difference in that window.
+
+Six rotated runs per build on ARM64 macOS used the same BIOS, software renderer and no input. Median process CPU time:
+
+| Frames | Zaza at `3d1e2f4` | Batched copies | mGBA |
+| --- | ---: | ---: | ---: |
+| 101–1,100 | 243.86 ms | 244.77 ms | 132.70 ms |
+| 1,501–1,700 | 70.74 ms | 73.08 ms | 54.78 ms |
+| 2,501–2,700 | 103.38 ms | 70.42 ms | 74.33 ms |
+| 2–3,000 | 987.57 ms | 927.57 ms | 709.62 ms |
+
+The transfer-heavy window beat both the baseline and mGBA in every run. Six separate fresh 3,000-frame boots raised median wall throughput from 2,914 to 3,155 FPS, against 3,824 for mGBA.
+
+Four paired control boots per game gave Deal or No Deal 10,153 → 10,551 FPS, WarioWare, Inc. 3,406 → 3,536, The Ant Bully 3,432 → 3,476, CodeBreaker 6,405 → 6,291 and Cubix 4,054 → 4,157. CodeBreaker split its four pairs evenly.
+
+All 318 tests passed, including copies interrupted by DMA and copies crossing the VRAM mirror in tile and bitmap modes. Nine framebuffer checkpoints per ROM and the complete stereo recordings through frame 3,000 matched the previous build byte for byte on Jurassic Park III and all five controls.
