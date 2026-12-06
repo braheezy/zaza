@@ -659,3 +659,65 @@ test "native signed ROM interpolation preserves the deadline and rolls back a fa
         try std.testing.expectEqualDeep(ref, cpu);
     }
 }
+
+test "native halfword arithmetic preserves ordered writes and guarded exits" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    const ref_bus = try alloc.create(Bus);
+    defer alloc.destroy(ref_bus);
+    const words = [_]u32{
+        0xe1d3_50f2, // LDRSH r5,[r3,#2]
+        0xe095_5004, // ADDS r5,r5,r4
+        0xe1c3_50b0, // STRH r5,[r3]
+        0xe1d3_70b0, // LDRH r7,[r3] observes that write
+        0xe087_7004, // ADD r7,r7,r4
+        0xe0c3_70b6, // STRH r7,[r3],#6
+    };
+    const Case = enum { exact, short, limit, odd, mirror, code, queued_successor, io, changed };
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |bank| {
+        for (std.enums.values(Case)) |case| {
+            bus.* = .{ .rom = &.{} };
+            const addr = bank + 0x1000;
+            for (words, 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(4 * i)), w);
+            bus.writeData(u16, addr + 2, 0x8001);
+            var queue = words[0..2].*;
+            cache.discover(bus, base, queue, (base & 0x7fff) >> 2);
+            var cpu = Cpu{ .instruction_address = base, .pipeline = queue, .cpsr = 0x1f };
+            cpu.registers[3] = switch (case) {
+                .odd => addr + 1,
+                .mirror => bank + (if (bank == Bus.iwram_base) @as(u32, 0x7ffe) else 0x3fffe),
+                .code => base + 0x8000,
+                .queued_successor => base + 0x8000 + words.len * 4 + 4,
+                .io => 0x0400_0000,
+                else => addr,
+            };
+            cpu.registers[4] = 2;
+            if (case == .changed) bus.writeData(u32, base + 8, 0xe1a0_0000);
+            ref_bus.* = bus.*;
+            var ref = cpu;
+            const cycles: u64 = if (bank == Bus.iwram_base) 12 else 20;
+            const part = Native.execute(cache, &cpu, bus, &queue, words.len - @intFromBool(case == .limit), cycles - @intFromBool(case == .short));
+            if (case == .exact) {
+                const run = part orelse return error.ExpectedNativeHalfwords;
+                const before = ref_bus.bus_cycles;
+                for (words) |_| try ref.step(ref_bus);
+                try std.testing.expectEqual(words.len, run.steps);
+                try std.testing.expectEqual(ref_bus.bus_cycles - before + ref.internal_cycles, run.cycles);
+                cpu.pipeline = queue;
+            } else {
+                try std.testing.expect(part == null);
+                try std.testing.expectEqual(words[0..2].*, queue);
+            }
+            try std.testing.expectEqualDeep(ref, cpu);
+            try std.testing.expectEqual(ref_bus.iwram_data_cycles, bus.iwram_data_cycles);
+            try std.testing.expectEqualSlices(u8, &ref_bus.iwram, &bus.iwram);
+            try std.testing.expectEqualSlices(u8, &ref_bus.ewram, &bus.ewram);
+        }
+    }
+}

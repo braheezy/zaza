@@ -4312,3 +4312,64 @@ median process CPU time changed by 432.5 → 421.7 ms on Ultimate Masters,
 WarioWare, Inc. WAV and final BMP matched stock for all three games.
 The differential test checks both outcomes of a conditional MOV to an
 odd address, including rejection one cycle short of a full ARM refill.
+
+### Ultimate Masters after the register-jump change
+
+At `6423437`, five interleaved ARM64 macOS CPU-time runs from fresh boot
+with no input and software video measured 1,149.6 ms on Zaza and 835.6 ms
+on mGBA for frames 2–3,000. Frames 501–1,000 took 202.1 and 147.8 ms.
+Forty separate sampling runs per core attributed approximately 46.7 vs
+27.5 ms to the voice loop at `0x03004E20–0x03004E70` and 25.4 vs 14.6 ms
+to the output loop at `0x03004D00–0x03004D5C`. These estimates use the
+sampled guest PC with an active ARM execution or transfer host function,
+scaled by uninstrumented process CPU time. Device and rendering work
+at the same guest PCs is excluded.
+
+Separate counters found 2,300,519 successful native entries in 5,357,404
+JIT probes in the voice loop, retiring 5,389,485 guest instructions.
+In the output loop, 693,264 of 3,502,165 probes succeeded and retired
+1,386,528 instructions. All observed visits had a live JIT cache. The
+guest ran in system mode at all attributed mixer samples.
+
+Two independent sets of twelve rotated runs suppressed native block entries
+by their starting guest PC only during frames 501–1,000. Suppressing voice
+entries changed median paired window time by +0.02 and −0.41 ms. Suppressing
+the output-loop entries saved 1.81 and 1.28 ms. Suppressing all mixer entries
+saved 4.17 and 3.05 ms. End-frame BMPs matched within both sets.
+This control includes the diagnostic range check in every configuration.
+
+Inside the voice loop, the stereo accumulator loads, additions and stores
+at `0x03004E44–0x03004E58` accounted for about 20.5 vs 10.9 ms under the
+same sampling method. A general JIT experiment should keep a work-RAM
+load, arithmetic and store within one native block. Measure block length,
+the accumulator span and the whole window, with deadline and code-alias
+checks, before extending the approach.
+
+### Compiling work-RAM halfword arithmetic across loads and stores
+
+Against `6423437`, the ARM64 JIT compiles straight-line ARM blocks that
+load signed or unsigned halfwords, do register arithmetic, and store
+halfwords relative to a common base. It checks the whole work-RAM span,
+instruction limit and device budget before writing. IWRAM mirrors that
+overlap the code or either prefetched successor fall back. No ROM identity
+or guest address participates in production dispatch.
+
+In seven rotated 3,000-frame Ultimate Masters boots, stock reached 2,391
+FPS, the candidate 2,604 and mGBA 3,058. All seven paired boots improved.
+In twelve alternating measurements of frames 501–1,000, median process CPU
+time fell from 227.2 to 203.0 ms and retired host instructions from 4.69
+to 4.29 billion. Counters recorded 503,225 entries retiring 3,002,844
+guest instructions in the new traces, all starting in the stereo
+accumulator sequence. A standalone checked ROM repeating the six
+accumulator instructions plus pointer reset and loop control fell from
+141.9 to 54.2 retired host instructions per guest instruction.
+
+Across seven paired 1,000-frame WAV captures, median process CPU time
+changed by 393.2 → 370.3 ms on Ultimate Masters, 191.5 → 189.7 ms on
+Power Rangers: Time Force, and 356.2 → 362.3 ms on WarioWare, Inc.
+Across 3,000 frames each, the full WAV and final BMP matched stock for
+these three games, Crash Bandicoot: The Huge Adventure and Golden Sun.
+
+A same-binary control suppressed only new trace compilation at accumulator
+entry PCs. Enabling those entries saved a median paired 21.1 ms in twelve
+alternating 500-frame windows and reproduced the same final framebuffer.
