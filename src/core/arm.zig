@@ -1073,6 +1073,91 @@ fn runArmRamTransfer(
     return cycles;
 }
 
+/// Run immediate word transfers, arithmetic and local branches while every bus beat fits before the deadline.
+pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    var queue = cpu.pipeline orelse return .{};
+    if (bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
+    const alu = ArmAlu.init(cpu, cpu.mode() == .system or cpu.mode() == .user);
+    var run: InstructionRun = .{};
+    const window: u2 = @truncate(cpu.instruction_address >> 25);
+    const first = timing.gamePakAccessCycles(u32, .nonsequential, bus.waitcnt, window);
+    const sequential = timing.gamePakAccessCycles(u32, .sequential, bus.waitcnt, window);
+    const half = sequential / 2;
+    const prefetch = bus.prefetchEnabled();
+    var fifo = bus.cartridge_prefetch;
+    var nonsequential = bus.next_fetch_nonsequential;
+    var fetch_total: u64 = 0;
+    const start_internal = cpu.internal_cycles;
+    // Three cartridge word fetches at the slowest WAITCNT fit in 64 cycles.
+    while (run.steps < limit and budget - run.cycles >= 64) {
+        const pc = cpu.instruction_address;
+        const offset = pc & 0x01ff_ffff;
+        if (offset + 12 > bus.rom.len or offset + 12 > 0x0200_0000) break;
+        const word = queue[0];
+        const cond: u4 = @truncate(word >> 28);
+        if (cond == 15) break;
+        const execute = cond == 14 or conditionPassed(cond, cpu.readFlags());
+        var next_pc = pc + 4;
+        var branch = false;
+        var data_cycles: u8 = 0;
+        var internal: u8 = 0;
+        if (word & 0x0e40_0000 == 0x0400_0000) {
+            if (execute) {
+                const transfer = @call(.always_inline, decodeArmTransfer, .{ cpu, word & ~@as(u32, 0x0240_0000), false }) catch break;
+                if (transfer.data_register == program_counter or transfer.base_register == program_counter) break;
+                const region = transfer.address >> 24;
+                if (region != 2 and region != 3 and (region != 7 or transfer.load)) break;
+                const cycles = cpu.accessRam(bus, .work_and_video, .word, transfer.address, transfer.data_register, transfer.load, 63) orelse break;
+                internal = @intFromBool(transfer.load);
+                data_cycles = cycles - internal;
+                if (transfer.writeback and (!transfer.load or transfer.data_register != transfer.base_register))
+                    cpu.writeGeneralRegister(transfer.base_register, transfer.updated_base);
+            }
+        } else if (word & 0x0f00_0000 == 0x0a00_0000) {
+            if (execute) {
+                const target = armBranchTarget(pc, word);
+                if ((pc ^ target) >> 25 != 0 or (target & 0x01ff_ffff) + 8 > bus.rom.len or target & 0x1ffff == 0x1fffc or target +% 8 == pc) break;
+                next_pc = target;
+                branch = true;
+            }
+        } else {
+            const decoded = (decodeArmDataProcessing(word) catch break) orelse break;
+            if (decoded.registerShift() or decoded.destination == program_counter) break;
+            if (execute) alu.run(cpu, word);
+        }
+        const fetch_address = pc + 8;
+        const miss = if (nonsequential or fetch_address & 0x1ffff == 0) first else sequential;
+        var fetch = if (prefetch) fifo.fetch(u32, fetch_address, .sequential, miss, half) else miss;
+        if (branch) {
+            const refill: u8 = if (prefetch) fifo.fetch(u32, next_pc, .nonsequential, first, half) else first;
+            fetch += refill + sequential;
+            if (prefetch) fifo.next_address = next_pc + 8;
+            const target_offset = next_pc & 0x01ff_ffff;
+            const pair = std.mem.readInt(u64, bus.rom[target_offset..][0..8], .little);
+            queue = .{ @truncate(pair), @truncate(pair >> 32) };
+        } else queue = .{ queue[1], std.mem.readInt(u32, bus.rom[offset + 8 ..][0..4], .little) };
+        nonsequential = data_cycles != 0;
+        fifo.advance(data_cycles + internal);
+        cpu.instruction_address = next_pc;
+        run.steps += 1;
+        fetch_total += fetch;
+        run.cycles += @as(u64, fetch) + data_cycles + internal;
+    }
+    if (run.steps != 0) {
+        const internal = cpu.internal_cycles - start_internal;
+        bus.bus_cycles += run.cycles - internal;
+        bus.cpu_internal_cycles += internal;
+        bus.rom_fetch_cycles += fetch_total;
+        bus.cartridge_prefetch = fifo;
+        bus.next_fetch_nonsequential = nonsequential;
+        bus.next_rom_data_address = null;
+        bus.prefetch_word = queue[1];
+        bus.dma_bus_word = null;
+        cpu.pipeline = queue;
+    }
+    return run;
+}
+
 /// Each BIOS fetch costs one cycle. Work from the live queue, publishing the
 /// final fetch latch and bus state when a budget or unsupported opcode ends the span.
 pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {

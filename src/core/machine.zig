@@ -583,7 +583,12 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
     var count: usize = 0;
     while (count < limit) {
         if (!pending_irq and mapping == .rom) {
-            const span = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
+            const remaining = bus.batch_deadline - self.elapsed_cycles -| 1;
+            const queue = self.cpu.pipeline orelse return error.PipelineNotReady;
+            const span = if (queue[0] & 0x0e40_0000 == 0x0400_0000)
+                @import("arm.zig").runRomTransfers(&self.cpu, bus, limit - count, remaining)
+            else
+                self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, remaining);
             count += span.steps;
             self.elapsed_cycles += span.cycles;
             bus.deferred_cycles += span.cycles;
@@ -840,6 +845,33 @@ test "ARM cartridge loops preserve pixel writes and observe a changed RAM poll" 
             try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
         }
         try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0x80, 0x80, 0x22, 0xff, 0, 3 }, machine.bus.vram[0..8]);
+    }
+}
+
+test "ARM cartridge word copies agree with timed steps across sprite and RAM writes" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe4903004, 0xe4813004, 0xe2522004, 0x1afffffb, // LDR; STR; SUBS; BNE
+        0xeafffffe, 0,          0,
+    };
+    for ([_]u32{ Bus.oam_base + 0x3fd, Bus.iwram_base + 0x7ffe }) |dst| {
+        for ([_]u16{ 0, 0x4014, 0x4317 }) |waitcnt| {
+            var machine: Machine = undefined;
+            machine.initCartridge(std.mem.asBytes(&words));
+            machine.bus.waitcnt = waitcnt;
+            machine.cpu.registers[0..3].* = .{ Bus.ewram_base + 1, dst, 512 };
+            for (machine.bus.ewram[0..516], 0..) |*v, n| v.* = @truncate(n);
+            var reference = machine;
+            for (0..128) |i| {
+                const counts = [_]usize{ 1, 2, 3, 13, 64 };
+                const steps = try machine.stepBatch(counts[i % counts.len]);
+                for (0..steps) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+                if (machine.cpu.registers[2] == 0) break;
+            } else return error.CopyDidNotFinish;
+        }
     }
 }
 

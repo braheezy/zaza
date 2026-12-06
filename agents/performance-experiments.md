@@ -14,6 +14,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Animal Snap | Streaming ARM cartridge transfers and writing OAM directly raised opening throughput by 6.8%. [Copy controls and frame timings](performance-experiments-archive.md#streaming-arm-cartridge-transfers-and-oam-writes) |
 | Animal Snap | Thumb register-list transfers now stay in the ROM and IWRAM runners, and IWRAM Thumb sample reads share the ARM cartridge-read path. The checked mixer used 31% fewer host instructions in IWRAM and 19% fewer in ROM. [Measurements](performance-experiments-archive.md#streaming-thumb-sample-reads-and-accumulator-transfers) |
 | F1 2002 and IRQ mixers | The ordinary IWRAM ARM JIT now runs in IRQ mode. F1, Power Rangers and Crash all gained throughput. [Benchmarks and coverage](performance-experiments-archive.md#running-the-iwram-arm-jit-in-irq-mode) |
 | Nancy Drew – Message in a Haunted Mansion | Extending ARM RAM polls to immediate halfword loads raised median throughput over 3,000 frames from boot from 2,765 to 5,625 FPS against mGBA’s 5,123 (six alternating runs each). The final framebuffer and all 1,645,407 stereo frames matched stock. Median paired throughput on Cubix fell 2.5%, ziggba interrupts fell 0.8%, and The Ant Bully gained 0.7%. |

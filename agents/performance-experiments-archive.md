@@ -4580,3 +4580,45 @@ and the data bus state immediately after each signed or unsigned load. All
 seven retail openings matched stock on the entire audio capture and final
 framebuffer. Animal Snap’s four-byte ARM copy loop at `0x08000328` was the
 second hotspot in the original profile and should be remeasured on this build.
+
+### Separating ARM cartridge execution from OAM upload cost
+
+At `32be6f9`, Animal Snap frames 1,001–2,400 took 165.6 ms of CPU time
+on Zaza and 118.4 ms on mGBA (eight runs each). Guest-PC samples placed
+19.8 and 7.3 ms respectively in the ARM word-copy routine at `0x08000324`.
+All 56 mGBA operand samples in the loop body copied IWRAM to OAM. In a
+scratch ROM, relocating the loop gave a 47.5 ms gap. Unrolling the same
+ordered loads and stores eightfold reduced the gap to 44.0 ms. Both
+modified ROMs matched the original final Zaza framebuffer, but guest
+timing changed and their WAV hashes differed.
+
+A checked cartridge copied 1 KiB 8,192 times using the original seven
+ARM instructions. The source was always IWRAM. The driver verified all
+256 destination words. Median host cycles per copy over eight runs:
+
+| Code | Destination | Zaza | mGBA |
+| --- | --- | ---: | ---: |
+| Cartridge ROM | OAM | 50,722 | 18,807 |
+| Cartridge ROM | IWRAM | 40,545 | 18,578 |
+| IWRAM | OAM | 38,473 | 15,931 |
+| IWRAM | IWRAM | 14,965 | 15,714 |
+
+With code in ROM the gap persists even with ordinary RAM writes. With
+code in IWRAM, OAM stores are the expensive case. These effects interact.
+Use both controls when testing a general cartridge ARM load/store execution
+path. Preserve OAM visibility at display edges. [Fixture results](../.zig-cache/bench/animal-current/kernel.log)
+
+### Streaming ARM cartridge transfers and OAM writes
+
+ARM immediate word transfers can now stay in the cartridge pipeline across arithmetic and local branches. The work/video RAM path writes OAM through the bus's existing sprite-change latch. The checked 1 KiB copy fixture gave these median host cycles per copy over eight runs on ARM64 macOS.
+
+| Code | Destination | Stock | Updated | mGBA |
+| --- | --- | ---: | ---: | ---: |
+| Cartridge ROM | OAM | 51,727 | 22,749 | 18,810 |
+| Cartridge ROM | IWRAM | 40,700 | 21,319 | 18,600 |
+| IWRAM | OAM | 39,195 | 15,910 | 16,014 |
+| IWRAM | IWRAM | 15,041 | 15,679 | 15,703 |
+
+Animal Snap reached 9,765 CPU FPS over 3,000 frames from boot against 9,086 stock and 11,477 for mGBA. Median paired throughput gained 6.8% over six alternating runs. Paired controls were F1 2002 +1.7%, Nancy Drew −0.3%, The Ant Bully +0.1% and ziggba interrupts −1.7%. Stock and updated final framebuffers and WAVs matched on all four commercial titles. All 312 tests passed.
+
+Frames 1,001–2,400 took 163.60 ms stock, 151.81 ms updated and 116.93 ms on mGBA, closing 25% of the CPU-time gap. Profile the remaining 34.88 ms in this window before extending the transfer path.

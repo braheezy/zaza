@@ -134,6 +134,11 @@ pub inline fn accessRam(
             return cost;
         }
         // A byte store to VRAM has mode-dependent duplication and OBJ rules.
+        if (memory == .work_and_video and !load and region == 7 and T != u8) {
+            const cost = timing.ramAccessCycles(T, 7);
+            if (cost > budget) return null;
+            if (bus.tryWriteOam(T, aligned, @truncate(self.readRegister(register)))) return cost;
+        }
         if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load))) return null;
         break :blk bus.videoRamBytes(T, aligned) orelse return null;
     };
