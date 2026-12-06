@@ -1490,6 +1490,40 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
     }
 }
 
+test "Thumb literal paths only bypass poll discovery if every forward branch ends it" {
+    const std = @import("std");
+    for ([_]bool{ false, true }) |loops| {
+        var rom = [_]u8{
+            0x03, 0x48, // LDR r0,[pc,#12] reads zero
+            0x00, 0x28, // CMP r0,#0
+            0x01, 0xd0, // BEQ past the store and return
+            0x0a, 0x70, // STRB r2,[r1]
+            0x70, 0x47, // BX lr
+            0x0a, 0x70, // STRB r2,[r1], or B to the first LDR
+            0xfe, 0xe7, // B to self
+            0,    0,
+            0,    0,
+            0,    0,
+        };
+        if (loops) std.mem.writeInt(u16, rom[10..12], 0xe7f9, .little);
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        machine.cpu.registers[1] = Bus.iwram_base;
+        machine.cpu.registers[2] = 42;
+        machine.cpu.cpsr |= Cpu.thumb_bit;
+        machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
+        var reference = machine;
+        var cache: BatchCache(.standard) = .{};
+        const count = try machine.stepBatchCached(32, .standard, &cache);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expect(std.mem.indexOfScalar(u32, &cache.thumb.literal_paths, Bus.rom_base | @intFromBool(!loops)) != null);
+        try std.testing.expectEqual(loops, std.mem.indexOfScalar(u32, &cache.thumb.pcs, Bus.rom_base) != null);
+    }
+}
+
 test "Thumb ROM literal polls preserve the fetch state at every loop phase and observe VCOUNT" {
     const std = @import("std");
     const rom = [_]u8{

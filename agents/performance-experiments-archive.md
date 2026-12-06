@@ -4698,3 +4698,23 @@ Six fresh runs per configuration on ARM64 macOS gave the following median proces
 | 2–3,000 | 1,376.83 ms | 1,059.42 ms | 999.33 ms | 701.35 ms |
 
 Median wall throughput over six 3,000-frame boots rose from 2,168 to 2,969 FPS, against 4,104 on mGBA. All six pairs improved. Across four pairs per control, Van Helsing went from 6,731 to 6,690 FPS, Island Xtreme from 9,092 to 9,102, F1 2002 from 8,672 to 8,670, and Animal Snap from 14,839 to 14,860. Seven framebuffer captures per game and each complete stereo recording matched the previous release. The machine timing test covers HBlank DMA partway through masked IWRAM execution and IRQ entry immediately after exception return. The native execution test compares register state, memory and cycle counts against timed steps and checks that failed ROM, RAM, live-code and deadline guards leave the block untouched.
+
+### Bypassing idle-loop discovery in the Jurassic Park III HBlank callback
+
+In frames 101–1,100 at `bf01e6f`, Zaza already skipped 7,165,648 iterations (193,472,496 guest cycles) of the foreground wait at `0x08000468–0x08000470`. The VBlank callback writes 1 to the watched halfword at `0x03000000`. HBlank also interrupts the wait every scanline to run a separate callback at `0x080002C0`. A trial that extended the foreground wait up to the next HBlank increased median CPU time from 272.08 to 275.72 ms across six runs. Dropped it.
+
+Sixteen profiles of the same window put 135 host samples in the Thumb poll learner with the guest PC in the HBlank callback’s 64-byte region. The callback reads a pointer, conditionally updates the palette and acknowledges HBlank. Its branches all go forward. The poll learner was executing these instructions and fetching them through the bus on each invocation.
+
+Cartridge Thumb code starting with a PC-relative literal load now gets a bounded check of at most 32 instructions. If every read-only path reaches an instruction that ends poll discovery before any backward branch, the normal ROM interpreter executes the code directly. A forward branch can jump over a store or return, so the check continues to its target. Inconclusive scans still use the existing learner. The cache lasts one frame.
+
+Six rotated ReleaseFast runs per build on ARM64 macOS used the same BIOS, software video and fresh saves with no input. Median process CPU milliseconds:
+
+| Frames | Zaza at `bf01e6f` | Cache proven paths only | Cache both scan outcomes | mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| 101–1,100 | 278.56 | 247.27 | 240.41 | 139.13 |
+| 2,501–2,700 | 108.76 | 102.26 | 101.10 | 76.87 |
+| 2–3,000 | 1,083.21 | 979.07 | 981.78 | 747.22 |
+
+Kept the version that caches both outcomes so inconclusive paths can avoid rescanning. It improved on the baseline in all six pairs for each window. Six separate 3,000-frame boots gave 2,761 → 2,984 median wall FPS, with mGBA at 3,849. Four pairs per control gave Deal or No Deal 10,304 → 10,288 FPS, WarioWare, Inc. 3,365 → 3,346, The Ant Bully 3,476 → 3,433, CodeBreaker 6,610 → 6,576 and Cubix 3,861 → 3,899.
+
+All 317 tests passed. A machine test compares CPU, bus and clock state against timed steps for a forward branch that skips a store and leads to either another store or a genuine loop. On all six ROMs, seven framebuffer captures per game and the full stereo recording through frame 3,000 matched the baseline byte for byte.

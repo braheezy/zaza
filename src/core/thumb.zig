@@ -632,6 +632,8 @@ pub const PollCache = struct {
     frame_end: u64 = 0,
     // Most frames visit few slots. Only the PC tags need initialization.
     pcs: [slot_count]u32 = @splat(0),
+    // Thumb PCs are even. Bit zero marks a literal-load path proven to end before a back edge.
+    literal_paths: [16]u32 = @splat(0),
     entries: [slot_count]Entry = undefined,
 
     pub const Entry = struct {
@@ -711,7 +713,34 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     }
     const queue = self.pipeline orelse return .{};
     if (pollOperation(@truncate(queue[0])) == .other) return .{};
+    if (queue[0] & 0xf800 == 0x4800) {
+        const tag = &cache.literal_paths[(start_pc >> 1) % cache.literal_paths.len];
+        if (tag.* & ~@as(u32, 1) != start_pc) {
+            const off = @TypeOf(code).offset(start_pc);
+            const forward = off < code.bytes.len and onlyForwardPollPaths(code.bytes[off..]);
+            tag.* = start_pc | @intFromBool(forward);
+        }
+        if (tag.* & 1 != 0) return .{};
+    }
     return learnThumbPoll(self, bus, code, limit, deadline, cache, slot);
+}
+
+/// A read-only path that must reach a handoff before any back edge cannot repeat.
+fn onlyForwardPollPaths(bytes: []const u8) bool {
+    const scan_limit = 32;
+    var furthest: usize = 0;
+    for (0..@min(bytes.len / 2, scan_limit)) |i| {
+        const op = std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little);
+        if (pollOperation(op) == .other) {
+            // A previous forward branch may skip this store or return.
+            if (i >= furthest) return true;
+        } else if (op >= 0xd000) {
+            const target = thumbBranchTarget(@as(u32, @intCast(i * 2)) + 4, op, op >= 0xe000) / 2;
+            if (target <= i or target >= scan_limit) return false;
+            furthest = @max(furthest, target);
+        }
+    }
+    return false;
 }
 
 // Keep the register and timing snapshots off the common cache-hit path.
