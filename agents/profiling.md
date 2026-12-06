@@ -217,4 +217,4 @@ interval. Apply the same pairs to each core.
 A Start A A A A A A Start A A A Start A A A Start A A Start Start Start Start
 ```
 
-[November 2026 baseline, scene timings and host profiles](profiling-baseline.md) · [Performance findings](performance-experiments.md)
+[Three-way historical ziggba benchmark](ziggba-historical-benchmark.md) · [November 2026 baseline, scene timings and host profiles](profiling-baseline.md) · [Performance findings](performance-experiments.md)

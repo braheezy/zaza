@@ -396,15 +396,12 @@ pub fn evaluateCondition(condition: u4, flags: Flags) bool {
     };
 }
 
-// Return the physical bank currently visible at the top of the register file.
-fn activeBank(self: *Cpu) ?[]u32 {
+// Resolve high registers directly to their physical slot, including the FIQ bank.
+inline fn highRegister(self: *Cpu, index: u4) ?*u32 {
     return switch (self.mode()) {
-        .user, .system => self.registers[15..15],
-        .fiq => &self.banked.fiq,
-        .supervisor => &self.banked.supervisor,
-        .abort => &self.banked.abort,
-        .irq => &self.banked.irq,
-        .undefined_instruction => &self.banked.undefined_instruction,
+        .user, .system => &self.registers[index],
+        .fiq => &self.banked.fiq[index - 8],
+        inline .irq, .supervisor, .abort, .undefined_instruction => |mode_value| if (index < stack_pointer) &self.registers[index] else &@field(self.banked, @tagName(mode_value))[index - stack_pointer],
         else => null,
     };
 }
@@ -415,9 +412,8 @@ pub inline fn readRegister(self: *Cpu, index: u4) u32 {
         return self.instruction_address +% offset;
     }
     if (index >= 8 and self.mode() != .system) {
-        const bank = self.activeBank() orelse return 0;
-        const first = 15 - bank.len;
-        if (index >= first) return bank[index - first];
+        const slot = self.highRegister(index) orelse return 0;
+        return slot.*;
     }
     return self.registers[index];
 }
@@ -426,12 +422,9 @@ pub inline fn writeGeneralRegister(self: *Cpu, index: u4, value: u32) void {
     // PC writes must go through the control-flow path.
     std.debug.assert(index < program_counter);
     if (index >= 8 and self.mode() != .system) {
-        const bank = self.activeBank() orelse return;
-        const first = 15 - bank.len;
-        if (index >= first) {
-            bank[index - first] = value;
-            return;
-        }
+        const slot = self.highRegister(index) orelse return;
+        slot.* = value;
+        return;
     }
     self.registers[index] = value;
 }
