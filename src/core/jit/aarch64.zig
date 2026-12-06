@@ -58,6 +58,52 @@ fn Builder(comptime max_words: usize) type {
             return true;
         }
 
+        /// Track which guest flags the native block can use and write back.
+        pub fn lowerOrdinary(e: *Self, word: u32, mask: *u32) bool {
+            const nz: u32 = 0xc000_0000;
+            const nzc: u32 = 0xe000_0000;
+            const nzcv: u32 = 0xf000_0000;
+            if (word & 0xfff0_f0f0 == 0xe010_0090) {
+                const dst = (word >> 16) & 15;
+                if (dst == 15 or (word >> 8) & 15 == 15 or word & 15 == 15) return false;
+                // A prior arithmetic instruction may have produced live C and V in NZCV.
+                if (mask.* & 0x3000_0000 != 0) return false;
+                e.multiply(word, false);
+                const product = e.reg(dst, true);
+                e.emit(0x6a00001f | (product << 16) | (product << 5)); // TST Wd,Wd
+                e.flags = true;
+                mask.* = nz;
+                return true;
+            }
+            // MOVS with a nonzero immediate shift writes NZC, preserving guest V.
+            if (word & 0xffff_0010 == 0xe1b0_0000 and mask.* != nzcv) {
+                const rd = (word >> 12) & 15;
+                const rm = word & 15;
+                const amount = (word >> 7) & 31;
+                if (amount == 0 or rd == 15 or rm == 15) return false;
+                const shift = (word >> 5) & 3;
+                const bit = if (shift == 0) 32 - amount else amount - 1;
+                const src = e.reg(rm, true);
+                const dst = e.reg(rd, false);
+                e.emit(0x53000010 | (bit << 16) | (bit << 10) | (src << 5)); // UBFX w16,Ws,#bit,#1
+                e.emit(0x2a0003e0 | (shift << 22) | (src << 16) | (amount << 10) | dst);
+                e.emit(0x6a00001f | (dst << 16) | (dst << 5)); // TST yields NZ and clears C.
+                e.emit(0x34000050); // CBZ w16 over CMP
+                e.emit(0x7100001f | (dst << 5)); // CMP Wd,#0 gives the same NZ and sets C.
+                e.flags = true;
+                mask.* = nzc;
+                return true;
+            }
+            if (mask.* != 0 and mask.* != nzcv) switch (word >> 28) {
+                0, 1, 4, 5, 14 => {}, // EQ, NE, MI, PL and unconditional.
+                2, 3, 8, 9 => if (mask.* & 0x2000_0000 == 0) return false,
+                else => return false, // Other conditions require V.
+            };
+            if (!e.lower(word)) return false;
+            if (e.flags and (mask.* == 0 or word & (1 << 20) != 0)) mask.* = nzcv;
+            return true;
+        }
+
         pub fn lower(e: *Self, w: u32) bool {
             const condition = w >> 28;
             // Predicated operations can use NZCV set earlier in this block.

@@ -721,3 +721,47 @@ test "native halfword arithmetic preserves ordered writes and guarded exits" {
         }
     }
 }
+
+test "native signed multiply and shifted moves preserve partial ARM flags" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+    const bus = try alloc.create(Bus);
+    defer alloc.destroy(bus);
+    bus.* = .{ .rom = &.{} };
+    for (0..16) |nzcv| {
+        for ([_]u32{ 0, 0x8000_0000, 0x7fff_ffff, 0xa5 }) |value| {
+            for (0..4) |shift| {
+                const words = [_]u32{
+                    0xe010_0190, // MULS r0,r0,r1 (aliased destination)
+                    0x4280_0080, // ADDMI r0,r0,#128
+                    0xe1b0_0400 | (@as(u32, @intCast(shift)) << 5), // MOVS r0,r0,shift #8
+                    0x2282_2001, // ADDCS r2,r2,#1
+                    0x6283_3001, // ADDVS r3,r3,#1 consumes preserved V in the scalar tail
+                };
+                const queue = words[0..2].*;
+                for ([_]usize{ 2, words.len }) |length| {
+                    for (words[0..length], 0..) |w, i| bus.writeData(u32, base + @as(u32, @intCast(i * 4)), w);
+                    bus.writeData(u32, base + @as(u32, @intCast(length * 4)), 0xef00_0000);
+                    cache.discover(bus, base, queue, (base & 0x7fff) >> 2);
+                    var cpu = Cpu{ .instruction_address = base, .pipeline = queue, .cpsr = (@as(u32, @intCast(nzcv)) << 28) | 0x1f };
+                    cpu.registers[0] = value;
+                    cpu.registers[1] = 3;
+                    var ref = cpu;
+                    const before = bus.bus_cycles;
+                    for (words[0..length]) |_| try ref.step(bus);
+                    const cycles = bus.bus_cycles - before + ref.internal_cycles;
+                    var live = queue;
+                    const run = Native.execute(cache, &cpu, bus, &live, length, 100) orelse return error.ExpectedNativePartialFlags;
+                    try std.testing.expectEqual(length, run.steps);
+                    try std.testing.expectEqual(cycles, run.cycles);
+                    cpu.pipeline = live;
+                    try std.testing.expectEqualDeep(ref, cpu);
+                }
+            }
+        }
+    }
+}

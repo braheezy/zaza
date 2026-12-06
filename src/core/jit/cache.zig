@@ -72,6 +72,7 @@ pub const Cache = struct {
         var head: u32 = 0;
         var tail: u32 = 0;
         var branch: u32 = 0;
+        var flag_mask: u32 = 0;
         // A load can reject its address or budget, so it must precede all
         // register writes. A scalar ALU tail can only be followed by a branch.
         while (n < max_words and off + 4 * n + 8 < 0x8000) : (n += 1) {
@@ -89,7 +90,7 @@ pub const Cache = struct {
                     (w & 0x0e000090 == 0x90 and w & 0x60 != 0)))
             {
                 head = w;
-            } else if (!emitter.lower(w)) {
+            } else if (!emitter.lowerOrdinary(w, &flag_mask)) {
                 if (!arm.nativeAluTail(w)) break;
                 tail = w;
             }
@@ -109,7 +110,7 @@ pub const Cache = struct {
             .words = words,
             .length = n,
             .max_cycles = n + 4 * emitter.multiplies + @as(u32, @intFromBool(branch != 0)) * 2,
-            .flags = emitter.flags,
+            .flag_mask = flag_mask,
             .head = head,
             .tail = tail,
             .branch = branch,
@@ -158,7 +159,7 @@ const Entry = struct {
     head: u32,
     tail: u32,
     branch: u32,
-    flags: bool,
+    flag_mask: u32,
     call: ?Function,
 };
 
@@ -202,7 +203,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
     if (e.head != 0) extra = arm.nativeLoad(cpu, bus, e.head, budget - e.max_cycles) orelse return null;
     const result: u64 = if (e.call) |function| function(&cpu.registers) else 0;
     const internal: u32 = @truncate(result);
-    if (e.flags) cpu.cpsr = (cpu.cpsr & 0x0fff_ffff) | @as(u32, @truncate(result >> 32));
+    cpu.cpsr = (cpu.cpsr & ~e.flag_mask) | (@as(u32, @truncate(result >> 32)) & e.flag_mask);
     cpu.internal_cycles += internal;
     if (e.tail != 0) {
         cpu.instruction_address = dest - 4 - @as(u32, @intFromBool(e.branch != 0)) * 4;

@@ -4373,3 +4373,36 @@ these three games, Crash Bandicoot: The Huge Adventure and Golden Sun.
 A same-binary control suppressed only new trace compilation at accumulator
 entry PCs. Enabling those entries saved a median paired 21.1 ms in twelve
 alternating 500-frame windows and reproduced the same final framebuffer.
+
+### Keeping the signed scale and shift together in the mixed-output loop
+
+Against `0e95e9c`, Yu-Gi-Oh! Ultimate Masters's loop at
+`0x03004D00–0x03004D5C` reads signed bytes in EWRAM, scales them,
+adds IWRAM accumulators and writes bytes and halfwords. Both lanes use
+MULS followed by ADDMI and ASRS. The ordinary ARM64 JIT now tracks which
+NZCV bits the block produced. MULS can supply N/Z to ADDMI, and a shifted
+MOVS supplies N/Z/C while preserving incoming V. A predicate that needs
+an unavailable bit uses the existing fallback. No cartridge identity or
+guest address participates in production dispatch.
+
+A checked benchmark cartridge ran the original 24-instruction loop at
+the same RAM addresses with positive and negative input. Including loop
+setup, median host cycles per guest instruction across seven rotations
+were 24.26 stock, 18.13 candidate and 13.70 mGBA. In twelve alternating
+500-frame windows, a same-binary control enabling new translations only
+at the mixed-output loop relative to otherwise identical code saved
+5.85 ms of paired CPU time. The complete change saved 15.29 ms over
+frames 501–1,000 against stock and reduced retired host instructions
+from 4.29 to 3.89 billion.
+
+Seven rotated 3,000-frame boots on ARM64 macOS gave 2,656 FPS stock,
+2,872 candidate and 3,120 mGBA. Seven paired 1,000-frame capture runs
+gave 366.7 → 338.1 ms on Ultimate Masters, 196.7 → 195.1 ms on Power
+Rangers: Time Force and 353.0 → 349.0 ms on WarioWare, Inc. The native
+differential test covers aliased multiply/shift destinations, all incoming
+NZCV combinations, each immediate shift kind, and conditional consumers
+of both freshly produced and preserved flags.
+All fourteen tests in the native-filtered run passed. The full WAV and
+final BMP matched stock after 3,000 frames each of Ultimate Masters,
+Power Rangers: Time Force, WarioWare, Inc., Crash Bandicoot: The Huge
+Adventure and Golden Sun.
