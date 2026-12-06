@@ -4442,3 +4442,60 @@ Deferring the snapshot forces a second real iteration before a newly discovered 
 The rejected scanline heuristic remembers the last scanline where each of 16 tagged PCs requested discovery while HBlank IRQ generation and delivery in IE were enabled. A visit on the next scanline defers a fresh search. A second visit on the same line can immediately start one. Existing poll-cache entries are checked first. The heuristic never skips guest instructions.
 
 Six rotated runs on ARM64 macOS gave 470.08 → 460.73 ms in Cubix frames 1,001–2,600 (all six pairs improved, mGBA 361.54 ms). Across frames 2–3,000 Cubix took 731.46 → 719.84 ms and CodeBreaker took 445.89 → 449.41 ms. Six additional alternating pairs showed median paired CPU-time increases of 0.4% for WarioWare, 0.95% for The Ant Bully and 3.7% for ziggba interrupts (all six interrupt runs slowed). Both Cubix and CodeBreaker final framebuffers and complete WAV captures through frame 3,000 matched production byte for byte. [Timings](../.zig-cache/bench/cubix/scanline-final.log) · [Additional controls](../.zig-cache/bench/cubix/scanline-controls.log)
+
+### Cubix callback replay with IRQs masked
+
+On ARM64 macOS, a scratch cartridge called Cubix's original Thumb routine at its cartridge address 131,072 times in system mode. IRQs were masked, the display was forced blank and the driver used the default wait states. A synthetic state selected the common forward path through the effect table. A final checksum verified the tag accumulated across all calls. The fixed-input version replaced the VCOUNT literal with a pointer to IWRAM containing 24. The VCOUNT version read the live LCD register, so it also varied an internal arithmetic branch. Each core ran each fixture six times with alternating core order. Process counters between guest RUN and PASS markers include device advancement and driver overhead. Stock Zaza used the direct-bank release binary, whose CPU source matches the rollback.
+
+| Host instructions per completed call, median | Zaza | mGBA |
+| --- | ---: | ---: |
+| Empty function returning the expected tag | 667 | 483 |
+| Fixed-input routine | 7,631 | 4,899 |
+| Live VCOUNT routine | 8,117 | 4,905 |
+
+The fixed-input gap after subtracting each core's empty call was about 2,548 instructions per call. In a separate same-binary diagnostic, disabling new searches inside the routine reduced its count from 7,634 to 7,338. The stack-only cut measured 2,119 versus 1,606 instructions, and successive cuts through the fixed-input body measured 4,418 versus 3,040 and 6,669 versus 4,382. Cuts share a result-setting stub. These measurements isolate CPU work from IRQ delivery but still include device timing. [Replay measurements](../.zig-cache/bench/cubix/replay/results.json) · [Discovery control](../.zig-cache/bench/cubix/replay/poll-results.json)
+
+A second series used an identical accumulator and sixty-four repetitions of either MOVS #24, LDRB from IWRAM, or LDRB from cartridge ROM. Each produced a checked result. Host instruction counts per call were 9,838 / 6,403, 22,347 / 10,602 and 16,337 / 10,387 respectively (Zaza / mGBA). Suppressing new searches in the IWRAM kernel reduced the diagnostic Zaza count from 22,353 to 14,049. The same switch made the arithmetic kernel more expensive. Treat these kernels as differential probes, not estimates of the mixed game's speedup. [Matched kernels](../.zig-cache/bench/cubix/replay/matched.json) · [Matched discovery controls](../.zig-cache/bench/cubix/replay/matched-poll.json)
+
+### Separating the RAM operand from the instruction fetch
+
+An isolated ReleaseFast binary had two independent switches in read-only Thumb execution. The first routed already-validated RAM loads through the work-RAM accessor with normal DMA arbitration and timing. The second fetched the queued halfword directly for backed instructions in the first Game Pak window with prefetch disabled, using the standard wait-state and bus-latch updates. Six rotated runs per setting gave these median retired host instructions per call.
+
+| Checked fixture | Both switches off | RAM operand only | Instruction fetch only | Both |
+| --- | ---: | ---: | ---: | ---: |
+| 64 IWRAM byte loads with accumulation | 22,683 | 21,538 | 21,315 | 20,895 |
+| Mixed callback, fixed input | 7,637 | 7,630 | 7,621 | 7,618 |
+| Mixed callback, live VCOUNT | 8,124 | 8,118 | 8,106 | 8,105 |
+
+On the original Cubix cartridge, frames 1,001–2,600 took 475.94, 475.91, 478.16 and 476.50 ms respectively. Each alternative won three of six pairs against both switches off. All four settings matched stock's final framebuffer and full audio through frame 3,000. Dropped both changes. The synthetic IWRAM loop substantially overstates their contribution to Cubix. [Checked kernels](../.zig-cache/bench/cubix/replay/load-cost.json) · [Original-ROM controls](../.zig-cache/bench/cubix/load-cost-game.json)
+
+Three independent release binaries replaced the ordinary ROM Thumb stream's indirect handler call with an in-loop switch. The first grouped full instruction words by opcode family. The second switched on the ten decode bits. The third also preserved stock’s compile-time immediate shift amounts. Five rotated runs after all builds stopped measured these median CPU times for Cubix frames 1,001–2,600.
+
+| Stock Zaza | Full-word family switch | Ten-bit family switch | Ten-bit switch with specialized shifts | mGBA |
+| ---: | ---: | ---: | ---: | ---: |
+| 467.62 ms | 695.89 ms | 572.28 ms | 551.72 ms | 361.69 ms |
+
+All three switches also retired more host instructions in the fixed-input callback across six runs. A fourth implementation expanded every one of the 1,024 decode entries separately. Compilation was stopped after 13 minutes without a release executable, so it has no timing result. Keep stock dispatch. [Game timings](../.zig-cache/bench/cubix/compact-clean-game.json) · [Checked replays](../.zig-cache/bench/cubix/replay/compact-layout.json)
+
+### Cubix callback condition flags and cartridge wait states
+
+A diagnostic used the same ROM and executable in both modes. At 27 Thumb instruction addresses in the scanline routine, the guest overwrites the condition flags before using them in ordinary control flow. The experimental mode computed only the register result at those addresses. The address list was a measurement aid. An interrupt between a producer and its overwriter can expose the intermediate flags, so this implementation is unsuitable for general emulation.
+
+In nine rotated checked replays of 131,072 calls, the fixed-input callback retired 8,389 host instructions per call with normal flags and 8,181 with omission. Stock took 7,632. On the real game, frames 1,001–2,600 retired 11.295 versus 11.223 billion instructions. All twelve pairs retired fewer instructions, but only five used less CPU time (median paired time increased 1.26%). Both modes reproduced stock's final framebuffer and all 1,645,956 stereo samples through frame 3,000. [Checked replay](../.zig-cache/bench/cubix/replay/flag-results.json) · [Game pairs](../.zig-cache/bench/cubix/flag-cost-game.json)
+
+A separate fixture-only build removed flag generation for the relevant shifts, three-operand arithmetic, MOV/ADD immediate and AND without any guest-address check. The IRQ-masked checksum driver and fixed callback still used the normal compare and loop-subtract flags. Twelve rotated measurements, subtracting the empty call within each round, gave 6,966 → 6,633 host instructions per fixed call versus 4,418 for mGBA. Median host cycles increased from 1,028 to 1,075. This control also changes generated code layout. It gives no throughput case for deferred flags in Cubix. [Fixture-only control](../.zig-cache/bench/cubix/replay/flag-unchecked-pc.json)
+
+With prefetch off, changing only cartridge window 0's wait states on the fixed-input replay moved the completion marker from frame 247 (9/3 clocks for first/sequential halfwords) to frame 125 (3/2). After subtracting empty calls, Zaza retired 7,248 versus 6,815 host instructions per call and mGBA retired 4,525 versus 4,312. The guest executed the same fixed path and completed the same number of calls. Almost halving the number of elapsed frames left most of the instruction gap intact. [Six wait-state settings](../.zig-cache/bench/cubix/replay/wait-cost.json)
+
+Cubix wrote WAITCNT 0x4014 in frame 2 and 0x4314 in frame 1,022. Both select 4/2 clocks and enable cartridge prefetch in the callback's ROM window. Twelve rotated runs per emulator compared 0x4314 with 0x0314 on checked fixtures. The table shows median retired host instructions above an empty call, subtracted within each round.
+
+| Guest body | Zaza prefetch off → on | mGBA prefetch off → on |
+| --- | ---: | ---: |
+| Fixed Cubix callback | 6,783 → 7,832 | 4,340 → 4,590 |
+| 64 immediate moves with accumulation | 9,377 → 11,181 | 5,800 → 5,800 |
+| 64 IWRAM byte loads with accumulation | 20,252 → 18,157 | 10,000 → 11,303 |
+| 64 cartridge byte loads with accumulation | 15,310 → 17,666 | 9,725 → 9,725 |
+
+The fixed replay completed in frame 140 with prefetch off and frame 123 with it on. Including the driver, its median host cycles per call were 1,069 → 1,199 on Zaza and 921 → 934 on mGBA. The switch changes guest fetch timing and where device boundaries land, as well as the host work for FIFO accounting. [Game register writes](../.zig-cache/bench/cubix/wait-register.log) · [Matched prefetch pairs](../.zig-cache/bench/cubix/replay/game-prefetch.json)
+
+Census runs were separate from timing. On the arithmetic fixture the ROM stream retired 13,355,851 instructions with prefetch off and 13,355,804 with it on. The batched ALU span retired 4,065,127 and 4,065,177 respectively. Of the enabled stream's instructions, 12,967,907 continued an empty FIFO with no branch, data transfer to the cartridge, or extra cycles. In Cubix's actual callback, 8,734,487 of 19,854,596 streamed instructions met the same conditions (44.0%). The IWRAM kernel behaved differently: enabling prefetch moved about 2.3 million instructions into the ordinary ROM stream. Use the arithmetic fixture to test charging a sequence of empty-FIFO fetches together, with the game as the transfer test. An early exit added to every individual FIFO advance already regressed Fusion. [Execution-path counts](../.zig-cache/bench/cubix/wait-visits.json)

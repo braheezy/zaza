@@ -528,11 +528,17 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const pc = cpu.instruction_address;
     const q = cpu.pipeline.?;
     // Positive immediate offset, no writeback. Keep the address independent of the load.
-    if (q[0] & 0xfff00000 != 0xe5900000 or q[1] & 0xfff0f000 != 0xe3500000) return 0;
+    if (q[1] & 0xfff0f000 != 0xe3500000) return 0;
+    const displacement = if (q[0] & 0xfff00000 == 0xe5900000)
+        q[0] & 0xfff // LDR immediate
+    else if (q[0] & 0xfff000f0 == 0xe1d000b0)
+        ((q[0] >> 4) & 0xf0) | (q[0] & 0xf) // LDRH split immediate
+    else
+        return 0;
     const base: u4 = @truncate(q[0] >> 16);
     const dest: u4 = @truncate(q[0] >> 12);
     if (base == dest or base == 15 or dest == 15 or dest != @as(u4, @truncate(q[1] >> 16))) return 0;
-    const address = cpu.readRegister(base) +% (q[0] & 0xfff);
+    const address = cpu.readRegister(base) +% displacement;
     if (address >> 24 != 2 and address >> 24 != 3) return 0;
     const offset = pc -% Bus.rom_base;
     if (offset >= 0x02000000 or offset + 20 > bus.rom.len or bus.matrix != null or
@@ -834,6 +840,38 @@ test "ARM cartridge loops preserve pixel writes and observe a changed RAM poll" 
             try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
         }
         try std.testing.expectEqualSlices(u8, &.{ 1, 0, 0x80, 0x80, 0x22, 0xff, 0, 3 }, machine.bus.vram[0..8]);
+    }
+}
+
+test "ARM halfword RAM poll observes HBlank DMA on the same iteration as single stepping" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe1d10bb4, 0xe3500000, 0x0afffffc, // LDRH r0,[r1,#0xb4]; CMP; BEQ
+        0xe3a0402a, 0xeafffffe, 0,
+        0,
+    };
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |base| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&words));
+            const bus = &batched.bus;
+            batched.cpu.registers[1] = base;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.writeData(u32, Bus.iwram_base, 1);
+            bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+            bus.writeData(u32, 0x0400_00D8, base + 0xb4);
+            bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
+            var reference = batched;
+            for (0..64) |_| {
+                const steps = try batched.stepBatch(37);
+                for (0..steps) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+                if (batched.cpu.registers[4] == 42) break;
+            } else return error.ExpectedDmaWake;
+        }
     }
 }
 
