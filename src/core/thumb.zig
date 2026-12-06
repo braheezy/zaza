@@ -164,7 +164,7 @@ inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, bud
     }
 }
 
-/// Execute the shifts and transfers used to unpack BIOS runs into VRAM.
+/// Stream BIOS Thumb arithmetic and mapped memory transfers within the device budget.
 inline fn biosThumbOperation(
     self: *Cpu,
     bus: anytype,
@@ -174,6 +174,12 @@ inline fn biosThumbOperation(
     budget: u64,
 ) ?u8 {
     if (op == 0x46C0) return 0; // MOV r8, r8.
+    if (op & 0xff00 == 0x4500) {
+        // PC reads need the current pipeline address, which the runner keeps local.
+        if (@as(u4, @truncate(op >> 3)) == program_counter or op & 0x87 == 0x87) return null;
+        _ = executeThumbHighAlu(self, op, op);
+        return 0;
+    }
     switch (op & 0xffc0) {
         0x4080 => {
             return executeThumbRegisterAlu(self, 0x4080, op, budget); // LSL by register.
@@ -188,6 +194,13 @@ inline fn biosThumbOperation(
         if (budget < 2 or !code.contains(address)) return null;
         finishThumbLoad(self, @truncate(op >> 8), code.read(u32, address));
         return 2;
+    }
+    switch (op & 0xfe00) {
+        0x5200, 0x5a00 => {
+            const transfer = decodeThumbTransfer(self, op, op, fetch).?;
+            return self.accessRam(bus, .work_and_video, .halfword, transfer.address, transfer.register, transfer.isLoad(), budget);
+        },
+        else => {},
     }
     switch (op & 0xf800) {
         0x9800, 0x8000 => {

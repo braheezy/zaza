@@ -4,6 +4,8 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 ## Where to profile next
 
+Jurassic Park III’s BIOS CpuSet copy now stays in the Thumb runner. Frames 2,501–2,700 took 150 ms, down from 195 ms, against 80 ms on mGBA. Next, isolate the signed-byte load and paired halfword accumulations in the stereo mixer at `0x03000880–0x030008C4`. [Opening profile and transfer measurements](performance-experiments-archive.md#jurassic-park-iii-the-dna-factor-opening)
+
 Cubix enables cartridge prefetch throughout frames 1,001–2,600. With the game's wait states and a fixed guest path, prefetch increased Zaza's empty-call-adjusted host instructions by 15.5% for the callback and 19.2% for the arithmetic fixture. Arithmetic followed the same execution paths with either setting. In the actual callback, 8.73 million of 19.85 million streamed instructions continued an empty prefetch FIFO with zero extra cycles and no branch or cartridge data transfer. Measure charging these sequential fetches together across an event-safe span. Skipping dead flags, shortening RAM operand and instruction fetch paths, and replacing ordinary Thumb dispatch did not improve the game. [Flag tests, wait-state controls and path counts](performance-experiments-archive.md#cubix-callback-condition-flags-and-cartridge-wait-states)
 
 Island Xtreme’s writable IRQ wrapper can now replay its flag tests and branches. Together with sequential cartridge Thumb fetches, this closed 30% of the remaining CPU-time gap in frames 301–400. Passing the deadline across runner boundaries was flat. [IRQ replay and comparison with mGBA](performance-experiments-archive.md#replaying-irq-selection-in-island-xtremes-internal-work-ram)

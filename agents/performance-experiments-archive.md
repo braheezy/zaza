@@ -4666,3 +4666,23 @@ ReleaseFast on ARM64 macOS. Median wall FPS for 3,000 frames from boot, same BIO
 | The Ant Bully | | 3,441 | 3,444 | 3,658 |
 
 Both primary ROMs improved over the previous build in every paired run. All five final framebuffers and complete stereo captures matched the previous release, and all 313 tests passed. A separate regular/native stream prototype retained more dispatch overhead (19.70 billion instructions on interrupts). For the residual gap to mGBA, compare the now-restored ordinary Thumb execution on the demo with its HBlank callback and text redraw measured separately.
+
+### Jurassic Park III: The DNA Factor opening
+
+On ARM64 macOS at `395f2ab`, three rotated runs per configuration used the shared BIOS, software video, no input and 3,000 frames from boot. Median process CPU milliseconds for each window:
+
+| Frames | Zaza | mGBA | mGBA with idle detection off |
+| --- | ---: | ---: | ---: |
+| 2–3,000 | 1,560.53 | 743.06 | 985.75 |
+| 101–1,100 | 294.74 | 138.87 | 249.30 |
+| 2,501–2,700 | 202.13 | 76.26 | 82.20 |
+
+Early in the opening, the sampled Thumb loop at `0x08000468–0x08000470` polls bit zero of a halfword at `0x03000000`. The idle-setting control removes 71% of the early gap and only 5% of the late gap. It measures the effect of mGBA’s setting across the window.
+
+Sixteen profiles per emulator in frames 2,501–2,700 attribute about 83.8 ms on Zaza and 28.6 ms on mGBA to CPU execution in the BIOS CpuSet halfword copy at `0x346–0x360`, including its setup NOPs. All 133 separate mGBA operand samples in the loop showed EWRAM sources and VRAM destinations: 113 at a count of 2,048 halfwords and 20 at 1,024. The BIOS Thumb runner hands off the high-register CMP and register-offset LDRH/STRH. The prior ARM word-copy optimization does not cover these operations.
+
+The ARM stereo mixer at `0x03000880–0x030008C4` accounted for a further estimated 49.2 ms versus 11.6 ms. It loads a signed byte sample, scales it with two gains, then updates adjacent halfword accumulators. Identifiable renderer stacks took about 14.3 ms versus 6.5 ms. These are sampling estimates. Nine of twelve cross-emulator framebuffer checkpoints matched at native color precision, including frame 2,500. Frames 1, 2,000 and 3,000 differed; see the checkpoint log for the full list. Test the BIOS Thumb transfer path first with checked 2 KiB and 4 KiB EWRAM-to-VRAM copies and DMA/display deadlines inside the loop.
+
+The BIOS Thumb runner now executes high-register CMP and register-offset LDRH and STRH directly. Each halfword still goes through the mapped bus access with its own cycle budget. Across four rotated ReleaseFast runs on ARM64 macOS, median process CPU time for frames 2,501–2,700 fell from 194.81 to 149.76 ms (mGBA 79.69 ms). Across six rotated 3,000-frame boots with fresh saves, median wall throughput rose from 1,929 to 2,055 FPS (mGBA 3,995). The updated build won every pair in both comparisons.
+
+Seven framebuffer captures, including six from frames 2,500–2,700, and all 1,645,956 stereo frames matched the previous build byte for byte.

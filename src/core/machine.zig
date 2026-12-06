@@ -1071,6 +1071,35 @@ test "BIOS LZ77 WRAM and VRAM calls match timed steps through the copy and retur
     }
 }
 
+test "BIOS CpuSet halfword copies observe HBlank DMA during the transfer" {
+    const std = @import("std");
+    const rom = [_]u8{ 0, 0, 0x0b, 0xef, 0xfe, 0xff, 0xff, 0xea }; // SWI CpuSet, then B to self.
+    for ([_]usize{ 2048, 4096 }) |bytes| {
+        var machine: Machine = undefined;
+        machine.initCartridgeWithBios(&rom, @embedFile("emibios"));
+        machine.cpu.registers[0] = Bus.ewram_base;
+        machine.cpu.registers[1] = Bus.vram_base + 0x10000 - 512;
+        machine.cpu.registers[2] = @intCast(bytes / 2);
+        for (machine.bus.ewram[0..bytes], 0..) |*byte, i| byte.* = @truncate(i ^ (i >> 8));
+        // HBlank DMA changes a source word before CpuSet reaches the BG/OBJ boundary.
+        machine.bus.writeData(u32, Bus.iwram_base, 0xace1_cafe);
+        machine.bus.writeData(u32, 0x0400_00d4, Bus.iwram_base);
+        machine.bus.writeData(u32, 0x0400_00d8, Bus.ewram_base + 512);
+        machine.bus.writeData(u32, 0x0400_00dc, 0xa400_0001);
+        var reference = machine;
+        for (0..512) |i| {
+            const steps = try machine.stepBatch(127 + i % 11);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+        } else return error.BiosDidNotReturn;
+        try std.testing.expectEqual(0xace1_cafe, std.mem.readInt(u32, machine.bus.vram[0x10000..][0..4], .little));
+        try std.testing.expectEqualSlices(u8, machine.bus.ewram[0..bytes], machine.bus.vram[0xfe00..][0..bytes]);
+    }
+}
+
 test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     const std = @import("std");
     const bios = @embedFile("emibios");
