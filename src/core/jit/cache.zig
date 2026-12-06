@@ -45,6 +45,7 @@ pub const Cache = struct {
     rejected: [8192][2]u32 = undefined,
     entries: [8192]Entry = undefined,
     traces: [64][2]trace.Trace = @splat(@splat(.{})),
+    thumb_loops: [32]@import("thumb_loop.zig").Entry = @splat(.{}),
     blocks: @import("blocks.zig").Store = .{},
     code: [*]u32,
     used: usize = 0,
@@ -132,13 +133,14 @@ pub const Cache = struct {
         return true;
     }
 
-    fn publish(c: *Cache, code: []const u32) ?[*]u32 {
+    pub fn publish(c: *Cache, code: []const u32) ?[*]u32 {
         if (c.used + code.len > capacity / 4) {
             // No generated calls are active during discovery.
             @memset(&c.tags, 0);
             for (&c.traces) |*pair| for (pair) |*t| {
                 t.length = 0;
             };
+            @memset(&c.thumb_loops, .{});
             c.used = 0;
         }
         const dest = c.code[c.used..][0..code.len];

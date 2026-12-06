@@ -1,4 +1,4 @@
-//! Reuses the verified effects of a recurring IRQ vector prefix within one frame.
+//! Reuses the verified effects of a recurring IRQ vector prefix across device intervals.
 const std = @import("std");
 const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
@@ -98,7 +98,7 @@ const Entry = struct {
     update: ?word_update.Update,
 };
 
-/// A frame owns the code mappings and the cache. State restoration starts a new frame run.
+/// Entries belong to one immutable cartridge and BIOS. Each replay validates mutable inputs.
 pub const Cache = struct {
     entries: [4]Entry = undefined,
     len: usize = 0,

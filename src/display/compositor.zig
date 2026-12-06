@@ -339,9 +339,9 @@ pub const Display = struct {
             if ((mode != 3 and mode != 4) or enabled & 4 == 0) return null;
         }
         if (self.control & 0xE080 != 0 or self.green_swap) return null;
+        if (self.control & 0x1000 != 0 and objects.hasCandidates(self.oam, y)) return null;
         const front = self.frontRow(Effects.init(self.registers), y) orelse return null;
         if (front.brightness) return null;
-        if (self.control & 0x1000 != 0 and objects.hasCandidates(self.oam, y)) return null;
         if (mode == 0 and enabled == 0) return .{ .indexed = &backdrop_indices };
         const mosaic = self.registers.stored(0x0400_004C);
         if (mode == 0) {

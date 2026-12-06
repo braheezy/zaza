@@ -20,11 +20,11 @@ pub const Builder = struct {
     len: usize = 0,
     loaded: u8 = 0,
     dirty: u8 = 0,
-    fn emit(e: *Builder, w: u32) void {
+    pub fn emit(e: *Builder, w: u32) void {
         e.code[e.len] = w;
         e.len += 1;
     }
-    fn reg(e: *Builder, g: u32, read: bool) u32 {
+    pub fn reg(e: *Builder, g: u32, read: bool) u32 {
         const bit = @as(u8, 1) << @intCast(g);
         if (read and e.loaded & bit == 0) e.emit(0xb9400000 | (g << 10) | (g + 3));
         if (!read) e.dirty |= bit;

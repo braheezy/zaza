@@ -14,6 +14,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| Animal Snap | Counted Thumb loops, batched ARM copies, Mode 0 row reuse and longer-lived IRQ replay raised wall throughput from 10,152 to 13,694 FPS, ahead of mGBA at 12,405. ziggba interrupts regressed 14.0%. [Timings, validation and regressions](performance-experiments-archive.md#compiling-counted-thumb-loops-and-reusing-mode-0-rows-in-animal-snap) |
 | Animal Snap | Streaming ARM cartridge transfers and writing OAM directly raised opening throughput by 6.8%. [Copy controls and frame timings](performance-experiments-archive.md#streaming-arm-cartridge-transfers-and-oam-writes) |
 | Animal Snap | Thumb register-list transfers now stay in the ROM and IWRAM runners, and IWRAM Thumb sample reads share the ARM cartridge-read path. The checked mixer used 31% fewer host instructions in IWRAM and 19% fewer in ROM. [Measurements](performance-experiments-archive.md#streaming-thumb-sample-reads-and-accumulator-transfers) |
 | F1 2002 and IRQ mixers | The ordinary IWRAM ARM JIT now runs in IRQ mode. F1, Power Rangers and Crash all gained throughput. [Benchmarks and coverage](performance-experiments-archive.md#running-the-iwram-arm-jit-in-irq-mode) |

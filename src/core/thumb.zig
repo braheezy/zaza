@@ -500,6 +500,16 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             run.edge_cycles = cycles;
             break;
         }
+        if (@import("jit/target.zig").supported and !save_pending and executed.flow == .branch and
+            op >> 8 == 0xd1 and cursor + 10 <= address - 4 and address - 4 - cursor <= 46 and
+            std.mem.readInt(u16, code.bytes[address - base - 6 ..][0..2], .little) & 0xf8ff == 0x2800 and
+            ((!prefetch and fifo.next_address == null) or (prefetch and fifo.progress == 0 and fifo.next_address == cursor + 4 and fifo.halfword_cycles == sequential)))
+        {
+            const extra = @import("jit/thumb_loop.zig").run(self, bus, cursor, code.bytes[cursor - base .. address - base - 2], limit - run.steps, deadline - run.cycles, first, sequential);
+            run.steps += extra.steps;
+            run.cycles += extra.cycles;
+            fetch_total += extra.fetch;
+        }
         if (probe and executed.flow == .branch and cursor < address - 4 and !prefetch) {
             run.backedge = true;
             break;

@@ -6,6 +6,7 @@ const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
 const MatrixMemory = @import("../hardware/matrix_memory.zig");
 const Audio = @import("../audio/audio.zig");
+const IrqCache = @import("irq_replay.zig").Cache;
 const Dma = @import("../hardware/dma.zig");
 const Machine = @This();
 const blocks = @import("jit/blocks.zig");
@@ -31,6 +32,7 @@ line_oam: [1024]u8 = @splat(0),
 rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
 scanline_cache: ScanlineCache = .{},
+irq_cache: IrqCache = .{},
 
 const vblank_start = timing.vblank_start;
 
@@ -234,9 +236,11 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
     var cache: BatchCache(profile) = .{};
     cache.thumb.frame_end = target;
     if (linked_blocks and profile == .standard) cache.block_epoch = blocks.beginFrame();
+    // Bound the lifetime of failed training attempts as the foreground workload changes.
+    if ((self.elapsed_cycles / timing.cycles_per_frame) & 15 == 0) self.irq_cache = .{};
     var remaining = instruction_budget;
     while (remaining != 0) {
-        remaining -= try self.stepBatchCached(remaining, profile, &cache);
+        remaining -= try self.stepWithIrqCache(remaining, profile, &cache, &self.irq_cache);
         if (self.elapsed_cycles >= target or self.bus.waitingInStop()) return;
     }
     return error.InstructionBudgetExceeded;
@@ -268,6 +272,10 @@ fn BatchCache(comptime profile: CartridgeProfile) type {
 }
 
 fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProfile, cache: *BatchCache(profile)) !usize {
+    return self.stepWithIrqCache(limit, profile, cache, &cache.irq);
+}
+
+fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgeProfile, cache: *BatchCache(profile), irq: *IrqCache) !usize {
     // Ordinary CPU execution breaks trace continuity. DMA rechecks the live inputs.
     const trace = &cache.trace;
     const next = if (profile != .standard) trace.next else null;
@@ -295,7 +303,7 @@ fn stepBatchCached(self: *Machine, limit: usize, comptime profile: CartridgeProf
     const pending_irq = bus.irqLine();
     if (pending_irq) {
         if (self.cpu.instruction_address == 0x18) {
-            const steps = try cache.irq.run(self, limit, interval);
+            const steps = try irq.run(self, limit, interval);
             if (steps != 0) return steps;
         }
         if (!self.cpu.irqMasked()) {
@@ -785,6 +793,12 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.control = control;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
+    // A validated tiled row already contains its final pixels and outgoing VRAM latch.
+    // Check it before fetching a single text background again on the next frame.
+    // Sprite evaluation is the extra cost that favors the composited cache here.
+    const early_tiled = control & 0x1007 == 0x1000 and !cache.tiled.skip_frame;
+    if (early_tiled and cache.tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) return;
+    defer if (early_tiled) cache.tiled.recordLatch(line, self.text_bg_latch);
     var text_pixels: [4][video.width]u8 = undefined;
     var text_cache: Display.TextRowCache = .{
         .revision = self.bus.bg_vram_revision,
@@ -796,7 +810,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     self.scanline_cache.aligned_text[line] = text_cache.next;
     if (source != null) {
         self.scanline_cache.effects.valid.unset(line);
-        self.scanline_cache.tiled.valid.unset(line);
+        if (!early_tiled) self.scanline_cache.tiled.valid.unset(line);
     }
     if (!self.scanline_cache.reuse(line, source, &self.bus)) {
         const row = &self.rendered_frame[line];
@@ -804,11 +818,11 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
             display.renderPlainRow(row, plain);
         } else {
             const tiled = &self.scanline_cache.tiled;
-            if (tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
+            if (early_tiled or tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
                 var lookup = self.scanline_cache.effects.begin(line);
                 display.effects_row = &lookup;
                 display.renderLine(line, row, &self.text_bg_latch);
-                if (!tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
+                if (!early_tiled and !tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
             }
         }
     }
@@ -854,12 +868,12 @@ test "ARM cartridge word copies agree with timed steps across sprite and RAM wri
         0xe4903004, 0xe4813004, 0xe2522004, 0x1afffffb, // LDR; STR; SUBS; BNE
         0xeafffffe, 0,          0,
     };
-    for ([_]u32{ Bus.oam_base + 0x3fd, Bus.iwram_base + 0x7ffe }) |dst| {
+    for ([_]u32{ Bus.oam_base, Bus.iwram_base, Bus.oam_base + 0x3fd, Bus.iwram_base + 0x7ffe }) |dst| {
         for ([_]u16{ 0, 0x4014, 0x4317 }) |waitcnt| {
             var machine: Machine = undefined;
             machine.initCartridge(std.mem.asBytes(&words));
             machine.bus.waitcnt = waitcnt;
-            machine.cpu.registers[0..3].* = .{ Bus.ewram_base + 1, dst, 512 };
+            machine.cpu.registers[0..3].* = .{ Bus.ewram_base + (dst & 1), dst, 512 };
             for (machine.bus.ewram[0..516], 0..) |*v, n| v.* = @truncate(n);
             var reference = machine;
             for (0..128) |i| {
@@ -2041,6 +2055,37 @@ test "streamed Thumb execution matches single steps across Game Pak pages and de
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         }
         try std.testing.expect(batched.bus.ime_enabled);
+    }
+}
+
+test "native counted Thumb loops preserve every timed bus beat across a deadline" {
+    const std = @import("std");
+    const words = [_]u16{
+        0x7808, // LDRB r0,[r1]
+        0x4350, // MUL r0,r2
+        0x6823, // LDR r3,[r4]
+        0x181b, // ADD r3,r3,r0
+        0xc408, // STMIA r4!,{r3}
+        0x3101, 0x3d01, 0x2d00, 0xd1f6, // Increment source, decrement counter, CMP, BNE.
+        0xe7fe, 0,      0,
+    };
+    for ([_]u16{ 0, 0x4014, 0x4317 }) |waitcnt| {
+        for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |dest| {
+            var m: Machine = undefined;
+            m.initCartridge(std.mem.asBytes(&words));
+            m.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            m.cpu.cpsr = 0xf2;
+            m.cpu.registers[0..6].* = .{ 0, Bus.rom_base, 0xf000123, 0, dest, 22 };
+            m.cpu.pipeline = m.bus.fetchThumbPair(Bus.rom_base);
+            var ref = m;
+            for ([_]usize{ 64, 7, 35, 91, 23, 64 }) |limit| {
+                const steps = try m.stepBatch(limit);
+                for (0..steps) |_| try ref.stepTimed();
+                try std.testing.expectEqualDeep(ref.cpu, m.cpu);
+                try std.testing.expectEqualDeep(ref.bus, m.bus);
+                try std.testing.expectEqual(ref.elapsed_cycles, m.elapsed_cycles);
+            }
+        }
     }
 }
 

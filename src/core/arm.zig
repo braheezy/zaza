@@ -1142,6 +1142,12 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
         run.steps += 1;
         fetch_total += fetch;
         run.cycles += @as(u64, fetch) + data_cycles + internal;
+        if (branch and word == 0x1afffffb) {
+            const extra = @import("arm_word_copy.zig").repeat(cpu, bus, next_pc, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo);
+            run.steps += extra.steps;
+            run.cycles += extra.cycles;
+            fetch_total += extra.fetch;
+        }
     }
     if (run.steps != 0) {
         const internal = cpu.internal_cycles - start_internal;

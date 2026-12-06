@@ -4622,3 +4622,31 @@ ARM immediate word transfers can now stay in the cartridge pipeline across arith
 Animal Snap reached 9,765 CPU FPS over 3,000 frames from boot against 9,086 stock and 11,477 for mGBA. Median paired throughput gained 6.8% over six alternating runs. Paired controls were F1 2002 +1.7%, Nancy Drew −0.3%, The Ant Bully +0.1% and ziggba interrupts −1.7%. Stock and updated final framebuffers and WAVs matched on all four commercial titles. All 312 tests passed.
 
 Frames 1,001–2,400 took 163.60 ms stock, 151.81 ms updated and 116.93 ms on mGBA, closing 25% of the CPU-time gap. Profile the remaining 34.88 ms in this window before extending the transfer path.
+
+### Animal Snap after streaming cartridge transfers
+
+Across six runs per configuration in frames 1,001–2,400, the unmodified ROM took 158.95 ms on Zaza and 121.49 ms on mGBA. Returning immediately from the Thumb mixer at `0x080008E0` in a scratch ROM reduced these to 110.88 and 80.70 ms. Bypassing it removed 7.28 ms of the 37.46 ms gap. This changes guest timing and audio, so the difference measures the effect of bypassing the call, including downstream work.
+
+Two independent host profiles of the unmodified ROM, each sampling 16 runs per emulator, attributed 10.3–10.5 ms to named Zaza display stacks and 2.3–3.0 ms to named mGBA software-renderer stacks, normalized to the prior uninstrumented window times. In the second profile, 77 of 119 Zaza display samples landed in `Display.frontRow` and 36 in `fetchTextLine`. The former can test 16 groups of eight sprites for semitransparency per scanline. Measure how often this test runs against identical OAM and whether reusing its result survives the game's frequent OAM uploads. These symbol-based estimates can miss inlined renderer work.
+
+### Compiling counted Thumb loops and reusing Mode 0 rows in Animal Snap
+
+The AArch64 backend now compiles taken Thumb loops ending in a compare against zero and a backward BNE. It decodes the live arithmetic and register choices around a ROM byte read, a multiply and a word accumulator in work RAM. Each native iteration guards the addresses before committing the store and registers. Timing is tabulated from the decoded bus accesses for both RAM banks and all four multiply latencies. The interpreter handles the final untaken exit, deadline tails and failed guards.
+
+ARM copies with post-indexed word loads and stores can batch aligned, disjoint spans within a single device interval, including transfers to OAM. The display reuses a validated Mode 0 row and its outgoing VRAM latch before repeating sprite checks or text fetches. The early lookup applies when sprites are enabled. Background-only scenes keep their earlier lookup order. A separate semitransparent-sprite flag per OAM latch was flat and was dropped.
+
+The IRQ replay cache now retains verified prefixes across frames and refreshes its training slots every 16 frames. In an eight-run comparison on the same renderer and CPU changes, this reduced Animal Snap frames 2–3,000 from 231.10 to 214.71 ms of CPU time (mGBA 224.46 ms). Frames 1,001–2,400 went from 115.51 to 107.57 ms (mGBA 117.16 ms).
+
+Final ReleaseFast build on ARM64 macOS, same BIOS, fresh save, no input, software rendering and mGBA idle detection enabled. Wall FPS includes process startup and exit. The two CPU windows exclude startup. Stock is `d3c8d6a`.
+
+| Measurement | Stock Zaza | Updated Zaza | mGBA |
+| --- | ---: | ---: | ---: |
+| 3,000 frames from boot, wall FPS | 10,152 | 13,694 | 12,405 |
+| Frames 2–3,000, CPU ms | 290.12 | 214.42 | 224.70 |
+| Frames 1,001–2,400, CPU ms | 151.74 | 107.49 | 117.33 |
+| Checked 64-sample Thumb mixer call, host cycles | 13,899 | 6,091 | 10,929 |
+| Checked 1 KiB ARM copy from IWRAM to OAM, host cycles | 22,495 | 8,172 | 18,739 |
+
+Zaza beat mGBA in all 12 alternating full-opening comparisons. CPU window medians use eight runs per binary. The checked mixer and copy fixtures use six and eight runs respectively. Final framebuffers and complete PCM captures matched stock on Animal Snap, F1 2002, Nancy Drew and The Ant Bully. All 120 intermediate and final framebuffer comparisons across eight commercial ROMs matched. All 313 tests passed.
+
+Six paired control runs per title showed wall-throughput regressions against stock. F1 2002 lost 5.7%, Nancy Drew lost 1.7%, The Ant Bully lost 1.8% and ziggba interrupts lost 14.0%. A separate rotating-order CPU-throughput comparison localized the largest interrupts drop to the first native Thumb-loop build (4,138 to 3,760 FPS). The subsequent bulk-copy and early-row builds measured 3,736 and 3,747 FPS. The final build measured 3,558 FPS. Check rejected loop probes and host instruction counts in that workload before extending the compiler.
