@@ -670,6 +670,11 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
     const code = bus.codeMapping(mapped_region);
     const iwram = mode == .iwram_jumps or (mode == .ram_arm and mapped_region == .iwram);
     const thumb = mode == .mapped_thumb;
+    // Timed control-register accesses can use live IRQ flags until this mapped run's device event.
+    if (iwram) bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles + (bus.batch_deadline - self.elapsed_cycles);
+    defer if (iwram) {
+        bus.irq_access_deadline = 0;
+    };
     const region = self.cpu.instruction_address >> 24;
     var index: usize = 0;
     while (index < limit) {
@@ -1439,6 +1444,59 @@ test "IWRAM Thumb spans preserve queued code and save reads across HBlank" {
         try std.testing.expect(saw_prefetched);
         try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
         try std.testing.expectEqual(@as(u8, 0x7B), bus.ewram[0]);
+    }
+}
+
+test "bounded Thumb byte searches preserve both exits and see HBlank DMA writes" {
+    const std = @import("std");
+    for ([_]bool{ false, true }) |reverse| {
+        for ([_]bool{ false, true }) |stop_on_byte| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&.{});
+            const bus = &machine.bus;
+            const pc = if (reverse) Bus.iwram_base + 0x400 else Bus.ewram_base + 0x400;
+            const data = if (reverse) Bus.ewram_base else Bus.iwram_base;
+            // Downward uses a signed inclusive bound and BEQ. Upward uses an unsigned exclusive bound and BNE.
+            const program = [_]u16{
+                if (reverse) 0x3c01 else 0x3401, // SUBS/ADDS r4,#1
+                if (reverse) 0x42a1 else 0x428c, // CMP r1,r4 or r4,r1
+                if (reverse) 0xdc04 else 0xd204, // BGT/BHS to bound exit
+                0x7825,
+                0x2dff,
+                if (reverse) 0xd0f9 else 0xd1f9,
+                0xe7fe,
+                0x46c0,
+                0xe7fe,
+                0x46c0,
+            };
+            for (program, 0..) |op, i| bus.writeData(u16, pc + @as(u32, @intCast(2 * i)), op);
+            const initial: u8 = if (reverse) 0xff else 0;
+            @memset(bus.ramTransferSpan(u8, data, 64).?, initial);
+            // The next HBlank can change the remaining search even when it bisects an iteration.
+            const replacement: u8 = if (stop_on_byte) ~initial else initial;
+            bus.writeData(u32, data + 128, @as(u32, replacement) * 0x01010101);
+            bus.writeData(u32, 0x040000d4, data + 128);
+            bus.writeData(u32, 0x040000d8, data + 32);
+            bus.writeData(u32, 0x040000dc, 0xa4000001);
+            machine.advanceClock(timing.hblank_start - 125);
+            machine.cpu.cpsr |= Cpu.thumb_bit;
+            machine.cpu.instruction_address = pc;
+            machine.cpu.pipeline = bus.fetchThumbPair(pc);
+            machine.cpu.registers[4] = data + @as(u32, if (reverse) 64 else 0);
+            machine.cpu.registers[1] = data + @as(u32, if (reverse) 0 else 64);
+
+            var reference = machine;
+            for (0..64) |i| {
+                const limits = [_]usize{ 2, 61, 7, 79 };
+                const n = try machine.stepBatch(limits[i % limits.len]);
+                for (0..n) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, bus.*);
+                try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+                try std.testing.expectEqual(reference.dma_cycles_pending, machine.dma_cycles_pending);
+                if (machine.cpu.instruction_address == pc + @as(u32, if (stop_on_byte) 12 else 16)) break;
+            } else return error.ScanDidNotFinish;
+        }
     }
 }
 
@@ -2854,6 +2912,35 @@ test "mapped ARM conditional register jumps preserve ARM state and refill timing
     }
 }
 
+test "IWRAM interworking branches respect instruction and device boundaries" {
+    const std = @import("std");
+    const pc = Bus.iwram_base + 0x200;
+    for ([_]u64{ 2, 4, 6, 7, 30 }) |deadline| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        bus.writeData(u32, pc, 0xe12fff10); // BX r0
+        bus.writeData(u16, pc + 34, 0x4770); // BX lr
+        bus.writeData(u32, pc + 64, 0xe2899001); // ADD r9,r9,#1
+        bus.writeData(u32, pc + 68, 0xeafffffe);
+        machine.cpu.instruction_address = pc;
+        machine.cpu.refillArmPipeline(bus);
+        machine.cpu.registers[0] = pc + 35;
+        machine.cpu.writeGeneralRegister(Cpu.link_register, pc + 66);
+        machine.advanceClock(timing.hblank_start - deadline);
+        var reference = machine;
+        // Enter the same pair with an instruction limit of one and with room for both refills.
+        for ([_]usize{ if (deadline == 30) 1 else 2, 2, 2, 2 }) |limit| {
+            const count = try machine.stepBatch(limit);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        }
+        try std.testing.expectEqual(@as(u32, 1), machine.cpu.registers[9]);
+    }
+}
+
 test "mixed ARM work RAM runs preserve stores to code, load timing and branch refills" {
     const std = @import("std");
     var batched: Machine = undefined;
@@ -3452,13 +3539,19 @@ test "batched ARM IRQ register accesses match timed steps at timer and HBlank ed
     };
     const bios = [_]u8{0} ** Bus.bios_size_bytes;
     const offsets_per_order = 29;
-    for (0..2 * offsets_per_order) |index| {
+    for (0..4 * offsets_per_order) |index| {
         const offset = index % offsets_per_order + 1;
-        const timer_first = index >= offsets_per_order;
+        const timer_first = index / offsets_per_order % 2 == 1;
         const hblank_offset = offset + @as(usize, if (timer_first) 7 else 0);
         const timer_offset = offset + @as(usize, if (timer_first) 0 else 7);
         var batched: Machine = undefined;
         batched.initCartridgeWithBios(&rom, &bios);
+        if (index >= 2 * offsets_per_order) {
+            @memcpy(batched.bus.iwram[0..rom.len], &rom);
+            batched.bus.writeData(u32, Bus.iwram_base + 8, 0xe1c1_30b8); // STRH r3,[r1,#8]
+            batched.cpu.instruction_address = Bus.iwram_base;
+            batched.cpu.refillArmPipeline(&batched.bus);
+        }
         batched.cpu.registers[0] = 8;
         batched.cpu.registers[1] = Bus.ie_address;
         batched.cpu.registers[3] = 1;
@@ -3468,7 +3561,7 @@ test "batched ARM IRQ register accesses match timed steps at timer and HBlank ed
         const reload = 0x10000 - @as(u32, @intCast(timer_offset));
         batched.bus.writeData(u32, 0x0400_0100, 0x00C0_0000 | reload);
         // IME exposes the latched HBlank request before either device deadline.
-        const pending_hblank = index == offsets_per_order - 1;
+        const pending_hblank = offset == offsets_per_order and !timer_first;
         if (pending_hblank) batched.bus.requestInterrupt(2);
         var reference = batched;
         var remaining: usize = 6;

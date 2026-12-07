@@ -5,6 +5,7 @@ const std = @import("std");
 const timing = @import("timing.zig");
 const arm = @import("arm.zig");
 const halfword_copy = @import("thumb_halfword_copy.zig");
+const byte_scan = @import("thumb_byte_scan.zig");
 const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
 const conditional_loop = @import("jit/conditional_loop.zig");
@@ -119,6 +120,10 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                     };
                     run.steps += copies.steps;
                     run.cycles += copies.cycles;
+                } else if ((region == .iwram or region == .ewram) and (op == 0xd0f9 or op == 0xd1f9)) {
+                    const scan = byte_scan.repeat(self, bus, code, next_pc, next_queue, op, limit - run.steps - 1, available - extra);
+                    run.steps += scan.steps;
+                    run.cycles += scan.cycles;
                 }
             }
         } else if (region == .iwram) {

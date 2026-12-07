@@ -1077,6 +1077,21 @@ fn hasEepromAt(self: *const Bus, address: u32) bool {
     return self.save.containsEeprom(self.rom.len, address);
 }
 
+/// Store a halfword within a known device interval if the next instruction can still run.
+pub fn writeQuietIrqHalfword(self: *Bus, address: u32, value: u16) bool {
+    if (self.irq_access_deadline == 0 or self.immediate_dma_at != null) return false;
+    const aligned = address & ~@as(u32, 1);
+    const pending = self.irq_enable & self.irq_flags;
+    switch (aligned) {
+        ie_address => if (self.ime_enabled and value & self.irq_flags & irq_source_mask != 0) return false,
+        if_address => if (self.ime_enabled and pending & ~value != 0) return false,
+        ime_address => if (value & 1 != 0 and pending != 0) return false,
+        else => return false,
+    }
+    self.writeControlRegister(u16, aligned, value);
+    return true;
+}
+
 fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
     const shift: u5 = @intCast((aligned_address & 3) * 8);
     const bits = @as(u32, value) << shift;

@@ -4816,3 +4816,17 @@ The one-frame difference is visible in guest cycles. During the briefing update 
 Two fresh-save controls changed only the five-frame A press at zero-based input frame 4,600. Moving it to 4,603 made both cores enter gameplay on display frame 4,789. Removing it made both enter on 4,819. All three schedules took 80 frames from the start of level initialization to the first gameplay update on both cores. The original instrumented runs matched their respective uninstrumented framebuffer checkpoints every 200 frames through 4,800.
 
 Use the press at 4,603 for new cross-emulator jungle benchmarks. On that schedule both cores visited the gameplay update and record-scan caller on every frame from 4,789 through 6,000. Seven alternating runs per emulator on ARM64 macOS measured median process CPU time of 471.72 ms on Zaza and 437.69 ms on mGBA over frames 4,801–6,000. That leaves a 34.03 ms gap over 1,200 aligned updates.
+
+### Battle Network 3 White sprite list and interrupt callbacks
+
+The USA White cartridge (SHA-256 `a161aa80e9ee7e07e85bda5d1c93ad3d1415e35aee88380fe117997ebaf6c1c2`) ran for 3,000 no-input frames from cartridge entry on ARM64 macOS with emibios and software video. The baseline was `e9c61f7`, which already batched the BIOS CpuSet word fills and the 256-word OAM and 128-word palette copies.
+
+At `0x0300683C–0x03006846` the game walks backward through sprite indices until it reaches a bound or finds a byte different from `0xFF`. Across nine sampled openings per core, host CPU execution attributed to the sprite-list routine at `0x03006824–0x030068CC` fell from about 94 ms to 31 ms with byte-scan batching alone, versus 55 ms for mGBA. These are sample shares scaled by uninstrumented CPU medians. The batch checks the live Thumb instructions, works in either direction, and leaves the first byte or bound that exits the loop for the interpreter.
+
+The HBlank dispatcher’s ARM call at `0x03005EFC` frequently targets a single Thumb `BX lr` at `0x03005F2C`. The IWRAM runner can follow both branch exchanges when both refills fit before the next device event. The dispatcher also restores IE and IME at `0x03005F18` and `0x03005F1C`. IWRAM execution now uses the same IRQ register deadline as cartridge ARM execution. An ARM halfword store can continue in the runner when its result leaves the IRQ line clear. A store that exposes an interrupt goes through timed execution.
+
+Across twelve rotated runs per executable, the median wall-clock result was 2,777 FPS for baseline Zaza, 3,165 before admitting the halfword stores, 3,212 with all changes, and 3,183 for mGBA. The complete change beat baseline in all twelve rounds and mGBA in eleven. Four alternating pairs per control showed +3.9% on ziggba interrupts, +2.6% on Animal Snap, +2.1% on Jurassic Park III: The DNA Factor, −1.7% on Super Bubble Pop and −2.1% on Ozzy & Drix. Twelve BN3 framebuffer captures and all 1,645,407 stereo frames matched baseline byte for byte.
+
+In a separate six-run comparison excluding startup and the first frame, frames 2–3,000 consumed 927.2 ms of process CPU time on Zaza and 913.7 ms on mGBA. Frames 2–200 accounted for 52.0 vs 42.0 ms. This is the next window to profile.
+
+Two wait-loop trials at `0x08000362` were dropped. Replaying partial iterations added 2.2% in an earlier eight-run comparison and required a second cache of CPU and bus state. Allowing whole iterations to cross quiet line starts or timer ticks up to the next HBlank IRQ or DMA was slower than byte-scan batching alone in all eight paired runs (2,920 vs 2,956 FPS).

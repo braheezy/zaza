@@ -659,7 +659,22 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             if (execute) {
                 const target = if (immediate_branch) armBranchTarget(pc, word) else target: {
                     const address = self.readRegister(@truncate(word));
-                    if (address & 1 != 0) break;
+                    if (address & 1 != 0) {
+                        if (region != .iwram or limit - run.steps < 2 or budget - run.cycles < 6) break;
+                        const stub = address & ~@as(u32, 1);
+                        if (!code.contains(stub) or !code.contains(stub +% 4)) break;
+                        const op = code.read(u16, stub);
+                        // A Thumb BX can redirect straight back to ARM. Both refills must fit.
+                        if (op & 0xff87 != 0x4700) break;
+                        const reg: u4 = @truncate(op >> 3);
+                        if (reg == program_counter) break;
+                        const dest = self.readRegister(reg);
+                        const arm_pc = dest & ~@as(u32, 3);
+                        if (dest & 1 != 0 or !code.contains(arm_pc) or !code.contains(arm_pc +% 4)) break;
+                        run.steps += 1;
+                        run.cycles += 3;
+                        break :target arm_pc;
+                    }
                     break :target address & ~@as(u32, 3);
                 };
                 if (!code.contains(target) or !code.contains(target +% 4) or budget - run.cycles < 3 * fetch_cycles) break;
@@ -1027,7 +1042,13 @@ fn runArmRamTransfer(
         const address = self.readRegister(base);
         const next = address +% ((word >> 4 & 0xf0) | (word & 15));
         const load = word & (1 << 20) != 0;
-        const cycles = self.accessRam(bus, .work_and_video, .halfword, if (pre) next else address, reg, load, budget) orelse return null;
+        const target = if (pre) next else address;
+        const cycles = self.accessRam(bus, .work_and_video, .halfword, target, reg, load, budget) orelse blk: {
+            const io_cycles = timing.ramAccessCycles(u16, 4);
+            if (load or target >> 24 != 4 or budget < io_cycles or
+                !bus.writeQuietIrqHalfword(target, @truncate(self.readRegister(reg)))) return null;
+            break :blk io_cycles;
+        };
         if (!pre and (!load or reg != base)) self.writeGeneralRegister(base, next);
         return cycles;
     }
