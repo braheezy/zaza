@@ -1365,7 +1365,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
             if (execute) {
                 extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, true) orelse break;
             }
-        } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e50_00f0 == 0x0040_00b0) {
+        } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e40_00f0 == 0x0040_00b0) {
             if (execute) {
                 extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, false) orelse break;
             }
@@ -1400,8 +1400,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
     return run;
 }
 
-// LZ77 reads compressed bytes and backreferences, then writes bytes to WRAM
-// or packs them into halfwords for VRAM. MMIO and special mappings use step.
+// Keep ordinary RAM and backed cartridge transfers inside the device interval.
 fn biosTransfer(
     self: *Cpu,
     bus: anytype,
@@ -1416,9 +1415,19 @@ fn biosTransfer(
     const address = transfer.address;
     const reg = transfer.data_register;
     const byte_op: Cpu.TransferOperation = if (signed_byte) .signed_byte else .byte;
-    const cycles = if (halfword and !signed_byte)
-        self.accessRam(bus, .work_and_video, .halfword, address, reg, false, budget) orelse return null
-    else if (!transfer.load)
+    const cycles = if (halfword and !signed_byte) halfword_access: {
+        const cycles = if (transfer.load)
+            self.accessRam(bus, .work, .halfword, address, reg, true, budget)
+        else
+            self.accessRam(bus, .work_and_video, .halfword, address, reg, false, budget);
+        break :halfword_access cycles orelse return null;
+    } else if (!transfer.load and address == @import("bus.zig").ime_address) irq_master: {
+        // A write that exposes a pending interrupt must go through timed dispatch.
+        const enable = self.readRegister(reg) & 1 != 0;
+        if (budget == 0 or (enable and bus.irq_enable & bus.irq_flags != 0)) return null;
+        bus.ime_enabled = enable;
+        break :irq_master 1;
+    } else if (!transfer.load)
         self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
     else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
         const offset = address & 0x01ff_ffff;

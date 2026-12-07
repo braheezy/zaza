@@ -1321,6 +1321,37 @@ test "BIOS signed byte loads and multiplies match timed execution at cycle bound
     }
 }
 
+test "BIOS ARM batches quiet IME writes and work RAM halfword loads" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe5c0_1208, // STRB r1, [r0, #0x208] (disable IME).
+        0xe150_20b8, // LDRH r2, [r0, #-8] (BIOS IRQ flags).
+        0xe5c0_3208, // STRB r3, [r0, #0x208] (enable IME).
+        0xe1a0_0000,
+        0xe1a0_0000,
+    };
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    for (words, 0..) |word, i| std.mem.writeInt(u32, bios[i * 4 ..][0..4], word, .little);
+    for ([_]bool{ false, true }) |pending| {
+        var machine: Machine = undefined;
+        machine.initBios(&.{}, &bios);
+        machine.cpu.registers[0] = Bus.dispcnt_address;
+        machine.cpu.registers[3] = 1;
+        machine.bus.irq_enable = 2;
+        machine.bus.irq_flags = if (pending) 2 else 0;
+        std.mem.writeInt(u16, machine.bus.iwram[0x7ff8..][0..2], 0x4321, .little);
+        var reference = machine;
+        const code = machine.bus.codeMapping(.bios);
+        const run = machine.cpu.runBiosArm(&machine.bus, code, 3, 8);
+        try std.testing.expectEqual(if (pending) @as(usize, 2) else 3, run.steps);
+        machine.advanceClock(run.cycles);
+        for (0..run.steps) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    }
+}
+
 test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);
