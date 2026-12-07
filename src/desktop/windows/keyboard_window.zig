@@ -19,10 +19,10 @@ pub const Bindings = struct {
         .right = .right,
     }),
 
-    turbo_keys: [2]?Key = .{ null, null },
+    optional_keys: [3]?Key = @splat(null), // Turbo A, Turbo B, cheat-device button.
 
     pub fn turboButton(self: Bindings, key: Key) ?Button {
-        for (self.turbo_keys, [_]Button{ .a, .b }) |assigned, tag| {
+        for (self.optional_keys[0..2], [_]Button{ .a, .b }) |assigned, tag| {
             if (assigned == key) return tag;
         }
         return null;
@@ -39,7 +39,7 @@ pub const Bindings = struct {
             if (i != 0) w.writeByte(',') catch unreachable;
             w.writeAll(@tagName(self.keys.get(tag))) catch unreachable;
         }
-        for (self.turbo_keys) |key| {
+        for (self.optional_keys) |key| {
             w.writeByte(',') catch unreachable;
             w.writeAll(if (key) |assigned| @tagName(assigned) else "none") catch unreachable;
         }
@@ -59,7 +59,8 @@ pub const Bindings = struct {
         }
         // Older layouts end after the ten GBA buttons.
         if (tokens.peek() == null) return result;
-        for (&result.turbo_keys) |*slot| {
+        for (&result.optional_keys, 0..) |*slot, index| {
+            if (index == 2 and tokens.peek() == null) break; // Layout saved before the cheat button.
             const token = tokens.next() orelse return error.InvalidBindings;
             if (std.mem.eql(u8, token, "none")) continue;
             const key = std.meta.stringToEnum(Key, token) orelse return error.InvalidBindings;
@@ -99,22 +100,22 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
             @tagName(tag), @tagName(tag), @tagName(current.keys.get(tag)), @tagName(original.keys.get(tag)),
         });
     }
-    try html.writer.writeAll("</div><div class='turbo-keys' role='group' aria-label='Turbo keys'>");
-    for (current.turbo_keys, [_][]const u8{ "Turbo A", "Turbo B" }) |key, name| {
-        try html.writer.print("<button class='control' data-turbo data-name='{s}' data-key='{s}' data-default='none'></button>", .{
+    try html.writer.writeAll("</div><div class='turbo-keys' role='group' aria-label='Optional controls'>");
+    for (current.optional_keys, [_][]const u8{ "Turbo A", "Turbo B", "Cheat button" }) |key, name| {
+        try html.writer.print("<button class='control' data-optional data-name='{s}' data-key='{s}' data-default='none'></button>", .{
             name, if (key) |assigned| @tagName(assigned) else "none",
         });
     }
     try html.writer.writeAll("</div>");
     if (host != null) try html.writer.writeAll(
         \\<style>
-        \\body {background:#171720;color:#f6f2e9;color-scheme:dark;min-height:100vh;display:flex;flex-direction:column}
-        \\header {margin:0;padding:14px 24px;justify-content:flex-start;gap:22px;background:#1c1b25;border-bottom:1px solid #393842}
+        \\body {background:var(--background);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
+        \\header {margin:0;padding:14px 24px;justify-content:flex-start;gap:22px;background:var(--surface);border-bottom:1px solid var(--border)}
         \\header h1 {font:500 22px Georgia,serif}
-        \\#cancel {color:#e4c796;background:transparent;border:0;padding:4px 0}
-        \\footer {position:sticky;bottom:0;order:1;margin:auto 0 0;padding:12px 24px;background:#1c1b25;border-top:1px solid #393842}
-        \\footer button {background:#34313e;color:#f6f2e9;border-color:#47434f}
-        \\#save {background:#e4c796;color:#211d19}
+        \\#cancel {color:var(--accent);background:transparent;border:0;padding:4px 0}
+        \\footer {position:sticky;bottom:0;order:1;margin:auto 0 0;padding:12px 24px;background:var(--surface);border-top:1px solid var(--border)}
+        \\footer button {background:var(--control);color:var(--text);border-color:var(--border)}
+        \\#save {background:var(--accent);color:var(--on_accent)}
         \\.console {flex-shrink:0}
         \\</style><script>
         \\const backToInput = document.querySelector('#cancel');
@@ -147,5 +148,15 @@ test "turbo keyboard layout accepts legacy and unassigned bindings and saves dis
     try std.testing.expectEqual(layout, try Bindings.decode(layout.encode(&buf)));
     try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",x,none"));
     try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c,c"));
+    try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c"));
+}
+
+test "cheat button keyboard binding preserves turbo layouts and rejects collisions" {
+    const old = "x,z,left_shift,enter,right,left,up,down,s,a,c,none";
+    try std.testing.expectEqual(null, (try Bindings.decode(old)).optional_keys[2]);
+    const layout = try Bindings.decode(old ++ ",v");
+    try std.testing.expectEqual(Key.v, layout.optional_keys[2].?);
+    var buf: [512]u8 = undefined;
+    try std.testing.expectEqual(layout, try Bindings.decode(layout.encode(&buf)));
     try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c"));
 }

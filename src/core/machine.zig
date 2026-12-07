@@ -33,6 +33,7 @@ rendered_lines: usize = 0,
 rendered_frame_number: ?u64 = null,
 scanline_cache: ScanlineCache = .{},
 irq_cache: IrqCache = .{},
+affine_output: ?*video.AffineFrame = null,
 
 const vblank_start = timing.vblank_start;
 
@@ -50,6 +51,7 @@ pub const Checkpoint = struct {
 pub fn checkpoint(self: *const Machine, destination: *Checkpoint) void {
     destination.state = self.*;
     destination.state.bus.audio.capture = null;
+    destination.state.affine_output = null;
 }
 
 // Start directly at the cartridge entry point without running the BIOS.
@@ -801,6 +803,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
     display.objects = &cache.tiled.objects;
+    if (self.affine_output) |out| display.renderAffineSamples(line, out, self.text_bg_latch);
     // A validated tiled row already contains its final pixels and outgoing VRAM latch.
     // Check it before fetching a single text background again on the next frame.
     // Sprite evaluation is the extra cost that favors the composited cache here.
@@ -2306,13 +2309,17 @@ test "native counted Thumb loops preserve every timed bus beat across a deadline
         0x3101, 0x3d01, 0x2d00, 0xd1f6, // Increment source, decrement counter, CMP, BNE.
         0xe7fe, 0,      0,
     };
+    var rom = [_]u8{0x55} ** 256;
+    @memcpy(rom[0 .. words.len * 2], std.mem.asBytes(&words));
     for ([_]u16{ 0, 0x4014, 0x4317 }) |waitcnt| {
         for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |dest| {
             var m: Machine = undefined;
-            m.initCartridge(std.mem.asBytes(&words));
+            m.initCartridge(&rom);
+            // Cross the GPIO registers during a compiled iteration.
+            if (waitcnt == 0x4317) m.bus.gyro = .{ .readable = true };
             m.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
             m.cpu.cpsr = 0xf2;
-            m.cpu.registers[0..6].* = .{ 0, Bus.rom_base, 0xf000123, 0, dest, 22 };
+            m.cpu.registers[0..6].* = .{ 0, Bus.rom_base + 0xbc, 0xf000123, 0, dest, 22 };
             m.cpu.pipeline = m.bus.fetchThumbPair(Bus.rom_base);
             var ref = m;
             for ([_]usize{ 64, 7, 35, 91, 23, 64 }) |limit| {
@@ -2347,7 +2354,9 @@ test "conditional Thumb byte stores match timed steps across both paths and memo
             machine.initCartridge(&rom);
             machine.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
             machine.cpu.cpsr = 0xf2;
-            machine.cpu.registers[5..8].* = .{ Bus.rom_base + 64, dest, 64 };
+            const source: u32 = if (waitcnt == 0x4317) 0xb8 else 64;
+            if (waitcnt == 0x4317) machine.bus.solar = .{ .readable = true };
+            machine.cpu.registers[5..8].* = .{ Bus.rom_base + source, dest, 64 };
             machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
             var reference = machine;
             for (0..128) |i| {
@@ -3729,6 +3738,7 @@ fn supportsDisplayMode(self: *const Machine) bool {
 pub fn snapshotFrame(self: *const Machine, frame: *video.Frame) error{UnsupportedDisplayMode}!void {
     // STOP can suspend scanout before the first blanked scanline reaches HBlank.
     if (self.bus.power_mode == .stop and self.bus.dispcnt & (1 << 7) != 0) {
+        if (self.affine_output) |out| out.rows = .initEmpty();
         frame.* = @splat(@splat(video.decodeColor(0x7FFF)));
         return;
     }
@@ -3736,6 +3746,7 @@ pub fn snapshotFrame(self: *const Machine, frame: *video.Frame) error{Unsupporte
         frame.* = self.rendered_frame;
         return;
     }
+    if (self.affine_output) |out| out.rows = .initEmpty();
     try self.snapshotBitmap(frame);
 }
 
@@ -4761,4 +4772,41 @@ test "IRQ replay updates an isolated live RAM word only while flags and dependen
             try std.testing.expectEqual(reference.elapsed_cycles, candidate.elapsed_cycles);
         }
     }
+}
+
+test "2x affine presentation samples tile detail per scanline without changing native output or OBJ priority" {
+    const std = @import("std");
+    var m: Machine = undefined;
+    m.initCartridge(&.{});
+    var samples: video.AffineFrame = .{};
+    m.affine_output = &samples;
+    const bus = &m.bus;
+    bus.dispcnt = 0x1402; // BG2 + OBJ.
+    bus.bg_enable_previous = 4;
+    bus.bg_enable_ready = 4;
+    bus.display_registers.write(0x0400000c, 0x0801); // Screen block 8, priority 1.
+    bus.display_registers.write(0x04000020, 512);
+    bus.display_registers.write(0x04000026, 512);
+    for (0..64) |i| bus.vram[i] = @intCast(i + 1);
+    for (1..65) |index| bus.writeData(u16, Bus.palette_base + @as(u32, @intCast(index * 2)), @intCast(index));
+    // Opaque priority-0 OBJ covers x=8..15 on the first two lines.
+    @memset(bus.vram[0x10020..0x10040], 0x11);
+    bus.writeData(u16, Bus.palette_base + 514, 0x7c00);
+    bus.writeData(u32, Bus.oam_base, 8 << 16);
+    bus.writeData(u16, Bus.oam_base + 4, 1);
+    m.line_oam = bus.oam;
+    m.renderAtHBlank(timing.hblank_start);
+    try std.testing.expect(samples.rows.isSet(0));
+    try std.testing.expectEqual(video.decodeColor(1), m.rendered_frame[0][0]);
+    for (samples.samples[0..], [_]u16{ 2, 9, 10 }) |*plane, color| {
+        try std.testing.expectEqual(video.decodeColor(color), plane[0][0]);
+        try std.testing.expectEqual(video.decodeColor(0x7c00), plane[0][8]);
+    }
+    // Change the reference in HBlank. The following row must use the new origin.
+    bus.display_registers.write(0x04000028, 256);
+    m.renderAtHBlank(timing.hblank_start + timing.cycles_per_line);
+    try std.testing.expectEqual(video.decodeColor(19), samples.samples[0][1][0]);
+    bus.greenswap = 1;
+    m.renderAtHBlank(timing.hblank_start + 2 * timing.cycles_per_line);
+    try std.testing.expect(!samples.rows.isSet(2));
 }

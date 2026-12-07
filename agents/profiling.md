@@ -1,13 +1,16 @@
 # Profiling Zaza against mGBA
 
-Use the headless runners for host throughput, CPU time and peak resident
-memory. Each runner advances GBA display frames with software video, no
+Use the headless runners to compare host throughput. Each runner advances GBA display frames with software video, no
 frameskip, and no desktop presentation or audio playback. Both cores still
 emulate the audio hardware. The stock benchmark starts at cartridge entry with
 no saved progress or controller input. Each result is the median of three
 alternating pairs, including process startup and shutdown. This is a
 fresh-start comparison. Workloads that stay on a title screen need a separate
 gameplay replay.
+
+## Time a desktop bug report
+
+Build the headless runner with `zig build cli -Doptimize=ReleaseFast`, then run `zig-out/bin/zaza-cli replay-bundle report.zip --runs 5`. The runner resolves the game once, restores the captured checkpoint for each sample, and verifies every run. Compare `run_ns` or `median_ns` from equivalent builds against the same bundle. The JSON identifies the runner revision, optimization mode, architecture, block JIT setting, and verified endpoint. See [diagnostic bundle playback](input.md#run-a-diagnostic-bundle-headlessly) for library selection, patch stacks and BIOS matching.
 
 ## Silent desktop audio benchmark
 
@@ -90,13 +93,19 @@ throughput.
 ## Repeat the fresh-start comparison
 
 Pass any number of ROM paths. The script builds each emulator once and
-prints a combined FPS table after the per-ROM timings, memory measurements,
-and SHA-256 hashes.
+reports each ROM and each completed run’s elapsed time on stderr, then
+prints one table on stdout with the ROM title, Zaza FPS, reference FPS and their ratio.
+FPS is the frame count divided by median elapsed time across three runs.
 
 ```bash
 python3 scripts/bench.py "$HOME/Games/gba/zeleste.gba" ../mgba-emu-suite/deploy/suite.gba
 python3 scripts/bench.py --rom-list roms.txt
+python3 scripts/bench.py ~/Games/gba --count 10 --random
 ```
+
+Directory inputs include nested files with a case-insensitive `.gba` extension, sorted by path. `--count N` caps the total across inputs. Add `--random` to sample distinct paths without replacement. Omitting the count runs the full selection.
+
+Interactive terminal runs invoke Glow once after all measurements, with paging disabled, to render the comparison table. Redirected output and recognized agent or CI sessions use plain text. Pass `--plain` to force it.
 
 Use one unquoted path per line in a ROM list. Blank lines are ignored.
 Relative paths resolve from the list file's directory, and `~` expands

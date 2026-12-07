@@ -10,13 +10,14 @@ const Zip = @import("zip_writer.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
-const names = [_][]const u8{ "replay.json", "recording.zaza-session", "Quick.state" };
-const limits = [_]usize{ 8192, 64 * 1024 * 1024, 2 * 1024 * 1024 };
+const names = [_][]const u8{ "replay.json", "recording.zaza-session", "Quick.state", "diagnostic.json" };
+const limits = [_]usize{ 8192, 64 * 1024 * 1024, 2 * 1024 * 1024, 64 * 1024 };
 
 pub const Display = struct {
     profile: u8,
     scaling: u8,
     filtering: u8,
+    affine_2x: u8 = 0,
     pixel_grid: u8,
     sharpness: u8,
 
@@ -99,19 +100,35 @@ pub fn finished(io: Io, path: []const u8) bool {
 }
 
 pub fn write(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcript_path: []const u8, state_id: []const u8) !void {
-    try manifest.validate();
+    return writeRecording(a, io, path, manifest, transcript_path, state_id, null);
+}
+
+pub fn writeRecording(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcript_path: []const u8, state_id: []const u8, diagnostic: ?[]const u8) !void {
     if (!hex(state_id, 64)) return error.InvalidReplay;
     const dir = Io.Dir.cwd();
     const transcript = try dir.readFileAlloc(io, transcript_path, a, .limited(limits[1]));
-    _ = try footer(transcript);
     const state_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(transcript_path) orelse ".", state_id, "Quick.state" });
     const state = try dir.readFileAlloc(io, state_path, a, .limited(limits[2]));
-    var output = try dir.createFileAtomic(io, path, .{ .replace = true });
+    var recorded = manifest;
+    if (diagnostic) |report| {
+        const Info = struct { settings: ?struct { display: Display } = null };
+        const info = try std.json.parseFromSliceLeaky(Info, a, report, .{ .ignore_unknown_fields = true });
+        if (info.settings) |settings| recorded.display = settings.display;
+    }
+    return writeBytes(a, io, path, recorded, transcript, state, diagnostic);
+}
+
+pub fn writeBytes(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcript: []const u8, state: []const u8, diagnostic: ?[]const u8) !void {
+    try manifest.validate();
+    _ = try footer(transcript);
+    if (diagnostic) |report| if (report.len > limits[3]) return error.InvalidReplay;
+    var output = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
     defer output.deinit(io);
     var archive: Zip = .{ .a = a, .io = io, .file = output.file };
     const json = try std.json.Stringify.valueAlloc(a, manifest, .{});
     if (json.len > limits[0]) return error.InvalidReplay;
-    for (names, [_][]const u8{ json, transcript, state }) |name, bytes| try archive.add(name, .{ .bytes = bytes });
+    for (names[0..3], [_][]const u8{ json, transcript, state }) |name, bytes| try archive.add(name, .{ .bytes = bytes });
+    if (diagnostic) |report| try archive.add(names[3], .{ .bytes = report });
     try archive.finish();
     try output.file.sync(io);
     try output.replace(io);
@@ -119,20 +136,30 @@ pub fn write(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcr
 
 pub const Bundle = struct {
     manifest: Manifest,
+    diagnostic: ?[]const u8 = null,
     transcript: []const u8,
     state: []const u8,
     frames: u64,
 
+    pub fn footerLine(self: Bundle) []const u8 {
+        // Bundle.read has already validated the terminating newline and footer.
+        return (footer(self.transcript) catch unreachable).line;
+    }
+
     pub fn open(a: Allocator, io: Io, path: []const u8) !Bundle {
         const file = try Io.Dir.cwd().openFile(io, path, .{});
         defer file.close(io);
+        return read(a, io, file);
+    }
+
+    pub fn read(a: Allocator, io: Io, file: Io.File) !Bundle {
         const size = try file.length(io);
-        if (size > limits[0] + limits[1] + limits[2] + 65536) return error.InvalidReplay;
+        if (size > limits[0] + limits[1] + limits[2] + limits[3] + 65536) return error.InvalidReplay;
         var buf: [4096]u8 = undefined;
         var reader = file.reader(io, &buf);
         var it = try std.zip.Iterator.init(&reader);
-        if (it.cd_record_count != names.len or it.cd_zip_offset > size or it.cd_size > size - it.cd_zip_offset) return error.InvalidReplay;
-        var contents: [3]?[]const u8 = @splat(null);
+        if ((it.cd_record_count != 3 and it.cd_record_count != names.len) or it.cd_zip_offset > size or it.cd_size > size - it.cd_zip_offset) return error.InvalidReplay;
+        var contents: [names.len]?[]const u8 = @splat(null);
         while (try it.next()) |entry| {
             if (entry.filename_len > 32 or entry.file_offset >= it.cd_zip_offset or entry.compression_method != .store or entry.uncompressed_size != entry.compressed_size) return error.InvalidReplay;
             try reader.seekTo(entry.header_zip_offset + @sizeOf(std.zip.CentralDirectoryFileHeader));
@@ -159,7 +186,13 @@ pub const Bundle = struct {
         const manifest = try std.json.parseFromSliceLeaky(Manifest, a, contents[0] orelse return error.InvalidReplay, .{});
         try manifest.validate();
         const transcript = contents[1] orelse return error.InvalidReplay;
-        return .{ .manifest = manifest, .transcript = transcript, .state = contents[2] orelse return error.InvalidReplay, .frames = (try footer(transcript)).frames };
+        return .{
+            .manifest = manifest,
+            .diagnostic = contents[3],
+            .transcript = transcript,
+            .state = contents[2] orelse return error.InvalidReplay,
+            .frames = (try footer(transcript)).frames,
+        };
     }
 };
 
@@ -167,6 +200,8 @@ pub const Player = struct {
     machine: *zaza.Emulator,
     lines: std.mem.SplitIterator(u8, .scalar),
     frame: u64 = 0,
+    patches: Operation.RomPatches = .{},
+    cheats_changed: bool = false,
     ops: std.ArrayList(Operation) = .empty,
     allocator: Allocator,
 
@@ -177,12 +212,9 @@ pub const Player = struct {
         const kind = lines.next() orelse return error.InvalidReplay;
         if (!std.mem.startsWith(u8, kind, "save-type ")) return error.InvalidReplay;
         const machine = try a.create(zaza.Emulator);
-        if (bundle.state.len < 8) return error.InvalidReplay;
-        var recorded_options = options;
-        recorded_options.rtc_enabled = bundle.state[7] == 3;
-        try machine.init(rom, recorded_options);
+        try machine.init(rom, options);
         machine.saveMemory().kind = std.meta.stringToEnum(zaza.SaveMemory.Kind, kind[10..]) orelse return error.InvalidReplay;
-        try Store.decode(a, Store.cartridgeIdentity(machine, machine.saveMemory().kind), machine, bundle.state);
+        try Store.decodeWithHardware(a, Store.cartridgeIdentity(machine, machine.saveMemory().kind), machine, bundle.state, true);
         if (machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
         return .{ .allocator = a, .machine = machine, .lines = lines };
     }
@@ -190,7 +222,12 @@ pub const Player = struct {
     pub fn next(self: *Player) !bool {
         while (self.lines.next()) |line| {
             if (line.len > 4096 or self.ops.items.len > 65536) return error.InvalidReplay;
-            if (try session.recordedCheats(self.allocator, &self.ops, line)) continue;
+            if (try session.applyRecordedSensor(self.machine, line)) continue;
+            if (try session.RecordedClock.apply(self.machine, line)) continue;
+            if (try session.recordedCheats(self.allocator, &self.ops, line)) {
+                self.cheats_changed = true;
+                continue;
+            }
             if (std.mem.startsWith(u8, line, "end ")) {
                 var pixels: zaza.video.Frame = undefined;
                 var buf: [128]u8 = undefined;
@@ -200,7 +237,12 @@ pub const Player = struct {
             }
             if (!std.mem.startsWith(u8, line, "step 1 ")) return error.InvalidTranscriptCommand;
             var words = std.mem.tokenizeAny(u8, line[7..], " \t");
-            try Operation.runFrame(self.ops.items, self.machine, try zaza.input.parseButtons(&words));
+            if (self.cheats_changed) {
+                try self.patches.rebuild(self.allocator, self.machine.machine.bus.rom, self.ops.items);
+                self.cheats_changed = false;
+            }
+            const frame = try session.parseFrameInput(&words);
+            try Operation.runFrame(self.ops.items, self.patches.image, self.machine, frame.buttons, frame.cheat_button);
             self.frame += 1;
             return true;
         }
@@ -208,7 +250,7 @@ pub const Player = struct {
     }
 };
 
-test "shared replay round trips a patched game and verifies the final frame in an isolated machine" {
+test "shared replay round trips a patched cartridge and verifies the final frame in an isolated machine" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -222,18 +264,23 @@ test "shared replay round trips a patched game and verifies the final frame in a
     try tmp.dir.writeFile(io, .{ .sub_path = "Base.gba", .data = rom });
     try tmp.dir.writeFile(io, .{ .sub_path = "Translation.ips", .data = patch });
     const source_machine = try a.create(zaza.Emulator);
-    try source_machine.init(image, .{});
+    try source_machine.init(image, .{ .peripherals = .initFill(true) });
     source_machine.saveMemory().kind = .sram;
     source_machine.saveMemory().storage[0] = 41;
     const Recording = @import("desktop_recording.zig");
     const folder = try std.fs.path.join(a, &.{ root, "recording" });
     var recording = try Recording.start(a, io, folder, source_machine);
     defer recording.close(io);
+    recording.diagnostic = .{
+        .directory = folder,
+        .first_log = 0,
+        .context = .{ .revision = "test", .display = .{ .profile = 1, .filtering = 2, .scaling = 0, .sharpness = 0, .pixel_grid = 1 }, .audio = .{}, .speed = .normal, .paused = false },
+    };
     const transcript = try std.fs.path.join(a, &.{ folder, names[1] });
     try std.testing.expect(!finished(io, transcript));
     const ops = [_]Operation{try Operation.init(.halfword, 0x02000000, 42)};
-    try Operation.runFrame(&ops, source_machine, 1);
-    try recording.frame(io, 1, &ops);
+    try Operation.runFrame(&ops, null, source_machine, 1, false);
+    try recording.frame(io, 1, false, &ops, null);
     try recording.finish(io, source_machine);
     try std.testing.expect(finished(io, transcript));
     var hash: [32]u8 = undefined;
@@ -242,11 +289,42 @@ test "shared replay round trips a patched game and verifies the final frame in a
     var base_hex: [40]u8 = undefined;
     const fingerprint = @import("../library/library.zig").fingerprint;
     const m: Manifest = .{ .title = "First battle", .game = "Game", .image = &std.fmt.bytesToHex(hash, .lower), .source = fingerprint(patch, &source_hex), .base = fingerprint(rom, &base_hex), .display = .{ .filtering = 2, .profile = 1, .scaling = 0, .pixel_grid = 1, .sharpness = 0 } };
+    const report = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ folder, "diagnostic.json" }), a, .limited(65536));
+    const metadata = try std.json.parseFromSliceLeaky(struct { frames: u64, capture: []const u8 }, a, report, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqual(1, metadata.frames);
+    try std.testing.expectEqualStrings("manual", metadata.capture);
+    const report_zip = try std.fs.path.join(a, &.{ root, "report.zip" });
+    try writeRecording(a, io, report_zip, m, transcript, &std.fmt.bytesToHex(recording.state_identity, .lower), report);
+    try std.testing.expectEqual(1, (try Bundle.open(a, io, report_zip)).frames);
     const path = try std.fs.path.join(a, &.{ root, "First battle.zip" });
     try write(a, io, path, m, transcript, &std.fmt.bytesToHex(recording.state_identity, .lower));
     const bundle = try Bundle.open(a, io, path);
     try std.testing.expectEqualStrings(m.title, bundle.manifest.title);
     try std.testing.expectEqual(m.display, bundle.manifest.display);
+    // Run the same headless workflow an agent uses when only given a report ZIP.
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("ZAZA_LIBRARY", root);
+    const init: std.process.Init = .{ .minimal = undefined, .arena = &arena, .gpa = std.testing.allocator, .io = io, .environ_map = &env, .preopens = undefined };
+    const cli = @import("../cli/replay_bundle.zig");
+    var output: Io.Writer.Allocating = .init(a);
+    const png = try a.dupeZ(u8, try std.fs.path.join(a, &.{ root, "final.png" }));
+    const zip_arg = try a.dupeZ(u8, report_zip);
+    try cli.execute(init, .{}, &.{ zip_arg, "--runs", "2", "--image", png }, &output.writer);
+    const Result = struct {
+        verified: bool,
+        frames: u64,
+        run_ns: []const u64,
+        library_patch: SourceInfo,
+        rom: SourceInfo,
+        const SourceInfo = struct { path: []const u8 };
+    };
+    const result = try std.json.parseFromSliceLeaky(Result, a, output.written(), .{ .ignore_unknown_fields = true });
+    try std.testing.expect(result.verified and result.frames == 1 and result.run_ns.len == 2);
+    try std.testing.expectEqualStrings("Base.gba", std.fs.path.basename(result.rom.path));
+    try std.testing.expectEqualStrings("Translation.ips", std.fs.path.basename(result.library_patch.path));
+    try tmp.dir.access(io, "final.png", .{});
+    try cli.execute(init, .{}, &.{ zip_arg, "--rom", try a.dupeZ(u8, result.rom.path), "--patch", try a.dupeZ(u8, result.library_patch.path) }, &output.writer);
     const find = @import("../library/replay_match.zig").find;
     const cache = try std.fs.path.join(a, &.{ root, "cache" });
     const matched = (try find(a, io, bundle.manifest, root, cache)).?;
@@ -255,6 +333,8 @@ test "shared replay round trips a patched game and verifies the final frame in a
     try std.testing.expectEqualSlices(u8, matched, (try find(a, io, bundle.manifest, root, cache)).?);
     try std.testing.expectError(error.ReplayRomMismatch, Player.init(a, bundle, rom, .{}));
     var player = try Player.init(a, bundle, matched, .{});
+    const bus = &player.machine.machine.bus;
+    try std.testing.expect(bus.gyro != null and bus.tilt != null and bus.rumble != null and bus.solar != null);
     try std.testing.expect(try player.next());
     try std.testing.expect(!try player.next());
     try std.testing.expectEqual(@as(u64, 1), player.frame);

@@ -1,0 +1,113 @@
+--- Core.zig
++++ Core.zig
+@@ -50,6 +50,7 @@
+ const log = std.log.scoped(.mach);
+ 
+ const Core = @This();
++pub const Metal = @import("sysgpu/metal.zig");
+ 
+ pub const mach_module = .mach_core;
+ 
+@@ -182,6 +183,9 @@
+ /// Callback system invoked when application is exiting (called on render thread).
+ on_exit: ?mach.FunctionID = null,
+ 
++/// Stop rendering and presenting after a terminal GPU error.
++graphics_failed: std.atomic.Value(bool) = .init(false),
++
+ /// Current state of the application.
+ state: std.atomic.Value(State) = .init(.running),
+ 
+@@ -274,9 +278,10 @@
+     } else {
+         core_window.instance = gpu.createInstance(null) orelse {
+             log.err("failed to create GPU instance", .{});
+-            std.process.exit(1);
++            return error.GpuInstanceUnavailable;
+         };
+ 
++        errdefer core_window.instance.release();
+         var response: RequestAdapterResponse = undefined;
+         core_window.instance.requestAdapter(&gpu.RequestAdapterOptions{
+             .compatible_surface = null,
+@@ -288,14 +293,15 @@
+             if (builtin.target.os.tag == .linux) {
+                 log.info("-> maybe try MACH_FORCE_GPU_BACKEND=opengl ?", .{});
+             }
+-            std.process.exit(1);
++            return error.GpuAdapterUnavailable;
+         }
+ 
++        errdefer response.adapter.?.release();
+         var props = std.mem.zeroes(gpu.Adapter.Properties);
+         response.adapter.?.getProperties(&props);
+         if (props.backend_type == .null) {
+             log.err("no backend found for {s} adapter", .{props.adapter_type.name()});
+-            std.process.exit(1);
++            return error.GpuBackendUnavailable;
+         }
+         log.info("found {s} backend on {s} adapter: {s}, {s}\n", .{
+             props.backend_type.name(),
+@@ -312,12 +318,12 @@
+                 .limits = limits,
+             }) else null,
+             .device_lost_callback = &deviceLostCallback,
+-            .device_lost_userdata = null,
++            .device_lost_userdata = core,
+         }) orelse {
+             log.err("failed to create GPU device\n", .{});
+-            std.process.exit(1);
++            return error.GpuDeviceUnavailable;
+         };
+-        core_window.device.setUncapturedErrorCallback({}, printUnhandledErrorCallback);
++        core_window.device.setUncapturedErrorCallback(core, printUnhandledErrorCallback);
+         core_window.queue = core_window.device.getQueue();
+     }
+ 
+@@ -351,6 +357,7 @@
+ 
+ /// Render all windows, must be called on the render thread.
+ pub fn renderFrame(core: *Core, core_mod: mach.Mod(Core), io: std.Io) !void {
++    if (core.graphics_failed.load(.acquire)) return;
+     // Hold render_mu only during GPU command recording (on_render) so the app thread can start its
+     // next snapshot while we present.
+     {
+@@ -389,6 +396,7 @@
+             const core_window = core.windows.getValue(window_id);
+             if (core_window.native == null) continue;
+ 
++            if (core.graphics_failed.load(.acquire)) return;
+             shared_device = core_window.device;
+             core_window.swap_chain.present();
+         }
+@@ -752,24 +760,14 @@
+     };
+ }
+ 
+-// TODO(important): expose device loss to users, this can happen especially in the web and on mobile
+-// devices. Users will need to re-upload all assets to the GPU in this event.
+ fn deviceLostCallback(reason: gpu.Device.LostReason, msg: [*:0]const u8, userdata: ?*anyopaque) callconv(.c) void {
+-    _ = userdata;
+     if (reason == .destroyed) return;
+-    log.err("mach: device lost: {s}", .{msg});
+-    @panic("mach: device lost");
+-}
+-
+-pub inline fn printUnhandledErrorCallback(_: void, ty: gpu.ErrorType, message: [*:0]const u8) void {
+-    switch (ty) {
+-        .validation => std.log.err("gpu: validation error: {s}\n", .{message}),
+-        .out_of_memory => std.log.err("gpu: out of memory: {s}\n", .{message}),
+-        .device_lost => std.log.err("gpu: device lost: {s}\n", .{message}),
+-        .unknown => std.log.err("gpu: unknown error: {s}\n", .{message}),
+-        else => unreachable,
+-    }
+-    std.process.exit(1);
++    const core: *Core = @ptrCast(@alignCast(userdata.?));
++    if (!core.graphics_failed.swap(true, .acq_rel)) log.warn("GPU stopped: {s}", .{msg});
++}
++
++pub inline fn printUnhandledErrorCallback(core: *Core, ty: gpu.ErrorType, message: [*:0]const u8) void {
++    if (!core.graphics_failed.swap(true, .acq_rel)) log.err("GPU {s}: {s}", .{ @tagName(ty), message });
+ }
+ 
+ pub fn detectBackendType(allocator: std.mem.Allocator) !gpu.BackendType {

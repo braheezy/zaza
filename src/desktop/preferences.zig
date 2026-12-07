@@ -48,12 +48,12 @@ fn sectionName(rom: ?[32]u8, buf: *[69]u8) []const u8 {
     return "defaults";
 }
 
-const Line = union(enum) {
+pub const Line = union(enum) {
     section: []const u8,
     property: struct { key: []const u8, value: []const u8 },
     other,
 
-    fn parse(raw: []const u8) Line {
+    pub fn parse(raw: []const u8) Line {
         // Values written by the desktop contain no comment delimiters or escapes.
         const end = std.mem.indexOfAny(u8, raw, ";#") orelse raw.len;
         const s = std.mem.trim(u8, raw[0..end], " \t\r");

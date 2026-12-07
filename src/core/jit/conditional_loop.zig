@@ -158,7 +158,7 @@ fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip
 }
 
 pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limit: usize, budget: u64, first: u8, seq: u8) Loop.Run {
-    if (pc >> 25 != 4 or (pc & 0x1ffff) + bytes.len + 4 >= 0x20000 or bus.rtc != null or bus.matrix != null or
+    if (pc >> 25 != 4 or (pc & 0x1ffff) + bytes.len + 4 >= 0x20000 or bus.hasCartridgeGpio() or bus.matrix != null or
         limit < bytes.len / 2 or budget <= bytes.len / 2) return .{};
     const cache = Native.current() orelse return .{};
     if (cache.disabled) return .{};

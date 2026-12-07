@@ -31,6 +31,8 @@ pub const Location = struct {
 
 pub const File = struct { replay_state: ?[]const u8 = null, kind: enum { save, state, screenshot, recording }, name: []const u8, path: []const u8 };
 pub const Variant = struct {
+    peripherals: ?std.EnumArray(zaza.Peripheral, bool) = null,
+    detected_save: ?zaza.SaveMemory.Kind = null,
     hash: [32]u8,
     base: []const u8,
     files: std.ArrayList(File) = .empty,
@@ -117,6 +119,9 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: 
         std.crypto.hash.Blake3.hash(bytes, &hash, .{});
         default_hex = std.fmt.bytesToHex(hash, .lower);
         const v = try variant(&variants, a, hash, rom.?.name());
+        v.peripherals = comptime .initFill(false);
+        for (std.meta.tags(zaza.Peripheral)) |device| v.peripherals.?.set(device, device.detected(bytes));
+        v.detected_save = zaza.SaveMemory.Kind.detect(bytes);
         const default_save = try std.fmt.allocPrint(a, "{s}/Saves/{x}.sav", .{ root, &hash });
         // An older replay can identify a different save chip than the ROM signature,
         // including EEPROM whose size was discovered while the game was running.

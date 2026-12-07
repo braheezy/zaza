@@ -1,4 +1,4 @@
-const {hosted, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
+const {appearance, themes, hosted, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -7,7 +7,10 @@ if (game !== null) {
   document.querySelector('#game-name').textContent = game;
 }
 const choices = {
+  run_ahead: ['Off', '1 frame'],
   profile: ['Raw', 'Original GBA', 'GBA SP (AGS-101)'],
+  affine_2x: ['Native', '2× affine backgrounds'],
+  vsync: ['Off', 'On'],
   scaling: ['Integer', 'Fractional'],
   filtering: ['Nearest neighbor', 'Bicubic', 'MMPX (2×)'],
   pixel_grid: ['Off', 'Light', 'Strong'],
@@ -45,7 +48,8 @@ function describe(field, value) {
   return choices[field][value];
 }
 const settingNames = {
-  profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
+  run_ahead: 'Run-ahead',
+  affine_2x: 'Internal resolution', vsync: 'Vertical sync (VSync)', profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
   volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
 };
 function overrideValue(field, value) {
@@ -191,8 +195,15 @@ scope.onchange = render;
 render();
 const trackPlaytime = document.querySelector('#track-playtime');
 trackPlaytime.checked = track_playtime;
+const themeSelect = document.querySelector('#appearance');
+const builtins = new Map([['system', 'Follow System'], ['light', 'Light'], ['dark', 'Dark']]);
+for (const name of themes) themeSelect.add(new Option(builtins.get(name) ?? name, name));
+themeSelect.value = appearance;
+themeSelect.onchange = () => {
+  document.title = 'action:' + ++editorRequests + ':appearance:' + themeSelect.value;
+};
 function draft() {
-  return JSON.stringify({settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value});
+  return JSON.stringify({appearance: themeSelect.value, settings, layouts, controllers, track_playtime: trackPlaytime.checked, output_key: outputDevice.value});
 }
 const initialDraft = draft();
 const leaveEditor = document.querySelector('#leave-editor');

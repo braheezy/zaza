@@ -1,35 +1,35 @@
-:root {color-scheme:dark;background:#171720;color:#f6f2e9;accent-color:#e4c796}
-body {max-width:none;min-height:100vh;margin:0;padding:0;display:flex;flex-direction:column;background:#171720;color:#f6f2e9}
-body>header,body>footer {margin:0;padding:12px 24px;background:#1c1b25}
-body>header {border-bottom:1px solid #393842;min-height:66px}
+:root {background:var(--background);color:var(--text);accent-color:var(--accent)}
+body {max-width:none;min-height:100vh;margin:0;padding:0;display:flex;flex-direction:column;background:var(--background);color:var(--text)}
+body>header,body>footer {margin:0;padding:12px 24px;background:var(--surface)}
+body>header {border-bottom:1px solid var(--border);min-height:66px}
 .settings-location {display:flex;align-items:center;gap:22px;min-width:0}
 body>header h1 {font:500 22px Georgia,serif}
-button {color:inherit;background:#34313e;border:1px solid #47434f;border-radius:5px;padding:5px 12px;cursor:pointer}
+button {color:inherit;background:var(--control);border:1px solid var(--border);border-radius:5px;padding:5px 12px;cursor:pointer}
 button:disabled {opacity:.45;cursor:default}
-#settings-back {padding:4px 0;color:#e4c796;background:transparent;border:0}
+#settings-back {padding:4px 0;color:var(--accent);background:transparent;border:0}
 #scope,#game-name {min-width:0;max-width:50%;text-overflow:ellipsis}
 .workspace {display:grid;grid-template-columns:clamp(150px,20vw,216px) minmax(0,1fr);flex:1}
-.workspace nav {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;gap:3px;margin:0;padding:20px 10px;background:#201f29;border-radius:0;border-right:1px solid #393842}
-.workspace nav label {flex:none;text-align:left;padding:8px 14px;color:#d6cfdc}
-.workspace nav label:has(:checked) {background:#38333f;color:#ffdda3;box-shadow:none}
+.workspace nav {display:flex;flex-direction:column;align-items:stretch;align-self:stretch;gap:3px;margin:0;padding:20px 10px;background:var(--surface);border-radius:0;border-right:1px solid var(--border)}
+.workspace nav label {flex:none;text-align:left;padding:8px 14px;color:var(--muted)}
+.workspace nav label:has(:checked) {background:var(--selection);color:var(--on_selection);box-shadow:none}
 main {width:100%;max-width:780px;min-width:0;padding:24px clamp(18px,4vw,52px)}
 #pane-title {font:500 21px Georgia,serif;margin:0 0 16px}
-main>.card,#audio-controls {margin:0;border-color:#393842}
+main>.card,#audio-controls {margin:0;border-color:var(--border)}
 .row {min-height:45px}
 #input .row p {margin:4px 0 0}
 #input p:has(select[hidden]) {display:none}
 select {max-width:60%;min-width:0;text-overflow:ellipsis}
 #input select {max-width:100%}
-body>footer {border-top:1px solid #393842;position:sticky;bottom:0}
-#save {background:#e4c796;color:#211d19;border-color:#e4c796;font-weight:600}
-dialog {color:#f6f2e9;background:#24222e;border:1px solid #514958;border-radius:8px}
-#controller-editor {background:#24222e;color:#f6f2e9;max-height:90vh;overflow:auto}
+body>footer {border-top:1px solid var(--border);position:sticky;bottom:0}
+#save {background:var(--accent);color:var(--on_accent);border-color:var(--accent);font-weight:600}
+dialog {color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px}
+#controller-editor {background:var(--surface);color:var(--text);max-height:90vh;overflow:auto}
 #leave-heading {font-size:17px;margin:0 0 18px}
 dialog::backdrop {background:#100e18aa}
-:focus-visible,.workspace nav label:focus-within {outline:2px solid #ffcb74;outline-offset:2px}
+:focus-visible,.workspace nav label:focus-within {outline:2px solid var(--focus);outline-offset:2px}
 @media(max-width:620px) {
   .workspace {display:block}
-  .workspace nav {flex-direction:row;flex-wrap:wrap;padding:6px 12px;border:0;border-bottom:1px solid #393842}
+  .workspace nav {flex-direction:row;flex-wrap:wrap;padding:6px 12px;border:0;border-bottom:1px solid var(--border)}
   .workspace nav label {padding:5px 8px}
   body>header,body>footer {padding:10px 14px}
   .settings-location {gap:10px;flex-wrap:wrap}

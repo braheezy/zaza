@@ -19,7 +19,7 @@ pub const Loop = struct {
         const pc = cpu.instruction_address;
         const length: u32 = t.length;
         const side = arm.armBranchTarget(pc + 4 * (length - 3), t.words[length - 3]);
-        if (side >> 24 != 3 or (side +% 4) >> 24 != 3 or bus.matrix != null or bus.rtc != null) return null;
+        if (side >> 24 != 3 or (side +% 4) >> 24 != 3 or bus.matrix != null or bus.hasCartridgeGpio()) return null;
         var result = native.Run{ .steps = 0, .cycles = 0 };
         while (limit - result.steps >= length) {
             const pos: i32 = @bitCast(cpu.registers[loop.position]);

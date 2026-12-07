@@ -1,0 +1,7 @@
+.{
+    .name = .solar_meter,
+    .version = "0.1.0",
+    .fingerprint = 0x94b188e58dcd360c,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{""},
+}

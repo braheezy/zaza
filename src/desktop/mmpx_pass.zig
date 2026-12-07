@@ -8,15 +8,18 @@ compute_group: *gpu.BindGroup,
 display_group: *gpu.BindGroup,
 valid: bool = false,
 
-pub fn init(device: *gpu.Device, source: *gpu.Texture, display_layout: *gpu.BindGroupLayout) Pass {
-    const texture = device.createTexture(&.{
+const Metal = @import("mach").Core.Metal;
+
+pub fn init(device: *gpu.Device, source: *gpu.Texture, display_layout: *gpu.BindGroupLayout) !Pass {
+    const metal: *Metal.Device = @ptrCast(@alignCast(device));
+    const texture = try metal.createTexture(&.{
         .size = .{ .width = 2 * video.width, .height = 2 * video.height },
         .format = .rgba8_unorm,
         .usage = .{ .storage_binding = true, .texture_binding = true },
     });
-    defer texture.release();
-    const output = texture.createView(&.{});
-    defer output.release();
+    defer texture.manager.release();
+    const output = try texture.createView(&.{});
+    defer output.manager.release();
     const input = source.createView(&.{});
     defer input.release();
     const compute_layout = device.createBindGroupLayout(&gpu.BindGroupLayout.Descriptor.init(.{
@@ -31,21 +34,21 @@ pub fn init(device: *gpu.Device, source: *gpu.Texture, display_layout: *gpu.Bind
     const shader = device.createShaderModuleWGSL("mmpx.wgsl", @embedFile("mmpx.wgsl"));
     defer shader.release();
     return .{
-        .pipeline = device.createComputePipeline(&.{ .layout = layout, .compute = .{ .module = shader, .entry_point = "magnify" } }),
+        .pipeline = @ptrCast(try metal.createComputePipeline(&.{ .layout = layout, .compute = .{ .module = shader, .entry_point = "magnify" } })),
         .compute_group = device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
             .layout = compute_layout,
-            .entries = &.{ gpu.BindGroup.Entry.initTextureView(0, input), gpu.BindGroup.Entry.initTextureView(1, output) },
+            .entries = &.{ gpu.BindGroup.Entry.initTextureView(0, input), gpu.BindGroup.Entry.initTextureView(1, @ptrCast(output)) },
         })),
         .display_group = device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
             .layout = display_layout,
-            .entries = &.{gpu.BindGroup.Entry.initTextureView(0, output)},
+            .entries = &.{gpu.BindGroup.Entry.initTextureView(0, @ptrCast(output))},
         })),
     };
 }
 
-pub fn prepare(self: *Pass, encoder: *gpu.CommandEncoder) *gpu.BindGroup {
+pub fn prepare(self: *Pass, encoder: *Metal.CommandEncoder) !*gpu.BindGroup {
     if (!self.valid) {
-        const pass = encoder.beginComputePass(null);
+        const pass: *gpu.ComputePassEncoder = @ptrCast(try encoder.beginComputePass(&.{}));
         defer pass.release();
         pass.setPipeline(self.pipeline);
         pass.setBindGroup(0, self.compute_group, null);

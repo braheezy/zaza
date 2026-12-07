@@ -5,6 +5,23 @@ pub const width: usize = 240;
 pub const height: usize = 160;
 pub const Rgb = extern struct { red: u8, green: u8, blue: u8 };
 pub const Frame = [height][width]Rgb;
+/// Three half-pixel samples supplement the native (top-left) sample on eligible rows.
+pub const AffineFrame = struct {
+    rows: std.StaticBitSet(height) = .initEmpty(),
+    samples: [3]Frame = undefined,
+
+    pub fn pixel(self: *const AffineFrame, x: usize, y: usize, original: Rgb, sharpened: Rgb) Rgb {
+        const phase = (y % 2) * 2 + x % 2;
+        if (phase == 0 or !self.rows.isSet(y / 2)) return sharpened;
+        const sample = self.samples[phase - 1][y / 2][x / 2];
+        var rgb: Rgb = undefined;
+        inline for (.{ "red", "green", "blue" }) |c| {
+            const delta = @as(i16, @field(sharpened, c)) - @field(original, c);
+            @field(rgb, c) = @intCast(std.math.clamp(@as(i16, @field(sample, c)) + delta, 0, 255));
+        }
+        return rgb;
+    }
+};
 pub const bitmap_size_bytes = width * height * @sizeOf(u16);
 // Decode the raw bitmap, not the timed or composited LCD output.
 pub fn decodeMode3(vram: *const [bitmap_size_bytes]u8, frame: *Frame) void {

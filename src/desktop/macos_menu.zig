@@ -13,8 +13,16 @@ const string = ns.String.stringWithUTF8String;
 
 pub const Action = enum(isize) {
     audio_settings,
+    retry_audio,
     preview_volume,
-    commit_volume,
+    battle_chip_gate,
+    progress_chip_gate,
+    beast_link_gate,
+    toggle_tilt_pad,
+    toggle_gyro_motion,
+    test_rumble,
+    preview_sunlight,
+    commit_sliders,
     toggle_mute,
     toggle_channel,
     toggle_meters,
@@ -35,6 +43,8 @@ pub const Action = enum(isize) {
     remember_game_profile,
     use_global_profile,
     scaling,
+    affine_2x,
+    vsync,
     filtering,
     graphics_preset,
     pixel_grid,
@@ -44,6 +54,7 @@ pub const Action = enum(isize) {
     apply_patch,
     save_screenshot,
     save_processed_screenshot,
+    save_diagnostic,
     toggle_movie,
     cheats,
     toggle_pause,
@@ -71,6 +82,8 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("../state/state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
+affine_items: [2]*Id,
+vsync_items: [2]*Id,
 scaling_items: [2]*Id,
 filtering_items: [3]*Id,
 preset_items: [Settings.presets.len]*Id,
@@ -81,6 +94,9 @@ interface_size_items: [InterfaceSize.percentages.len]*Id,
 remember_profile_item: *Id,
 use_global_profile_item: *Id,
 icon_items: [3]*Id,
+gate_item: *Id,
+progress_gate_item: *Id,
+beast_gate_item: *Id,
 cheats_item: *Id,
 pause_item: *Id,
 fast_forward_item: *Id,
@@ -89,11 +105,16 @@ advance_frame_item: *Id,
 patch_item: *Id,
 screenshot_item: *Id,
 processed_screenshot_item: *Id,
+diagnostic_item: *Id,
 movie_item: *Id,
 import_mgba_item: *Id,
 manage_states_item: *Id,
 state_items: [slots]SlotItems,
-volume: VolumeControl,
+volume: PercentControl,
+tilt_item: *Id,
+gyro_item: *Id,
+rumble_item: *Id,
+sunlight: PercentControl,
 mute_item: *Id,
 meters_item: *Id,
 channel_items: [6]*Id,
@@ -107,7 +128,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const Target = struct {
         fn invoke(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, item: *Id) callconv(.c) void {
             const command: Action = @enumFromInt(send(item, "tag", isize, .{}));
-            if (command == .preview_volume) {
+            if (command == .preview_volume or command == .preview_sunlight) {
                 const value = send(item, "doubleValue", f64, .{});
                 perform(block.context, command, @intFromFloat(@round(std.math.clamp(value, 0, 100))));
                 return;
@@ -117,8 +138,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
             perform(block.context, command, slot);
         }
 
-        fn audioMenuClosed(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, _: *Id) callconv(.c) void {
-            perform(block.context, .commit_volume, 0);
+        fn sliderMenuClosed(block: *ns.BlockLiteral(@TypeOf(context)), _: *Class, _: *Id) callconv(.c) void {
+            perform(block.context, .commit_sliders, 0);
         }
     };
     const target = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaMenuCommands", 0) orelse
@@ -132,7 +153,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     // The Window menu delegate rebuilds its entries in menuNeedsUpdate:.
     const audio_delegate = objc_allocateClassPair(ns.ObjectInterface.InternalInfo.class(), "ZazaAudioMenuDelegate", 0) orelse
         return error.MenuTargetUnavailable;
-    var close_block = ns.stackBlockLiteral(Target.audioMenuClosed, context, null, null);
+    var close_block = ns.stackBlockLiteral(Target.sliderMenuClosed, context, null, null);
     if (!class_addMethod(object_getClass(audio_delegate), sel_registerName("menuDidClose:"), imp_implementationWithBlock(close_block.asBlock()), "v@:@")) return error.MenuActionUnavailable;
     objc_registerClassPair(audio_delegate);
 
@@ -186,9 +207,14 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "Save Screenshot…",
         "",
     );
+    const diagnostic_item = addCommand(file_menu, target, action, .save_diagnostic, "Save Last 30 Seconds for Bug Report…", "");
     const processed_screenshot_item = addCommand(file_menu, target, action, .save_processed_screenshot, "Save Processed Screenshot…", "");
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
+    const sunlight = PercentControl.add(emulation, target, action, "Sunlight", .preview_sunlight);
+    send(emulation, "setDelegate:", void, .{audio_delegate});
+    const rumble_item = addCommand(emulation, target, action, .test_rumble, "Test Rumble", "");
+    send(rumble_item, "setEnabled:", void, .{false});
     const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
     const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
@@ -201,6 +227,11 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "Advance One Frame",
         "]",
     );
+    const accessories = addSubmenu(bar, "Accessories");
+    send(accessories, "setAutoenablesItems:", void, .{false});
+    const gate_item = addCommand(accessories, target, action, .battle_chip_gate, "BattleChip Gate…", "");
+    const progress_gate_item = addCommand(accessories, target, action, .progress_chip_gate, "Progress Chip Gate…", "");
+    const beast_gate_item = addCommand(accessories, target, action, .beast_link_gate, "Beast Link Gate…", "");
     const display_menu = addSubmenu(bar, "Display");
     const full_screen = send(display_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
         string("Enter Full Screen"), sel_registerName("toggleFullScreen:"), string("f"),
@@ -219,6 +250,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     var preset_labels: [Settings.presets.len][:0]const u8 = undefined;
     for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
     const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
+    const affine_items = addChoices(display_menu, target, action, .affine_2x, "Internal Resolution", [_][:0]const u8{ "Native", "2× Affine Backgrounds" });
+    const vsync_items = addChoices(display_menu, target, action, .vsync, "Vertical Sync (VSync)", [_][:0]const u8{ "Off", "On" });
     const scaling_items = addChoices(display_menu, target, action, .scaling, "Scaling", [_][:0]const u8{ "Integer", "Fractional" });
     const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic", "MMPX (2×)" });
     const strengths = [_][:0]const u8{ "Off", "Light", "Strong" };
@@ -237,8 +270,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
     send(audio, "setDelegate:", void, .{audio_delegate});
-    const volume = VolumeControl.add(audio, target, action);
+    const volume = PercentControl.add(audio, target, action, "Volume", .preview_volume);
     _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
+    _ = addCommand(audio, target, action, .retry_audio, "Retry Audio Output", "");
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");
@@ -284,6 +318,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
+        .affine_items = affine_items,
+        .vsync_items = vsync_items,
         .scaling_items = scaling_items,
         .filtering_items = filtering_items,
         .preset_items = preset_items,
@@ -298,6 +334,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .recent_menu_item = recent_menu_item,
         .resume_item = resume_item,
         .auto_resume_item = auto_resume_item,
+        .gate_item = gate_item,
+        .progress_gate_item = progress_gate_item,
+        .beast_gate_item = beast_gate_item,
         .cheats_item = cheats_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
@@ -305,12 +344,17 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
         .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Video…", ""),
+        .diagnostic_item = diagnostic_item,
         .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
         .import_mgba_item = addCommand(states, target, action, .import_mgba, "Import mGBA State…", ""),
         .manage_states_item = manage_states_item,
         .state_items = items,
         .volume = volume,
+        .rumble_item = rumble_item,
+        .gyro_item = addCommand(emulation, target, action, .toggle_gyro_motion, "Use Controller Gyroscope", ""),
+        .tilt_item = addCommand(emulation, target, action, .toggle_tilt_pad, "Tilt Pad", ""),
+        .sunlight = sunlight,
         .mute_item = mute_item,
         .meters_item = meters_item,
         .channel_items = channel_items,
@@ -340,6 +384,8 @@ pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loa
     send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
     send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
     send(menu.use_global_profile_item, "setEnabled:", void, .{local});
+    for (menu.affine_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.affine_2x)))});
+    for (menu.vsync_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.vsync)))});
     for (menu.scaling_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.scaling)))});
     for (menu.filtering_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.filtering)))});
     for (menu.preset_items, Settings.presets) |item, preset| send(item, "setState:", void, .{@as(isize, @intFromBool(preset.matches(settings)))});
@@ -450,7 +496,8 @@ pub fn updateChannels(menu: @This(), muted: ?u6) void {
     }
 }
 
-const VolumeControl = struct {
+const PercentControl = struct {
+    item: *Id,
     slider: *Id,
     label: *Id,
 
@@ -458,25 +505,45 @@ const VolumeControl = struct {
         return .{ .origin = .{ .x = x, .y = y }, .size = .{ .width = width, .height = height } };
     }
 
-    fn add(menu: *Id, target: *Class, action: Selector) VolumeControl {
+    fn add(menu: *Id, target: *Class, action: Selector, title: [:0]const u8, command: Action) PercentControl {
         const item = send(class("NSMenuItem"), "new", *Id, .{});
         defer item.release();
         const view = send(send(class("NSView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{frame(0, 0, 208, 52)});
         defer view.release();
-        const label = send(class("NSTextField"), "labelWithString:", *Id, .{string("Volume")});
+        const label = send(class("NSTextField"), "labelWithString:", *Id, .{string(title)});
         send(label, "setFrame:", void, .{frame(16, 28, 176, 18)});
         send(view, "addSubview:", void, .{label});
         const slider = send(class("NSSlider"), "sliderWithValue:minValue:maxValue:target:action:", *Id, .{ @as(f64, 30), @as(f64, 0), @as(f64, 100), target, action });
         send(slider, "setFrame:", void, .{frame(14, 4, 180, 22)});
-        send(slider, "setTag:", void, .{@intFromEnum(Action.preview_volume)});
+        send(slider, "setTag:", void, .{@intFromEnum(command)});
         send(slider, "setContinuous:", void, .{true});
-        send(slider, "setAccessibilityLabel:", void, .{string("Volume")});
+        send(slider, "setAccessibilityLabel:", void, .{string(title)});
         send(view, "addSubview:", void, .{slider});
         send(item, "setView:", void, .{view});
         send(menu, "addItem:", void, .{item});
-        return .{ .slider = slider, .label = label };
+        return .{ .item = item, .slider = slider, .label = label };
     }
 };
+
+pub fn updateGyro(menu: *@This(), present: bool, available: bool, enabled: bool) void {
+    send(menu.gyro_item, "setHidden:", void, .{!present});
+    send(menu.gyro_item, "setEnabled:", void, .{available});
+    send(menu.gyro_item, "setState:", void, .{@as(isize, @intFromBool(available and enabled))});
+}
+
+pub fn updateTilt(menu: @This(), available: bool, shown: bool) void {
+    send(menu.tilt_item, "setHidden:", void, .{!available});
+    send(menu.tilt_item, "setState:", void, .{@as(isize, @intFromBool(shown))});
+}
+
+pub fn updateSunlight(menu: @This(), value: ?u8) void {
+    send(menu.sunlight.item, "setHidden:", void, .{value == null});
+    const level = value orelse return;
+    var buf: [24]u8 = undefined;
+    const label = std.fmt.bufPrintZ(&buf, "Sunlight  {d}%", .{level}) catch unreachable;
+    send(menu.sunlight.slider, "setIntegerValue:", void, .{@as(isize, level)});
+    send(menu.sunlight.label, "setStringValue:", void, .{string(label)});
+}
 
 pub fn updateVolume(menu: @This(), value: ?u8) void {
     send(menu.volume.slider, "setEnabled:", void, .{value != null});
@@ -522,6 +589,9 @@ pub fn confirmChange(comptime verb: [:0]const u8, slot: usize) bool {
 }
 
 pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @import("desktop_config.zig").Speed) void {
+    send(menu.beast_gate_item, "setEnabled:", void, .{loaded});
+    send(menu.progress_gate_item, "setEnabled:", void, .{loaded});
+    send(menu.gate_item, "setEnabled:", void, .{loaded});
     send(menu.cheats_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
@@ -532,6 +602,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
     send(menu.patch_item, "setEnabled:", void, .{loaded});
     send(menu.movie_item, "setEnabled:", void, .{loaded});
+    send(menu.diagnostic_item, "setEnabled:", void, .{loaded});
     send(menu.processed_screenshot_item, "setEnabled:", void, .{loaded});
     send(menu.screenshot_item, "setEnabled:", void, .{loaded});
 }
@@ -569,24 +640,27 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, mgba_state, backup, replay, replay_rom, replay_bios }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .rom => "Open ROM",
         .backup => "Restore Zaza Backup",
         .replay => "Open Replay",
         .replay_rom => "Locate Matching ROM",
+        .bios => "Choose a 16 KiB GBA BIOS",
         .replay_bios => "Locate Matching BIOS",
         .patch => "Apply ROM Patch",
         .mgba_state => "Import mGBA State",
         .link_parent => "Choose Player 1 ROM",
         .link_child => "Choose Player 2 ROM",
+        .link_third => "Choose Player 3 ROM",
+        .link_fourth => "Choose Player 4 ROM",
     })});
     if (kind == .patch) {
         send(panel, "setPrompt:", void, .{string("Apply and Restart")});
         send(panel, "setMessage:", void, .{string("Choose an IPS, UPS, BPS, or xdelta patch for the current game. Applying it restarts the game with the patch active.")});
     }
-    if (kind == .mgba_state or kind == .replay_bios) {
+    if (kind == .mgba_state or kind == .replay_bios or kind == .bios) {
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
@@ -615,22 +689,24 @@ pub fn movieActive(menu: @This(), active: bool) void {
     send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Video Recording" else "Record Video…")});
 }
 
-pub fn chooseCapturePath(kind: enum { native, processed, movie, backup }) ?[]const u8 {
+pub fn chooseCapturePath(kind: enum { native, processed, movie, backup, diagnostic }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .movie => "Record Video",
+        .diagnostic => "Save Gameplay Diagnostics",
         .backup => "Export Zaza Backup",
         .native => "Save Screenshot",
         .processed => "Save Processed Screenshot",
     })});
     send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
         .movie => "Gameplay.mov",
+        .diagnostic => "Gameplay diagnostics.zip",
         .backup => "Zaza Backup.zip",
         .native => "Screenshot.png",
         .processed => "Processed Screenshot.png",
     })});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else if (kind == .backup) "zip" else "png")});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else if (kind == .backup or kind == .diagnostic) "zip" else "png")});
     const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
@@ -660,6 +736,70 @@ pub fn chooseReplayExport(a: std.mem.Allocator, game: []const u8) !?ReplayExport
     return .{ .path = try a.dupe(u8, std.mem.span(url.fileSystemRepresentation())), .display = send(checkbox, "state", isize, .{}) == 1 };
 }
 
+pub fn chooseLinkSession() ?struct { count: usize, single_pak: bool } {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string("How many players?")});
+    send(alert, "setInformativeText:", void, .{string("Choose a ROM for each player, or use one cartridge for a game with Single-Pak multiplayer.")});
+    const single = send(class("NSButton"), "checkboxWithTitle:target:action:", *Id, .{ string("Single-Pak · download from Player 1"), @as(?*Id, null), @as(?Selector, null) });
+    send(single, "sizeToFit", void, .{});
+    send(alert, "setAccessoryView:", void, .{single});
+    inline for (.{ "2 Players", "3 Players", "4 Players", "Cancel" }) |title|
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string(title)});
+    const count: usize = switch (send(alert, "runModal", isize, .{})) {
+        1000 => 2,
+        1001 => 3,
+        1002 => 4,
+        else => return null,
+    };
+    return .{ .count = count, .single_pak = send(single, "state", isize, .{}) == 1 };
+}
+
+const Gate = @import("libzaza").BattleChipGate;
+
+pub fn chooseBattleChip(kind: Gate.Kind, connected: ?Gate.Selection) ?Gate.Selection {
+    const current: ?u16 = if (connected) |value| (if (value.kind == kind) value.id else null) else null;
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(switch (kind) {
+        .original => "BattleChip Gate",
+        .progress => "Progress Chip Gate",
+        .beast, .beast_international => "Beast Link Gate",
+    })});
+    send(alert, "setInformativeText:", void, .{string(if (current == null)
+        (if (connected != null) "Connecting this Gate will replace the one currently plugged in." else "Connect the Gate with a chip inserted, or connect it empty.")
+    else
+        "Choose a chip to insert. Eject leaves the Gate connected and its slot empty.")});
+    const picker = send(send(class("NSPopUpButton"), "alloc", *Id, .{}), "initWithFrame:pullsDown:", *Id, .{ PercentControl.frame(0, 0, 300, 28), false });
+    defer picker.release();
+    var names = std.mem.splitScalar(u8, switch (kind) {
+        .original => @embedFile("battle_chip_names.txt"),
+        .progress => @embedFile("progress_chip_names.txt"),
+        .beast, .beast_international => @embedFile("beast_chip_names.txt"),
+    }, '\n');
+    var id: u16 = 0;
+    while (names.next()) |name| {
+        id += 1;
+        if (name.len == 0) continue;
+        var buffer: [96]u8 = undefined;
+        const label = std.fmt.bufPrintZ(&buffer, "{s} (#{d})", .{ name, id }) catch unreachable;
+        send(picker, "addItemWithTitle:", void, .{string(label)});
+        send(send(picker, "lastItem", *Id, .{}), "setTag:", void, .{@as(isize, id)});
+    }
+    if (current) |value| _ = send(picker, "selectItemWithTag:", bool, .{@as(isize, value)});
+    send(alert, "setAccessoryView:", void, .{picker});
+    for ([_][:0]const u8{ "Insert", "Cancel", if (current == null) "Connect Empty" else "Eject", "Disconnect" }, 0..) |label, i| {
+        if (i == 3 and current == null) break;
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string(label)});
+    }
+    return switch (send(alert, "runModal", isize, .{})) {
+        1000 => .{ .kind = kind, .id = @intCast(send(send(picker, "selectedItem", *Id, .{}), "tag", isize, .{})) },
+        1002 => .{ .kind = kind, .id = 0 },
+        1003 => null,
+        else => connected,
+    };
+}
+
 pub fn replayPrompt(title: [:0]const u8, detail: [:0]const u8, action: [:0]const u8) bool {
     const alert = send(class("NSAlert"), "new", *Id, .{});
     defer alert.release();
@@ -668,6 +808,21 @@ pub fn replayPrompt(title: [:0]const u8, detail: [:0]const u8, action: [:0]const
     _ = send(alert, "addButtonWithTitle:", *Id, .{string(action)});
     _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
     return send(alert, "runModal", isize, .{}) == 1000;
+}
+
+pub fn recoveryAction(detail: [:0]const u8) ?Action {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string("Game stopped")});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    inline for (.{ "Load State…", "Open Library…", "Export Bug Report…", "Dismiss" }) |title|
+        _ = send(alert, "addButtonWithTitle:", *Id, .{string(title)});
+    return switch (send(alert, "runModal", isize, .{})) {
+        1000 => .manage_states,
+        1001 => .library,
+        1002 => .save_diagnostic,
+        else => null,
+    };
 }
 
 pub fn backupAlert(title: [:0]const u8, detail: [:0]const u8, confirm: bool) bool {
@@ -690,6 +845,9 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
     const detail = std.fmt.bufPrintZ(&buffer, "{s}\n{s}", .{
         std.Io.Dir.path.basename(path),
         switch (err) {
+            error.GpuInstanceUnavailable, error.GpuDeviceUnavailable, error.GpuBackendUnavailable, error.GpuAdapterUnavailable => "A working Metal graphics device is needed to open the player. Reconnect your display or graphics device and reopen Zaza.",
+            error.NoGameplayYet => "Play or advance one frame to start a capture.",
+            error.FinishRewinding => "Finish browsing rewind checkpoints and try again.",
             error.InvalidReplay, error.DamagedReplay => "Choose a complete ZIP created with Export Replay in Game Details.",
             error.UnsupportedReplayVersion => "This replay was made with a different replay format.",
             error.ReplayRomMismatch => "Choose the exact game revision used to record this replay, including any patches.",
@@ -700,6 +858,8 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
             error.BackupTooLarge => "Zaza backups support up to 32,000 files and a total ZIP size below 4 GiB.",
             error.DamagedBackup, error.InvalidBackupEntry, error.InvalidBackup => "Choose an intact ZIP created by Export Backup.",
             error.UnsupportedBackupVersion => "This backup uses a different format version.",
+            error.InvalidBiosSize => "Choose a raw 16 KiB Game Boy Advance BIOS image.",
+            error.InvalidSaveSize => "The battery save size does not match the selected save hardware. Check Game Details → Battery saves or the supplied save file.",
             error.SaveAlreadyOpen => "Another player is using this battery save. Close that game or open a different cartridge.",
             error.BatterySaveChanged => "The battery save changed since this session was saved. Open the ROM normally to use its current save.",
             error.DamagedSession, error.InvalidLastSession => "The session checkpoint could not be read. Open the ROM normally to continue.",

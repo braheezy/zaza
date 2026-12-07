@@ -7,6 +7,9 @@ const Source = @import("library_archive.zig").Source;
 const escaped = @import("library_page.zig").escaped;
 const Web = @import("../desktop/windows/web_dialog.zig");
 const Replay = @import("../desktop/shared_replay.zig");
+const Bios = @import("../desktop/bios_settings.zig");
+const Hardware = @import("../desktop/save_hardware.zig");
+const Prefs = @import("../desktop/preferences.zig");
 const Menu = @import("../desktop/macos_menu.zig");
 const Id = objc.objc.Id;
 
@@ -52,6 +55,29 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             if (variants.len > 1) try w.print(" <code>({x})</code>", .{v.hash[0..4]});
         } else try w.writeAll("Game files");
         try w.print("</h2><button data-command='settings:{d}'>Game Settings…</button></div>", .{i});
+        const startup = Bios.showsStartup(&Prefs.user, v.hash);
+        try w.print("<div class=group><h3>Startup</h3></div><label><input type=checkbox data-startup='{d}'{s}> Show BIOS startup</label><div class=hardware>", .{ i, if (startup) " checked" else "" });
+        if (Prefs.user.get(v.hash, "bios_image")) |id| {
+            try w.writeAll("<span>Custom BIOS · <code>");
+            try escaped(w, id[0..@min(12, id.len)]);
+            try w.print("</code></span><button data-bios='default:{d}'>Use emibios</button>", .{i});
+        } else try w.writeAll("<span>Bundled emibios</span>");
+        try w.print("<button data-bios='choose:{d}'>Choose BIOS…</button></div><small>Applies the next time you open this game.</small>", .{i});
+        if (v.peripherals) |defaults| {
+            const overrides = Hardware.peripheralOverrides(&Prefs.user, v.hash);
+            try w.writeAll("<details><summary>Cartridge hardware</summary>");
+            for (std.meta.tags(Hardware.Peripheral)) |device| {
+                const label = switch (device) {
+                    .rumble => "Rumble motor",
+                    .solar => "Solar sensor",
+                    .tilt => "Tilt sensor",
+                    .gyro => "Gyroscope",
+                };
+                const enabled = overrides.get(device) orelse defaults.get(device);
+                try w.print("<label class=hardware><input type=checkbox data-peripheral='{s}'{s}> {s}</label>", .{ @tagName(device), if (enabled) " checked" else "", @as([]const u8, label) });
+            }
+            try w.print("<button data-apply-peripherals='{d}' disabled>Apply</button><small>Changes apply the next time you open this game.</small></details>", .{i});
+        }
         inline for (.{ .save, .state, .screenshot, .recording }, .{ "Battery saves", "Save states", "Screenshots", "Recordings" }) |kind, title| {
             try w.writeAll("<div class=group><h3>" ++ title ++ "</h3>");
             if (kind == .screenshot or kind == .recording) {
@@ -59,6 +85,16 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
                 try w.print("<button data-attach='{s}:{d}'>Link existing {s}…</button>", .{ @tagName(capture), i, @tagName(capture) });
             }
             try w.writeAll("</div>");
+            if (kind == .save) {
+                const saved = Hardware.stored(&Prefs.user, v.hash);
+                try w.print("<div class=hardware><label>Save hardware <select data-hardware='{d}'><option value=auto{s}>Auto-detect", .{ i, if (saved == null) " selected" else "" });
+                if (v.detected_save) |detected| try w.print(" · {s}", .{Hardware.label(detected)});
+                try w.writeAll("</option>");
+                for (std.enums.values(Hardware.Kind)) |chip| {
+                    try w.print("<option value='{s}'{s}>{s}</option>", .{ @tagName(chip), if (saved == chip) " selected" else "", Hardware.label(chip) });
+                }
+                try w.writeAll("</select></label><button data-apply disabled>Apply</button></div><small>Applies the next time you open this game.</small>");
+            }
             var count: usize = 0;
             for (v.files.items, 0..) |file, j| {
                 if (file.kind != kind) continue;
@@ -68,7 +104,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
                 try w.writeAll("</strong><small>");
                 try escaped(w, file.path);
                 try w.writeAll("</small></div>");
-                if (file.replay_state != null) try w.print("<button data-command='export:{d}:{d}'>Export Replay…</button>", .{ i, j });
+                if (file.replay_state != null) try w.print("<button data-command='export:{d}:{d}'>Export Replay…</button><button data-command='diagnostic:{d}:{d}'>Export Bug Report…</button>", .{ i, j, i, j });
                 try w.print("<button data-command='file:{d}:{d}'>Show in Finder</button></article>", .{ i, j });
             }
             if (count == 0) try w.writeAll("<p class=empty>None found</p>");
@@ -87,12 +123,15 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         rom: ?Source,
         patch: ?Source,
 
-        fn exportReplay(self: *@This(), variant: Files.Variant, file: Files.File) !void {
+        fn exportReplay(self: *@This(), variant: Files.Variant, file: Files.File, diagnostic: bool) !void {
             const state = file.replay_state orelse return;
             var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer scratch.deinit();
             const temp = scratch.allocator();
-            const destination = try Menu.chooseReplayExport(temp, self.title) orelse return;
+            const destination: Menu.ReplayExport = if (diagnostic) .{
+                .path = Menu.chooseCapturePath(.diagnostic) orelse return,
+                .display = false,
+            } else try Menu.chooseReplayExport(temp, self.title) orelse return;
             const hex = std.fmt.bytesToHex(variant.hash, .lower);
             var manifest: Replay.Manifest = .{
                 .game = self.title,
@@ -105,7 +144,19 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             // hash still allows manual matching when the original sources have moved.
             if (self.rom) |source| self.identifySources(temp, &manifest, source) catch |err|
                 std.log.info("replay source hints unavailable: {s}", .{@errorName(err)});
-            try Replay.write(temp, self.io, destination.path, manifest, file.path, state);
+            const report: ?[]const u8 = if (diagnostic) report: {
+                const report_path = try std.fs.path.join(temp, &.{ std.fs.path.dirname(file.path) orelse ".", "diagnostic.json" });
+                break :report std.Io.Dir.cwd().readFileAlloc(self.io, report_path, temp, .limited(64 * 1024)) catch |err| switch (err) {
+                    error.FileNotFound => try std.json.Stringify.valueAlloc(temp, .{
+                        .version = 1,
+                        .capture = "manual",
+                        .capture_metadata = "Unavailable for this recording",
+                        .replay = @import("../desktop/diagnostic.zig").instructions,
+                    }, .{ .whitespace = .indent_2 }),
+                    else => return err,
+                };
+            } else null;
+            try Replay.writeRecording(temp, self.io, destination.path, manifest, file.path, state, report);
         }
 
         fn identifySources(self: *@This(), temp: std.mem.Allocator, manifest: *Replay.Manifest, source: Source) !void {
@@ -128,10 +179,10 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             const v = self.variants[i];
             if (std.mem.eql(u8, verb, "settings")) {
                 if (parts.next() == null) try edit(self.owner, self.host, v.hash, self.title);
-            } else if (std.mem.eql(u8, verb, "export")) {
+            } else if (std.mem.eql(u8, verb, "export") or std.mem.eql(u8, verb, "diagnostic")) {
                 const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
                 if (j >= v.files.items.len or parts.next() != null) return;
-                self.exportReplay(v, v.files.items[j]) catch |err| Menu.showError("Couldn’t export replay", self.title, err);
+                self.exportReplay(v, v.files.items[j], std.mem.eql(u8, verb, "diagnostic")) catch |err| Menu.showError("Couldn’t export replay", self.title, err);
             } else if (std.mem.eql(u8, verb, "file")) {
                 const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
                 if (j >= v.files.items.len or parts.next() != null) return;
@@ -147,8 +198,44 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         }
     };
     var context = Context{ .owner = app, .host = host, .title = entry.title, .variants = variants, .allocator = a, .io = io, .source_hash = entry.content_hash, .rom = rom, .patch = patch };
-    const reply = try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "attach:", &context, Context.action, null) orelse return false;
+    const reply = try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "details:", &context, Context.action, null) orelse return false;
     var parts = std.mem.splitScalar(u8, reply, ':');
+    const action = parts.next() orelse return false;
+    if (std.mem.eql(u8, action, "bios")) {
+        const command = std.meta.stringToEnum(enum { show, skip, choose, default }, parts.next() orelse return false) orelse return false;
+        const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;
+        if (i >= variants.len or parts.next() != null) return false;
+        const hash = variants[i].hash;
+        const result = switch (command) {
+            .show, .skip => Prefs.saveNumber(hash, "bios_startup", if (command == .show) 1 else null),
+            .choose => Bios.importImage(a, root, &Prefs.user, hash, Menu.chooseFile(.bios) orelse return true),
+            .default => Prefs.user.save(&.{.{ .rom = hash, .key = "bios_image", .value = null }}),
+        };
+        result catch |err| Menu.showError("Couldn’t change startup settings", entry.title, err);
+        return true;
+    }
+    if (std.mem.eql(u8, action, "peripherals")) {
+        const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;
+        if (i >= variants.len) return false;
+        const defaults = variants[i].peripherals orelse return false;
+        var selected = defaults;
+        for (std.meta.tags(Hardware.Peripheral)) |device| {
+            const value = std.fmt.parseInt(u1, parts.next() orelse return false, 10) catch return false;
+            selected.set(device, value == 1);
+        }
+        if (parts.next() != null) return false;
+        Hardware.savePeripherals(&Prefs.user, variants[i].hash, defaults, selected) catch |err| Menu.showError("Couldn’t change cartridge hardware", entry.title, err);
+        return true;
+    }
+    if (std.mem.eql(u8, action, "hardware")) {
+        const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;
+        const value = parts.next() orelse return false;
+        if (i >= variants.len or parts.next() != null) return false;
+        const choice: ?Hardware.Kind = if (std.mem.eql(u8, value, "auto")) null else std.meta.stringToEnum(Hardware.Kind, value) orelse return false;
+        Hardware.store(&Prefs.user, root, variants[i].hash, choice) catch |err| Menu.showError("Couldn’t change save hardware", entry.title, err);
+        return true;
+    }
+    if (!std.mem.eql(u8, action, "attach")) return false;
     const kind = std.meta.stringToEnum(Files.Capture, parts.next() orelse return false) orelse return false;
     const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;
     if (i >= variants.len or parts.next() != null) return false;

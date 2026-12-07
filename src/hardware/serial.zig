@@ -1,10 +1,12 @@
 const std = @import("std");
+const Gate = @import("battle_chip_gate.zig");
 const Serial = @This();
 
 pub const base: u32 = 0x0400_0120;
 pub const rcnt_address: u32 = base + 0x14;
 // A disconnected port receives high bits on its serial input.
 remaining: u32 = 0,
+gate: ?Gate = null,
 // Cable-owned line levels and player identity, excluded from single-machine states.
 link: ?struct { child: bool, status: u8 = 0 } = null,
 registers: [0x16]u8 = @splat(0),
@@ -68,11 +70,58 @@ pub fn write(self: *Serial, comptime T: type, address: u32, value: T) void {
             self.registers[8] = (self.registers[8] & 0x7f) | @as(u8, if (was_busy) 0x80 else 0);
     }
     const control = self.registers[8];
-    if (self.link != null or control & 0x80 == 0 or !self.normalInternalClock()) {
+    if (self.gateActive() and control & 0x80 != 0) {
+        if (!was_busy or self.remaining == 0) {
+            self.gate.?.command = std.mem.readInt(u16, self.registers[10..12], .little);
+            @memset(self.registers[0..8], 0xff);
+            self.remaining = multiplayerDuration(@truncate(control), 2);
+        }
+    } else if (self.link != null or control & 0x80 == 0 or !self.normalInternalClock()) {
         self.remaining = 0;
     } else if (!was_busy) {
         self.remaining = self.normalDuration();
     }
+}
+
+pub fn multiplayerDuration(baud: u2, stations: usize) u32 {
+    const cycles = [4][4]u32{
+        .{ 31976, 63427, 94884, 125829 }, .{ 8378, 16241, 24104, 31457 },
+        .{ 5750, 10998, 16241, 20972 },   .{ 3140, 5755, 8376, 10486 },
+    };
+    return cycles[baud][stations - 1];
+}
+
+fn gateActive(self: *const Serial) bool {
+    return self.gate != null and self.link == null and self.registers[0x15] & 0x80 == 0 and self.mode() == 2;
+}
+
+pub fn chip(self: *const Serial) ?u16 {
+    return if (self.gate) |g| g.chip else null;
+}
+
+pub fn selection(self: *const Serial) ?Gate.Selection {
+    const gate = self.gate orelse return null;
+    return .{ .kind = gate.kind, .id = gate.chip };
+}
+
+pub fn setChip(self: *Serial, id: ?u16) void {
+    self.selectGate(if (id) |value| .{ .kind = .original, .id = value } else null);
+}
+
+pub fn selectGate(self: *Serial, selected: ?Gate.Selection) void {
+    if (self.gate) |*gate| {
+        if (selected) |value| {
+            if (value.kind == gate.kind) {
+                gate.chip = value.id;
+                return;
+            }
+        }
+        if (self.gateActive()) {
+            self.remaining = 0;
+            self.registers[8] &= 0x7f;
+        }
+    }
+    self.gate = if (selected) |value| .{ .kind = value.kind, .chip = value.id } else null;
 }
 
 pub fn normalDuration(self: *const Serial) u32 {
@@ -98,7 +147,14 @@ pub fn advance(self: *Serial, cycles: u64) u14 {
     self.remaining -= @intCast(@min(cycles, self.remaining));
     if (self.remaining != 0) return 0;
     self.registers[8] &= ~@as(u8, 0x80);
-    if (self.mode() == 1) @memset(self.registers[0..4], 0xFF) else self.registers[10] = 0xFF;
+    if (self.gateActive()) {
+        const gate = &self.gate.?;
+        std.mem.writeInt(u16, self.registers[0..2], gate.command, .little);
+        std.mem.writeInt(u16, self.registers[2..4], gate.exchange(), .little);
+    } else if (self.mode() == 1) {
+        // BN6 probes a connected Gate in normal 32-bit mode before multiplayer polling.
+        @memset(self.registers[0..4], if (self.gate != null) 0 else 0xff);
+    } else self.registers[10] = 0xff;
     return if (self.registers[9] & 0x40 != 0) 1 << 7 else 0;
 }
 
@@ -107,9 +163,9 @@ fn readByte(self: *Serial, address: u32) u8 {
         const offset = address - base;
         return switch (offset) {
             0...3 => if (self.mode() == 1 or self.mode() == 2) self.registers[offset] else 0,
-            4...7 => if (self.link != null and self.mode() == 2) self.registers[offset] else 0,
+            4...7 => if (self.gateActive() or (self.link != null and self.mode() == 2)) self.registers[offset] else 0,
             0x16, 0x17 => 0,
-            8 => if (self.link != null and self.mode() == 2)
+            8 => if (self.gateActive()) (self.registers[8] & 0x83) | 8 else if (self.link != null and self.mode() == 2)
                 (self.registers[8] & 0x83) | self.link.?.status
             else if (self.link != null and self.mode() < 2)
                 (self.registers[8] & 0x8b) | (self.link.?.status & 4)
@@ -119,7 +175,9 @@ fn readByte(self: *Serial, address: u32) u8 {
             0x14 => switch (self.registers[0x15] >> 6) {
                 3 => self.registers[offset] & 0xFC,
                 2 => self.registers[offset],
-                else => if (self.link != null and self.mode() == 2)
+                else => if (self.gateActive())
+                    (self.registers[offset] & 0xf0) | 2 | @intFromBool(self.remaining == 0)
+                else if (self.link != null and self.mode() == 2)
                     (self.registers[offset] & 0xf0) | (self.link.?.status & 4) | ((self.link.?.status & 8) >> 2) | @intFromBool(self.registers[8] & 0x80 == 0)
                 else
                     (self.registers[offset] & 0xF0) | @as(u8, if (self.mode() < 2) 5 else 15),
@@ -221,4 +279,50 @@ test "normal serial transfers need a clock and raise one IRQ at completion" {
     try std.testing.expect(serial.read(u16, base + 8) & 0x80 == 0);
     try std.testing.expectEqual(@as(u8, 0xFF), serial.read(u8, base + 10));
     try std.testing.expectEqual(@as(u14, 0), serial.advance(64));
+}
+
+test "BattleChip Gate exchanges timed multiplayer words, reports the chip and resynchronizes" {
+    var port: Serial = .{};
+    port.setChip(1);
+    const words = [_]u16{ 0xa380, 0x8fff, 0xa380, 0, 0, 0xc7d6, 0xa9b8, 0, 0, 0, 0, 0xa380, 0, 0, 0, 0, 0 };
+    const replies = [_]u16{ 0xffc6, 0xffc6, 0xffc6, 0xffff, 0xffff, 0xfe, 0xfffe, 1, 0, 0, 0xffc6, 0xffc6, 0xffff, 0xffff, 1, 0xfffb, 0 };
+    for (words, replies, 0..) |word, reply, i| {
+        if (i == 10) port.setChip(0);
+        port.write(u16, base + 10, word);
+        port.write(u16, base + 8, 0x6083);
+        try std.testing.expectEqual(0x8b, port.read(u8, base + 8));
+        try std.testing.expectEqual(0, port.advance(5754));
+        try std.testing.expectEqual(1 << 7, port.advance(1));
+        try std.testing.expectEqual(0x600b, port.read(u16, base + 8));
+        try std.testing.expectEqual(word, port.read(u16, base));
+        try std.testing.expectEqual(reply, port.read(u16, base + 2));
+        try std.testing.expectEqual(0xffffffff, port.read(u32, base + 4));
+    }
+    port.write(u16, base + 10, 0xa3d0);
+    port.write(u16, base + 8, 0x2083);
+    _ = port.advance(5755);
+    try std.testing.expectEqual(0xffc6, port.read(u16, base + 2));
+    port.setChip(null);
+    try std.testing.expectEqual(0, port.read(u16, base + 8) & 8);
+}
+
+test "BattleChip Gate regional Beast identities, normal probe and multiplayer chip reply" {
+    var rom = [_]u8{0} ** 0xb0;
+    for ([_]u8{ 'J', 'E', 'P' }, [_]u16{ 0xffc4, 0xff00, 0xff00 }) |region, expected| {
+        rom[0xaf] = region;
+        var port: Serial = .{};
+        port.selectGate(.{ .kind = Gate.Kind.beastForRom(&rom), .id = 336 });
+        port.write(u16, base + 8, 0x1003);
+        port.write(u32, base, 0xffffffff);
+        port.write(u16, base + 8, 0x5083);
+        try std.testing.expectEqual(1 << 7, port.advance(port.normalDuration()));
+        try std.testing.expectEqual(0, port.read(u32, base));
+        for ([_]u16{ 0x8fff, 0xa3b0, 0, 0, 0, 0, 0 }, [_]u16{ expected, expected, 0xffff, 0xffff, 0xfe, 0xfffe, 336 }) |cmd, reply| {
+            port.write(u16, base + 10, cmd);
+            port.write(u16, base + 8, 0x6083);
+            try std.testing.expectEqual(1 << 7, port.advance(multiplayerDuration(3, 2)));
+            try std.testing.expectEqual(reply, port.read(u16, base + 2));
+        }
+    }
+    try std.testing.expectEqual(.beast, Gate.Kind.beastForRom(&.{}));
 }

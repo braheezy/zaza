@@ -39,7 +39,7 @@ function render(text = message) {
 function finish() { target = conflict = null; render(); }
 for (const button of controls) button.onclick = () => {
   target = button; conflict = null; button.focus();
-  render('Press a key for ' + button.dataset.name.toUpperCase() + (button.hasAttribute('data-turbo') ? '. Delete clears it. Escape cancels.' : ', or Escape to cancel.'));
+  render('Press a key for ' + button.dataset.name.toUpperCase() + (button.hasAttribute('data-optional') ? '. Delete clears it. Escape cancels.' : ', or Escape to cancel.'));
 };
 document.addEventListener('keydown', event => {
   if (event.code === 'Tab') {
@@ -62,7 +62,7 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   if (event.repeat) return;
   if (event.code === 'Escape') { finish(); return; }
-  if (target.hasAttribute('data-turbo') && (event.code === 'Delete' || event.code === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+  if (target.hasAttribute('data-optional') && (event.code === 'Delete' || event.code === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey) {
     target.dataset.key = 'none'; finish(); return;
   }
   const key = physical(event.code);
@@ -70,7 +70,7 @@ document.addEventListener('keydown', event => {
     render('Choose another key. This key or shortcut is unavailable.'); return;
   }
   conflict = controls.find(button => button !== target && button.dataset.key === key);
-  if (conflict && target.dataset.key === 'none' && !conflict.hasAttribute('data-turbo')) {
+  if (conflict && target.dataset.key === 'none' && !conflict.hasAttribute('data-optional')) {
     const owner = conflict.dataset.name.toUpperCase();
     conflict = null;
     render(label(key) + ' is assigned to ' + owner + '. Choose a free key or rebind that button first.');

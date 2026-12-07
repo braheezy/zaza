@@ -19,6 +19,7 @@ pub const Sampling = union(Filter) { nearest, bicubic, mmpx: *const Mmpx.Frame }
 const Color = @Vector(3, f32);
 
 frame: *const video.Frame,
+affine: ?*const Mmpx.Frame = null,
 width: u32,
 height: u32,
 viewport_width: f32,
@@ -98,7 +99,8 @@ pub fn row(self: Image, y: usize, out: []video.Rgb) void {
     const strength = gridStrength(self.viewport_width, self.viewport_height, self.pixel_grid);
     const opacity = 0.35 * @as(f32, @floatFromInt(strength));
     const gap_y = if (opacity > 0) gapCoverage(py, dy) else 0;
-    const ay = Axis.init(py, video.height);
+    const scale: f32 = if (self.affine != null) 2 else 1;
+    const ay = Axis.init(py * scale, if (self.affine != null) video.height * 2 else video.height);
     for (out, 0..) |*pixel, x| {
         const px = (@as(f32, @floatFromInt(x)) + 0.5) * video.width / self.viewport_width;
         const brightness = if (opacity > 0) blk: {
@@ -106,16 +108,16 @@ pub fn row(self: Image, y: usize, out: []video.Rgb) void {
             break :blk 1 - opacity * (gap_x + gap_y - gap_x * gap_y);
         } else 1;
         if (self.sampling == .bicubic) {
-            const ax = Axis.init(px, video.width);
+            const ax = Axis.init(px * scale, if (self.affine != null) video.width * 2 else video.width);
             var sum: Color = @splat(0);
             for (ay.indices, ay.weights) |sy, wy| {
-                for (ax.indices, ax.weights) |sx, wx| sum += color(self.frame[sy][sx]) * @as(Color, @splat(wx * wy));
+                for (ax.indices, ax.weights) |sx, wx| sum += color(if (self.affine) |hi| hi[sy][sx] else self.frame[sy][sx]) * @as(Color, @splat(wx * wy));
             }
             pixel.* = display(sum, self.profile, brightness);
-        } else if (self.sampling == .mmpx) {
+        } else if (self.affine != null or self.sampling == .mmpx) {
             const sy = @min(@as(usize, @intFromFloat(py * 2)), 2 * video.height - 1);
             const sx = @min(@as(usize, @intFromFloat(px * 2)), 2 * video.width - 1);
-            pixel.* = display(color(self.sampling.mmpx[sy][sx]), self.profile, brightness);
+            pixel.* = display(color((self.affine orelse self.sampling.mmpx)[sy][sx]), self.profile, brightness);
         } else {
             const sy = @min(@as(usize, @intFromFloat(py)), video.height - 1);
             const sx = @min(@as(usize, @intFromFloat(px)), video.width - 1);
@@ -212,5 +214,32 @@ test "MMPX processed screenshot matches the authors' reference pixel for pixel" 
     image.row(31, &pixels);
     for (pixels, 0..) |pixel, x| {
         try std.testing.expectEqual(enlarged[25][((2 * x + 1) * 480) / 1200], pixel);
+    }
+}
+
+test "2x affine processed screenshot preserves independent half-pixel samples" {
+    const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
+    const gold: video.Rgb = .{ .red = 255, .green = 180, .blue = 20 };
+    const native: video.Frame = @splat(@splat(black));
+    const enlarged = try std.testing.allocator.create(Mmpx.Frame);
+    defer std.testing.allocator.destroy(enlarged);
+    @memset(std.mem.asBytes(enlarged), 0);
+    enlarged[0][1] = gold;
+    for ([_]Sampling{ .nearest, .bicubic }) |sampling| {
+        const image: Image = .{
+            .frame = &native,
+            .affine = enlarged,
+            .width = 480,
+            .height = 320,
+            .viewport_width = 480,
+            .viewport_height = 320,
+            .sampling = sampling,
+            .profile = 0,
+            .pixel_grid = 0,
+        };
+        var pixels: [2]video.Rgb = undefined;
+        image.row(0, &pixels);
+        try std.testing.expectEqual(black, pixels[0]);
+        try std.testing.expectEqual(gold, pixels[1]);
     }
 }

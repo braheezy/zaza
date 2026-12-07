@@ -62,6 +62,26 @@ image on cache miss. Ship the emibios license and notice with binaries that
 embed it. Mach, OS audio devices, configuration files and window creation all
 belong to the desktop host.
 
+## Observing guest memory and execution
+
+Use `emu.workRam(.ewram)` for the 256 KiB starting at guest address `0x02000000` and `emu.workRam(.iwram)` for the 32 KiB starting at `0x03000000`. Each returns a read-only slice of physical RAM in guest byte order. For example, `std.mem.readInt(u16, emu.workRam(.ewram)[0x100..0x102], .little)` reads the halfword at `0x02000100`. The slice reflects subsequent execution and checkpoint restores. Copy the bytes to retain a sample, and serialize access with emulation.
+
+To observe a specific instruction, use `runFrameWithHook` for that frame. Supply its aligned guest instruction address (also for Thumb), a context, and a callback. The emulator calls the callback synchronously before each matching instruction with the frame's held buttons. For example, this counts visits to the cartridge entry point during a frame:
+
+```zig
+const Counter = struct {
+    hits: u32 = 0,
+
+    fn visit(self: *@This(), _: *gba.Emulator, _: gba.input.Buttons) void {
+        self.hits += 1;
+    }
+};
+var counter: Counter = .{};
+try emu.runFrameWithHook(buttons, 0x08000000, &counter, Counter.visit);
+```
+
+Use `runFrame` for frames where you do not need instruction observation. For manual stepping, `instructionAddress()` gives the current instruction address and `try stepTimed()` advances one timed machine step.
+
 ## Libretro
 
 Run `zig build libretro -Doptimize=ReleaseFast`. On macOS, select
@@ -137,6 +157,8 @@ Initialize two independent emulators, then connect them with
 `defer cable.disconnect();`. Advance both through
 `try cable.runFrame(.{ first_buttons, second_buttons });`. Read each screen
 and attach audio capture through the corresponding emulator. Keep both
-emulators alive and at stable addresses for the session. The cable owns their
+emulators alive and at stable addresses for the session. For two to four stations, pass the player pointers in cable order to `gba.LinkCable.connectPlayers(players)` and advance with `try cable.runPlayersFrame(buttons)`, supplying one button mask per station. The cable owns their
 stepping while connected. A single-machine checkpoint omits the paired
 timeline and in-flight transmission.
+
+For Single-Pak play, initialize only the host with a cartridge. Call `guest.initMultibootGuest(bios)` on each other instance before connecting the players. The guest starts at the BIOS reset vector and receives its program over the cable. Pass `gba.bundled_bios` to use emibios.

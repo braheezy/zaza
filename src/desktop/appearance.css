@@ -1,0 +1,17 @@
+:root {
+  --background:light-dark(#faf8f5,#171720);
+  --surface:light-dark(#f0ece8,#211f29);
+  --control:light-dark(#e6e0dc,#34313e);
+  --text:light-dark(#25222a,#f6f2e9);
+  --muted:light-dark(#615a65,#c6bdca);
+  --border:light-dark(#bcb5bf,#504958);
+  --accent:light-dark(#795318,#e4c796);
+  --on_accent:light-dark(#ffffff,#211d19);
+  --selection:light-dark(#dfd4e6,#584a61);
+  --on_selection:light-dark(#34243d,#fff3d9);
+  --focus:light-dark(#805012,#ffcb74);
+  background:var(--background);color:var(--text);accent-color:var(--accent);
+}
+:where(dialog,select,input:not([type=range]),textarea) {color:var(--text);background-color:var(--surface)}
+:where(button) {color:var(--text);background-color:var(--control)}
+:focus-visible {outline-color:var(--focus)}

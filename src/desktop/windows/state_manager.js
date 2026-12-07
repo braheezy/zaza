@@ -38,3 +38,7 @@ document.querySelectorAll('article').forEach((item,index) => {
   item.querySelector('.rename').onclick = () => edit('rename',index,name);
   item.querySelector('.delete').onclick = () => edit('delete',index,name);
 });
+
+for (const button of document.querySelectorAll('[data-slot]')) {
+  button.onclick = () => send('load_slot', Number(button.dataset.slot));
+}

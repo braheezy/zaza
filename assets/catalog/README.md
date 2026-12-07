@@ -40,3 +40,18 @@ Run `python3 scripts/resolve_base_checksums.py "/path/to/Nintendo - Game Boy Adv
 with the [No-Intro GBA DAT used for this catalog](https://github.com/libretro/libretro-database/blob/c6f7d24ccfaa0c5b39014ba2bce9fb67ef3ae7e7/metadat/no-intro/Nintendo%20-%20Game%20Boy%20Advance.dat).
 It prints base-index rows when the supplied checksums together identify one indexed revision.
 Merge those rows by release ID into the base ROM index before rebuilding.
+
+## Physical cartridge labels
+
+The Game Boy hardware database publishes a [cartridge CSV](https://gbhwdb.gekkio.fi/static/export/cartridges.csv) with submission URLs, contributors, and dump checksums. The curation tool lists GBA submissions with an exact SHA-1 in Zaza’s regional index. A submission without a verified match stays out of the candidate list.
+
+Keep the curation workspace outside the checkout. In the commands below, `$work/cache` holds source downloads and `$work/reviewed` holds approved crops and their manifest.
+
+1. Run `python3 scripts/cartridge_labels.py list "$work/cache"` to cache the CSV and list candidates.
+2. Use `fetch "$work/cache" SUBMISSION_URL` with the same script to inspect a front photo. In `$work/reviewed/sources.json`, key the record by ROM SHA-1 and supply `source`, `contributor`, `photo_sha256`, and `corners` (four pixel coordinates clockwise from the top left).
+3. Run `python3 scripts/cartridge_labels.py extract "$work/cache" SUBMISSION_URL --labels "$work/reviewed"` with ImageMagick 7. Review the rectified sticker.
+4. Run `python3 scripts/build_catalog.py --labels "$work/reviewed" --install-local` and reopen the library. To prepare a distributable catalog update, use `--output "$work/release/catalog.zcat"` in place of `--install-local`. Distribute the catalog and its sibling `labels/` directory together.
+
+The publisher writes content-addressed JPEGs before replacing the catalog index. The client reads and verifies individual files when displaying a cartridge. Source URLs, contributor credits, and the [CC BY-SA 4.0 license](https://creativecommons.org/licenses/by-sa/4.0/) are available in the cartridge photo credit. The default catalog build uses only the bundled inputs.
+
+The standard shell’s front width, height, grip overhang, label recess, and insertion arrow were estimated from the front photographs. Thickness, the rear face, and the connector are illustrative. Unusual cartridge housings need their own references.

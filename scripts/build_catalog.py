@@ -70,7 +70,7 @@ def short_title_aliases(hacks, published):
             if len(images) == 1 and name not in reserved}
 
 
-def build(output):
+def build(output, labels=None, art_dir=None):
     source = json.loads((ROOT / "assets/catalog/cheats.json").read_text())
     with sqlite3.connect(":memory:") as db:
         db.executescript("""
@@ -147,10 +147,10 @@ def build(output):
             db.execute("INSERT INTO cheat VALUES (?,?,?,?,?,?)",
                        (item["id"], item["sha1"], item["name"], "codebreaker",
                         "\n".join(master), "\n".join(item["code"])))
-        write_snapshot(db, output)
+        write_snapshot(db, output, labels, art_dir)
 
 
-def write_snapshot(db, output):
+def write_snapshot(db, output, labels, art_dir):
     """Publish only the lookup data. The offline staging schema validates the inputs."""
     snapshot = {
         "revision": db.execute("SELECT revision FROM release").fetchone()[0],
@@ -169,8 +169,32 @@ def write_snapshot(db, output):
         "SELECT rom_sha1,id,name,master,code FROM cheat ORDER BY rom_sha1,name,id"
     ):
         snapshot["cheats"].setdefault(sha, []).append([key, name, (master + "\n" + code) if master else code])
+    if labels is not None:
+        publish_labels(snapshot, labels, art_dir)
     payload = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False).encode()
     output.write_bytes(b"ZCAT1" + snapshot["revision"].to_bytes(4, "big") + hashlib.sha256(payload).digest() + payload)
+
+
+def publish_labels(snapshot, labels, art_dir):
+    credits = {}
+    art_dir.mkdir(parents=True, exist_ok=True)
+    for sha, info in sorted(json.loads((labels / "sources.json").read_text()).items()):
+        if sha not in snapshot["roms"] or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"Unknown cartridge label ROM: {sha}")
+        if not re.fullmatch(r"https://gbhwdb\.gekkio\.fi/cartridges/AGB-[\w-]+/[\w-]+\.html", info["source"]) or not info["contributor"]:
+            raise ValueError(f"Missing cartridge label provenance: {sha}")
+        jpeg = (labels / (sha + ".jpg")).read_bytes()
+        if not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9") or len(jpeg) > 8 << 20:
+            raise ValueError(f"Invalid cartridge label JPEG: {sha}")
+        digest = hashlib.sha256(jpeg).hexdigest()
+        target = art_dir / (digest + ".jpg")
+        if not target.exists() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            with tempfile.TemporaryDirectory(dir=art_dir) as tmp:
+                staged = Path(tmp) / target.name
+                staged.write_bytes(jpeg)
+                staged.replace(target)
+        credits[sha] = [info["contributor"], info["source"], digest]
+    snapshot["labels"] = credits
 
 
 def local_output():
@@ -186,11 +210,19 @@ def local_output():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install-local", action="store_true", help="publish the snapshot beside the current user's zaza.ini")
+    parser.add_argument("--labels", type=Path, help="external directory of reviewed crops and sources.json")
+    parser.add_argument("--output", type=Path, help="destination catalog for publishing an update")
     args = parser.parse_args()
-    output = local_output() if args.install_local else OUTPUT
+    if args.labels and not (args.output or args.install_local):
+        parser.error("--labels requires --output or --install-local")
+    if args.output and args.install_local:
+        parser.error("choose one output destination")
+    output = local_output() if args.install_local else (args.output or OUTPUT)
+    if args.labels and (output.resolve() == ROOT or ROOT in output.resolve().parents):
+        parser.error("publish artwork updates outside the source tree")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         generated = Path(tmp) / output.name
-        build(generated)
+        build(generated, args.labels, output.parent / "labels")
         generated.replace(output)
     print(output)

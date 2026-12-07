@@ -1,0 +1,5 @@
+src/desktop/battle_chip_names.txt comes from mGBA's res/exe4/chip-names.txt.
+Source: https://github.com/mgba-emu/mgba/blob/feeea8f5c2f53f3fc10e534b54c1b4f7366a42f2/res/exe4/chip-names.txt
+src/desktop/progress_chip_names.txt comes from the same revision of res/exe5/chip-names.txt.
+src/desktop/beast_chip_names.txt comes from the same revision of res/exe6/chip-names.txt.
+These catalogs are distributed under MPL-2.0. Blank lines preserve unused chip IDs.

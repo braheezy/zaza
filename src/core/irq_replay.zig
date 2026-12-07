@@ -118,7 +118,7 @@ pub const Cache = struct {
         const seen = self.last_return != null;
         self.last_return = return_link;
         if (m.cpu.mode() != .irq or !m.cpu.inArmState() or !m.cpu.irqMasked() or b.bios == null or
-            b.matrix != null or b.rtc != null or b.dma_active or b.sound_dma_requests != 0 or
+            b.matrix != null or b.hasCartridgeGpio() or b.dma_active or b.sound_dma_requests != 0 or
             b.timer_elapsed != 0 or b.observed_read != null) return 0;
         const initial = BusState.get(b);
         if (different) {

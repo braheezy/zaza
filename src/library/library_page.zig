@@ -100,6 +100,13 @@ pub fn article(w: *std.Io.Writer, entries: []const Entry, i: usize, selecting: b
     }
     if (entry.favorite) try w.writeAll(" data-favorite");
     if (entry.kind == .patch) try w.print(" data-rhdn='{d}'", .{entry.rhdn_id});
+    if (entry.media.label) |label| {
+        try w.print(" data-catalog-label='zaza-art://catalog/labels/{s}.jpg' data-label-credit='", .{entry.content_hash});
+        try escaped(w, label.contributor);
+        try w.writeAll("' data-label-source='");
+        try escaped(w, label.source);
+        try w.writeByte(39);
+    }
     if (entry.chosen_cover) |i_cover| try w.print(" data-chosen='{d}'", .{i_cover});
     if (entry.cover_images.len != 0) try w.print(" data-covers='{d}'", .{entry.cover_images.len});
     if (entry.screenshot) |file| try w.print(" data-screenshot='{s}'", .{file});
@@ -192,4 +199,20 @@ test "library page shows playtime, preserves search rows and restricts the base 
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-playtime=") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='1'") == null);
+}
+
+test "library cartridge label route uses the catalog ROM fingerprint" {
+    const sha = "a" ** 40;
+    const entry: Entry = .{
+        .path = "Test.gba",
+        .kind = .rom,
+        .title = "Test",
+        .content_hash = sha,
+        .media = .{ .label = .{ .contributor = "Example", .source = "https://example.org/cart" } },
+    };
+    var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer html.deinit();
+    try article(&html.writer, &.{entry}, 0, false);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "zaza-art://catalog/labels/" ++ sha ++ ".jpg") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-label-credit='Example'") != null);
 }

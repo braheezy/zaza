@@ -131,7 +131,7 @@ pub const Run = struct { steps: usize = 0, cycles: u64 = 0, fetch: u64 = 0 };
 pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limit: usize, budget: u64, first: u8, seq: u8) Run {
     const n = bytes.len / 2;
     if (n < min_ops or n > max_ops or limit < n or budget < n or pc >> 25 != 4 or
-        (pc & 0x1ffff) + bytes.len + 4 >= 0x20000 or bus.rtc != null or bus.matrix != null) return .{};
+        (pc & 0x1ffff) + bytes.len + 4 >= 0x20000 or bus.hasCartridgeGpio() or bus.matrix != null) return .{};
     const cache = Native.current() orelse return .{};
     if (cache.disabled) return .{};
     const e = &cache.thumb_loops[(pc >> 1) % cache.thumb_loops.len];

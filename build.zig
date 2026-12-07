@@ -39,7 +39,13 @@ pub fn build(b: *Build) void {
     // Headless usage
     const cli_step = b.step("cli", "Install the headless CLI");
     cli_step.dependOn(notices);
+    const build_info = b.addOptions();
+    var git_status: u8 = undefined;
+    const revision = b.runAllowFail(&.{ "git", "describe", "--always", "--dirty" }, &git_status, .ignore) catch "unknown";
+    build_info.addOption([]const u8, "revision", std.mem.trimEnd(u8, revision, "\r\n"));
+    build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
+    cli.root_module.addOptions("build_info", build_info);
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
     const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
@@ -65,14 +71,20 @@ pub fn build(b: *Build) void {
     // sources on the host and compile the archive library for Zaza's target.
     const rar = b.lazyDependency("rarz", .{}) orelse return;
     const bindings = rarBindings(b, rar, target, optimize);
-    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings, block_jit);
+    cli.root_module.addImport("z7z", archive);
+    cli.root_module.addImport("rarz", bindings);
+    cli_step.dependOn(&b.addInstallFile(rar.path("LICENSE"), "share/licenses/rarz/LICENSE").step);
+    inline for (.{ "z7z", "bzip2z" }) |name| {
+        cli_step.dependOn(&b.addInstallFile(b.path("vendor/" ++ name ++ "/LICENSE"), "share/licenses/" ++ name ++ "/LICENSE").step);
+    }
+    addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings, block_jit, build_info);
     addCpuTests(b, optimize);
 
     // Desktop app
     const desktop = b.step("desktop", "Install the macOS desktop player");
     if (desktop_supported) {
         desktop.dependOn(notices);
-        addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"));
+        addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"), build_info);
     } else if (target.result.os.tag != .macos) {
         desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
     }
@@ -160,7 +172,7 @@ fn rarBindings(b: *Build, dep: *Build.Dependency, target: Build.ResolvedTarget, 
     return bindings;
 }
 
-fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath) void {
+fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
         .optimize = optimize,
@@ -168,7 +180,20 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         .sysaudio = true,
     }) orelse return;
     const mach = dep.module("mach");
+    // Apply the desktop GPU error-handling fixes to the pinned Mach sources.
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &.{ "Core.zig", "metal.zig" } });
+    inline for (.{ "Core.zig", "sysgpu/metal.zig" }) |path| {
+        const name = std.fs.path.basename(path);
+        const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
+        const patched = patch.addOutputFileArg(name);
+        patch.addFileArg(dep.path("src/" ++ path));
+        patch.addFileArg(b.path(b.fmt("vendor/mach/{s}.patch", .{name})));
+        _ = files.addCopyFile(patched, path);
+    }
+    mach.root_source_file = files.getDirectory().path(b, "main.zig");
     const app = frontendModule(b, target, optimize, "src/app.zig", imports);
+    app.addOptions("build_info", build_info);
     app.addImport("z7z", archive);
     app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
@@ -178,8 +203,20 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
     app.linkFramework("WebKit", .{});
+    app.linkFramework("CoreHaptics", .{});
     app.linkFramework("GameController", .{});
     app.linkFramework("IOKit", .{});
+    // Mach selects a stub GPU for Zig test binaries. Use its production Metal backend.
+    const gpu_check = b.addExecutable(.{ .name = "desktop-gpu-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("test/desktop_gpu.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "mach", .module = mach },
+            .{ .name = "objc", .module = mach.import_table.get("objc").? },
+        },
+    }) });
+    b.step("test-desktop-gpu", "Verify desktop GPU loss handling offscreen").dependOn(&b.addRunArtifact(gpu_check).step);
     const player = installFrontend(b, desktop, "zaza", app, check);
     const bundle = "Zaza.app/Contents/";
     desktop.dependOn(&b.addInstallArtifact(player, .{ .dest_dir = .{ .override = .{ .custom = bundle ++ "MacOS" } } }).step);
@@ -187,6 +224,11 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/" ++ source), bundle ++ dest).step);
     }
     desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
+    inline for (.{ "NOTICE", "LICENSE" }) |name| {
+        const notice = b.path("vendor/mgba-chip-names/" ++ name);
+        desktop.dependOn(&b.addInstallFile(notice, bundle ++ "Resources/licenses/mgba-chip-names/" ++ name).step);
+        desktop.dependOn(&b.addInstallFile(notice, "share/licenses/mgba-chip-names/" ++ name).step);
+    }
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
@@ -198,7 +240,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
-fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module, block_jit: bool) void {
+fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath, ini: *Module, archive: *Module, rar: *Module, block_jit: bool, build_info: *Build.Step.Options) void {
     const rom = b.addWriteFiles().add("direct-sound.gba", &@import("test/direct_sound_rom.zig").rom);
     const install = b.addInstallFile(rom, "roms/direct-sound.gba");
     b.step("audio-test-rom", "Install the silent Direct Sound test cartridge").dependOn(&install.step);
@@ -215,6 +257,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     const options = b.addOptions();
     options.addOption(bool, "external_checkpoint", checkpoint != null);
     module.addOptions("test_options", options);
+    module.addOptions("build_info", build_info);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });
     const unit_tests = b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} });
     // Debug differential tests hold several complete machines and compare their buses.

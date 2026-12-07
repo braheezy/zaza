@@ -161,10 +161,15 @@ fn deliverArt(handler: *Id, task: *Id) !void {
     const address = std.mem.span(send(absolute, "UTF8String", [*:0]const u8, .{}));
     const catalog_prefix = "zaza-art://catalog/";
     if (std.mem.startsWith(u8, address, catalog_prefix)) {
-        const data = try self.catalog.titlePng(std.heap.page_allocator, address[catalog_prefix.len..]);
+        const path = address[catalog_prefix.len..];
+        const label = std.mem.startsWith(u8, path, "labels/") and std.mem.endsWith(u8, path, ".jpg");
+        const data = if (label)
+            try self.catalog.labelBytes(self.io, std.heap.page_allocator, path["labels/".len .. path.len - 4])
+        else
+            try self.catalog.imageBytes(std.heap.page_allocator, path);
         defer std.heap.page_allocator.free(data);
         const bytes = send(class("NSData"), "dataWithBytes:length:", *Id, .{ data.ptr, data.len });
-        return finishArt(task, url, bytes, string("image/png"));
+        return finishArt(task, url, bytes, if (label) string("image/jpeg") else string("image/png"));
     }
     const prefix = "zaza-art://library/";
     if (!std.mem.startsWith(u8, address, prefix)) return error.BadAddress;

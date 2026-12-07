@@ -129,7 +129,7 @@ pub fn read(arena: std.mem.Allocator, io: std.Io, root: []const u8) !Last {
 
 pub fn restore(self: Last, gpa: std.mem.Allocator, store: Store, machine: *Emulator, save_exists: bool) !void {
     if (!std.meta.eql(self.meta.battery_digest, batteryDigest(machine, save_exists))) return error.BatterySaveChanged;
-    try Store.decode(gpa, store.identity, machine, self.state);
+    try Store.decodeWithHardware(gpa, store.identity, machine, self.state, true);
 }
 
 test "last session restores the same frame and next frame, with the original player settings" {

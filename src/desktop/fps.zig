@@ -5,6 +5,29 @@ const Counter = @This();
 start_ns: ?i96 = null,
 frames: u32 = 0,
 tenths: ?u16 = null,
+last_revision: u64 = 0,
+last_change_ns: i96 = 0,
+period_ns: ?i96 = null,
+hitch_until_ns: i96 = 0,
+hitch: bool = false,
+
+pub fn observePacing(self: *Counter, now_ns: i96, revision: u64, period_ns: ?i96) void {
+    if (period_ns == null or self.period_ns != period_ns) {
+        self.period_ns = period_ns;
+        self.last_revision = revision;
+        self.last_change_ns = now_ns;
+        self.hitch_until_ns = now_ns;
+    } else {
+        const period = period_ns.?;
+        // Allow a double-length hold when native game and monitor rates drift apart.
+        const long_hold = now_ns - self.last_change_ns >= @divTrunc(period * 5, 2);
+        const skipped = revision -% self.last_revision > 1;
+        if (long_hold or skipped) self.hitch_until_ns = now_ns + 200 * std.time.ns_per_ms;
+        if (revision != self.last_revision) self.last_change_ns = now_ns;
+        self.last_revision = revision;
+    }
+    self.hitch = now_ns < self.hitch_until_ns;
+}
 
 // Count distinct game frames submitted for display. Repeated host redraws
 // still advance the measuring window, so a stalled producer reads zero.
@@ -24,7 +47,8 @@ pub fn tick(self: *Counter, now_ns: i96, new_frame: bool) void {
 pub fn draw(self: Counter, pixels: *[video.height][video.width][4]u8) void {
     var buf: [16]u8 = undefined;
     const label = if (self.tenths) |n| std.fmt.bufPrint(&buf, "{d}.{d} FPS", .{ n / 10, n % 10 }) catch unreachable else "--.- FPS";
-    drawLabel(pixels, label, video.width - 3 - label.len * 4);
+    const ink: [4]u8 = if (self.hitch) .{ 255, 186, 82, 255 } else .{ 255, 255, 255, 255 };
+    drawLabelAt(pixels, label, video.width - 3 - label.len * 4, 2, .{ 0, 0, 0, 255 }, ink);
 }
 
 pub fn drawLabel(pixels: *[video.height][video.width][4]u8, label: []const u8, left: usize) void {
@@ -54,6 +78,8 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
             'C' => 0b011_100_100_100_011,
             'D' => 0b110_101_101_101_110,
             'E' => 0b111_100_110_100_111,
+            'G' => 0b111_100_101_101_111,
+            'M' => 0b101_111_111_101_101,
             'F' => 0b111_100_110_100_100,
             'I' => 0b111_010_010_010_111,
             'K' => 0b101_101_110_101_101,
@@ -151,33 +177,35 @@ test "capture indicators distinguish concurrent recordings and expire independen
 }
 
 pub const StateNotice = struct {
-    kind: enum { saved, loaded, deleted },
+    kind: enum { saved, loaded, deleted, diagnostic, stopped },
     // Zero is the quick slot. Named and imported states have no slot number.
     slot: ?usize = null,
 
     pub fn draw(self: StateNotice, pixels: *[video.height][video.width][4]u8, top: usize) void {
         var buf: [40]u8 = undefined;
         const verb = switch (self.kind) {
-            .saved => "SAVED",
+            .saved, .diagnostic => "SAVED",
             .loaded => "LOADED",
             .deleted => "DELETED",
+            .stopped => "STOPPED",
         };
         var slot_buf: [25]u8 = undefined;
         const subject = if (self.slot) |slot| switch (slot) {
             0 => "QUICK",
             else => std.fmt.bufPrint(&slot_buf, "SLOT {d}", .{slot}) catch unreachable,
-        } else "STATE";
+        } else if (self.kind == .diagnostic) "REPORT" else if (self.kind == .stopped) "GAME" else "STATE";
         const label = std.fmt.bufPrint(&buf, "{s} {s}", .{ subject, verb }) catch unreachable;
         const panel = [4]u8{ 35, 28, 48, 255 };
         const ink = [4]u8{ 255, 247, 229, 255 };
         const accent: [4]u8 = switch (self.kind) {
-            .saved => .{ 121, 238, 190, 255 },
+            .saved, .diagnostic => .{ 121, 238, 190, 255 },
             .loaded => .{ 255, 205, 114, 255 },
-            .deleted => .{ 251, 157, 186, 255 },
+            .deleted, .stopped => .{ 251, 157, 186, 255 },
         };
         const icon: [5]u5 = switch (self.kind) {
-            .saved => .{ 0b00100, 0b00100, 0b10101, 0b01110, 0b00100 },
+            .saved, .diagnostic => .{ 0b00100, 0b00100, 0b10101, 0b01110, 0b00100 },
             .loaded => .{ 0b00100, 0b01110, 0b10101, 0b00100, 0b00100 },
+            .stopped => .{ 14, 31, 27, 31, 14 },
             .deleted => .{ 0, 0, 0b11111, 0, 0 },
         };
         const text_left = 12;
@@ -307,3 +335,23 @@ pub const Meters = struct {
         }
     }
 };
+
+test "FPS hitch cue tolerates ordinary repeats and resets on pause and speed changes" {
+    var fps: Counter = .{};
+    const ms = std.time.ns_per_ms;
+    const period = @import("libzaza").frame_period_ns;
+    fps.observePacing(0, 1, period);
+    fps.observePacing(8 * ms, 1, period);
+    fps.observePacing(33 * ms, 2, period);
+    try std.testing.expect(!fps.hitch);
+    fps.observePacing(50 * ms, 4, period);
+    try std.testing.expect(fps.hitch);
+    for (1..14) |i| fps.observePacing(@intCast((50 + 16 * i) * ms), i + 4, period);
+    try std.testing.expect(!fps.hitch);
+    fps.observePacing(310 * ms, 17, period);
+    try std.testing.expect(fps.hitch);
+    fps.observePacing(320 * ms, 17, null);
+    fps.observePacing(900 * ms, 18, 2 * period);
+    fps.observePacing(961 * ms, 19, 2 * period);
+    try std.testing.expect(!fps.hitch);
+}

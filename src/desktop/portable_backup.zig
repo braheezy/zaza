@@ -71,7 +71,7 @@ fn managed(path: []const u8) bool {
     }
     if (eql(u8, kind, "Recordings") and digits(id)) {
         if (leaf) |name| return isHash(child.?, 64) and eql(u8, name, "Quick.state");
-        return eql(u8, child.?, "recording.zaza-session");
+        return eql(u8, child.?, "recording.zaza-session") or eql(u8, child.?, "diagnostic.json");
     }
     return false;
 }
@@ -355,7 +355,7 @@ test "portable backup relocates a profile and its indexed captures and merges in
     const state = "States/" ++ hex ++ "/123.aabbccddeeff0011.VGVzdA/game.state";
     const replay = "Recordings/123456/" ++ hex ++ "/Quick.state";
     const save = "Saves/" ++ hex ++ ".sav";
-    const inputs = [_][]const u8{ save, save ++ ".rtc", state, replay, "Recordings/123456/recording.zaza-session", "Cheats/" ++ hex ++ ".json" };
+    const inputs = [_][]const u8{ save, save ++ ".rtc", state, replay, "Recordings/123456/recording.zaza-session", "Recordings/123456/diagnostic.json", "Cheats/" ++ hex ++ ".json" };
     for (inputs) |rel| {
         const file = try std.fs.path.join(a, &.{ "from", rel });
         try tmp.dir.createDirPath(io, std.fs.path.dirname(file).?);

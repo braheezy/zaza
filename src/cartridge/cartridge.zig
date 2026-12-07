@@ -46,13 +46,17 @@ pub const Options = struct {
         };
     }
 };
-fn loadBios(io: std.Io, arena: std.mem.Allocator, path: []const u8) !*const [@sizeOf(zaza.Bios)]u8 {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
+pub fn loadBios(io: std.Io, arena: std.mem.Allocator, path: []const u8) !*const [@sizeOf(zaza.Bios)]u8 {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(
         io,
         path,
         arena,
         .limited(@sizeOf(zaza.Bios) + 1),
-    );
+    ) catch |err| switch (err) {
+        error.StreamTooLong => return error.InvalidBiosSize,
+        else => return err,
+    };
+    errdefer arena.free(bytes);
     if (bytes.len != @sizeOf(zaza.Bios)) return error.InvalidBiosSize;
     return bytes[0..@sizeOf(zaza.Bios)];
 }

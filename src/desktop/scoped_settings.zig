@@ -4,10 +4,12 @@ const AudioSettings = @import("audio_settings.zig");
 const Settings = @This();
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, scaling, filtering, pixel_grid, sharpness, volume, muted, muted_channels };
+pub const Field = enum { profile, affine_2x, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, run_ahead };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
+    .vsync = .{ .max = 1, .initial = 1 },
+    .affine_2x = .{ .max = 1 },
     .scaling = .{ .max = 1 },
     .filtering = .{ .max = @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx) },
     .pixel_grid = .{ .max = 2 },
@@ -15,6 +17,7 @@ const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .volume = .{ .max = 100, .initial = 30 },
     .muted = .{ .max = 1 },
     .muted_channels = .{ .max = 63 },
+    .run_ahead = .{ .max = 1 },
 };
 defaults: std.enums.EnumFieldStruct(Field, u8, null),
 overrides: std.enums.EnumFieldStruct(Field, ?u8, null),
@@ -115,4 +118,31 @@ pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem
             else => {},
         };
     }
+}
+
+test "scoped settings preserve run-ahead and VSync defaults and overrides" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fs.path.join(a, &.{ ".zig-cache/tmp", &tmp.sub_path, "zaza.ini" });
+    defer a.free(path);
+    Prefs.user = .{ .io = std.testing.io, .allocator = a, .path = path };
+    defer {
+        a.free(Prefs.user.text);
+        Prefs.user = undefined;
+    }
+    const game = [_]u8{1} ** 32;
+    try std.testing.expectEqual(0, load(game).effective(.run_ahead));
+    try std.testing.expectEqual(1, load(game).effective(.vsync));
+    try store(.vsync, game, 0);
+    try store(.run_ahead, null, 1);
+    try store(.run_ahead, game, 0);
+    try Prefs.user.reload();
+    try std.testing.expectEqual(0, load(game).effective(.vsync));
+    try store(.vsync, game, null);
+    try std.testing.expectEqual(1, load(game).effective(.vsync));
+    try std.testing.expectEqual(0, load(game).effective(.run_ahead));
+    try std.testing.expectEqual(1, load(null).effective(.run_ahead));
+    try store(.run_ahead, game, null);
+    try std.testing.expectEqual(1, load(game).effective(.run_ahead));
 }

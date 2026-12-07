@@ -86,7 +86,7 @@ pub fn decode(gpa: std.mem.Allocator, live: *const Emulator, file: []const u8) !
     if (get(u32, s, 0) != 0x01000007) return error.UnsupportedMgbaVersion;
     const old = &live.machine.bus;
     if (std.hash.Crc32.hash(old.rom) != get(u32, s, 8)) return error.DifferentCartridge;
-    if (old.matrix != null or old.rtc != null or s[0x2b7] != 0 or get(u32, s, 0x324) != 0 or get(u32, s, 0x31c) & 0xc != 0) return error.UnsupportedMgbaDevice;
+    if (old.matrix != null or old.rtc != null or old.tilt != null or old.gyro != null or old.rumble != null or old.solar != null or s[0x2b7] != 0 or get(u32, s, 0x324) != 0 or get(u32, s, 0x31c) & 0xc != 0) return error.UnsupportedMgbaDevice;
     const next = try gpa.create(Emulator);
     errdefer gpa.destroy(next);
     try next.init(old.rom, .{ .bios = old.bios.?, .rtc_enabled = false });

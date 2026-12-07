@@ -9,6 +9,7 @@ const input = @import("../core/input.zig");
 const bundled_bios = @import("libzaza").bundled_bios;
 
 test {
+    _ = Machine;
     _ = @import("../media/wav.zig");
     _ = @import("../state/save_file.zig");
     _ = bmp;

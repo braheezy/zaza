@@ -35,7 +35,7 @@ pub const Trace = struct {
         if (self.lookup) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.sample) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
-        if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.rtc != null))) return null;
+        if (limit < self.length or (self.reads != 0 and (bus.matrix != null or bus.hasCartridgeGpio()))) return null;
         const data = @as(u32, self.reads) * timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
         const base = @as(u32, self.length) + data + self.reads + self.accumulates;
         if (budget < base + 4 * @as(u32, self.multiplies)) return null;

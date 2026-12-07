@@ -47,7 +47,7 @@ pub fn run(
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
     var state: State = .{ .machine = machine };
     while (try reader.interface.takeDelimiter('\n')) |line| {
-        const command = parse(line) catch |err| {
+        const command = parse(line, machine.machine.bus.rom) catch |err| {
             try replyError(&writer.interface, err);
             continue;
         };
@@ -55,7 +55,7 @@ pub fn run(
             .quit => break,
             .control => |control| {
                 state.apply(arena, control) catch |err| switch (err) {
-                    error.NoCheckpoint => {
+                    error.NoCheckpoint, error.NoGyroscope, error.NoTiltSensor, error.NoSolarSensor => {
                         try replyError(&writer.interface, err);
                         continue;
                     },
@@ -114,6 +114,25 @@ pub fn verifyTranscript(
     var buffer: [4096]u8 = undefined;
     var file_reader = file.reader(init.io, &buffer);
     const reader = &file_reader.interface;
+    // Detect Zaza exports by their ZIP signature so renamed transcripts still work.
+    const signature = reader.peek(std.zip.local_file_header_sig.len) catch |err| switch (err) {
+        error.EndOfStream => return error.IncompleteTranscript,
+        else => return err,
+    };
+    if (std.mem.eql(u8, signature, &std.zip.local_file_header_sig)) {
+        const Replay = @import("../desktop/shared_replay.zig");
+        const arena = init.arena.allocator();
+        const bundle = try Replay.Bundle.read(arena, init.io, file);
+        const rom = try cartridge.loadRom(init.io, arena, rom_path);
+        var player = try Replay.Player.init(arena, bundle, rom, try options.emulatorOptions(init.io, arena));
+        while (try player.next()) {}
+        if (paths.image) |output| {
+            var pixels: video.Frame = undefined;
+            try player.machine.snapshotFrame(&pixels);
+            try screenshot.write(init.io, init.gpa, output, &pixels, .exclusive);
+        }
+        return player.frame;
+    }
     const version = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
     const desktop_recording = std.mem.eql(u8, version, "zaza-session 2");
     if (!desktop_recording and !std.mem.eql(u8, version, transcript_version))
@@ -122,6 +141,7 @@ pub fn verifyTranscript(
     const arena = init.arena.allocator();
     const rom = try cartridge.loadRom(init.io, arena, rom_path);
     var emulator_options = try options.emulatorOptions(init.io, arena);
+    if (desktop_recording) emulator_options.rtc_enabled = false; // Restored from the checkpoint.
     const start_header = if (!desktop_recording)
         try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript
     else
@@ -145,7 +165,16 @@ pub fn verifyTranscript(
         machine.saveMemory().kind = std.meta.stringToEnum(zaza.SaveMemory.Kind, kind_line[prefix.len..]) orelse return error.InvalidTranscriptCommand;
         const Store = @import("../state/state_file.zig");
         var store = try Store.init(arena, init.io, std.fs.path.dirname(paths.transcript) orelse ".", machine, machine.saveMemory().kind);
-        try store.load(init.gpa, init.io, 0, machine);
+        store.recorded_hardware = true;
+        store.load(init.gpa, init.io, 0, machine) catch |err| switch (err) {
+            // An extracted portable replay keeps its checkpoint beside the transcript.
+            error.FileNotFound => {
+                const folder = try std.Io.Dir.cwd().openDir(init.io, std.fs.path.dirname(paths.transcript) orelse ".", .{});
+                defer folder.close(init.io);
+                try store.readState(folder, "Quick.state", init.gpa, init.io, machine);
+            },
+            else => return err,
+        };
     } else {
         var header_buffer: [256]u8 = undefined;
         const expected_header = try transcriptHeader(&header_buffer, rom, emulator_options, machine);
@@ -155,8 +184,10 @@ pub fn verifyTranscript(
     var freezes: std.ArrayList(Operation) = .empty;
     var state: State = .{ .machine = machine };
     while (try reader.takeDelimiter('\n')) |line| {
+        if (desktop_recording and try RecordedClock.apply(machine, line)) continue;
         if (desktop_recording and try recordedCheats(arena, &freezes, line)) {
             state.cheats = freezes.items;
+            state.cheats_changed = true;
             continue;
         }
         if (std.mem.startsWith(u8, line, "end ")) {
@@ -172,13 +203,67 @@ pub fn verifyTranscript(
             }
             return state.frame;
         }
-        switch (parse(line) catch return error.InvalidTranscriptCommand) {
+        switch (parse(line, machine.machine.bus.rom) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
             .screen, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
 }
+
+pub fn applyRecordedSensor(machine: *zaza.Emulator, line: []const u8) !bool {
+    if (std.mem.startsWith(u8, line, "battle-chip ") or std.mem.startsWith(u8, line, "progress-chip ") or std.mem.startsWith(u8, line, "beast-chip ")) {
+        machine.machine.bus.serial.selectGate((try parse(line, machine.machine.bus.rom)).control.battle_chip);
+        return true;
+    }
+    if (std.mem.startsWith(u8, line, "gyro ")) {
+        try setGyro(machine, (try parse(line, machine.machine.bus.rom)).control.gyro);
+        return true;
+    }
+    const prefix = "sunlight ";
+    if (std.mem.startsWith(u8, line, "tilt ")) {
+        const command = try parse(line, machine.machine.bus.rom);
+        const sensor = if (machine.machine.bus.tilt) |*t| t else return error.NoTiltSensor;
+        sensor.input = command.control.tilt;
+        return true;
+    }
+    if (!std.mem.startsWith(u8, line, prefix)) return false;
+    const command = try parse(line, machine.machine.bus.rom);
+    try setSunlight(machine, command.control.sunlight);
+    return true;
+}
+
+fn setGyro(machine: *zaza.Emulator, rate: i8) !void {
+    const gyro = if (machine.machine.bus.gyro) |*g| g else return error.NoGyroscope;
+    gyro.rate = rate;
+}
+
+fn setSunlight(machine: *zaza.Emulator, level: u8) !void {
+    const solar = if (machine.machine.bus.solar) |*s| s else return error.NoSolarSensor;
+    solar.level = level;
+}
+
+pub const RecordedClock = struct {
+    seconds: i64,
+    phase: u24,
+
+    pub fn apply(machine: *zaza.Emulator, line: []const u8) !bool {
+        if (!std.mem.startsWith(u8, line, "rtc-wall ")) return false;
+        var parts = std.mem.tokenizeScalar(u8, line[9..], ' ');
+        const seconds = try std.fmt.parseInt(i64, parts.next() orelse return error.InvalidTranscriptCommand, 10);
+        const phase = try std.fmt.parseInt(u24, parts.next() orelse return error.InvalidTranscriptCommand, 10);
+        if (parts.next() != null) return error.InvalidTranscriptCommand;
+        try (RecordedClock{ .seconds = seconds, .phase = phase }).restore(machine);
+        return true;
+    }
+
+    pub fn restore(self: RecordedClock, machine: *zaza.Emulator) !void {
+        const rtc = if (machine.machine.bus.rtc) |*rtc| rtc else return error.TranscriptStartMismatch;
+        rtc.host_driven = true;
+        if (rtc.setSeconds(self.seconds)) machine.machine.bus.requestInterrupt(1 << 13);
+        rtc.phase = self.phase;
+    }
+};
 
 pub fn recordedCheats(arena: std.mem.Allocator, freezes: *std.ArrayList(Operation), line: []const u8) !bool {
     if (std.mem.eql(u8, line, "freeze-clear")) {
@@ -207,6 +292,8 @@ pub fn recordedCheats(arena: std.mem.Allocator, freezes: *std.ArrayList(Operatio
 
 const State = struct {
     machine: *zaza.Emulator,
+    patches: Operation.RomPatches = .{},
+    cheats_changed: bool = false,
     cheats: []const Operation = &.{},
     frame: u64 = 0,
     checkpoint: ?*Slot = null,
@@ -215,6 +302,13 @@ const State = struct {
 
     fn apply(self: *State, arena: std.mem.Allocator, control: Control) !void {
         switch (control) {
+            .battle_chip => |chip| self.machine.machine.bus.serial.selectGate(chip),
+            .gyro => |rate| try setGyro(self.machine, rate),
+            .tilt => |axes| {
+                const sensor = if (self.machine.machine.bus.tilt) |*t| t else return error.NoTiltSensor;
+                sensor.input = axes;
+            },
+            .sunlight => |level| try setSunlight(self.machine, level),
             .checkpoint => {
                 const slot = self.checkpoint orelse try arena.create(Slot);
                 self.machine.checkpoint(&slot.machine);
@@ -227,7 +321,11 @@ const State = struct {
                 self.frame = slot.frame;
             },
             .step => |step| for (0..step.frames) |_| {
-                try Operation.runFrame(self.cheats, self.machine, step.buttons);
+                if (self.cheats_changed) {
+                    try self.patches.rebuild(arena, self.machine.machine.bus.rom, self.cheats);
+                    self.cheats_changed = false;
+                }
+                try Operation.runFrame(self.cheats, self.patches.image, self.machine, step.buttons, step.cheat_button);
                 self.frame += 1;
             },
         }
@@ -235,9 +333,13 @@ const State = struct {
 };
 
 const Control = union(enum) {
+    gyro: i8,
+    tilt: zaza.Tilt.Axes,
+    battle_chip: ?zaza.BattleChipGate.Selection,
+    sunlight: u8,
     checkpoint,
     restore,
-    step: struct { frames: u32, buttons: input.Buttons },
+    step: struct { frames: u32, buttons: input.Buttons, cheat_button: bool },
 };
 
 const Command = union(enum) {
@@ -302,12 +404,43 @@ pub fn frameDigest(machine: *const zaza.Emulator, pixels: *video.Frame) ?Digest 
     return digest;
 }
 
-fn parse(line: []const u8) !Command {
+pub fn parseFrameInput(words: *std.mem.TokenIterator(u8, .any)) !struct { buttons: input.Buttons, cheat_button: bool } {
+    const cheat_button = std.mem.eql(u8, words.peek() orelse "", "cheat-button");
+    if (cheat_button) _ = words.next();
+    return .{ .buttons = try input.parseButtons(words), .cheat_button = cheat_button };
+}
+
+fn parse(line: []const u8, rom: []const u8) !Command {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
     if (std.mem.eql(u8, verb, "checkpoint") and words.next() == null) return .{ .control = .checkpoint };
     if (std.mem.eql(u8, verb, "restore") and words.next() == null) return .{ .control = .restore };
+    const gates = std.StaticStringMap(zaza.BattleChipGate.Kind).initComptime(.{
+        .{ "battle-chip", .original }, .{ "progress-chip", .progress }, .{ "beast-chip", .beast },
+    });
+    if (gates.get(verb)) |kind| {
+        const arg = words.next() orelse return error.InvalidBattleChip;
+        if (words.next() != null) return error.InvalidBattleChip;
+        const id = if (std.mem.eql(u8, arg, "off")) null else try std.fmt.parseInt(u16, arg, 10);
+        return .{ .control = .{ .battle_chip = if (id) |value| .{ .id = value, .kind = if (kind == .beast) .beastForRom(rom) else kind } else null } };
+    }
+    if (std.mem.eql(u8, verb, "gyro")) {
+        const rate = std.fmt.parseInt(i8, words.next() orelse return error.InvalidGyro, 10) catch return error.InvalidGyro;
+        if (@abs(rate) > 100 or words.next() != null) return error.InvalidGyro;
+        return .{ .control = .{ .gyro = rate } };
+    }
+    if (std.mem.eql(u8, verb, "tilt")) {
+        const x = std.fmt.parseInt(i8, words.next() orelse return error.InvalidTilt, 10) catch return error.InvalidTilt;
+        const y = std.fmt.parseInt(i8, words.next() orelse return error.InvalidTilt, 10) catch return error.InvalidTilt;
+        if (@abs(x) > 100 or @abs(y) > 100 or words.next() != null) return error.InvalidTilt;
+        return .{ .control = .{ .tilt = .{ .x = x, .y = y } } };
+    }
+    if (std.mem.eql(u8, verb, "sunlight")) {
+        const level = std.fmt.parseInt(u8, words.next() orelse return error.InvalidSunlight, 10) catch return error.InvalidSunlight;
+        if (level > 100 or words.next() != null) return error.InvalidSunlight;
+        return .{ .control = .{ .sunlight = level } };
+    }
     if (std.mem.eql(u8, verb, "screen")) {
         const path = std.mem.trim(u8, words.rest(), " \t\r");
         if (path.len == 0) return error.MissingOutputPath;
@@ -317,8 +450,8 @@ fn parse(line: []const u8) !Command {
         const count = words.next() orelse return error.MissingFrameCount;
         const frames = try std.fmt.parseInt(u32, count, 10);
         if (frames == 0) return error.InvalidFrameCount;
-        const buttons = try input.parseButtons(&words);
-        return .{ .control = .{ .step = .{ .frames = frames, .buttons = buttons } } };
+        const frame = try parseFrameInput(&words);
+        return .{ .control = .{ .step = .{ .frames = frames, .buttons = frame.buttons, .cheat_button = frame.cheat_button } } };
     }
     return error.UnknownCommand;
 }

@@ -7,9 +7,13 @@ const cartridge = @import("cartridge/cartridge.zig");
 const session_cli = @import("cli/session.zig");
 const screenshot = @import("media/screenshot.zig");
 
+const bundles = @import("cli/replay_bundle.zig");
+
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--record <transcript>]\n" ++
-    "       zaza-cli [options] replay-session <game.gba> <transcript> [<image>]\n" ++
+    "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
+    "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
+    "       zaza-cli [options] replay-session <game.gba> <transcript|replay.zip> [<image>]\n" ++
     "       zaza-cli [options] replay <game.gba> <frames> <image> [--input <script> | --input-file <path>] [--wav <output.wav>]\n" ++
     "       zaza-cli [options] snapshot <game.gba> <steps> <image>\n" ++
     "Image output: use a .png extension for PNG. The default is BMP.\n" ++
@@ -27,6 +31,11 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len > 0) {
         const command = args[0];
+        if (std.mem.eql(u8, command, "inspect-replay") and args.len >= 2) {
+            if (args.len == 2) return bundles.inspect(init, args[1], false);
+            if (args.len == 3 and std.mem.eql(u8, args[2], "--details")) return bundles.inspect(init, args[1], true);
+        }
+        if (std.mem.eql(u8, command, "replay-bundle") and args.len >= 2) return bundles.run(init, options, args[1..]);
         if (std.mem.eql(u8, command, "replay")) return replay.replayInput(init.io, arena, options, args[1..]);
         if (std.mem.eql(u8, command, "session")) {
             if (args.len == 2) return session_cli.run(init, options, args[1], null);

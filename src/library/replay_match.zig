@@ -5,6 +5,8 @@ const Source = @import("library_archive.zig").Source;
 const Manifest = @import("../desktop/shared_replay.zig").Manifest;
 const Allocator = std.mem.Allocator;
 
+pub const Match = struct { image: []const u8, rom: Source, patch: ?Source = null };
+
 const Candidates = struct {
     playable: ?Source = null,
     base: ?Source = null,
@@ -18,11 +20,11 @@ const Candidates = struct {
         return null;
     }
 
-    fn resolve(self: Candidates, a: Allocator, io: std.Io, manifest: Manifest) !?[]const u8 {
+    fn resolve(self: Candidates, a: Allocator, io: std.Io, manifest: Manifest) !?Match {
         const limit = @import("libzaza").max_rom_size;
         if (self.playable) |source| {
             if (source.read(io, a, limit)) |image| {
-                if (manifest.matches(image)) return image;
+                if (manifest.matches(image)) return .{ .image = image, .rom = source };
                 a.free(image);
             } else |_| {}
         }
@@ -33,7 +35,7 @@ const Candidates = struct {
         const delta = try patch.read(io, a, 64 * 1024 * 1024);
         defer a.free(delta);
         const image = try @import("../desktop/last_session.zig").applyPatch(a, rom, delta);
-        if (manifest.matches(image)) return image;
+        if (manifest.matches(image)) return .{ .image = image, .rom = base, .patch = patch };
         a.free(image);
         return null;
     }
@@ -56,7 +58,12 @@ fn cachedSource(a: Allocator, cache: *Library.Cache, folder: []const u8, path: [
 pub fn find(gpa: Allocator, io: std.Io, manifest: Manifest, folder: []const u8, cache_root: ?[]const u8) !?[]const u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    const a = arena.allocator();
+    const match = try locate(arena.allocator(), gpa, io, manifest, folder, cache_root);
+    return if (match) |m| m.image else null;
+}
+
+// Paths live in the scan arena. Only the verified image is owned by gpa.
+pub fn locate(a: Allocator, gpa: Allocator, io: std.Io, manifest: Manifest, folder: []const u8, cache_root: ?[]const u8) !?Match {
     var cache = if (cache_root) |root| try Library.Cache.open(a, io, root, folder) else null;
     if (cache) |*c| {
         var known: Candidates = .{};
@@ -77,5 +84,15 @@ pub fn find(gpa: Allocator, io: std.Io, manifest: Manifest, folder: []const u8, 
         const slot = found.slot(manifest, entry.content_hash) orelse continue;
         slot.* = .{ .path = try std.fs.path.join(a, &.{ folder, entry.archive_path orelse entry.path }), .member = entry.member };
     }
-    return found.resolve(gpa, io, manifest);
+    if (try found.resolve(gpa, io, manifest)) |match| return match;
+    // Older patch manifests may only identify the finished image by BLAKE3.
+    if (manifest.playable_sha1 == null) {
+        for (entries) |entry| {
+            if (entry.kind != .rom) continue;
+            const source: Source = .{ .path = try std.fs.path.join(a, &.{ folder, entry.archive_path orelse entry.path }), .member = entry.member };
+            const candidate: Candidates = .{ .playable = source };
+            if (try candidate.resolve(gpa, io, manifest)) |match| return match;
+        }
+    }
+    return null;
 }

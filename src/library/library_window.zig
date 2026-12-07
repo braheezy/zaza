@@ -2,6 +2,7 @@
 const std = @import("std");
 const objc = @import("objc");
 const index = @import("library.zig");
+const Appearance = @import("../desktop/appearance.zig");
 const Host = @import("../desktop/windows/web_dialog.zig").Host;
 const Bridge = @import("library_bridge.zig");
 const page = @import("library_page.zig");
@@ -106,9 +107,9 @@ const Scan = struct {
     }
 };
 
-fn load(web: *Id, html: [:0]const u8) void {
+fn load(web: *Id, html: [:0]const u8) !void {
     const origin = send(class("NSURL"), "URLWithString:", *Id, .{string("https://library.zaza.invalid/")});
-    _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(html), origin });
+    try Appearance.load(web, html.ptr, origin);
 }
 
 fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder: [:0]const u8, gamepad: *const Gamepad, context: anytype, comptime settings: fn (@TypeOf(context), ?*Host, ?[32]u8, ?[]const u8) anyerror!void, comptime details: fn (@TypeOf(context), *Host, index.Entry, ?Source, ?Source) anyerror!void) !Choice {
@@ -129,11 +130,14 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     defer Bridge.uninstall(config);
     const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ bounds, config });
     defer web.release();
+    var theme_view: Appearance.View = undefined;
+    theme_view.attach(web);
+    defer theme_view.detach();
     send(web, "setAutoresizingMask:", void, .{@as(usize, 18)});
     send(content, "addSubview:", void, .{web});
     _ = send(panel, "makeFirstResponder:", bool, .{web});
     @import("../desktop/interface_size.zig").sizePanel(panel, web);
-    load(web, try page.renderShelf(temp, folder, &.{}, null, true));
+    try load(web, try page.renderShelf(temp, folder, &.{}, null, true));
     const app = objc.app_kit.Application.sharedApplication();
     const session = send(app, "beginModalSessionForWindow:", *Id, .{panel});
     defer {
@@ -187,7 +191,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
         if (!finished and bridge.batch_ready) {
             finished = stream.advance(temp, &job, &bridge, web) catch |err| {
                 std.log.warn("library scan: {s}", .{@errorName(err)});
-                load(web, "<body style='background:#191b20;color:white;font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button></body>");
+                try load(web, "<body style='background:var(--background);color:var(--text);font:16px -apple-system;padding:32px'>This folder could not be scanned. <button data-action=choose_folder>Choose another folder…</button></body>");
                 entries = &.{};
                 bridge.entries = &.{};
                 bridge.pending = null;
@@ -208,7 +212,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 .row = row,
                 .hint = try bridge.catalog.hackBase(a, entries.?[row].rhdn_id, entries.?[row].screenshot),
             } else null;
-            load(web, try page.render(a, folder, entries.?, base_picker));
+            try load(web, try page.render(a, folder, entries.?, base_picker));
             dirty = false;
         }
         const action = bridge.pending orelse continue;

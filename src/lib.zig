@@ -20,8 +20,29 @@ pub fn validateRom(rom: []const u8) !void {
         return error.RomTooLarge;
 }
 
+pub const BattleChipGate = @import("hardware/battle_chip_gate.zig");
+pub const Gyro = @import("hardware/gyro.zig");
+pub const Tilt = @import("hardware/tilt.zig");
+pub const Solar = @import("hardware/solar.zig");
 pub const Rtc = @import("hardware/rtc.zig");
+pub const Peripheral = enum {
+    rumble,
+    tilt,
+    solar,
+    gyro,
+
+    pub fn detected(self: Peripheral, rom: []const u8) bool {
+        return switch (self) {
+            .rumble => @import("hardware/rumble.zig").detect(rom),
+            .tilt => Tilt.detect(rom),
+            .gyro => Gyro.detect(rom),
+            .solar => Solar.detect(rom),
+        };
+    }
+};
+pub const PeripheralOverrides = std.EnumArray(Peripheral, ?bool);
 pub const Options = struct {
+    peripherals: PeripheralOverrides = .initFill(null),
     rtc_start: i64 = Rtc.epoch,
     rtc_enabled: ?bool = null,
     bios: *const Bios = bundled_bios,
@@ -38,7 +59,16 @@ pub const Emulator = struct {
             .cartridge => self.machine.initCartridgeWithBios(rom, options.bios),
             .bios => self.machine.initBios(rom, options.bios),
         }
+        inline for (comptime std.meta.tags(Peripheral)) |device| {
+            if (options.peripherals.get(device) orelse device.detected(rom))
+                @field(self.machine.bus, @tagName(device)) = .{};
+        }
         if (options.rtc_enabled orelse Rtc.detect(rom)) self.machine.bus.rtc = .{ .seconds = options.rtc_start };
+    }
+
+    /// Reset a cartridge-free GBA. The BIOS receives Single-Pak software over SIO.
+    pub fn initMultibootGuest(self: *Emulator, bios: *const Bios) void {
+        self.machine.initBios(&.{}, bios);
     }
 
     pub fn runFrame(self: *Emulator, buttons: input.Buttons) !void {
@@ -84,6 +114,16 @@ pub const Emulator = struct {
 
     pub fn setAudioCapture(self: *Emulator, sink: ?*AudioCapture) void {
         self.machine.bus.audio.capture = sink;
+    }
+
+    pub const WorkRam = enum { ewram, iwram };
+
+    /// Borrow physical work RAM at the current emulation step, in guest byte order.
+    pub fn workRam(self: *const Emulator, region: WorkRam) []const u8 {
+        return switch (region) {
+            .ewram => &self.machine.bus.ewram,
+            .iwram => &self.machine.bus.iwram,
+        };
     }
 
     pub fn saveMemory(self: *Emulator) *SaveMemory {

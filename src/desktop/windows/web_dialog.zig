@@ -1,5 +1,6 @@
 const std = @import("std");
 const objc = @import("objc");
+const Appearance = @import("../appearance.zig");
 const Gamepad = @import("../gamepad.zig");
 const Button = @import("libzaza").input.Button;
 const Id = objc.objc.Id;
@@ -50,9 +51,12 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
     const bounds = if (host) |h| send(h.web, "frame", objc.core_graphics.Rect, .{}) else frame;
     const web = send(send(class("WKWebView"), "alloc", *Id, .{}), "initWithFrame:configuration:", *Id, .{ bounds, config });
     defer web.release();
+    var theme_view: Appearance.View = undefined;
+    theme_view.attach(web);
+    defer theme_view.detach();
     const document = if (host != null) try std.fmt.allocPrintSentinel(allocator, "{s}<script>{s}</script>", .{ std.mem.span(html), @embedFile("dialog_gamepad.js") }, 0) else null;
     defer if (document) |owned| allocator.free(owned);
-    _ = send(web, "loadHTMLString:baseURL:", ?*Id, .{ string(if (document) |owned| owned.ptr else html), @as(?*Id, null) });
+    try Appearance.load(web, if (document) |owned| owned.ptr else html, null);
     if (host) |h| {
         const parent = h.web;
         const container = send(parent, "superview", *Id, .{});
@@ -89,7 +93,7 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
     return poll(&standalone, allocator, prefix, context, on_action, on_live);
 }
 
-fn placeBeside(panel: *Id, window: *objc.app_kit.Window) void {
+pub fn placeBeside(panel: *Id, window: *objc.app_kit.Window) void {
     const screen = send(window, "screen", ?*Id, .{}) orelse return;
     const Rect = objc.core_graphics.Rect;
     const visible = send(screen, "visibleFrame", Rect, .{});

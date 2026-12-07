@@ -13,6 +13,7 @@ player: sysaudio.Player,
 pcm: std.Io.Writer.Allocating,
 capture: zaza.AudioCapture,
 buffer: Buffer,
+idle: @import("idle.zig").Audio = .{},
 
 // The callback retains this address until player.deinit stops the stream.
 pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig")) !void {
@@ -70,4 +71,15 @@ pub fn publish(self: *Playback) void {
     _ = self.buffer.publish(self.pcm.written());
     self.pcm.clearRetainingCapacity();
     self.capture.bytes = 0;
+}
+
+pub fn updateIdle(self: *Playback, now_ns: i96, produced: bool) void {
+    const should_pause = self.idle.desired(now_ns, produced) orelse return;
+    const result = if (should_pause) self.player.pause() else self.player.play();
+    result catch |err| {
+        self.idle.retry_after = now_ns + std.time.ns_per_s;
+        std.log.warn("changing idle audio state: {s}", .{@errorName(err)});
+        return;
+    };
+    self.idle.suspended = should_pause;
 }

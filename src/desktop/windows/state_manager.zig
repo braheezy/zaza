@@ -2,14 +2,23 @@ const std = @import("std");
 const Named = @import("../../state/named_states.zig");
 const Store = @import("../../state/state_file.zig");
 
-pub const Choice = struct { action: enum { create, load, rename, delete }, row: usize, name: []const u8 };
+pub const Choice = struct { action: enum { create, load, load_slot, rename, delete }, row: usize, name: []const u8 };
 
-pub fn choose(arena: std.mem.Allocator, io: std.Io, store: Store, game: []const u8, entries: []Named.Entry) !?Choice {
+pub fn choose(arena: std.mem.Allocator, io: std.Io, store: Store, game: []const u8, entries: []Named.Entry, recovering: bool) !?Choice {
     var html: std.Io.Writer.Allocating = .init(arena);
     const w = &html.writer;
     try w.writeAll(@embedFile("state_manager.html"));
     try @import("../../library/library_page.zig").escaped(w, game);
     try w.writeAll("</p><section>");
+    if (recovering) {
+        try w.writeAll("<style>#create,.rename,.delete{display:none}</style>");
+        for (store.occupied, 0..) |occupied, slot| {
+            if (!occupied) continue;
+            try w.print("<p><button data-slot='{d}'>", .{slot});
+            if (slot == 0) try w.writeAll("Load quick state") else try w.print("Load slot {d}", .{slot});
+            try w.writeAll("</button></p>");
+        }
+    }
     if (entries.len == 0) try w.writeAll("<p>No named states yet.</p>");
     for (entries) |entry| {
         try w.writeAll("<article><img alt='' ");

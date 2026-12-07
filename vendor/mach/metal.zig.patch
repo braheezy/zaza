@@ -1,0 +1,63 @@
+--- sysgpu/metal.zig
++++ sysgpu/metal.zig
+@@ -181,11 +181,13 @@
+         const mtl_device = adapter.mtl_device;
+ 
+         var device = try allocator.create(Device);
++        errdefer allocator.destroy(device);
+         device.* = .{
+             .mtl_device = mtl_device,
+         };
+         device.streaming_manager = try StreamingManager.init(device);
+         errdefer device.streaming_manager.deinit();
++        _ = try device.getQueue();
+         return device;
+     }
+ 
+@@ -520,7 +522,8 @@
+         if (swapchain.current_drawable) |drawable| {
+             const queue = try swapchain.device.getQueue();
+             const command_buffer: *mtl.CommandBuffer = queue.command_queue.commandBuffer() orelse {
+-                return error.NewCommandBufferFailed;
++                if (swapchain.device.lost_cb) |lost| lost(.undefined, "Metal could not present the frame", swapchain.device.lost_cb_userdata);
++                return;
+             };
+ 
+             command_buffer.presentDrawable(@ptrCast(drawable));
+@@ -1554,6 +1557,7 @@
+     }
+ 
+     pub fn submit(tracker: *ReferenceTracker, queue: *Queue) !void {
++        try tracker.device.reference_trackers.ensureUnusedCapacity(allocator, 1);
+         tracker.fence_value = queue.fence_value;
+ 
+         for (tracker.buffers.items) |buffer| {
+@@ -1569,7 +1573,7 @@
+             }
+         }
+ 
+-        try tracker.device.reference_trackers.append(allocator, tracker);
++        tracker.device.reference_trackers.appendAssumeCapacity(tracker);
+     }
+ };
+ 
+@@ -2247,6 +2251,7 @@
+         const mtl_command_buffer = command_buffer.mtl_command_buffer;
+ 
+         queue.fence_value += 1;
++        errdefer queue.fence_value -= 1;
+ 
+         try command_buffer.reference_tracker.submit(queue);
+ 
+@@ -2260,7 +2265,10 @@
+     }
+ 
+     fn completedHandler(block: *ns.BlockLiteral(CompletedContext), mtl_command_buffer: *mtl.CommandBuffer) callconv(.c) void {
+-        _ = mtl_command_buffer;
++        if (mtl_command_buffer.status() == mtl.CommandBufferStatusError) {
++            const device = block.context.queue.device;
++            if (device.lost_cb) |lost| lost(.undefined, "Metal failed to execute a command buffer", device.lost_cb_userdata);
++        }
+         block.context.queue.completed_value.store(block.context.fence_value, .release);
+     }
+ };

@@ -1,0 +1,93 @@
+<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<style>
+*{box-sizing:border-box}body{margin:0;padding:12px;font:13px system-ui;color:var(--text);background:var(--background);user-select:none}
+#pad{height:138px;position:relative;overflow:hidden;touch-action:none;cursor:crosshair;border:1px solid #8887;border-radius:12px;display:grid;place-items:center;background:linear-gradient(90deg,transparent 49.7%,#8885 50%,transparent 50.3%),linear-gradient(0deg,transparent 49.7%,#8885 50%,transparent 50.3%)}
+#shell{background:#605691;border:2px solid #9085bb;border-radius:16px 16px 23px 23px;width:102px;height:59px;display:flex;align-items:center;justify-content:space-evenly;box-shadow:0 4px 0 #39334f;color:white;pointer-events:none}
+#glass{width:46px;height:33px;display:grid;place-items:center;background:#222b33;border:4px solid #373341;border-radius:4px}#dot{width:6px;height:6px;border-radius:50%;background:#ffe39a}
+footer{display:flex;align-items:center;justify-content:space-between;margin-top:9px}p{margin:0 0 8px}button{font:inherit}
+#motionTools{margin-bottom:8px}#motionTools:not([hidden]){display:flex;align-items:center;justify-content:space-between}#pad.motion{cursor:default}
+</style>
+<p id="hint">Drag to tilt, or use the right stick.</p>
+<div id="motionTools" hidden><label><input id="motion" type="checkbox"> Controller motion</label> <button id="neutral" disabled>Set neutral</button></div>
+<div id="pad" aria-label="Tilt pad"><div id="shell"><b>✚</b><div id="glass"><i id="dot"></i></div><b>••</b></div></div>
+<footer><label><input id="hold" type="checkbox"> Hold tilt</label><button id="dock">Detach</button></footer>
+<script>
+const pad = document.querySelector('#pad');
+const hold = document.querySelector('#hold');
+const dock = document.querySelector('#dock');
+const shell = document.querySelector('#shell');
+const dot = document.querySelector('#dot');
+const motion = document.querySelector('#motion');
+const neutral = document.querySelector('#neutral');
+let commandID = 0, command = 'none';
+function request(action) {
+  command = action;
+  commandID++;
+  updateTitle();
+}
+motion.onchange = () => request(motion.checked ? 'enable' : 'disable');
+neutral.onclick = () => request('center');
+window.motionState = (available, enabled) => {
+  document.querySelector('#motionTools').hidden = !available;
+  motion.checked = enabled;
+  neutral.disabled = !enabled;
+  hold.parentElement.hidden = enabled;
+  pad.classList.toggle('motion', enabled);
+  document.querySelector('#hint').textContent = enabled ? 'Tilt your controller to play.' : 'Drag to tilt, or use the right stick.';
+  if (enabled) cancelAnimationFrame(animation);
+};
+let x = 0, y = 0, sequence = 0;
+let attached = true, pointer = null, animation = 0;
+
+function draw(a, b) {
+  shell.style.transform = `perspective(240px) rotateX(${-b * .24}deg) rotateY(${a * .26}deg)`;
+  dot.style.transform = `translate(${a * .12}px,${b * .085}px)`;
+}
+function updateTitle() {
+  document.title = [sequence, x, y, Number(attached), commandID, command].join(':');
+}
+function publish(a, b) {
+  x = a;
+  y = b;
+  sequence++;
+  draw(a, b);
+  updateTitle();
+}
+function move(event) {
+  const rect = pad.getBoundingClientRect();
+  const axis = value => Math.round(Math.max(-1, Math.min(1, value)) * 100);
+  publish(axis((event.clientX - rect.left) * 2 / rect.width - 1),
+          axis((event.clientY - rect.top) * 2 / rect.height - 1));
+}
+function spring() {
+  cancelAnimationFrame(animation);
+  if (hold.checked || motion.checked) return;
+  const start = performance.now(), a = x, b = y;
+  function tick(time) {
+    const remaining = Math.max(0, 1 - (time - start) / 140);
+    publish(Math.round(a * remaining ** 2), Math.round(b * remaining ** 2));
+    if (remaining > 0) animation = requestAnimationFrame(tick);
+  }
+  animation = requestAnimationFrame(tick);
+}
+pad.onpointerdown = event => {
+  if (pointer !== null || motion.checked) return;
+  cancelAnimationFrame(animation);
+  pointer = event.pointerId;
+  pad.setPointerCapture(pointer);
+  move(event);
+};
+pad.onpointermove = event => { if (event.pointerId === pointer && !motion.checked) move(event); };
+pad.onlostpointercapture = () => { pointer = null; spring(); };
+hold.onchange = () => { if (!hold.checked && pointer === null) spring(); };
+dock.onclick = () => {
+  attached = !attached;
+  dock.textContent = attached ? 'Detach' : 'Dock';
+  updateTitle();
+};
+window.stick = (a, b) => {
+  cancelAnimationFrame(animation);
+  draw(a, b);
+};
+updateTitle();
+</script>

@@ -51,6 +51,7 @@
         "test/cputest.zig",
         "test/bench_branches.zig",
         "test/direct_sound_rom.zig",
+        "test/desktop_gpu.zig",
         "vendor",
     },
     .fingerprint = 0x83b6fe416857f87a,

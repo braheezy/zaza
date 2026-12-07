@@ -1,6 +1,7 @@
 """Coverage for offline RHDN title matching and base-ROM identification."""
 from io import StringIO
 import json
+import hashlib
 import base64
 import tempfile
 import unittest
@@ -28,6 +29,31 @@ class BaseChecksumsTest(unittest.TestCase):
         for crc, md5 in [("12345678", "-"), ("87654321", md5_a), ("-", md5_b)]:
             with self.assertRaises(ValueError):
                 resolve_one(crc, md5)
+
+
+class CartridgeLabelTest(unittest.TestCase):
+    def test_external_update_keeps_images_out_of_the_bundled_catalog(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            catalog = root / "catalog.zcat"
+            build(catalog)
+            bundled = json.loads(catalog.read_bytes()[41:])
+            self.assertNotIn("labels", bundled)
+            sha = next(iter(bundled["roms"]))
+            reviewed = root / "reviewed"
+            reviewed.mkdir()
+            (reviewed / "sources.json").write_text(json.dumps({sha: {
+                "source": "https://gbhwdb.gekkio.fi/cartridges/AGB-TEST-0/test-1.html",
+                "contributor": "Test",
+            }}))
+            blob = b"\xff\xd8fixture\xff\xd9"
+            (reviewed / (sha + ".jpg")).write_bytes(blob)
+            build(catalog, reviewed, root / "labels")
+            published = json.loads(catalog.read_bytes()[41:])
+            digest = hashlib.sha256(blob).hexdigest()
+            self.assertEqual(published["labels"][sha][2], digest)
+            self.assertEqual((root / "labels" / (digest + ".jpg")).read_bytes(), blob)
+            self.assertEqual(published["images"], bundled["images"])
 
 
 class HackAliasesTest(unittest.TestCase):

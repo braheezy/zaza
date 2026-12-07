@@ -13,6 +13,7 @@ pub const names = [slots][]const u8{ "Quick.state", "1.state", "2.state", "3.sta
 directory: []const u8,
 identity: [32]u8,
 occupied: [slots]bool,
+recorded_hardware: bool = false,
 
 pub fn init(arena: std.mem.Allocator, io: std.Io, root: []const u8, machine: *Emulator, kind: @import("libzaza").SaveMemory.Kind) !Store {
     const id = cartridgeIdentity(machine, kind);
@@ -68,14 +69,38 @@ pub fn writeState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: st
 
 pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emulator) !void {
     const writer = &data.writer;
-    const version: u8 = if (machine.machine.bus.rtc != null) 3 else if (machine.machine.bus.power_mode == .stop) 2 else 1;
+    const bus = &machine.machine.bus;
+    const Peripheral = @import("libzaza").Peripheral;
+    var custom = false;
+    inline for (comptime std.meta.tags(Peripheral)) |p| {
+        if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
+    }
+    const version: u8 = if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+        (if (bus.rtc != null) @as(u8, 9) else 8)
+    else if (bus.tilt != null)
+        (if (bus.rtc != null) @as(u8, 7) else 6)
+    else if (bus.solar != null)
+        (if (bus.rtc != null) @as(u8, 5) else 4)
+    else if (bus.rtc != null) 3 else if (bus.power_mode == .stop) 2 else 1;
     try writer.writeAll(magic);
     try writer.writeByte(version);
     try writer.writeAll(&identity);
     const digest_offset = writer.end;
     try writer.splatByteAll(0, 32);
+    if (version >= 10) {
+        const wiring: Wiring = .{ .gyro = bus.gyro != null, .rtc = bus.rtc != null, .solar = bus.solar != null, .tilt = bus.tilt != null, .rumble = bus.rumble != null };
+        try writer.writeByte(@bitCast(wiring));
+    }
     try transferMachine(writer, &machine.machine);
     if (machine.machine.bus.rtc) |*rtc| try transfer(writer, rtc);
+    if (bus.solar) |*solar| try transfer(writer, solar);
+    if (bus.tilt) |*tilt| try transfer(writer, tilt);
+    if (bus.rumble) |*r| try transfer(writer, r);
+    if (bus.gyro) |*g| try transfer(writer, g);
+    if (bus.serial.gate) |*gate| {
+        if (version >= 13) try transfer(writer, &gate.kind);
+        try transfer(writer, gate);
+    }
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -89,14 +114,27 @@ pub fn load(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machi
 pub fn readState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
     const data = try dir.readFileAlloc(io, name, gpa, .limited(2 * 1024 * 1024));
     defer gpa.free(data);
-    try decode(gpa, self.identity, machine, data);
+    try decodeWithHardware(gpa, self.identity, machine, data, self.recorded_hardware);
 }
 
+const Wiring = packed struct(u8) {
+    rtc: bool,
+    solar: bool,
+    tilt: bool,
+    rumble: bool,
+    gyro: bool = false,
+    reserved: u3 = 0,
+};
+
 pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data: []const u8) !void {
+    return decodeWithHardware(gpa, identity, machine, data, false);
+}
+
+pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data: []const u8, recorded: bool) !void {
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 3) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 13) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -105,8 +143,29 @@ pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data
     const next = try gpa.create(Emulator);
     defer gpa.destroy(next);
     next.* = machine.*; // Preserve this process's ROM, BIOS and audio sink.
-    try transferMachine(&reader, &next.machine);
-    if (version == 3) {
+    const wiring: Wiring = if (version >= 10) @bitCast(try reader.takeByte()) else .{
+        .rtc = version == 3 or version == 5 or version == 7 or version == 9,
+        .solar = version == 4 or version == 5,
+        .tilt = version == 6 or version == 7,
+        .rumble = version == 8 or version == 9,
+    };
+    if (wiring.reserved != 0 or (version < 12 and wiring.gyro != (version == 11))) return error.InvalidState;
+    const bus = &next.machine.bus;
+    if (recorded) {
+        inline for (comptime std.meta.tags(@import("libzaza").Peripheral)) |p| {
+            @field(bus, @tagName(p)) = if (@field(wiring, @tagName(p))) .{} else null;
+        }
+    }
+    try transfer(&reader, &next.machine);
+    if (version <= 3 and reader.bufferedLen() != 0) {
+        // Some v1–v3 builds serialized the IRQ cache before the mapper and RTC.
+        // Probe a copy so cache-free states keep their hardware extensions intact.
+        var probe = reader;
+        var discarded: @FieldType(Machine, "irq_cache") = undefined;
+        if (transfer(&probe, &discarded)) |_| reader = probe else |_| {}
+    }
+    try transferMapper(&reader, &next.machine);
+    if (wiring.rtc) {
         next.machine.bus.rtc = .{ .host_driven = if (machine.machine.bus.rtc) |rtc| rtc.host_driven else false };
         const rtc = &next.machine.bus.rtc.?;
         try transfer(&reader, rtc);
@@ -118,9 +177,46 @@ pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data
             else => 0,
         };
         if ((rtc.mode == .read or rtc.mode == .write) and rtc.index >= len) return error.InvalidState;
+    } else if (recorded or version >= 4) {
+        next.machine.bus.rtc = null;
     } else if (next.machine.bus.rtc) |*rtc| {
         // Older states predate GPIO. Keep the cartridge battery, reset the serial bus.
         rtc.* = .{ .seconds = rtc.seconds, .battery = rtc.battery, .host_driven = rtc.host_driven };
+    }
+    if (wiring.solar) {
+        var solar: @import("libzaza").Solar = .{};
+        try transfer(&reader, &solar);
+        if (solar.level > 100) return error.InvalidState;
+        if (bus.solar != null) bus.solar = solar;
+    } else if (bus.solar) |*solar| {
+        solar.* = .{ .level = solar.level };
+        if (bus.rtc) |rtc| {
+            solar.direction = rtc.direction;
+            solar.latch = rtc.latch;
+            solar.readable = rtc.readable;
+        }
+    }
+    if (wiring.tilt) {
+        var tilt: @import("libzaza").Tilt = .{};
+        try transfer(&reader, &tilt);
+        if (@abs(tilt.input.x) > 100 or @abs(tilt.input.y) > 100) return error.InvalidState;
+        if (bus.tilt != null) bus.tilt = tilt;
+    } else if (bus.tilt != null) bus.tilt = .{};
+    if (wiring.rumble) {
+        var rumble: @TypeOf(bus.rumble.?) = .{};
+        try transfer(&reader, &rumble);
+        if (bus.rumble != null) bus.rumble = rumble;
+    } else if (bus.rumble != null) bus.rumble = .{};
+    if (wiring.gyro) {
+        var gyro: @import("libzaza").Gyro = .{};
+        try transfer(&reader, &gyro);
+        if (@abs(gyro.rate) > 100) return error.InvalidState;
+        if (bus.gyro != null) bus.gyro = gyro;
+    } else if (bus.gyro != null) bus.gyro = .{};
+    if (version >= 12) {
+        bus.serial.gate = .{};
+        if (version >= 13) try transfer(&reader, &bus.serial.gate.?.kind);
+        try transfer(&reader, &bus.serial.gate.?);
     }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
@@ -139,6 +235,10 @@ pub fn remove(self: *Store, io: std.Io, slot: usize) !void {
 
 fn transferMachine(stream: anytype, machine: *Machine) !void {
     try transfer(stream, machine);
+    try transferMapper(stream, machine);
+}
+
+fn transferMapper(stream: anytype, machine: *Machine) !void {
     // Only Matrix cartridges have an extension, so existing states keep their layout.
     if (machine.bus.matrix) |*matrix| {
         try transfer(stream, matrix);
@@ -149,14 +249,23 @@ fn transferMachine(stream: anytype, machine: *Machine) !void {
 // Encode fields in declaration order without native padding or host pointers.
 // Instantiating this with a Reader or Writer keeps the two layouts identical.
 fn transfer(stream: anytype, value: anytype) !void {
+    @setEvalBranchQuota(2000);
     const T = @TypeOf(value.*);
     const reading = @TypeOf(stream) == *std.Io.Reader;
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
             if (comptime T == @FieldType(Bus, "serial") and std.mem.eql(u8, f.name, "link")) {
                 if (reading) value.link = null;
+            } else if (comptime T == @FieldType(Bus, "serial") and std.mem.eql(u8, f.name, "gate")) {
+                if (reading) value.gate = null; // Version 12 appends the gate after cartridge hardware.
+            } else if (comptime T == @import("libzaza").BattleChipGate and std.mem.eql(u8, f.name, "kind")) {
+                // v13 writes the Gate type explicitly. v12 always uses the original Gate.
             } else if (comptime T == @import("libzaza").Rtc and std.mem.eql(u8, f.name, "host_driven")) {
                 // A headless replay always advances the restored clock from emulated cycles.
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "affine_output")) {
+                if (reading) value.affine_output = null;
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "irq_cache")) {
+                if (reading) value.irq_cache = .{};
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
                 if (reading) value.scanline_cache = .{};
@@ -178,7 +287,7 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) @field(value.*, f.name) = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
-                    std.mem.eql(u8, f.name, "matrix") or std.mem.eql(u8, f.name, "rtc"))) and
+                    std.mem.eql(u8, f.name, "gyro") or std.mem.eql(u8, f.name, "rumble") or std.mem.eql(u8, f.name, "tilt") or std.mem.eql(u8, f.name, "solar") or std.mem.eql(u8, f.name, "matrix") or std.mem.eql(u8, f.name, "rtc"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
             {
                 try transfer(stream, &@field(value.*, f.name));
@@ -248,6 +357,7 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     emulator.machine.cartridge_profile = .advance_wars_2_usa;
     emulator.machine.scanline_cache.valid.set(0);
     emulator.machine.scanline_cache.forced_blank.set(1);
+    emulator.machine.irq_cache.last_return = 0x08001234;
     emulator.machine.bus.bg_vram_revision = 42;
     emulator.machine.bus.obj_vram_revision = 43;
     emulator.machine.bus.irq_access_deadline = 100;
@@ -263,10 +373,40 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(.advance_wars_2_usa, emulator.machine.cartridge_profile);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
     try std.testing.expect(!emulator.machine.scanline_cache.forced_blank.isSet(1));
+    try std.testing.expectEqual(null, emulator.machine.irq_cache.last_return);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
     try std.testing.expectEqual(null, emulator.machine.bus.observed_read);
+}
+
+test "version 3 restores the RTC after an older IRQ cache and rebuilds the cache" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    try emu.init("SIIRTC_V", .{});
+    emu.machine.bus.rtc.?.seconds += 12345;
+    const seconds = emu.machine.bus.rtc.?.seconds;
+    const id = cartridgeIdentity(emu, .none);
+    var data: std.Io.Writer.Allocating = .init(a);
+    defer data.deinit();
+    try data.writer.writeAll(magic ++ "\x03");
+    try data.writer.writeAll(&id);
+    const digest_offset = data.writer.end;
+    try data.writer.splatByteAll(0, 32);
+    try transfer(&data.writer, &emu.machine);
+    var cache = std.mem.zeroes(@FieldType(Machine, "irq_cache"));
+    cache.last_return = 0x08001234;
+    try transfer(&data.writer, &cache);
+    try transfer(&data.writer, &emu.machine.bus.rtc.?);
+    const bytes = data.written();
+    Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
+
+    emu.machine.bus.rtc.?.seconds = 0;
+    emu.machine.irq_cache.last_return = 0x08005678;
+    try decode(a, id, emu, bytes);
+    try std.testing.expectEqual(seconds, emu.machine.bus.rtc.?.seconds);
+    try std.testing.expectEqual(null, emu.machine.irq_cache.last_return);
 }
 
 test "Matrix states restore ROM mappings and pending register writes" {
@@ -430,4 +570,190 @@ test "RTC cartridge serial calendar, minute IRQ and mid-command state round trip
     bus.irq_flags = 0;
     Driver.command(bus, 0x6c);
     try std.testing.expect(bus.irq_flags & (1 << 13) != 0);
+}
+
+test "solar GPIO latches light per measurement and restores midway through a conversion" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    var rom = [_]u8{0} ** 256;
+    const id = [_]u8{0} ** 32;
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    try std.testing.expect(bus.solar == null);
+    @memcpy(rom[0xac..0xb0], "U32E");
+    const data = 0x080000c4;
+    for ([_]bool{ true, false }) |rtc| {
+        try emu.init(&rom, .{ .rtc_enabled = rtc });
+        bus.writeData(u16, data + 4, 1);
+        bus.writeData(u16, data + 2, 7);
+        bus.solar.?.level = 100;
+        bus.writeData(u16, data, 2);
+        bus.writeData(u16, data, 0);
+        bus.solar.?.level = 0;
+        for (0..49) |_| {
+            bus.writeData(u16, data, 1);
+            bus.writeData(u16, data, 0);
+        }
+        var bytes: std.Io.Writer.Allocating = .init(a);
+        defer bytes.deinit();
+        try encode(&bytes, id, emu);
+        for (0..2) |_| {
+            try std.testing.expectEqual(0, bus.readData(u16, data) & 8);
+            bus.writeData(u16, data, 1);
+            try std.testing.expectEqual(8, bus.readData(u16, data) & 8);
+            bus.writeData(u16, data, 2);
+            try std.testing.expectEqual(233, bus.solar.?.threshold);
+            bus.writeData(u16, data, 4);
+            bus.writeData(u16, data, 5);
+            try std.testing.expectEqual(0, bus.solar.?.count);
+            try decode(a, id, emu, bytes.written());
+        }
+        if (rtc) {
+            // A pre-solar Boktai state retains the shared GPIO register values.
+            bus.solar = null;
+            bus.writeData(u16, data, 4);
+            var legacy: std.Io.Writer.Allocating = .init(a);
+            defer legacy.deinit();
+            try encode(&legacy, id, emu);
+            bus.solar = .{};
+            try decode(a, id, emu, legacy.written());
+            try std.testing.expectEqual(4, bus.readData(u16, data));
+            try std.testing.expectEqual(7, bus.readData(u16, data + 2));
+        }
+    }
+}
+
+test "tilt cartridge samples both axes together and restores a pending conversion" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    var rom = [_]u8{0} ** 256;
+    @memcpy(rom[0xac..0xb0], "KYGE");
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    const base = 0x0e008000;
+    bus.tilt.?.input = .{ .x = 100, .y = -100 };
+    bus.writeData(u8, base, 0x55);
+    const id = [_]u8{0} ** 32;
+    var encoded: std.Io.Writer.Allocating = .init(a);
+    defer encoded.deinit();
+    try encode(&encoded, id, emu);
+    for (0..2) |_| {
+        bus.writeData(u8, base + 0x100, 0xaa);
+        bus.tilt.?.input = .{};
+        bus.writeData(u8, base + 0x100, 0xaa); // A second write alone cannot resample.
+        try std.testing.expectEqual(0xc0, bus.readData(u8, base + 0x200));
+        try std.testing.expectEqual(0x82, bus.readData(u8, base + 0x300));
+        try std.testing.expectEqual(0x80, bus.readData(u8, base + 0x400));
+        try std.testing.expectEqual(0x04, bus.readData(u8, base + 0x500));
+        try decode(a, id, emu, encoded.written());
+    }
+}
+
+test "cartridge rumble observes a short in-game pulse and restores GPIO" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    var rom = [_]u8{0} ** 256;
+    const data = 0x080000c4;
+    for ([_]u32{
+        0xe59f0014, // ldr r0, [pc, #20] (GPIO data address)
+        0xe3a01008, // mov r1, #8
+        0xe1c010b2, // strh r1, [r0, #2] (pin 3 is an output)
+        0xe1c010b0, // strh r1, [r0] (motor on)
+        0xe3a01000, // mov r1, #0
+        0xe1c010b0, // strh r1, [r0] (motor off)
+        0xeafffffe, // b .
+        data,
+    }, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    try std.testing.expect(bus.rumble == null);
+    @memcpy(rom[0xac..0xb0], "V49E");
+    for ([_]bool{ false, true }) |rtc| {
+        try emu.init(&rom, .{ .rtc_enabled = rtc });
+        try emu.runFrame(0);
+        try std.testing.expectEqual(1, bus.rumble.?.starts);
+        try std.testing.expect(!bus.rumble.?.active());
+        bus.writeData(u16, data + 4, 1);
+        bus.writeData(u16, data, 8);
+        try std.testing.expectEqual(8, bus.readData(u16, data) & 8);
+        var bytes: std.Io.Writer.Allocating = .init(a);
+        defer bytes.deinit();
+        const id = [_]u8{0} ** 32;
+        try encode(&bytes, id, emu);
+        bus.writeData(u16, data + 2, 0);
+        try std.testing.expect(!bus.rumble.?.active());
+        try decode(a, id, emu, bytes.written());
+        try std.testing.expect(bus.rumble.?.active());
+        try std.testing.expectEqual(2, bus.rumble.?.starts);
+    }
+}
+
+test "gyro cartridge clocks a latched rate alongside rumble and resumes mid-read" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    var rom = [_]u8{0} ** 256;
+    @memcpy(rom[0xac..0xb0], "RZWE");
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    const data = 0x080000c4;
+    const id = [_]u8{0} ** 32;
+    bus.writeData(u16, data + 4, 1);
+    bus.writeData(u16, data + 2, 0xb);
+    for ([_]i8{ -100, 0, 100 }, [_]u16{ 0x380, 0x6c0, 0xa00 }) |rate, expected| {
+        bus.gyro.?.rate = rate;
+        bus.writeData(u16, data, 11); // start + clock + rumble
+        bus.writeData(u16, data, 10);
+        bus.gyro.?.rate = -rate;
+        var word: u16 = 0;
+        for (0..16) |bit| {
+            if (bit == 7) {
+                var bytes: std.Io.Writer.Allocating = .init(a);
+                defer bytes.deinit();
+                try encode(&bytes, id, emu);
+                bus.gyro = null;
+                try decodeWithHardware(a, id, emu, bytes.written(), true);
+            }
+            word = (word << 1) | (bus.readData(u16, data) >> 2 & 1);
+            bus.writeData(u16, data, 8);
+            bus.writeData(u16, data, 10);
+        }
+        try std.testing.expectEqual(expected, word);
+        try std.testing.expect(bus.rumble.?.active());
+    }
+    bus.writeData(u16, data, 0);
+    try std.testing.expect(!bus.rumble.?.active());
+}
+
+test "BattleChip Gate resumes a transfer from disk and older states disconnect it" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    try emu.init(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 }, .{});
+    var old: std.Io.Writer.Allocating = .init(a);
+    defer old.deinit();
+    const identity = [_]u8{0} ** 32;
+    try encode(&old, identity, emu);
+    const bus = &emu.machine.bus;
+    for (std.enums.values(@import("libzaza").BattleChipGate.Kind)) |kind| {
+        bus.serial.selectGate(.{ .kind = kind, .id = 296 });
+        bus.writeData(u16, 0x04000134, 0);
+        bus.writeData(u16, 0x0400012a, 0x8fff);
+        bus.writeData(u16, 0x04000128, 0x6083);
+        _ = bus.serial.advance(4000);
+        var saved: std.Io.Writer.Allocating = .init(a);
+        defer saved.deinit();
+        try encode(&saved, identity, emu);
+        bus.serial.setChip(null);
+        try decode(a, identity, emu, saved.written());
+        try std.testing.expectEqual(@as(?u16, 296), bus.serial.chip());
+        try std.testing.expectEqual(1 << 7, bus.serial.advance(1755));
+        try std.testing.expectEqual((@as(u32, @intFromEnum(kind)) << 16) | 0x8fff, bus.readData(u32, 0x04000120));
+        try std.testing.expectEqual(.header, bus.serial.gate.?.phase);
+        try decode(a, identity, emu, old.written());
+        try std.testing.expectEqual(null, bus.serial.chip());
+    }
 }

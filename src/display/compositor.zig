@@ -146,6 +146,30 @@ pub const Display = struct {
     };
 
     pub fn renderLine(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16) void {
+        self.renderSample(y, row, latch, false, 0);
+    }
+
+    pub fn renderAffineSamples(self: Display, y: usize, out: *video.AffineFrame, latch: u16) void {
+        const mode = self.control & 7;
+        const enabled = self.control & @as(u16, if (mode == 1) 0x400 else 0xc00);
+        if ((mode != 1 and mode != 2) or enabled == 0 or self.green_swap or self.bg_pixel_mask != null) return;
+        for (0..2) |i| {
+            if (enabled & (@as(u16, 0x400) << @intCast(i)) == 0) continue;
+            const offset: u32 = @intCast(i * 16);
+            if (self.registers.stored(0x0400_000c + @as(u32, @intCast(i * 2))) & 0x40 != 0) continue;
+            // Integer-aligned, untransformed artwork has no additional texels to reveal.
+            if (self.registers.stored(0x0400_0020 + offset) != 256 or self.registers.stored(0x0400_0022 + offset) != 0 or
+                self.registers.stored(0x0400_0024 + offset) != 0 or self.registers.stored(0x0400_0026 + offset) != 256 or
+                self.registers.affineReference(0x0400_0028 + offset) & 0xff != 0 or self.registers.affineReference(0x0400_002c + offset) & 0xff != 0) break;
+        } else return;
+        for (1..4) |phase| {
+            var private_latch = latch;
+            self.renderSample(y, &out.samples[phase - 1][y], &private_latch, true, @intCast(phase));
+        }
+        out.rows.set(y);
+    }
+
+    fn renderSample(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16, comptime enhanced: bool, phase: u2) void {
         if (self.control & (1 << 7) != 0) {
             row.* = @splat(video.decodeColor(0x7FFF));
             return;
@@ -196,7 +220,17 @@ pub const Display = struct {
         for (&affine, 0..) |*layer, i| {
             if (mode == 0 or (i == 1 and mode != 2)) continue;
             if (self.control & (@as(u16, 0x400) << @intCast(i)) != 0) {
-                layer.* = AffineLine.init(self.registers, i, y, mosaic);
+                var bg = AffineLine.init(self.registers, i, y, mosaic);
+                if (enhanced and bg.control & 0x40 == 0) {
+                    const offset: u32 = @intCast(i * 16);
+                    const pb: i16 = @bitCast(self.registers.stored(0x0400_0022 + offset));
+                    const pd: i16 = @bitCast(self.registers.stored(0x0400_0026 + offset));
+                    const right: i32 = phase & 1;
+                    const down: i32 = phase >> 1;
+                    bg.start_x += @divFloor(right * bg.dx + down * pb, 2);
+                    bg.start_y += @divFloor(right * bg.dy + down * pd, 2);
+                }
+                layer.* = bg;
             }
         }
 

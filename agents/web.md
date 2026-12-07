@@ -52,9 +52,7 @@ to play it.
 
 ## Wire up the player
 
-For the Zeleste site, keep the ROM at `./roms/zeleste.gba`. Replace the
-EmulatorJS loader and its configuration with a module script that uses
-`createZaza` and the site's own controls. This example wires up keyboard input and video. Serve the page over HTTP.
+Zeleste’s site loads `./roms/zeleste.gba` with `createZaza`. Its host implementation lives in the Zeleste repository at `website/player.mjs`. This shorter example wires up keyboard input and video. Serve the page over HTTP.
 
 ```html
 <canvas id="game" width="240" height="160"></canvas>
@@ -118,6 +116,4 @@ EmulatorJS loader and its configuration with a module script that uses
   cartridges without save storage. Persist it by game and supply it on the
   next boot, or use `loadSave(bytes)` on the current instance.
 
-The next integration milestone is a full Zeleste player with keyboard, touch,
-gamepad, browser audio, and persistent saves. Use it to measure download size,
-time to first playable frame, frame pacing, and audio underruns.
+The Zeleste player also queues Web Audio and persists battery saves.

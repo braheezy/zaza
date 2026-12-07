@@ -12,6 +12,7 @@ const Snapshot = struct {
     aliases: std.json.ArrayHashMap(Text),
     bases: std.json.ArrayHashMap(Text),
     images: std.json.ArrayHashMap(Text),
+    labels: std.json.ArrayHashMap([3]Text) = .{},
     cheats: std.json.ArrayHashMap([]const [3]Text),
 };
 data: std.json.Parsed(Snapshot),
@@ -54,13 +55,17 @@ pub fn close(self: Catalog) void {
     self.data.deinit();
 }
 
-pub const Media = struct { front: Text = "", back: Text = "", cart: Text = "", spine: Text = "" };
+pub const Media = struct { front: Text = "", back: Text = "", cart: Text = "", spine: Text = "", label: ?struct { contributor: Text, source: Text } = null };
 pub const Rom = struct { title: Text, media: Media };
 pub const HackBase = struct { title: Text, sha1: Text, revision: Text };
 
 pub fn rom(self: Catalog, a: Allocator, sha1: Text) !?Rom {
     const row = self.data.value.roms.map.get(sha1) orelse return null;
     return .{ .title = try a.dupe(u8, row[0]), .media = .{
+        .label = if (self.data.value.labels.map.get(sha1)) |credit| .{
+            .contributor = try a.dupe(u8, credit[0]),
+            .source = try a.dupe(u8, credit[1]),
+        } else null,
         .front = try a.dupe(u8, row[1]),
         .back = try a.dupe(u8, row[2]),
         .cart = try a.dupe(u8, row[3]),
@@ -86,7 +91,26 @@ pub fn hackBase(self: Catalog, a: Allocator, id: u32, screenshot_file: ?Text) !?
     return null;
 }
 
-pub fn titlePng(self: Catalog, a: Allocator, path: Text) ![]u8 {
+pub fn labelBytes(self: Catalog, io: std.Io, a: Allocator, sha: Text) ![]u8 {
+    const credit = self.data.value.labels.map.get(sha) orelse return error.MissingArt;
+    const catalog_path = local_path orelse return error.MissingArt;
+    const digest = credit[2];
+    if (digest.len != 64) return error.BadArt;
+    var expected: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&expected, digest) catch return error.BadArt;
+    const filename = try std.fmt.allocPrint(a, "{s}.jpg", .{digest});
+    defer a.free(filename);
+    const path = try std.fs.path.join(a, &.{ std.fs.path.dirname(catalog_path) orelse ".", "labels", filename });
+    defer a.free(path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(8 * 1024 * 1024));
+    errdefer a.free(bytes);
+    var actual: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &actual, .{});
+    if (!std.mem.eql(u8, &expected, &actual)) return error.BadArt;
+    return bytes;
+}
+
+pub fn imageBytes(self: Catalog, a: Allocator, path: Text) ![]u8 {
     const encoded = self.data.value.images.map.get(path) orelse return error.MissingArt;
     const decoder = std.base64.standard.Decoder;
     const len = try decoder.calcSizeForSlice(encoded);
@@ -133,10 +157,10 @@ test "catalog serves the Maeson title PNG separately from the hack list" {
     const catalog = try openBundled();
     defer catalog.close();
     const allocator = std.testing.allocator;
-    const png = try catalog.titlePng(allocator, "titles/9373.png");
+    const png = try catalog.imageBytes(allocator, "titles/9373.png");
     defer allocator.free(png);
     try std.testing.expect(std.mem.startsWith(u8, png, "\x89PNG\r\n\x1a\n"));
-    try std.testing.expectError(error.MissingArt, catalog.titlePng(allocator, "titles/0.png"));
+    try std.testing.expectError(error.MissingArt, catalog.imageBytes(allocator, "titles/0.png"));
 }
 
 test "catalog resolves the exact revision and restores cheat selections alongside legacy custom codes" {
@@ -158,18 +182,18 @@ test "catalog resolves the exact revision and restores cheat selections alongsid
     const saved =
         \\[{"catalog_id":"emerald-en.safari-balls","enabled":true},{"name":"Custom","code":"32000000 0003","format":"codebreaker","enabled":true}]
     ;
-    var set = try Cheats.restore(a, saved, 0, available_cheats);
+    var set = try Cheats.restore(a, saved, .{ .crc = 0 }, available_cheats);
     defer set.deinit();
     try set.save(io, path);
     const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(2048));
     try std.testing.expect(std.mem.indexOf(u8, data, "3203A04C") == null);
-    var reopened = try Cheats.open(a, io, path, 0, available_cheats);
+    var reopened = try Cheats.open(a, io, path, .{ .crc = 0 }, available_cheats);
     defer reopened.deinit();
     try std.testing.expectEqual(3, reopened.entries.len);
     try std.testing.expectEqual(2, reopened.active.len);
     const machine = try a.create(@import("libzaza").Emulator);
     try machine.init(&([_]u8{0} ** 8), .{});
-    Cheats.Operation.run(reopened.active, machine, 0);
+    Cheats.Operation.run(reopened.active, machine, 0, false);
     try std.testing.expectEqual(30, machine.machine.bus.ewram[0x3a04c]);
     try std.testing.expectEqual(3, machine.machine.bus.ewram[0]);
     try std.testing.expectEqual(0, machine.machine.bus.ewram[0x38c00]);

@@ -125,6 +125,10 @@ obj_vram_revision: u64 = 0,
 // Track OAM writes while the frame runner owns the bus. Between public
 // calls the caller can also change the backing bytes directly.
 oam_latch: enum { untracked, dirty, clean } = .untracked,
+tilt: ?@import("../hardware/tilt.zig") = null,
+gyro: ?@import("../hardware/gyro.zig") = null,
+rumble: ?@import("../hardware/rumble.zig") = null,
+solar: ?@import("../hardware/solar.zig") = null,
 rtc: ?@import("../hardware/rtc.zig") = null,
 // Indexed rows consume this flag after checking the background palette.
 bg_palette_dirty: bool = true,
@@ -884,7 +888,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         const offset = aligned & 0x01FF_FFFF;
         if (!load or region >= 0x0D or self.matrix != null or offset + size > self.rom.len or
             (aligned & 0x1_FFFF) + size > 0x2_0000) return false;
-        if (self.rtc != null and offset < 0xca and offset + size > 0xc4) return false;
+        if (self.hasCartridgeGpio() and offset < 0xca and offset + size > 0xc4) return false;
         // The first word can finish a prefetch or continue an existing ROM sequence.
         self.chargeDataAccess(u32, aligned);
         self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
@@ -912,6 +916,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
 // change its result as devices advance, so that read needs the timed bus.
 pub fn stableSaveByte(self: *const Bus, address: u32) ?u8 {
     if (!SaveMemory.containsParallel(address) or self.save.flash.pending_erase != null) return null;
+    if (self.tilt) |tilt| if (tilt.read(address)) |byte| return byte;
     return self.save.readParallel(address);
 }
 
@@ -958,6 +963,7 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     }
     if (SaveMemory.containsParallel(address)) {
         const repeats = std.math.maxInt(T) / 0xFF;
+        if (self.tilt) |tilt| if (tilt.read(address)) |byte| return @as(T, byte) * repeats;
         return @as(T, self.save.readParallel(address)) * repeats;
     }
     if (T == u16 and self.hasEepromAt(address)) return self.save.eepromReady();
@@ -1011,13 +1017,13 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
         std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
     }
     if (self.gpioRegister(aligned_address)) {
-        const rtc = &self.rtc.?;
-        if (rtc.readable) {
+        const readable = if (self.solar) |s| s.readable else if (self.rumble) |r| r.readable else if (self.gyro) |g| g.readable else self.rtc.?.readable;
+        if (readable) {
             const offset = aligned_address & 0x01ff_fffe;
-            const low = rtc.reg(offset);
+            const low = self.gpioValue(offset);
             if (T == u8) return @truncate(low >> @intCast((address & 1) * 8));
             if (T == u16) return low;
-            const high = if (offset == 0xc8) self.readRom(u16, aligned_address + 2) else rtc.reg(offset + 2);
+            const high = if (offset == 0xc8) self.readRom(u16, aligned_address + 2) else self.gpioValue(offset + 2);
             return @as(T, high) << 16 | low;
         }
     }
@@ -1048,7 +1054,9 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     if (self.debug_port.write(T, aligned_address, value)) return;
     if (SaveMemory.containsParallel(address)) {
         const shift: std.math.Log2Int(T) = @intCast((address - aligned_address) * 8);
-        self.save.writeParallel(address, @truncate(value >> shift));
+        const byte: u8 = @truncate(value >> shift);
+        if (self.tilt) |*tilt| if (tilt.write(address, byte)) return;
+        self.save.writeParallel(address, byte);
         return;
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
@@ -1057,9 +1065,8 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
             self.flushDeferred();
             self.batch_deadline = 0;
             const offset = aligned_address & 0x01ff_ffff;
-            const rtc = &self.rtc.?;
-            if (rtc.write(offset, @truncate(value))) self.requestInterrupt(1 << 13);
-            if (T == u32 and rtc.write(offset + 2, @truncate(value >> 16))) self.requestInterrupt(1 << 13);
+            self.writeGpio(offset, @truncate(value));
+            if (T == u32) self.writeGpio(offset + 2, @truncate(value >> 16));
             return;
         }
         if (self.matrix) |*matrix| matrix.write(T, aligned_address & 0x01FF_FFFF, value);
@@ -1069,8 +1076,30 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     self.writeAligned(T, aligned_address, value);
 }
 
+fn gpioValue(self: *const Bus, offset: u32) u16 {
+    const gyro_value = if (self.gyro) |g| g.reg(offset) else 0;
+    const rtc_value = if (self.rtc) |*rtc| rtc.reg(offset) else 0;
+    if (self.solar) |*solar| return solar.reg(offset, rtc_value) | gyro_value;
+    const motor_value = if (self.rumble) |r| r.reg(offset) else 0;
+    return gyro_value | motor_value | rtc_value;
+}
+
+fn writeGpio(self: *Bus, offset: u32, value: u16) void {
+    if (self.gyro) |*g| g.write(offset, value);
+    if (self.rumble) |*r| r.write(offset, value);
+    if (self.solar) |*solar| solar.write(offset, value);
+    if (self.rtc) |*rtc| {
+        if (rtc.write(offset, value)) self.requestInterrupt(1 << 13);
+    }
+}
+
+/// GPIO peripherals can supply data in place of the cartridge ROM bytes.
+pub inline fn hasCartridgeGpio(self: *const Bus) bool {
+    return self.rtc != null or self.solar != null or self.gyro != null or self.rumble != null;
+}
+
 pub inline fn gpioRegister(self: *const Bus, address: u32) bool {
-    return (address & 0x01ff_ffff) -% 0xc4 < 6 and self.rtc != null;
+    return (address & 0x01ff_ffff) -% 0xc4 < 6 and self.hasCartridgeGpio();
 }
 
 fn hasEepromAt(self: *const Bus, address: u32) bool {

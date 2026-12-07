@@ -3,7 +3,12 @@ function add(entry) {
   const row = document.querySelector('template').content.firstElementChild.cloneNode(true);
   row.querySelector('[type=checkbox]').checked = entry.enabled;
   row.querySelector('[type=text]').value = entry.name;
-  row.querySelector('textarea').value = entry.code;
+  const format = row.querySelector('select');
+  const code = row.querySelector('textarea');
+  format.value = entry.format || 'codebreaker';
+  format.onchange = () => { code.placeholder = format.value === 'codebreaker' ? 'XXXXXXXX YYYY' : 'XXXXXXXX YYYYYYYY'; };
+  format.onchange();
+  code.value = entry.code;
   row.querySelector('.remove').onclick = () => row.remove();
   list.appendChild(row);
   return row;
@@ -25,7 +30,7 @@ document.querySelector('#add').onclick = () => add({name:'',code:'',enabled:true
 document.querySelector('#cancel').onclick = () => document.title = 'cancel';
 document.querySelector('#save').onclick = () => {
   const entries = Array.from(list.children, row => ({
-    name:row.querySelector('[type=text]').value.trim(),format:'codebreaker',
+    name:row.querySelector('[type=text]').value.trim(),format:row.querySelector('select').value,
     enabled:row.querySelector('[type=checkbox]').checked,code:row.querySelector('textarea').value.trim()
   }));
   document.title = 'cheats:' + JSON.stringify(catalog.concat(entries));

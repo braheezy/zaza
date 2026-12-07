@@ -474,14 +474,20 @@ if (location.origin === 'https://library.zaza.invalid') {
         }
 
         const cartArt = get('.cart-art');
+        const credit = get('#label-credit');
         function loadCart(data) {
-            images(cartArt, [data.localLabel, data.localCart, data.cart], img => {
-                cart.dataset.art = img.src === data.localLabel ? 'label' : 'scan';
+            images(cartArt, [data.localLabel, data.localCart, data.catalogLabel, data.cart], img => {
+                const fromCatalog = img.src === data.catalogLabel;
+                cart.dataset.art = fromCatalog || img.src === data.localLabel ? 'label' : 'scan';
+                credit.hidden = !cartridge || !fromCatalog;
+                if (fromCatalog) credit.querySelector('small').textContent = 'Photo by ' + data.labelCredit + ' · Game Boy hardware database. Cropped and perspective-corrected. CC BY-SA 4.0 · https://creativecommons.org/licenses/by-sa/4.0/ · ' + data.labelSource;
             });
         }
 
         function inspect(value) {
             cartridge = value;
+            credit.hidden = true;
+            credit.open = false;
             box.hidden = value;
             cart.hidden = !value;
             const label = value ? 'View box' : 'View cartridge';
@@ -568,12 +574,14 @@ if (location.origin === 'https://library.zaza.invalid') {
             // Give front covers priority, and skip background loads for titles scrolled past.
             clearTimeout(preloadTimer);
             image(get('.rear'), null);
+            credit.hidden = true;
+            credit.open = false;
             delete cart.dataset.art;
             image(cartArt, null);
             preloadTimer = setTimeout(() => {
                 if (hack) displayFront();
                 image(get('.rear'), data.back, null, null, data.localBack);
-                loadCart(data);
+                if (cartridge) loadCart(data);
             }, 220);
             image(get('.edge.right'), data.spine, null, null, data.localRight);
             image(get('.edge.left'), data.localLeft);

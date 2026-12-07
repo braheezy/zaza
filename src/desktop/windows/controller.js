@@ -5,7 +5,7 @@ const padStatus = document.querySelector('#capture-status');
 const swapButton = document.querySelector('#controller-swap');
 const clearButton = document.querySelector('#controller-clear');
 const padDone = document.querySelector('#controller-done');
-const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load', 'Turbo A', 'Turbo B'];
+const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load', 'Turbo A', 'Turbo B', 'Cheat button'];
 const profileLabels = ['Bottom face', 'Right face', 'Left face', 'Top face', 'L shoulder', 'R shoulder',
   'L trigger', 'R trigger', 'Options / −', 'Menu / +', 'Left stick click', 'Right stick click'];
 const directionLabels = ['right', 'left', 'up', 'down'];

@@ -4,7 +4,23 @@ const video = @import("libzaza").video;
 const Emulator = @import("libzaza").Emulator;
 const History = @This();
 
-pub const interval_frames = 30;
+// One checkpoint per 1.5 emulated seconds. Inputs retain frame precision.
+pub const interval_frames = 90;
+pub const diagnostic_frames = 1800;
+const capacity_frames = diagnostic_frames + interval_frames;
+pub const Sample = struct {
+    cheat_button: bool = false,
+    buttons: @import("libzaza").input.Buttons,
+    log_position: u64 = 0,
+    gyro: ?i8 = null,
+    tilt: ?@import("libzaza").Tilt.Axes = null,
+    battle_chip: ?@import("libzaza").BattleChipGate.Selection = null,
+    sunlight: ?u8 = null,
+    clock: ?@import("../cli/session.zig").RecordedClock = null,
+};
+samples: []Sample,
+elapsed: u64 = 0,
+rewind_slots: usize,
 slots: []Emulator.Checkpoint,
 oldest: usize = 0,
 count: usize = 0,
@@ -13,28 +29,51 @@ frames_until_capture: usize = 0,
 cursor: ?usize = null,
 
 pub fn init(arena: std.mem.Allocator, seconds: u8) !History {
-    const capacity = @as(usize, seconds) * 2;
-    return .{ .slots = if (capacity == 0) &.{} else try arena.alloc(Emulator.Checkpoint, capacity + 1) };
+    const rewind_slots = std.math.divCeil(usize, @as(usize, seconds) * 60, interval_frames) catch unreachable;
+    const capacity = @max(rewind_slots, capacity_frames / interval_frames);
+    const slots = try arena.alloc(Emulator.Checkpoint, capacity + 1);
+    errdefer arena.free(slots);
+    return .{ .slots = slots, .rewind_slots = rewind_slots, .samples = try arena.alloc(Sample, capacity_frames) };
 }
 
 pub fn clear(self: *History) void {
-    self.* = .{ .slots = self.slots };
+    self.* = .{ .slots = self.slots, .rewind_slots = self.rewind_slots, .samples = self.samples };
+}
+
+pub fn recent(self: *History) !struct { checkpoint: *Emulator.Checkpoint, first: u64, end: u64 } {
+    if (self.cursor != null) return error.FinishRewinding;
+    if (self.elapsed == 0) return error.NoGameplayYet;
+    const first = (self.elapsed -| diagnostic_frames) / interval_frames * interval_frames;
+    const back = (self.elapsed - 1 - first) / interval_frames;
+    const next = (self.oldest + self.count) % self.slots.len;
+    const index = (next + self.slots.len - 1 - @as(usize, @intCast(back))) % self.slots.len;
+    return .{ .checkpoint = &self.slots[index], .first = first, .end = self.elapsed };
+}
+
+pub fn sample(self: *History, frame: u64) *Sample {
+    return &self.samples[frame % self.samples.len];
+}
+
+pub fn latestCheckpoint(self: *History) *Emulator.Checkpoint {
+    std.debug.assert(self.elapsed != 0);
+    return self.slot((self.count + self.slots.len - 1) % self.slots.len);
 }
 
 fn slot(self: *History, position: usize) *Emulator.Checkpoint {
     return &self.slots[(self.oldest + position) % self.slots.len];
 }
 
-pub fn beforeFrame(self: *History, machine: *const Emulator) void {
+pub fn beforeFrame(self: *History, machine: *const Emulator, input: Sample) void {
     std.debug.assert(self.cursor == null);
-    if (self.slots.len == 0) return;
+    self.sample(self.elapsed).* = input;
+    self.elapsed += 1;
     if (self.frames_until_capture == 0) {
-        if (self.count == self.slots.len - 1) {
+        machine.checkpoint(self.slot(self.count));
+        self.count += 1;
+        if (self.count > self.rewind_slots) {
             self.oldest = (self.oldest + 1) % self.slots.len;
             self.count -= 1;
         }
-        machine.checkpoint(self.slot(self.count));
-        self.count += 1;
         self.frames_until_capture = interval_frames;
     }
     self.frames_until_capture -= 1;
@@ -86,6 +125,7 @@ pub fn finish(self: *History) void {
     if (selected < self.count) {
         // Capture the branch point again before its first new frame.
         self.count = selected;
+        self.elapsed = 0;
         self.frames_until_capture = 0;
     }
     self.cursor = null;
@@ -176,8 +216,9 @@ pub fn drawStrip(self: *History, frame: *video.Frame) ?Strip {
 test "rewind browses fixed frames and branches after the ring wraps" {
     const gba = @import("libzaza");
     const gpa = std.testing.allocator;
-    var history = try History.init(gpa, 1);
+    var history = try History.init(gpa, 3);
     defer gpa.free(history.slots);
+    defer gpa.free(history.samples);
     const machine = try gpa.create(Emulator);
     defer gpa.destroy(machine);
     // Copy KEYINPUT to the backdrop in a loop so different inputs produce distinct screens.
@@ -187,7 +228,7 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     for ([_]gba.input.Button{ .a, .b, .left }, 0..) |button, i| {
         const frames: usize = if (i == 2) 1 else interval_frames;
         for (0..frames) |_| {
-            history.beforeFrame(machine);
+            history.beforeFrame(machine, .{ .buttons = button.mask() });
             try machine.runFrame(button.mask());
         }
         try machine.snapshotFrame(&screens[i]);
@@ -223,9 +264,9 @@ test "rewind browses fixed frames and branches after the ring wraps" {
     try std.testing.expect(!history.move(machine, .older));
     try machine.snapshotFrame(&screen);
     try std.testing.expectEqualSlices(u8, std.mem.asBytes(&screens[0]), std.mem.asBytes(&screen));
-    try std.testing.expectEqualStrings("-0.52s", history.offsetLabel(&buf));
+    try std.testing.expectEqualStrings("-1.52s", history.offsetLabel(&buf));
     history.finish();
-    history.beforeFrame(machine);
+    history.beforeFrame(machine, .{ .buttons = 0 });
     try machine.runFrame(gba.input.Button.right.mask());
     try machine.snapshotFrame(&screen);
     try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&screens[1]), std.mem.asBytes(&screen)));
@@ -247,4 +288,26 @@ test "rewind thumbnail window scrolls and excludes gaps from click targets" {
     try std.testing.expectEqual(null, middle.hit(x - 1, Strip.top));
     try std.testing.expectEqual(null, middle.hit(x, Strip.top - 1));
     try std.testing.expectEqual(null, middle.hit(x, Strip.top + Strip.tile_height));
+}
+
+test "diagnostic capture retains the matching checkpoint and inputs after ring wrap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const emu = try a.create(Emulator);
+    try emu.init("\xfe\xff\xff\xea" ** 2, .{});
+    var history = try History.init(a, 10);
+    for (0..capacity_frames * 2 + 17) |frame| {
+        emu.machine.elapsed_cycles = frame;
+        history.beforeFrame(emu, .{ .buttons = @intCast(frame % 1024) });
+    }
+    const range = try history.recent();
+    try std.testing.expectEqual(range.first, range.checkpoint.state.state.elapsed_cycles);
+    try std.testing.expect(range.end - range.first >= diagnostic_frames);
+    try std.testing.expect(range.end - range.first < capacity_frames);
+    for (range.first..range.end) |i| try std.testing.expectEqual(i % 1024, history.sample(i).buttons);
+    history.begin(emu);
+    try std.testing.expectError(error.FinishRewinding, history.recent());
+    history.finish();
+    try std.testing.expectError(error.NoGameplayYet, history.recent());
 }

@@ -58,7 +58,34 @@ fn parseMask(text: []const u8) !u7 {
     return std.fmt.parseInt(u7, text, 0) catch error.InvalidLogMask;
 }
 
+// Only guest messages are shared. Frontend messages can contain local paths.
+const GuestLog = struct { text: [192]u8, len: usize };
+var guest_log: [32]GuestLog = undefined;
+var guest_count: std.atomic.Value(u64) = .init(0);
+var guest_lock: std.atomic.Mutex = .unlocked;
+
+pub threadlocal var speculative_frame: bool = false;
+
+pub fn guestPosition() u64 {
+    return guest_count.load(.acquire);
+}
+
+pub fn guestExcerpt(a: std.mem.Allocator, since: u64) ![]const []const u8 {
+    if (!guest_lock.tryLock()) return &.{};
+    defer guest_lock.unlock();
+    const end = guestPosition();
+    const first = @max(since, end -| guest_log.len);
+    const result = try a.alloc([]const u8, @intCast(end - first));
+    for (result, first..) |*entry, i| {
+        const line = &guest_log[i % guest_log.len];
+        const bytes = line.text[0..line.len];
+        entry.* = if (std.unicode.utf8ValidateSlice(bytes)) try a.dupe(u8, bytes) else try std.fmt.allocPrint(a, "hex {x}", .{bytes});
+    }
+    return result;
+}
+
 fn emit(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
+    if (speculative_frame) return;
     const guest = scope == .gba or scope == .gba_fatal;
     const category = if (guest) "gba.debug" else @tagName(scope);
     const bit: u7 = if (scope == .gba_fatal) 1 else switch (level) {
@@ -70,5 +97,14 @@ fn emit(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime 
     if (active.categories.get(category) orelse active.default) |mask| {
         if (mask & bit == 0) return;
     } else if (!guest and @intFromEnum(level) > @intFromEnum(std.log.default_level)) return;
+    if (guest and guest_lock.tryLock()) {
+        defer guest_lock.unlock();
+        const index = guestPosition();
+        const line = &guest_log[index % guest_log.len];
+        var out = std.Io.Writer.fixed(&line.text);
+        out.print(format, args) catch {};
+        line.len = out.end;
+        guest_count.store(index + 1, .release);
+    }
     std.log.defaultLog(level, scope, format, args);
 }

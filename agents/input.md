@@ -67,7 +67,7 @@ Choose **File → Save Screenshot…** to capture the current game frame as a
 contains the game pixels without the FPS overlay or window scaling.
 
 Choose **File → Save Processed Screenshot…** to export the game at its current
-viewport size in backing pixels, including the active display profile, filtering, sharpness,
+viewport size in backing pixels, including the active internal resolution, display profile, filtering, sharpness,
 and LCD pixel grid. Letterboxing and player overlays are
 excluded. Both screenshot commands capture the frame before the save dialog opens.
 
@@ -95,6 +95,12 @@ Choose **Configure Keyboard…** to see the current keys on a GBA diagram. Click
 
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
+
+### One-frame run-ahead
+
+Choose **Settings → Input → Run-ahead → 1 frame**, then **Save Changes**. The default is **Off**. Choose **This game** in the settings scope to override the shared setting for one ROM.
+
+At normal speed, Zaza shows the frame it predicts if you keep holding the current controls. This can show a game’s response one GBA frame earlier and costs an extra frame of emulation per displayed frame. Audio, saves, and recordings follow committed gameplay. Pausing, frame advance, rewind, other playback speeds, and replay use the committed picture.
 
 ### Game controllers on macOS
 
@@ -127,6 +133,7 @@ The carousel uses its default browse and confirm controls across games.
 | Quick save | Hold right trigger (ZR) for half a second | Hold button 8 for half a second |
 | Quick load | Click the right stick | Button 12 |
 | Turbo A, Turbo B | Unassigned | Unassigned |
+| Cheat button | Unassigned | Unassigned |
 | Browse rewind checkpoints | Hold both triggers | Hold buttons 7 and 8 |
 
 With both triggers held, the player zooms out to show the selected frame above
@@ -257,7 +264,7 @@ not identify their required revision, so use the one named by the hack author.
 ## Rewind
 
 Tap **Backspace** to step back to the previous checkpoint. Hold it to keep moving
-backward. Checkpoints are spaced 30 emulated frames apart, about half a second
+backward. Checkpoints are spaced 90 emulated frames apart, about a second and a half
 at normal speed. The window title shows the selected position in the history.
 
 While holding Backspace, use **Left** or **Right**, or **click a thumbnail** to
@@ -318,7 +325,7 @@ to whole bytes, and signed values use two’s complement. Booleans use one byte
 Memory cartridges append their mapper registers and sector offsets after the
 common machine state. A change to field order, width, or meaning requires a
 format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
-A cartridge with an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
+A cartridge with only an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Solar cartridges append their GPIO pins, sampled threshold, counter and light level in v4 (solar only) or v5 (following the RTC payload). Older states start with a fresh solar conversion. Tilt cartridges use v6 (tilt only) or v7 (tilt and RTC), preserving the last conversion and any pending sample command. Rumble cartridges use v8 (rumble only) or v9 (rumble and RTC) to preserve the motor and GPIO state. Custom peripheral combinations use v10, with a wiring byte before the common machine payload. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
 ## Portable backups
 
@@ -348,24 +355,53 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 
 | Key | Values |
 | --- | --- |
+| `run_ahead` | 0 Off (default), 1 predict one display frame |
 | `profile` | 0 Raw, 1 Original GBA, 2 GBA SP |
+| `vsync` | 0 immediate presentation, 1 synchronized (default). |
 | `scaling` | 0 integer, 1 fractional. |
+| `affine_2x` | 0 native (default), 1 for 2× affine backgrounds. |
 | `filtering` | 0 nearest neighbor, 1 bicubic, 2 MMPX. |
 | `pixel_grid`, `sharpness` | 0 Off (default), 1 Light, 2 Strong. |
 | `volume`, `muted` | Volume 0–100. Mute 0 off, 1 on. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
 | `audio_output` | Global output device UID encoded in hexadecimal. Omit to follow the system default. |
-| `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B order. Use `none` for an unassigned turbo key. Ten-key layouts load with both turbo keys unassigned. |
-| `controller` | A bracketed list of sixteen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, and Turbo B. A zero turbo mask is unassigned. Eleven- and fourteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
+| `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B, Cheat button order. Use `none` for an unassigned optional key. Ten- and twelve-key layouts retain their bindings. |
+| `controller` | A bracketed list of seventeen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, Turbo B, and Cheat button. A zero mask leaves an optional control unassigned. Eleven-, fourteen-, and sixteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |
 
 Use the input editors to generate binding lists. Desktop shortcuts, FPS, rewind and logging can also be specified in the user file. At launch, entries in the working directory’s `[ports.qt]` and `[shortcutKey]` sections override the corresponding user entries. Saved games, library history, and recent file paths are separate from these settings.
+
+### Appearance and custom themes
+
+Open **Settings → Library → App appearance** to preview a theme. **Save Changes** keeps the choice for all games. **Cancel** restores the saved appearance. **Follow System** tracks the macOS light or dark appearance.
+
+To add a palette, put a named section in the user-level `zaza.ini`, then reopen Settings. For example, this Catppuccin Mocha palette appears in the picker as **Mocha**.
+
+```ini
+[theme.Mocha]
+base=dark
+background=1e1e2e
+surface=181825
+control=313244
+text=cdd6f4
+muted=a6adc8
+border=585b70
+accent=cba6f7
+on_accent=11111b
+selection=45475a
+on_selection=cdd6f4
+focus=f5c2e7
+```
+
+The section name after `theme.` is the case-sensitive display name. Use 1–64 ASCII letters, digits, spaces, hyphens, or underscores. The names `system`, `light`, and `dark` select built-in themes. You can define multiple sections and share them by copying them between INI files.
+
+Every color is optional and takes six hexadecimal RGB digits without a leading hash. Unspecified colors inherit from `base`, which accepts `light`, `dark` (the custom-theme default), or `system`. The base also sets the appearance of native controls. Pair `accent` with `on_accent` for primary buttons and `selection` with `on_selection` for selected items. To select the example directly, set `appearance=Mocha` in the existing `[defaults]` section.
 
 ## FPS and emulator hotkeys
 
 Press **F3** to toggle FPS in the upper-right corner. The counter measures distinct
 game frames submitted for display over the last second. It updates in tenths of
-a frame per second. Headless screenshots contain only the GBA image.
+a frame per second. The digits turn amber for 200 ms when the renderer skips a published game frame or goes 2½ expected frame intervals without a new one during playback (about 42 ms at normal speed). This measures frames reaching the renderer. Actual monitor presentation can differ. Headless screenshots contain only the GBA image.
 
 To override desktop startup settings for one working directory, place a `zaza.ini` there.
 For example, place this in the project root when running Zaza from there:
@@ -394,6 +430,14 @@ Choose **File → Open Replay…**, drop the ZIP on a player, or use Finder’s 
 
 Choose **Play Replay** to watch in a separate player window. Space pauses and resumes. The viewer uses the normal audio and graphics pipeline. Included display settings apply for this viewing only. Playback verifies the final frame and leaves the campaign’s battery save, state slots, and last session available to the game player.
 
+## Recovering from a stopped game
+
+If a game fails during a frame, the player holds the last displayed frame and shows **Game stopped** with the error and program counter. **Load State…** opens the available quick, numbered, and named states. **Open Library…** lets you start another game. **Export Bug Report…** captures the lead-up through the last completed frame and includes the failing input, clock, error, and program counter in `diagnostic.json`. After dismissing the alert you can still use the States and File menus.
+
+While stopped, the player protects the battery save, cartridge clock, and automatic resume checkpoint on disk. Loading a state or opening a cartridge restores normal play. If audio capture fails during playback, the game continues silently. Choose **Audio → Retry Audio Output** to reconnect.
+
+If the graphics device fails during play, emulation stops and the player keeps the game in memory. Use the States menu to save your position, then close and reopen the player to restore video. If only MMPX fails to initialize, the game continues with nearest filtering.
+
 ## Recording desktop sessions for bug reports
 
 Press **backtick (`)**, the unshifted tilde key on a US keyboard, to start or
@@ -419,11 +463,30 @@ zig-out/bin/zaza-cli replay-session game.gba "/path/to/recording/recording.zaza-
 For a custom BIOS, put `--bios /path/to/bios.bin` before `replay-session`.
 The starting state supplies save memory and boot progress, so `--save`,
 `--save-type`, and `--boot` are unnecessary for desktop recordings.
-For a bug report, attach the **whole recording folder**, the Zaza commit/build,
-the game identification, and a short description of the expected and observed
-behavior. ROM and BIOS bytes are not bundled. The state does include your game
-progress. Replay verifies the final frame number and image digest; an interrupted
-recording without its final marker is rejected as incomplete.
+### Capture a bug report
+
+If you see a glitch, choose **File → Save Last 30 Seconds for Bug Report…**. You can pause first. The command freezes the capture before asking where to save the ZIP. It includes the last 1,800 emulated frames plus up to 89 frames of checkpoint lead-in. A newly opened game or loaded state exports the available frames. Branching rewind or editing cheats starts a new capture interval. Pausing adds no frames. Setting rewind browsing to zero still allows diagnostic capture.
+
+For a planned or longer reproduction, start and stop an input recording with **backtick**, then choose **Game Details → Recordings → Export Bug Report…**. Older recordings can still be exported with their original state and inputs.
+
+### Run a diagnostic bundle headlessly
+
+Give the agent the ZIP. On a Mac with a configured Zaza library it can run:
+
+```sh
+zig-out/bin/zaza-cli replay-bundle report.zip
+```
+
+Zaza finds the exact playable ROM by fingerprint, looking inside supported archives and applying the recorded base-and-patch pair when available. It restores the checkpoint in memory, replays the input, verifies the recorded frame count and framebuffer digest, and prints JSON with the matching paths, build revisions, frames and timing. Your battery save and state slots stay untouched.
+
+- **Choose a library** with `--library "/path/to/GBA"`, or set `ZAZA_LIBRARY` for subsequent commands. An explicit folder takes precedence over the environment, followed by the macOS player's saved library.
+- **Locate the files only** with `--match-only`. The JSON identifies the ROM, any archive member, and the patch used. This lookup needs no BIOS.
+- **Choose a ROM** with `--rom game.gba`. For a patch stack, pass the finished ROM or give the base plus one `--patch file` per patch in application order. The resulting ROM must match the recorded BLAKE3.
+- **Supply a custom BIOS** with `zaza-cli --bios bios.bin replay-bundle report.zip`. Diagnostic reports include the expected BIOS fingerprint.
+- **Inspect without playing** with `zaza-cli inspect-replay report.zip --details`. The JSON includes the recorded settings, guest logs and execution metadata when present. Older recordings may have only the game fingerprints and frame count.
+- **Save a screenshot or benchmark** with `zaza-cli replay-bundle report.zip --image final.png --runs 5`. Each run starts at the same checkpoint. JSON includes per-run wall times in nanoseconds, median time and median FPS. Timings cover input playback and endpoint verification, excluding library lookup, checkpoint restore and screenshot writing. A diverging endpoint exits with an error, prints the recorded and observed results, and saves the observed frame if requested. Use a fresh output filename.
+
+Both ZIPs also open with **File → Open Replay…**. The original `zaza-cli replay-session game.gba report.zip [final.png]` command still prints `ok <frame count>` on success. The ZIP includes in-game save memory. Supply ROMs and custom BIOS files locally.
 
 Desktop transcripts use `zaza-session 2`, then `save-type <kind>`, followed by
 `step` commands and the same `end` marker as version 1. The starting state file
@@ -438,7 +501,9 @@ screen or chooses an action. Send one newline-terminated command at a time.
 
 | Request | Effect |
 | --- | --- |
+| `gyro 25` | Set a clockwise turn rate on a gyroscope cartridge. |
 | `step 60 none` | Advance 60 frames with all buttons released. |
+| `step 1 cheat-button none` | Hold only the cheat-device button for this frame. Recorded steps can also combine it with GBA buttons. |
 | `step 4 Right A` | Hold exactly Right and A for four frames. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
@@ -521,6 +586,30 @@ replay uses emulated time, so its input is independent of host timing or window
 focus. To drive the machine from Zig, use `Machine.runFrame(buttons)` with a
 complete mask built from `input.Button` values.
 
+## BattleChip Gate
+
+Open **Accessories → BattleChip Gate…** in a player with a game loaded. Choose **Connect Empty** to plug in the original Gate before selecting a chip, or choose a chip by name and click **Insert**. **Eject** leaves the Gate connected. To insert the same chip a second time, eject it and let the game see the empty slot first. **Disconnect** frees the link port.
+
+In *Mega Man Battle Network 4*, connect the Gate at the title screen, choose **Operation Battle**, and insert a Navi chip such as **Roll Navi**. Choose **Training** to fight. When the custom gauge has charged, insert an attack chip such as **Cannon**.
+
+Headless sessions accept `battle-chip 0` (connected and empty), `battle-chip 296` (Roll Navi), or `battle-chip off` (disconnected). Desktop recordings and diagnostic bundles replay chip changes. States made with the original Gate connected use v12 and preserve its current transfer. [Chip ID list, one ID per line starting at 1](../src/desktop/battle_chip_names.txt)
+
+### Progress Chip Gate
+
+For *Mega Man Battle Network 5*, open **Accessories → Progress Chip Gate…** and choose **Connect Empty** before pressing Start at the title screen. Choose **OPSBATTLE**, then use **Insert** to slot a Navi chip. The picker lists chips for the Progress Gate. Connecting it replaces any Gate already in the link port.
+
+Headless sessions accept `progress-chip 0` to connect empty, `progress-chip 337` to insert ProtoMan Navi, and `progress-chip off` to disconnect. A v13 save state remembers the Progress Gate, chip, and any transfer underway. [Progress chip IDs](../src/desktop/progress_chip_names.txt)
+
+### Beast Link Gate
+
+For *Mega Man Battle Network 6*, open **Accessories → Beast Link Gate…** and choose **Connect Empty** at startup. Play from **New Game** or **Continue**. To slot a chip, reopen the picker, choose a battle chip or leveled Navi Data chip by name, and click **Insert**. **Eject** empties the slot. Zaza reads the cartridge header to select the US/European or Japanese Gate handshake.
+
+In a headless session, use `beast-chip 0` to connect, `beast-chip 1` for Cannon, or `beast-chip off` to disconnect. Recordings and v13 save states preserve the Gate selection. [Beast chip IDs](../src/desktop/beast_chip_names.txt)
+
+## BIOS startup
+
+In the library, open **Game Details → Startup**. Enable **Show BIOS startup** to run the firmware’s startup sequence the next time you open that game. The default skips directly to the cartridge. **Choose BIOS…** imports a raw 16 KiB image into Zaza’s data folder and selects it for this game, including its in-game BIOS calls. **Use emibios** restores the bundled firmware. Resume Last Session keeps the BIOS recorded with its checkpoint.
+
 Use `--boot` before the ROM path or the `replay` command to run the BIOS from
 its reset vector. Replay frame numbers then include the BIOS startup sequence.
 For example, the jsmolka BIOS test reaches its results screen within this run.
@@ -534,7 +623,9 @@ To select a different BIOS, add `--bios /path/to/bios.bin` before the command.
 
 ## Cartridge saves
 
-Zaza detects save hardware from the ROM's save-type signature. Use
+Zaza detects save hardware from the ROM's save-type signature. To override it for one game, open **Game Details → Battery saves → Save hardware**, choose the chip, and select **Apply**. Open the game again to use that choice. **Resume Last Session** uses the save hardware recorded with the checkpoint. **Auto-detect** clears the override. A patched game has its own setting. Changing the setting never converts a battery save. If its size conflicts with the selected chip, Zaza reports the mismatch.
+
+An explicit launch option takes priority. Use
 `--save-type sram`, `flash64`, `flash128`, `eeprom`, `eeprom512`,
 `eeprom8k`, or `none` to override detection. The `eeprom` setting infers
 capacity from the game's DMA commands or the size of an existing save.
@@ -556,7 +647,7 @@ data stays in memory unless you supply `--save`.
 Zaza writes changed data after a successful capture or on normal window
 exit, and before switching cartridges in the player. The first successfully
 opened ROM uses any `--save` and `--save-type` launch options. Later ROMs use
-automatic save-type detection and the default save directory. Zaza rejects a
+their per-game save hardware setting or automatic detection, and the default save directory. Zaza rejects a
 save whose size does not match the cartridge and uses an adjacent `.lock` file
 to prevent two Zaza sessions from writing the same save.
 
@@ -609,18 +700,20 @@ build-mode diagnostics are visible. Embedders retain their own root
 
 ## Local link cable
 
-Choose **File → New Link Cable Session…**, then choose the Player 1 and Player 2 ROMs. You can choose the same cartridge twice. The window shows Player 1 on the left and Player 2 on the right, and plays Player 1’s audio. Use each game’s own multiplayer menu to connect. Closing the link window saves both cartridges and resumes the original player.
+Choose **File → New Link Cable Session…**. For Multi-Pak play, select two, three, or four players and choose a ROM for each player in order. You can use the same cartridge for multiple players. Player 1 is at the top left, Player 2 at the top right, and additional players appear on the second row. The window plays Player 1’s audio. Use the game’s multiplayer menu on each screen to connect. Closing the window saves each cartridge and resumes the original player.
 
-| Control | Player 1 | Player 2 |
-| --- | --- | --- |
-| Up / Left / Down / Right | Arrow keys | T / F / G / H |
-| A / B | Z / X | J / K |
-| L / R | A / S | P / O |
-| Start / Select | Return / Delete | I / U |
+| Control | Player 1 | Player 2 | Player 3 | Player 4 |
+| --- | --- | --- | --- | --- |
+| Up / Left / Down / Right | Arrow keys | T / F / G / H | 8 / 4 / 5 / 6 | Left bracket / Semicolon / Apostrophe / Backslash |
+| A / B | Z / X | J / K | C / V | N / M |
+| L / R | A / S | P / O | R / W | Comma / Period |
+| Start / Select | Return / Delete | I / U | 2 / 1 | Equals / Minus |
 
-Each player has a battery save per ROM in Zaza’s usual Saves folder, named with the ROM hash and the suffix `.link1.sav` or `.link2.sav`. On first use each slot starts from the ordinary battery save on disk if one exists. Later link sessions resume those separate slots.
+Each player has a battery save per ROM in Zaza’s usual Saves folder, named with the ROM hash and a suffix from `.link1.sav` through `.link4.sav`. On first use each slot starts from the ordinary battery save on disk if one exists. Later sessions resume the same player slots.
 
-The local cable supports normal 8-bit and 32-bit transfers and two-player 16-bit multiplayer transfers. In multiplayer mode Player 1 is the cable parent. Four-player sessions, wireless adapters, and multiboot remain open.
+For **Single-Pak** play, check **Single-Pak · download from Player 1** before choosing the player count. Open the host ROM once. The other GBAs start with empty cartridge slots, use Player 1’s BIOS selection, and wait for a download. Start the Single-Pak mode from Player 1’s in-game menu. Only Player 1 uses a cartridge save.
+
+For example, in *Kirby: Nightmare in Dream Land*, open a save file, choose **Sub-Games → Bomb Rally → Multiplayer**, and press **A** when the linked systems appear. Wait for the download, then choose the level on Player 1 to begin the round.
 
 ## Display profiles
 
@@ -632,7 +725,15 @@ Choose **Display → LCD Pixel Grid → Light** or **Strong** to darken the gaps
 
 Choose **Display → Sharpness → Light** or **Strong** to increase contrast along sprite, text, and background edges. **Off** is the default. Sharpness applies before scaling, color correction, and the LCD grid. Choose **Settings → Display → This game → Sharpness** to save a different strength for one ROM.
 
+### Affine background resolution
+
+Choose **Display → Internal Resolution → 2× Affine Backgrounds** to sample rotated or scaled tile backgrounds at twice the native resolution on each axis. In Mario Kart: Super Circuit, for example, the road gains detail while the karts and HUD retain their original pixels. Zaza detects eligible layers as the game draws them. Choose **Settings → Display → This game** to save a different preference for one ROM.
+
+The effect works with nearest-neighbor or bicubic filtering when the game viewport is at least 480×320 backing pixels. MMPX uses its own pixel-art scaling. Native screenshots and video recordings retain the original 240×160 frame.
+
 ### Window scaling
+
+**Display → Vertical Sync (VSync)** defaults to **On**. Choose **Off** to present frames without waiting for the display refresh. This can reduce input-to-display latency and may produce tearing. Game speed stays the same. Use **Settings → Display → This game** to override the default for one ROM.
 
 Use **Display → Graphics Preset** to apply a preset immediately, or choose a scope and preview a preset in **Settings → Display**. **Clean pixels** uses raw colors with no grid or sharpening. **Original handheld** pairs the Original GBA profile with a light grid. **Backlit SP** pairs the GBA SP profile with a light grid and light sharpening. All three use nearest-neighbor filtering and preserve your window scaling. You can adjust the individual effects before choosing **Save Changes**.
 
@@ -645,6 +746,34 @@ Enable **Display → Scaling → Fractional** to fit the 3:2 picture inside the 
 Choose **Display → Filtering → MMPX (2×)** to refine sprite outlines, corners, and diagonal strokes using colors from the source image. The player magnifies the 240×160 frame to 480×320 once, then uses nearest-neighbor sampling to fit that image to the viewport, including in fullscreen. Below 2× it uses the native frame. Sharpness applies before MMPX. Color profiles and the LCD grid apply afterward, with the grid aligned to the original GBA pixels. Processed PNGs use the same rules. [MMPX paper and reference implementation](https://casual-effects.com/research/McGuire2021PixelArt/index.html)
 
 Enable **Display → Filtering → Bicubic** for smoother edges when resizing. It works with either scaling mode and all display profiles. Choose **Nearest neighbor** to restore hard pixel edges. The LCD grid has its own independent setting. The preference persists across launches.
+
+## Tilt pad
+
+Yoshi Topsy-Turvy (Yoshi’s Universal Gravitation) and Koro Koro Puzzle open a Tilt Pad beside the macOS player. Drag from the center toward the edge you want to lower. The pad springs back on release. Select **Hold tilt** to keep a slope. Keyboard controls stay in the player while you drag. **Detach** lets you position the panel independently, and **Dock** returns it beside the player. Choose **Emulation → Tilt Pad** to hide or reopen it.
+
+An extended gamepad’s right stick controls the same axes, including with the panel hidden. Stick drift near the center is ignored. Headless sessions accept `tilt X Y`, with each axis from −100 to 100. Positive X lowers the right edge and positive Y lowers the bottom edge. Recordings capture the axes used on each changed frame.
+
+If macOS reports motion support for the active controller, the Tilt Pad offers **Controller motion**. Hold the controller in your usual playing position and enable it. Zaza takes the first valid gravity reading as neutral. Lower the right edge or the edge nearest you to tilt right or down. Choose **Set neutral** after changing your grip. The pad previews the tilt sent to the cartridge, and motion keeps working when the pad is hidden. Uncheck **Controller motion** to return to mouse and stick. Disconnecting the controller also returns to those controls.
+
+The [Tilt Garden ZigGBA demo](../test/tilt-garden/garden.zig) reads the cartridge registers directly. Steer the marble into three lanterns and press GBA **A** to start again. With Zig 0.16.0, build it from the Zaza root:
+
+```sh
+test/tilt-garden/build-rom.sh /path/to/ZigGBA
+```
+
+Open `zig-out/roms/tilt-garden.gba` in the player.
+
+## Solar sensor
+
+In a Boktai game, drag **Emulation → Sunlight** from shade (0%) to full sun (100%). The default is 50%. The game reads the new level on its next sensor measurement. Zaza remembers your choice per playable ROM when the menu closes. Save states and rewind checkpoints restore the measurement in progress. Input recordings and diagnostic replays include mid-game changes.
+
+In a headless `session`, send `sunlight 0` through `sunlight 100`, then `step` to let the cartridge sample it. To try the [ZigGBA Solar Meter demo](../test/solar-meter/meter.zig), build it from the Zaza root with Zig 0.16.0 and a ZigGBA checkout:
+
+```sh
+test/solar-meter/build-rom.sh /path/to/ZigGBA
+```
+
+Open `zig-out/roms/solar-meter.gba` in the player. Its gold bar shows the measured sensor response. The demo uses the Boktai header family and reads the cartridge pins once per frame.
 
 ## Cartridge clock
 
@@ -664,13 +793,38 @@ Enable **Audio → Show Channel Meters** to see the peak level of each routed ch
 
 Open **Emulation → Cheats…** while a game is loaded. **Available cheats** lists offline presets for an exact ROM revision. Check a preset and save to enable it. A patched ROM is matched by its resulting bytes. The first catalog includes Pokémon Emerald (USA, Europe).
 
-Under **Custom cheats**, add a name, paste one or more CodeBreaker lines, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
+Under **Custom cheats**, add a name, choose the device format, paste one code per line, and choose **Save changes**. The Enabled checkbox controls the whole named group. Remove and edit actions take effect together when you save. Cancel discards the draft.
 
-Paste codes in their published order, one <code>XXXXXXXX YYYY</code> per line. Zaza supports byte and halfword writes, bitwise AND and OR, addition, slide writes, literal blocks (super codes), memory comparisons and button conditions. A condition controls the next complete command in its group, including every value of a slide or block. For example, the following group writes 99 to the first EWRAM byte while A and B are held. The address is illustrative and depends on the game.
+For **CodeBreaker**, paste codes in their published order, one <code>XXXXXXXX YYYY</code> per line. Zaza supports byte and halfword writes, bitwise AND and OR, addition, slide writes, literal blocks (super codes), memory comparisons and button conditions. A condition controls the next complete command in its group, including every value of a slide or block. For example, the following group writes 99 to the first EWRAM byte while A and B are held. The address is illustrative and depends on the game.
 
 ```text
 D0000020 0003
 32000000 0063
 ```
 
-For encrypted lists, put the type 9 seed before its encrypted lines. The seed applies to subsequent groups in list order, even when its group is unchecked. Game ID codes with a checksum must match the loaded ROM. An enabled type 1 master hook runs the cheats whenever the game reaches that instruction. Without a hook, enabled cheats run before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.
+For encrypted CodeBreaker lists, put the type 9 seed before its encrypted lines. The seed applies to subsequent groups in list order, even when its group is unchecked. Game ID codes with a checksum must match the loaded ROM. GameShark and Action Replay master IDs use the four-byte cartridge header code.
+
+For **GameShark / Action Replay v1–2** and **Pro Action Replay v3**, paste two eight-digit hex words per line. Joined sixteen-digit codes also work. Choose the version named by the publisher. Use the **(raw)** option for decrypted codes. If the list includes a master group with a key change, put it first. Each device family keeps its own encryption key.
+
+Both formats support 8-, 16-, and 32-bit RAM writes, comparisons, and instruction hooks. V1–2 also supports address lists and conditional ranges. V3 supports fills, incrementing slides, pointer writes, addition, and IF/ELSE blocks. A master group can also include ROM patches. Paste a v1–2 type 6 line as published. For v3, keep both lines of each numbered patch together. Zaza applies unconditional patches when the enabled group next runs, including v1–2 patches that a physical device can delay until its hook. Disabling the group restores the cartridge bytes on the next frame. The source ROM and save identity stay the same. Recordings capture patch changes automatically.
+
+For codes that say “press the GS/AR button,” open **Settings → Input → Configure Keyboard…** or **Configure Controller…**, select **Cheat button**, assign an input, and save. It starts unassigned. With the cheat group enabled, hold the binding to run its button writes and release it to stop further writes. Keyboard and controller bindings work together. Input recordings and diagnostic bundles include the sampled cheat button on each frame.
+
+Slowdown and device-disable commands are unsupported. Saving a group with an unsupported command keeps the draft open and identifies its line.
+
+An enabled instruction hook runs the cheats whenever the game reaches that instruction. Without a hook, enabled cheats run before each emulated frame, including frame advance and fast-forward. Later lines take precedence at overlapping addresses. Disabling a code stops future writes; the current RAM value persists until the game changes it. Lists are saved by ROM content hash under `~/Library/Application Support/Zaza/Cheats/`. Desktop recordings include the active writes and changes to them, so CLI replay works independently of your current cheat list.
+
+
+## Cartridge hardware switches
+
+In the library, open **Game Details → Cartridge hardware** to turn the rumble motor, tilt sensor, gyroscope, or solar sensor on or off. Choose **Apply** and open the game again. Each switch starts at the known default for that cartridge. Overrides are saved per playable ROM image, so a patched game can use different hardware from its base game. Shared replays and resumed sessions restore the hardware captured in their checkpoint.
+
+## Gyroscope
+
+WarioWare: Twisted! has a single-axis gyroscope and a separate rumble motor. Rotate your controller like a steering wheel. Turning clockwise increases the sensor reading. Holding any angle still returns it to neutral. Zaza uses controller motion automatically when macOS reports a rotation-rate sensor. Toggle **Emulation → Use Controller Gyroscope** to switch motion off.
+
+Move the right stick horizontally for a variable turn rate, or hold **[** to turn left and **]** to turn right using the keyboard. Assigned gameplay keys take precedence. In a headless session, send `gyro -100` through `gyro 100` to set the turn rate and `gyro 0` to stop. Recordings capture rate changes per frame. Gyroscope cartridges use save-state v11 to preserve a partially read sample.
+
+## Controller rumble
+
+Drill Dozer, WarioWare: Twisted!, and Goodboy Galaxy can drive the active gamepad’s motor when macOS reports haptic support. With the player focused, choose **Emulation → Test Rumble** for a quarter-second pulse, even when the game is quiet. The command is disabled for controllers without haptic output.

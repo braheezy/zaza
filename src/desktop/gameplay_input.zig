@@ -7,16 +7,28 @@ const GameplayInput = @This();
 pub const Pad = packed struct(u16) {
     buttons: input.Buttons = 0,
     turbo: u2 = 0,
-    padding: u4 = 0,
+    cheat_button: bool = false,
+    padding: u3 = 0,
 };
 
 buttons: input.LiveKeys = .{},
 turbo_keys: input.LiveKeys = .{},
+gyro_left: bool = false,
+gyro_right: bool = false,
+cheat_held: bool = false,
+cheat_pending: bool = false,
 phase: [2]u8 = .{ 0, 0 },
 
 pub fn discardPending(self: *GameplayInput) void {
+    self.cheat_pending = false;
     self.buttons.pressed_since_sample = 0;
     self.turbo_keys.pressed_since_sample = 0;
+}
+
+pub fn sampleCheatButton(self: *GameplayInput, pad: Pad) bool {
+    const pressed = self.cheat_held or self.cheat_pending or pad.cheat_button;
+    self.cheat_pending = false;
+    return pressed;
 }
 
 pub fn sample(self: *GameplayInput, pad: Pad) input.Buttons {
@@ -51,4 +63,15 @@ test "turbo samples keyboard and controller per frame with independent phases an
     try std.testing.expectEqual(1, keys.sample(.{}));
     try std.testing.expectEqual(0, keys.sample(.{}));
     try std.testing.expectEqual(2, keys.sample(.{ .turbo = 2 }));
+}
+
+test "cheat button samples taps and overlapping keyboard and controller holds" {
+    var keys: GameplayInput = .{ .cheat_pending = true };
+    try std.testing.expect(keys.sampleCheatButton(.{}));
+    try std.testing.expect(!keys.sampleCheatButton(.{}));
+    keys.cheat_held = true;
+    try std.testing.expect(keys.sampleCheatButton(.{}));
+    keys.cheat_held = false;
+    try std.testing.expect(keys.sampleCheatButton(.{ .cheat_button = true }));
+    try std.testing.expect(!keys.sampleCheatButton(.{}));
 }

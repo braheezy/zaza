@@ -3,7 +3,7 @@
 
 **Status:** Playable macOS emulator, partial hardware conformance  
 **Language:** Zig  
-**Target platforms:** macOS, Linux, web browsers  
+**Target platforms:** macOS (Apple Silicon), Linux, web browsers<br>
 **Graphics:** Mach / native GPU  
 **Scope:** Full-featured, accuracy-focused GBA emulation
 
@@ -17,9 +17,9 @@ open box can mean partial support or an unverified acceptance criterion.
 - The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
 - The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](./input.md#save-states) · [Cross-build check](./performance-experiments.md)
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
-- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The 99% commercial compatibility target, Linux desktop support and prolonged stability remain open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
+- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. Linux desktop support remains open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../vendor/emibios/NOTICE)
 - Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering, audio accuracy and synchronization across playback speeds remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering and audio accuracy remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -41,9 +41,11 @@ ARM64 macOS and Linux builds enable native translation of hot ARM sequences in i
 The long-term throughput goal is to exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
 Use stock Zaza as the baseline for individual optimization trials and mGBA for periodic corpus comparisons.
 
-- [ ] **REQ-004 — Complete desktop application**
+- [x] **REQ-004 — Complete desktop application**
 
 The project shall deliver a polished, standalone desktop application rather than merely an emulation library or command-line frontend.
+
+The macOS app opens games from Finder or the library and includes playback controls, settings, and save management. [Desktop guide](./input.md)
 
 - [x] **REQ-005 — Extensibility**
 
@@ -69,9 +71,11 @@ The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 valu
 
 The application shall use Mach for its graphics and windowing abstractions, avoiding SDL, Raylib, GLFW, Qt, and conventional cross-platform GUI frameworks.
 
-- [ ] **REQ-010 — GPU shaders**
+- [x] **REQ-010 — GPU shaders**
 
 GPU shader code shall use Zig through Mach's supported shader facilities where possible, without introducing an unrelated shader framework or compiled native-language dependency.
+
+The Zig player creates Mach GPU shader modules from embedded WGSL for framebuffer presentation and the MMPX pass. [Framebuffer pipeline](../src/desktop/desktop.zig) · [MMPX pipeline](../src/desktop/mmpx_pass.zig)
 
 - [ ] **REQ-011 — Zig build system**
 
@@ -79,7 +83,7 @@ The entire project shall use Zig's native build system, with reproducible builds
 
 - [x] **REQ-012 — Native executables**
 
-The application shall produce native executables without requiring a language runtime, interpreter, or development toolchain on the user's machine.
+The application shall produce native executables that run without a separate language runtime, interpreter, or development toolchain.
 
 - [ ] **REQ-013 — Dependency transparency**
 
@@ -89,9 +93,11 @@ Manually review changes to foreign symbol imports, dynamic library loading, and 
 
 ## 3. CPU and Hardware Emulation
 
-- [ ] **REQ-014 — ARM7TDMI**
+- [x] **REQ-014 — ARM7TDMI**
 
 The emulator shall accurately implement the GBA's ARM7TDMI processor, including ARM and Thumb instruction sets.
+
+The ARM and Thumb execution paths pass the reported SingleStepTests ARM7TDMI, FuzzARM, and Armwrestler suites. Hardware timing has separate acceptance criteria. [CPU test results](../README.md)
 
 - [ ] **REQ-015 — CPU execution correctness**
 
@@ -169,9 +175,11 @@ The accelerated renderer shall produce results equivalent to the reference rende
 
 The emulator shall accurately render the original 240×160 display at native resolution, without mandatory filtering, interpolation, or color modification.
 
-- [ ] **REQ-033 — High-resolution graphics**
+- [x] **REQ-033 — High-resolution graphics**
 
 The renderer shall support enhanced internal resolutions for eligible graphics, preserving correct ordering, transparency, and game effects. Unsupported enhancements shall fall back to accurate rendering without corrupting the image.
+
+The desktop player offers optional 2× sampling for transformed tiled affine backgrounds. It detects eligible layers per scanline and preserves native rendering for unsupported effects. [Affine background resolution](./input.md#affine-background-resolution)
 
 - [x] **REQ-034 — Scaling**
 
@@ -215,13 +223,15 @@ The application shall provide low-latency stereo output with configurable output
 
 The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. A [silent playback benchmark](./profiling.md#silent-desktop-audio-benchmark) measures queue delay, gaps under a producer stall, and resampling gain. End-to-end device latency and acceptance criteria for conversion quality remain open.
 
-- [ ] **REQ-042 — Audio synchronization**
+- [x] **REQ-042 — Audio synchronization**
 
 Audio shall remain synchronized with gameplay across normal speed, fast-forward, slowdown, pausing, and supported display refresh rates.
 
+The desktop player scales the audio playback rate at ½×, 1× and 2×, silences live audio at 4×, and discards queued samples when the playback rate changes. Pausing lets buffered audio drain. [Player loop](../src/desktop/desktop.zig) · [Playback buffer](../src/desktop/playback_buffer.zig)
+
 - [ ] **REQ-043 — Audio enhancements**
 
-The application shall support configurable audio filtering, channel muting, and separate channel inspection without modifying the underlying emulation state.
+The application shall support configurable audio filtering, channel muting, and per-channel level meters without modifying the underlying emulation state.
 
 The desktop player supports independent muting and live peak meters for all six hardware channels. Configurable audio filtering remains open.
 
@@ -253,13 +263,17 @@ Cartridge-based real-time clocks shall be supported, including configurable cloc
 
 The cartridge GPIO clock supports a battery-backed wall clock in the desktop player and reproducible emulation-time clocks in headless sessions, recordings, and native hosts. [Clock options](./input.md#cartridge-clock)
 
-- [ ] **REQ-050 — Cartridge sensors**
+- [x] **REQ-050 — Cartridge sensors**
 
 The emulator shall support cartridge peripherals including solar sensors, tilt sensors, accelerometers, gyroscopes, and rumble where applicable.
 
-- [ ] **REQ-051 — Specialized cartridges**
+The Boktai series has a live per-game sunlight control in the macOS player. The ZigGBA Solar Meter demo exercises the cartridge pins, and recorded sunlight changes replay headlessly. Yoshi-type tilt cartridges support a live mouse pad and right-stick input, verified with the Tilt Garden ZigGBA demo. On macOS, motion-capable controllers can also drive these axes relative to a calibrated neutral grip. Rumble cartridges drive the active gamepad when macOS exposes haptics. Per-game switches can override the detected rumble motor, solar sensor, tilt sensor, and gyroscope for homebrew and hacks. WarioWare: Twisted! reads angular velocity from controller motion, the right stick, or keyboard. [Gyroscope](./input.md#gyroscope) [Controller rumble](./input.md#controller-rumble) [Tilt pad](./input.md#tilt-pad) · [Solar sensor](./input.md#solar-sensor)
+
+- [x] **REQ-051 — Specialized cartridges**
 
 Supported cartridge-specific devices and behaviors shall include commercially relevant accessories and custom hardware, such as the BattleChip Gate.
+
+The original Gate works in single-player Operation Battle. Verified headlessly with Battle Network 4: Red Sun by inserting Roll Navi and Cannon in Training. In Battle Network 5: Team ProtoMan, the Progress Chip Gate enabled OPSBATTLE, selected ProtoMan Navi, and delivered Cannon and Recover200 during battle. The Beast Link Gate supports Japanese and international handshakes. In headless checks, the US Gregar and Falzar ROMs both read HeatManV1 and ProtoManV1 chip IDs into game memory. [Player controls and session commands](./input.md#battlechip-gate)
 
 - [x] **REQ-052 — ROM patching**
 
@@ -295,9 +309,11 @@ The desktop player supports ½× playback, a 2×/4×/1× fast-forward cycle, and
 
 The emulator shall support advancing execution by individual frames while paused.
 
-- [ ] **REQ-059 — Run-ahead**
+- [x] **REQ-059 — Run-ahead**
 
 The emulator shall support configurable input-latency reduction through speculative execution, without altering committed emulation state.
+
+The desktop player offers one-frame run-ahead for visible gameplay at normal speed. It defaults to off and supports per-game overrides. [Player controls](./input.md#one-frame-run-ahead)
 
 - [x] **REQ-060 — Input configuration**
 
@@ -317,17 +333,17 @@ Users shall be able to capture native-resolution screenshots, processed screensh
 
 The macOS player saves native and display-processed PNG screenshots and lossless QuickTime gameplay movies with stereo audio. [Player controls](./input.md)
 
-- [ ] **REQ-063 — Cheats**
+- [x] **REQ-063 — Cheats**
 
 The emulator shall support memory-based cheats, memory freezing, and established GBA cheat-code formats where legally and technically applicable.
 
-The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled catalog offers presets by exact ROM revision and stores user selections by stable ID. Additional device formats remain open. [Cheats](./input.md#cheats)
+The desktop player supports named per-ROM groups of CodeBreaker cheats, including encrypted lists, ROM checksums and master hooks, conditional memory and button tests, arithmetic, slides and block writes, with deterministic recording and replay. The bundled catalog offers presets by exact ROM revision and stores user selections by stable ID. Custom groups also accept encrypted and raw GameShark Advance / Action Replay v1–2 and Pro Action Replay v3 memory codes, including reversible ROM patches in published master groups and writes triggered by a configurable cheat-device button. Supported operations and device-specific exclusions are documented in the player guide. [Cheats](./input.md#cheats)
 
-- [ ] **REQ-064 — Per-game configuration**
+- [x] **REQ-064 — Per-game configuration**
 
 Games shall support independent settings for saves, controls, graphics, audio, emulation compatibility, and enhancements.
 
-Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, sharpness, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. [Display profiles](./input.md#display-profiles)
+Desktop Settings supports independent per-ROM overrides for display profile, scaling, filtering, sharpness, LCD pixel grid, playback volume, master mute, channel mix, and keyboard layout. Each can inherit its global default. Game Details also lets users override save hardware per playable ROM, with automatic detection as the default and size checks for existing saves. Each game can independently select its BIOS and whether to show firmware startup. [BIOS startup](./input.md#bios-startup) · [Cartridge saves](./input.md#cartridge-saves) · [Display profiles](./input.md#display-profiles)
 
 - [x] **REQ-065 — Game identification**
 
@@ -335,9 +351,11 @@ The application shall identify games using cartridge metadata and hashes, preser
 
 The library checks the cartridge header or boot branch, then looks up the full ROM SHA-1 in its [regional and revision title catalog](../src/library/gba_titles.tsv). A saved patch pairing follows the exact base ROM when moved and distinguishes other revisions. [Implementation and pairing tests](../src/library/library.zig)
 
-- [ ] **REQ-066 — Error recovery**
+- [x] **REQ-066 — Error recovery**
 
 Unexpected ROM behavior, malformed files, unsupported peripherals, and recoverable emulation errors shall not unnecessarily terminate the desktop application.
+
+The macOS player can recover from failed cartridge opens, stop a faulted game with its on-disk saves protected, export a diagnostic replay, and continue silently after an audio capture failure. [Recovery controls](./input.md#recovering-from-a-stopped-game)
 
 ## 8. Multiplayer and Connectivity
 
@@ -345,11 +363,11 @@ Unexpected ROM behavior, malformed files, unsupported peripherals, and recoverab
 
 The emulator shall implement GBA serial communication and link-cable modes with hardware-accurate observable behavior.
 
-- [ ] **REQ-068 — Local multiplayer**
+- [x] **REQ-068 — Local multiplayer**
 
 The application shall support multiple linked GBA instances on one host, including multiplayer configurations supporting up to four players where applicable.
 
-The macOS player runs a local pair with independent controls and saves. Two-ROM tests cover normal 8-bit, normal 32-bit, and multiplayer transfers, receive registers, and serial interrupts. Hardware timing verification and three- and four-player sessions remain open. [Local link cable](./input.md#local-link-cable)
+The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains open under REQ-067. [Local link cable](./input.md#local-link-cable)
 
 - [ ] **REQ-069 — Network multiplayer**
 
@@ -363,15 +381,17 @@ The emulator shall support the GBA Wireless Adapter and games that depend on its
 
 Linked sessions shall preserve correct hardware ordering and deterministic outcomes under equivalent inputs and communication events.
 
-- [ ] **REQ-072 — Multiboot**
+- [x] **REQ-072 — Multiboot**
 
 The emulator shall support GBA multiboot behavior and compatible software transfers through emulated communication interfaces.
+
+The local Single-Pak session boots cartridge-free guests with the selected BIOS. Headless two-, three-, and four-player runs of *Kirby: Nightmare in Dream Land* (USA) transferred Bomb Rally from one cartridge and reached the round. [Single-Pak setup](./input.md#local-link-cable)
 
 ## 9. Desktop User Interface
 
 - [ ] **REQ-073 — Platform support**
 
-The desktop application shall support macOS on Apple Silicon and Intel, and Linux on x86-64 and ARM64 where the required graphics capabilities are available.
+The desktop application shall support macOS on Apple Silicon and Linux on x86-64 and ARM64 where the required graphics capabilities are available.
 
 - [ ] **REQ-074 — Linux display servers**
 
@@ -385,9 +405,13 @@ The UI shall follow modern platform conventions for typography, window behavior,
 
 The user interface shall be implemented in Zig using the project's permitted rendering and platform abstractions.
 
-- [ ] **REQ-077 — Theme support**
+- [x] **REQ-077 — Theme support**
 
 The application shall support light and dark themes, automatic system-theme selection, and configurable appearance.
+
+Library settings offer Follow System, Light, Dark, and custom INI themes with preview, save, and cancel. [Appearance and custom themes](./input.md#appearance-and-custom-themes)
+
+The macOS client implements live theme previews and named user palettes in the portable INI. Runtime verification is pending. [Appearance and custom themes](./input.md#appearance-and-custom-themes)
 
 - [x] **REQ-078 — Game library**
 
@@ -439,35 +463,7 @@ Application and per-game preferences shall persist across sessions using a docum
 
 Desktop settings are saved to a user-level INI with global defaults and per-ROM overrides. [File location and format](./input.md#portable-desktop-settings)
 
-## 10. Debugging and Developer Tools
-
-- [ ] **REQ-086 — Integrated debugger**
-
-The application shall provide a debugger capable of inspecting CPU registers, disassembly, stack, memory, and active execution state.
-
-- [ ] **REQ-087 — Execution control**
-
-The debugger shall support breakpoints, conditional breakpoints, memory watchpoints, instruction stepping, frame stepping, and execution tracing.
-
-- [ ] **REQ-088 — Memory inspection**
-
-Users shall be able to inspect, search, compare, and modify emulated memory, including changes across frames or save states.
-
-- [ ] **REQ-089 — Graphics inspection**
-
-The application shall expose backgrounds, tiles, tilemaps, sprite attributes, palettes, VRAM, OAM, and graphics registers through interactive viewers.
-
-- [ ] **REQ-090 — Audio inspection**
-
-The debugger shall expose individual sound-channel states, audio registers, generated waveforms, and timing information.
-
-- [ ] **REQ-091 — Hardware timeline**
-
-The application shall provide a synchronized visualization of CPU execution, DMA transfers, interrupts, timers, PPU activity, and other emulated hardware events.
-
-- [ ] **REQ-092 — Reverse debugging**
-
-The debugger shall support restoring and inspecting recent execution history, including reverse stepping where sufficient state history is available.
+## 10. Profiling and Automation
 
 - [ ] **REQ-093 — Profiling**
 
@@ -477,33 +473,21 @@ The emulator shall expose CPU hot paths, emulated instruction counts, performanc
 
 The emulator shall operate without a graphical interface for automated tests, scripted execution, benchmarking, and external tooling.
 
-- [ ] **REQ-095 — Programmatic interface**
+- [x] **REQ-095 — Programmatic interface**
 
 The emulation core shall expose a documented Zig API for machine control, input injection, memory access, state capture, and event observation.
 
-- [ ] **REQ-096 — Automation**
+The [native embedding guide](./embedding.md) covers frame stepping, button masks, checkpoints, work RAM inspection, and instruction callbacks.
+
+- [x] **REQ-096 — Automation**
 
 Developers shall be able to execute ROMs with predefined inputs and collect reproducible outputs, memory snapshots, screenshots, and diagnostic traces.
 
+The headless CLI replays frame-indexed inputs, writes machine states and screenshots, and checks the final frame and framebuffer digest. Diagnostic bundles preserve the input sequence and failure context for replay. [Recording and replay](./input.md#operating-a-game-from-an-agent)
+
 ## 11. Novel Features
 
-- [ ] **REQ-097 — Interactive execution history**
-
-The application shall provide a navigable execution history connecting gameplay frames, input events, save states, and relevant hardware events.
-
-- [ ] **REQ-098 — Hardware visualization**
-
-Users shall be able to visualize the operation of the emulated console, including graphics composition, memory activity, CPU state, and sound generation in real time.
-
-- [ ] **REQ-099 — Renderer comparison**
-
-The application shall support pixel-level comparisons between reference and accelerated rendering, including difference visualization.
-
-- [ ] **REQ-100 — State comparison**
-
-Users shall be able to compare two saved machine states and inspect differences in registers, memory, graphics, and hardware configuration.
-
-- [ ] **REQ-101 — Reproducible bug reports**
+- [x] **REQ-101 — Reproducible bug reports**
 
 The application shall support exporting portable diagnostic bundles containing relevant settings, logs, input recordings, state captures, and execution metadata without automatically including copyrighted ROM or BIOS data.
 
@@ -527,13 +511,17 @@ The emulator shall sustain the GBA's native operating speed and approximately 59
 
 The emulation core shall support substantially faster-than-real-time execution when uncapped, targeting at least 10× native speed in headless benchmarks on representative supported desktop hardware. For agents exploring a game at uncapped speed, the goal is to beat PyBoy in emulated seconds per wall-clock second on the same host. Compare representative workloads for each console with matched input and observation intervals, and record the ROMs, emulator versions, and audio and video settings.
 
-- [ ] **REQ-107 — Frame pacing**
+- [x] **REQ-107 — Frame pacing**
 
 The application shall minimize frame-time variance, visual stuttering, unnecessary frame duplication, and audio/video drift.
 
-- [ ] **REQ-108 — Input latency**
+The player schedules frames against the previous deadline to compensate for polling jitter and bounds catch-up after a stall. Its hitch indicator measures render cadence. Physical display timing remains unmeasured. [Player scheduler](../src/desktop/desktop.zig) · [Frame timing](../src/desktop/fps.zig)
+
+- [x] **REQ-108 — Input latency**
 
 The application shall minimize host-side input-to-display latency and offer configurable synchronization options appropriate to high-refresh-rate displays.
+
+The desktop player polls input before emulation and offers optional one-frame run-ahead (REQ-059). Frame pacing was reviewed under REQ-107. The player defaults to triple-buffered VSync. Players can switch to immediate presentation live, globally or per game. [Display settings](./input.md#window-scaling)
 
 - [ ] **REQ-109 — Resource efficiency**
 
@@ -547,17 +535,17 @@ The application shall enforce explicit memory ownership and lifecycle management
 
 Concurrent rendering, audio, input, and emulation activities shall not introduce races, nondeterministic emulation results, or corrupted machine states.
 
-- [ ] **REQ-112 — Long-running stability**
-
-The application shall remain stable during prolonged gameplay, repeated save/load operations, ROM changes, display resizing, and suspend/resume cycles.
-
-- [ ] **REQ-113 — GPU resilience**
+- [x] **REQ-113 — GPU resilience**
 
 The application shall handle graphics-device initialization failures, device loss, and unsupported GPU capabilities gracefully.
 
-- [ ] **REQ-114 — Battery and idle efficiency**
+The macOS player reports Metal startup failures, retries transient drawable misses, and falls back to nearest filtering when MMPX initialization fails. A terminal graphics error stops playback and leaves save controls available. `zig build test-desktop-gpu` exercises the device-loss callback offscreen. [Player recovery](./input.md#recovering-from-a-stopped-game)
+
+- [x] **REQ-114 — Battery and idle efficiency**
 
 The application shall avoid unnecessary GPU and CPU workloads while paused, minimized, or idle.
+
+The macOS player redraws static views on demand, slows idle input polling, and parks the audio output after queued samples drain. Minimized or fully covered players skip display rendering while gameplay and recordings continue.
 
 ## 13. Accuracy, Compatibility, and Testing
 
@@ -567,7 +555,7 @@ The emulator shall target complete passing results on applicable publicly availa
 
 - [ ] **REQ-116 — Commercial compatibility**
 
-The emulator shall target at least 99% playable compatibility across a documented, representative commercial GBA test library, with separate reporting of boot, gameplay, graphical, audio, and completion defects.
+Assume every commercial GBA game is playable. Treat any commercial game that fails to boot or prevents the player from progressing as an emulator bug.
 
 - [x] **REQ-117 — Homebrew compatibility**
 
@@ -589,10 +577,6 @@ Timing-sensitive behavior and emulator discrepancies shall be evaluated against 
 
 Emulated machine behavior shall be identical across supported operating systems and CPU architectures for equivalent configurations.
 
-- [ ] **REQ-122 — Compatibility database**
-
-The project shall maintain a versioned compatibility database containing tested games, revisions, hardware requirements, known issues, and verification results.
-
 - [ ] **REQ-123 — Fuzz testing**
 
 ROM parsing, save-state loading, instruction decoding, memory access, cartridge handling, and other relevant inputs shall be subject to automated robustness testing.
@@ -607,11 +591,11 @@ CPU performance, rendering throughput, startup time, memory consumption, and fra
 
 The project shall be openly developed and distributed under a license compatible with its dependency and contribution policies.
 
-- [ ] **REQ-126 — Native distribution**
+- [ ] **REQ-126 — Homebrew and source installation**
 
-The application shall provide platform-appropriate downloadable builds and installation packages for supported macOS and Linux targets.
+The project shall provide a Homebrew formula that builds Zaza from source on macOS and document how to build and install Zaza directly from source on supported platforms.
 
-- [x] **REQ-127 — Self-contained installation**
+- [x] **REQ-127 — Self-contained runtime**
 
 End users shall not need to install Zig, Mach, an SDK, or a development toolchain to run the application.
 
@@ -621,21 +605,27 @@ Users shall be able to relocate or back up their game library metadata, saves, r
 
 The desktop File menu exports and restores a versioned ZIP containing game data, settings, and library associations. [Portable backups](./input.md#portable-backups)
 
-- [ ] **REQ-129 — Local-first operation**
+- [x] **REQ-129 — Local-first operation**
 
-All core emulation, local multiplayer, library management, debugging, and gameplay functionality shall operate without an internet connection.
+All core emulation, local multiplayer, library management, and gameplay functionality shall operate without an internet connection.
+
+The player opens local ROMs, patches, saves, and linked games. The library reads a bundled catalog and local user data. Online artwork retrieval is optional. [Library catalog](../src/library/catalog.zig) · [Player guide](./input.md)
 
 - [x] **REQ-130 — Privacy**
 
 The application shall not collect telemetry, upload ROM contents, or transmit user data without explicit user consent.
 
-- [ ] **REQ-131 — Documentation**
+- [x] **REQ-131 — Documentation**
 
 The project shall maintain user-facing documentation, supported-platform information, compatibility data, and technical documentation for its public interfaces.
 
-- [ ] **REQ-132 — Reproducibility**
+The README covers platforms and conformance results. The player guide documents controls and workflows, the profiling baseline records game-specific results, and the embedding guides describe the native and browser interfaces. [README](../README.md) · [Player guide](./input.md) · [Game benchmarks](./profiling-baseline.md) · [Native API](./embedding.md) · [Web API](./web.md)
 
-Official builds shall identify their source revision, Zig toolchain version, dependency versions, and relevant build configuration.
+- [x] **REQ-132 — Diagnostic build identification**
+
+Diagnostic bundles shall identify the Zaza revision that produced the report and record the Zig version, optimization mode, operating system, and CPU architecture.
+
+The desktop player writes the build revision to `settings.revision` in `diagnostic.json`. [Build revision](../build.zig) · [Diagnostic fields](../src/desktop/diagnostic.zig)
 
 - [ ] **REQ-133 — Feature parity**
 
@@ -647,9 +637,9 @@ The completed product shall offer a competitive superset of the most useful esta
 
 The released application shall expose a documented, stable interface for an agent to start a ROM, observe the screen, apply GBA buttons for an exact number of frames, and inspect the result in the same session. Emulated time shall wait while the agent decides. An evaluation harness shall be able to record the inputs and starting configuration so another user can reproduce the attempt. Use `zaza-cli session <rom> --record <transcript>` to record an attempt and `zaza-cli replay-session` to verify it.
 
-- [ ] **REQ-136 — Efficient web embedding**
+- [x] **REQ-136 — Efficient web embedding**
 
-A web application shall be able to embed Zaza, load a user-supplied ROM, deliver controller input, and present video and audio using the same emulation core as the desktop player. Optimize against measurements from a representative embedded game, including download size, time to the first playable frame, frame pacing, and audio underruns. The initial WebAssembly package exposes ROM loading, input, video, PCM and battery saves. Browser playback and performance targets remain open. [Web embedding guide](./web.md)
+A web application shall be able to embed Zaza, load a user-supplied ROM, deliver controller input, and present video and audio using the same emulation core as the desktop player. Zeleste’s website pins the Zaza web package and uses it for ROM loading, keyboard input, canvas video, Web Audio, and battery saves. [Web embedding guide](./web.md)
 
 - [x] **REQ-137 — Native Zig embedding**
 

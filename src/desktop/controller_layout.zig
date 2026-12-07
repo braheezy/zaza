@@ -6,13 +6,14 @@ const Button = input.Button;
 const Layout = @This();
 
 const legacy_count = 11;
-pub const Masks = [16]u32;
-// GBA buttons, library, fast-forward, quick save, quick load, turbo A, turbo B.
+pub const Masks = [17]u32;
+// GBA buttons, library, fast-forward, quick save, quick load, turbo A, turbo B, cheat button.
 masks: Masks = .{
     face(1),            face(2),           face(9) | face(3), face(10),
     directions(.right), directions(.left), directions(.up),   directions(.down),
     face(6),            face(5),           face(4),           face(7),
     face(8),            face(12),          0,                 0,
+    0,
 },
 
 pub fn face(number: u32) u32 {
@@ -40,6 +41,7 @@ pub fn valid(self: Layout) bool {
 
 pub const State = struct {
     buttons: input.Buttons = 0,
+    cheat_button: bool = false,
     turbo: u2 = 0,
     library: bool = false,
     fast: bool = false,
@@ -56,6 +58,7 @@ pub fn map(self: Layout, physical: u32) State {
         .buttons = buttons,
         .turbo = @as(u2, @intFromBool(self.masks[14] & physical != 0)) |
             (@as(u2, @intFromBool(self.masks[15] & physical != 0)) << 1),
+        .cheat_button = self.masks[16] & physical != 0,
         .library = self.masks[10] & physical != 0,
         .fast = self.masks[11] & physical != 0,
         .save = self.masks[12] & physical != 0,
@@ -75,7 +78,7 @@ pub fn decode(json: []const u8) !Layout {
             for (masks) |mask| used |= mask;
             for (layout.masks[legacy_count..]) |*shortcut| shortcut.* &= ~used;
         },
-        14 => @memcpy(layout.masks[0..14], masks),
+        14, 16 => @memcpy(layout.masks[0..masks.len], masks),
         layout.masks.len => @memcpy(&layout.masks, masks),
         else => return error.InvalidControllerLayout,
     }
@@ -128,4 +131,17 @@ test "turbo controller assignments round trip and existing layouts keep their sh
     const chord = loaded.map(face(1) | face(11) | face(12));
     try std.testing.expectEqual(3, chord.turbo);
     try std.testing.expectEqual(Button.a.mask(), chord.buttons);
+}
+
+test "cheat button controller binding preserves old layouts and maps independently" {
+    var layout: Layout = .{};
+    const old = try std.json.Stringify.valueAlloc(std.testing.allocator, layout.masks[0..16], .{});
+    defer std.testing.allocator.free(old);
+    try std.testing.expectEqual(layout, try decode(old));
+    layout.masks[16] = face(11);
+    try std.testing.expect(layout.valid());
+    const held = layout.map(face(11) | face(1));
+    try std.testing.expect(held.cheat_button);
+    try std.testing.expectEqual(Button.a.mask(), held.buttons);
+    try std.testing.expect(!layout.map(face(1)).cheat_button);
 }

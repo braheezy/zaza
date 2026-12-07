@@ -47,6 +47,16 @@ pub const Kind = enum {
         };
     }
 
+    pub fn forSaveSize(self: Kind, size_bytes: u64) !Kind {
+        if (self == .eeprom) return switch (size_bytes) {
+            512 => .eeprom512,
+            8192 => .eeprom8k,
+            else => error.InvalidSaveSize,
+        };
+        if (size_bytes == 0 or size_bytes != self.size()) return error.InvalidSaveSize;
+        return self;
+    }
+
     fn isEeprom(self: Kind) bool {
         return switch (self) {
             .eeprom, .eeprom512, .eeprom8k => true,
@@ -105,12 +115,7 @@ pub fn bytes(self: *const SaveMemory) []const u8 {
 }
 
 pub fn load(self: *SaveMemory, data: []const u8) !void {
-    const kind: Kind = if (self.kind == .eeprom) switch (data.len) {
-        512 => .eeprom512,
-        8192 => .eeprom8k,
-        else => return error.InvalidSaveSize,
-    } else self.kind;
-    if (data.len == 0 or data.len != kind.size()) return error.InvalidSaveSize;
+    const kind = try self.kind.forSaveSize(data.len);
     @memcpy(self.storage[0..data.len], data);
     self.kind = kind;
     self.dirty = false;
