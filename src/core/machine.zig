@@ -3682,6 +3682,56 @@ test "masked IWRAM execution observes HBlank DMA and takes a pending IRQ on exce
     }
 }
 
+test "ROM ARM display transfers match timed steps across HBlank with and without prefetch" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe1d0_10b6, // LDRH r1, [r0, #6] (VCOUNT)
+        0xe59f_2008, // LDR r2, [pc, #8] (literal)
+        0xe082_2001, // ADD r2, r2, r1
+        0xe1c0_21b0, // STRH r2, [r0, #16] (BG0HOFS)
+        0xe1a0_0000,
+        0x0000_016a,
+    };
+    const rom = comptime blk: {
+        var bytes: [words.len * 4]u8 = undefined;
+        for (words, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+        break :blk bytes;
+    };
+    for ([_]u16{ 0, 1 << 14 }) |waitcnt| {
+        for (1..5) |limit| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            machine.bus.waitcnt = waitcnt;
+            machine.cpu.registers[0] = Bus.dispcnt_address;
+            machine.advanceClock(51 * timing.cycles_per_line);
+            var reference = machine;
+            const span = @import("arm.zig").runRomTransfers(&machine.cpu, &machine.bus, limit, 200);
+            try std.testing.expectEqual(limit, span.steps);
+            machine.advanceClock(span.cycles);
+            for (0..limit) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        }
+
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        machine.bus.waitcnt = waitcnt;
+        machine.cpu.registers[0] = Bus.dispcnt_address;
+        machine.advanceClock(51 * timing.cycles_per_line + timing.hblank_start - 5);
+        var reference = machine;
+        var remaining: usize = 4;
+        while (remaining != 0) {
+            const count = try machine.stepBatch(remaining);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            remaining -= count;
+        }
+    }
+}
+
 test "batched ARM IRQ register accesses match timed steps at timer and HBlank edges" {
     const std = @import("std");
     const words = [_]u32{

@@ -1131,12 +1131,35 @@ pub inline fn isSingleTransfer(word: u32) bool {
 }
 
 /// Specialize the common immediate word form while sharing the address and writeback rules.
-fn transferFromRom(cpu: *Cpu, bus: anytype, word: u32, comptime immediate_word: bool) ?u8 {
+fn transferFromRom(
+    cpu: *Cpu,
+    bus: anytype,
+    word: u32,
+    comptime immediate_word: bool,
+    comptime display_transfers: bool,
+) ?u8 {
     const instruction = if (immediate_word) word & ~@as(u32, 0x0240_0000) else word;
     const extra = !immediate_word and word & 0x0c00_0000 == 0;
     const transfer = @call(.always_inline, decodeArmTransfer, .{ cpu, instruction, extra }) catch return null;
     if (transfer.data_register == program_counter or transfer.base_register == program_counter) return null;
     const region = transfer.address >> 24;
+    // The caller budgets the complete instruction before the next display or device edge.
+    if (display_transfers and region == 4 and transfer.operation == .halfword and !transfer.writeback and
+        bus.rtc == null and !bus.readEndsBatch(transfer.address))
+    {
+        const address = transfer.address;
+        if (transfer.load and address == @import("bus.zig").vcount_address) {
+            cpu.writeGeneralRegister(transfer.data_register, bus.vcount);
+            cpu.internal_cycles += 1;
+            return 2;
+        }
+        if (!transfer.load and address >= 0x0400_0010 and address <= 0x0400_001e and
+            address & 1 == 0)
+        {
+            bus.display_registers.write(address, @truncate(cpu.readRegister(transfer.data_register)));
+            return 1;
+        }
+    }
     if (region != 2 and region != 3 and (region != 7 or transfer.load)) return null;
     const width = if (immediate_word) .word else transfer.operation;
     const cycles = switch (width) {
@@ -1148,7 +1171,26 @@ fn transferFromRom(cpu: *Cpu, bus: anytype, word: u32, comptime immediate_word: 
 }
 
 /// Run single transfers, arithmetic and local branches while all bus beats fit before the deadline.
-pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+pub inline fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    const word = (cpu.pipeline orelse return .{})[0];
+    // Enter the display span on a VCOUNT load. Keep its additional decode work
+    // out of ordinary cartridge transfer spans.
+    if (word & 0x0e50_00f0 == 0x0050_00b0) {
+        const transfer = decodeArmTransfer(cpu, word, true) catch unreachable;
+        if (transfer.address == @import("bus.zig").vcount_address and !transfer.writeback) {
+            return runRomTransferSpan(cpu, bus, limit, budget, true);
+        }
+    }
+    return runRomTransferSpan(cpu, bus, limit, budget, false);
+}
+
+fn runRomTransferSpan(
+    cpu: *Cpu,
+    bus: anytype,
+    limit: usize,
+    budget: u64,
+    comptime display_transfers: bool,
+) InstructionRun {
     var queue = cpu.pipeline orelse return .{};
     if (bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
     const alu = ArmAlu.init(cpu, cpu.mode() == .system or cpu.mode() == .user);
@@ -1162,6 +1204,7 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
     var nonsequential = bus.next_fetch_nonsequential;
     var fetch_total: u64 = 0;
     const start_internal = cpu.internal_cycles;
+    var next_rom_data: ?u32 = null;
     // Three cartridge word fetches at the slowest WAITCNT fit in 64 cycles.
     while (run.steps < limit and budget - run.cycles >= 64) {
         const pc = cpu.instruction_address;
@@ -1175,9 +1218,25 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
         var branch = false;
         var data_cycles: u8 = 0;
         var internal: u8 = 0;
-        if (word & 0x0e40_0000 == 0x0400_0000) {
+        var literal: ?u32 = null;
+        if (display_transfers and word & 0x0f7f_0000 == 0x051f_0000) {
             if (execute) {
-                const cycles = @call(.always_inline, transferFromRom, .{ cpu, bus, word, true }) orelse break;
+                const address = if (word & (1 << 23) != 0)
+                    pc +% 8 +% (word & 0xfff)
+                else
+                    pc +% 8 -% (word & 0xfff);
+                const destination: u4 = @truncate(word >> 12);
+                if (destination == program_counter or address & 3 != 0 or
+                    (address ^ pc) >> 25 != 0 or
+                    (address & 0x01ff_ffff) + 4 > bus.rom.len or bus.gpioRegister(address)) break;
+                literal = address;
+                internal = 1;
+            }
+        } else if (word & 0x0e40_0000 == 0x0400_0000) {
+            if (execute) {
+                const cycles = @call(.always_inline, transferFromRom, .{
+                    cpu, bus, word, true, display_transfers,
+                }) orelse break;
                 internal = @intFromBool(word & (1 << 20) != 0);
                 data_cycles = cycles - internal;
             }
@@ -1190,7 +1249,9 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
             }
         } else if (isSingleTransfer(word)) {
             if (execute) {
-                const cycles = @call(.never_inline, transferFromRom, .{ cpu, bus, word, false }) orelse break;
+                const cycles = @call(.never_inline, transferFromRom, .{
+                    cpu, bus, word, false, display_transfers,
+                }) orelse break;
                 internal = @intFromBool(word & (1 << 20) != 0);
                 data_cycles = cycles - internal;
             }
@@ -1210,6 +1271,18 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
             const pair = std.mem.readInt(u64, bus.rom[target_offset..][0..8], .little);
             queue = .{ @truncate(pair), @truncate(pair >> 32) };
         } else queue = .{ queue[1], std.mem.readInt(u32, bus.rom[offset + 8 ..][0..4], .little) };
+        next_rom_data = null;
+        if (literal) |address| {
+            // The instruction fetch precedes the literal's nonsequential Game Pak access.
+            const data_offset = address & 0x01ff_ffff;
+            cpu.writeGeneralRegister(
+                @truncate(word >> 12),
+                std.mem.readInt(u32, bus.rom[data_offset..][0..4], .little),
+            );
+            cpu.internal_cycles += 1;
+            data_cycles = first + fifo.stop();
+            next_rom_data = address + 4;
+        }
         nonsequential = data_cycles != 0;
         fifo.advance(data_cycles + internal);
         cpu.instruction_address = next_pc;
@@ -1230,7 +1303,7 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
         bus.rom_fetch_cycles += fetch_total;
         bus.cartridge_prefetch = fifo;
         bus.next_fetch_nonsequential = nonsequential;
-        bus.next_rom_data_address = null;
+        bus.next_rom_data_address = next_rom_data;
         bus.prefetch_word = queue[1];
         bus.dma_bus_word = null;
         cpu.pipeline = queue;
