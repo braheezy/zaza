@@ -3094,7 +3094,13 @@ test "IWRAM indexed byte transfers use the active registers and respect the RAM 
     try std.testing.expectEqual(@as(u32, 0x42), machine.cpu.readRegister(7));
 }
 
-test "IWRAM Game Pak byte reads preserve writeback, timing and the last data access" {
+test "Work RAM ARM Game Pak byte reads preserve writeback, timing and the last data access" {
+    try checkArmGamePakReads(.iwram);
+    try checkArmGamePakReads(.ewram);
+}
+
+fn checkArmGamePakReads(comptime region: Bus.CodeRegion) !void {
+    const base = if (region == .iwram) Bus.iwram_base else Bus.ewram_base;
     const std = @import("std");
     const rom = [_]u8{ 0, 0x80, 0x7F, 0xFE };
     const words = [_]u32{
@@ -3116,19 +3122,19 @@ test "IWRAM Game Pak byte reads preserve writeback, timing and the last data acc
         machine.cpu.registers[4] = 1;
         machine.cpu.registers[6] = 0xFFFF_F000;
         machine.cpu.registers[5] = Bus.rom_base + 2;
-        for (words, 0..) |word, i| machine.bus.writeData(u32, Bus.iwram_base + @as(u32, @intCast(i * 4)), word);
-        machine.cpu.instruction_address = Bus.iwram_base;
+        for (words, 0..) |word, i| machine.bus.writeData(u32, base + @as(u32, @intCast(i * 4)), word);
+        machine.cpu.instruction_address = base;
         machine.cpu.refillArmPipeline(&machine.bus);
-        const cost = 2 + timing.gamePakAccessCycles(u8, .nonsequential, waitcnt, 0);
+        const cost = @TypeOf(machine.bus.codeMapping(region)).fetchCycles(u32) + 1 + timing.gamePakAccessCycles(u8, .nonsequential, waitcnt, 0);
         var reference = machine;
-        const short = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 1, cost - 1, false);
+        const short = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(region), 1, cost - 1, false);
         try std.testing.expectEqual(@as(usize, 0), short.steps);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, machine.bus);
         for (1..words.len + 1) |count| {
             try reference.stepTimed();
             var batched = machine;
-            const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(.iwram), count, reference.elapsed_cycles, false);
+            const run = batched.cpu.runMappedArm(&batched.bus, batched.bus.codeMapping(region), count, reference.elapsed_cycles, false);
             try std.testing.expectEqual(count, run.steps);
             try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
             batched = machine;

@@ -394,11 +394,8 @@ fn decodeArmTransfer(self: *Cpu, instruction: u32, extra: bool) error{Unsupporte
         break :blk self.readRegister(offset_register);
     } else if (instruction & (1 << 25) != 0) blk: {
         if (instruction & (1 << 4) != 0) return error.UnsupportedInstruction;
-        break :blk shiftedRegisterOperand(self, .{
-            .register = offset_register,
-            .kind = @truncate(instruction >> 5),
-            .amount = .{ .immediate = @truncate(instruction >> 7) },
-        }).value;
+        const value = self.readRegister(offset_register);
+        break :blk self.shiftByEncodedAmount(value, @truncate(instruction >> 5), @truncate(instruction >> 7)).value;
     } else instruction & 0xFFF;
 
     const base = self.readRegister(base_register);
@@ -702,16 +699,18 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                     continue;
                 }
                 const data_budget = budget - run.cycles - fetch_cycles;
-                const cycles = @call(.always_inline, runArmRamTransfer, .{
-                    self, bus, word, false, data_budget,
-                });
-                run.cycles += cycles orelse rom: {
-                    if (region != .iwram) break;
-                    const read = loadMappedUnsignedByte(self, bus, word, data_budget) orelse break;
-                    rom_step = run.steps + 1;
-                    next_rom_address = read.next_address;
-                    break :rom read.cycles;
-                };
+                if ((region == .iwram or region == .ewram) and isPreindexedByteLoad(word)) {
+                    const read = loadMappedByte(self, bus, word, .byte, data_budget) orelse break;
+                    run.cycles += read.cycles;
+                    if (read.next_address) |address| {
+                        rom_step = run.steps + 1;
+                        next_rom_address = address;
+                    }
+                } else {
+                    run.cycles += @call(.always_inline, runArmRamTransfer, .{
+                        self, bus, word, false, data_budget,
+                    }) orelse break;
+                }
             }
         } else if (decodeArmDataProcessing(word) catch break) |decoded| {
             if (execute) {
@@ -786,7 +785,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             if (execute) {
                 const data_budget = budget - run.cycles - fetch_cycles;
                 if (word & 0x0010_0060 == 0x0010_0040) {
-                    const signed = loadMappedSignedByte(self, bus, word, data_budget) orelse break;
+                    const signed = loadMappedByte(self, bus, word, .signed_byte, data_budget) orelse break;
                     run.cycles += signed.cycles;
                     if (signed.next_address) |next_address| {
                         rom_step = run.steps + 1;
@@ -878,28 +877,18 @@ noinline fn runIwramProducts(
     return .{ .steps = steps, .cycles = cycles };
 }
 
-// The IWRAM opcode fetch ends any previous cartridge data sequence.
-noinline fn loadMappedUnsignedByte(
-    self: *Cpu,
-    bus: anytype,
-    word: u32,
-    budget: u64,
-) ?Cpu.CartridgeRead {
-    // Pre-indexed LDRB without writeback accepts an immediate or shifted register offset.
-    if (word & 0x0D70_0000 != 0x0550_0000) return null;
-    const register: u4 = @truncate(word >> 12);
-    if (register == program_counter) return null;
-    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, false }) catch return null;
-    return self.readCartridgeFromRam(bus, .byte, transfer.address, register, budget);
+inline fn isPreindexedByteLoad(word: u32) bool {
+    // LDRB with an immediate or shifted register offset and no writeback.
+    return word & 0x0d70_0000 == 0x0550_0000;
 }
 
-// Decode LDRSB once for both sample ROM and work RAM.
-fn loadMappedSignedByte(self: *Cpu, bus: anytype, word: u32, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
-    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, true }) catch return null;
+/// Decode the address once for either a Game Pak sample or a work RAM read.
+fn loadMappedByte(self: *Cpu, bus: anytype, word: u32, comptime op: Cpu.TransferOperation, budget: u64) ?struct { cycles: u8, next_address: ?u32 } {
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ self, word, op == .signed_byte }) catch return null;
     if (transfer.data_register == program_counter or
         (transfer.writeback and transfer.base_register == program_counter)) return null;
-    const rom = self.readCartridgeFromRam(bus, .signed_byte, transfer.address, transfer.data_register, budget);
-    const cycles = if (rom) |read| read.cycles else self.accessRam(bus, .work, .signed_byte, transfer.address, transfer.data_register, true, budget) orelse return null;
+    const rom = self.readCartridgeFromRam(bus, op, transfer.address, transfer.data_register, budget);
+    const cycles = if (rom) |read| read.cycles else self.accessRam(bus, .work, op, transfer.address, transfer.data_register, true, budget) orelse return null;
     if (transfer.writeback and transfer.base_register != transfer.data_register)
         self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
     return .{ .cycles = cycles, .next_address = if (rom) |read| read.next_address else null };
@@ -1745,11 +1734,11 @@ pub fn nativeAlu(cpu: *Cpu, word: u32) void {
 pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
     if (!nativeCondition(cpu, word)) return 0;
     if (word & 0x0c000000 != 0) {
-        if (runArmRamTransfer(cpu, bus, word, false, budget)) |cycles| return cycles;
-        if (word & (1 << 25) == 0) return null;
-        // The next IWRAM instruction in this block ends the ROM data sequence.
-        const read = loadMappedUnsignedByte(cpu, bus, word, budget) orelse return null;
-        return read.cycles;
+        if (isPreindexedByteLoad(word)) {
+            const read = loadMappedByte(cpu, bus, word, .byte, budget) orelse return null;
+            return read.cycles;
+        }
+        return runArmRamTransfer(cpu, bus, word, false, budget);
     }
     return runArmRamTransfer(cpu, bus, word, true, budget);
 }

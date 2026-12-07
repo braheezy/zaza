@@ -4830,3 +4830,17 @@ Across twelve rotated runs per executable, the median wall-clock result was 2,77
 In a separate six-run comparison excluding startup and the first frame, frames 2–3,000 consumed 927.2 ms of process CPU time on Zaza and 913.7 ms on mGBA. Frames 2–200 accounted for 52.0 vs 42.0 ms. This is the next window to profile.
 
 Two wait-loop trials at `0x08000362` were dropped. Replaying partial iterations added 2.2% in an earlier eight-run comparison and required a second cache of CPU and bus state. Allowing whole iterations to cross quiet line starts or timer ticks up to the next HBlank IRQ or DMA was slower than byte-scan batching alone in all eight paired runs (2,920 vs 2,956 FPS).
+
+### Mighty Beanz sample reads from external work RAM
+
+Mighty Beanz – Pocket Puzzles (USA), ROM SHA-256 `004d2bf5b7cecb6d3722367410e9ae4208814e777a69c3d82855401122e18cf9`. Benchmarked 3,000 frames from a fresh boot on ARM64 macOS with no input, software video and no frameskip. Zaza baseline was `98388cf`. mGBA was `feeea8f5c`.
+
+The gap opens around frame 200. Across frames 2–3,000, stock Zaza took 493.6 ms of process CPU time, mGBA took 337.1 ms, and mGBA with idle detection disabled took 335.5 ms. Across nine sampling runs per emulator, the guest PC was in the EWRAM mixer at `0x02003504–0x0200362F` in 1,259 of 2,475 Zaza samples and 564 of 2,235 mGBA samples. The mixer reads four cartridge bytes per iteration using a signed, shifted sample index. One version reverses direction by patching its own conditional branch instructions.
+
+Zaza's mapped ARM runner could batch unsigned cartridge byte reads from IWRAM. From EWRAM, those same loads fell back to timed single-instruction execution. Extending the existing load path to EWRAM alone raised boot throughput from 5,966 to 7,204 FPS. Decoding the effective address once also avoids trying a RAM transfer and repeating the shift for cartridge data.
+
+Across eight runs per build with the order rotated, median wall throughput was 5,943 FPS for stock, 7,654 for the shared ARM byte-load path and 8,349 for mGBA. Every pair improved. In a separate six-run comparison, frames 2–3,000 took 499.6, 383.9 and 339.7 ms of process CPU time respectively. Twelve framebuffers and the full 1,645,956-frame stereo recording matched stock Zaza byte for byte. Eight of those twelve framebuffers also matched mGBA at the same frame, including frame 3,000. The differences at frames 500 and 2,500 disappeared at a neighboring Zaza frame. Frames 1 and 300 still differed in the checked nearby frames.
+
+Four alternating pairs per control gave Super Bubble Pop +2.3%, Mega Man Battle Network 3 White −0.2%, Animal Snap −0.2%, Dragon Ball Z – Taiketsu −0.3%, Wade Hixton −0.9% and ziggba interrupts −2.0%.
+
+In a separate ten-run comparison, the interpreter prototype reached 7,632 FPS. Copying contiguous register lists in bulk reached 7,605, extending sequential ARM dispatch reached 7,736, and enabling ordinary ARM64 JIT blocks in EWRAM reached 7,777. Omitted those additions. For a further mixer pass, compare the cost per four output samples in the direction-reversing routine at `0x02003588`, including its conditional branches and accumulator updates at `0x020035D0`.
