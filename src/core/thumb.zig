@@ -272,22 +272,9 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         var branch = branchRomThumb(self, bus, target);
-        const counted = opcode == 0xd100 or opcode == 0xdb00 or opcode == 0xd300;
+        const counted = opcode == 0xd100 or opcode == 0xdb00 or opcode == 0xd300 or opcode == 0xdd00 or opcode == 0xd900;
         if (@import("jit/target.zig").supported and counted and branch.flow == .branch) {
-            // Thumb encodes the branch displacement relative to PC+4.
-            const count = 255 - @as(u8, @truncate(op));
-            if (count >= native_loop.min_ops and count <= native_loop.max_ops) {
-                const length: u6 = @intCast(2 * count);
-                const offset = target & 0x01ff_ffff;
-                if (offset + length <= bus.rom.len) {
-                    const bytes = bus.rom[offset..][0..length];
-                    const candidate = if (opcode == 0xd100)
-                        std.mem.readInt(u16, bytes[bytes.len - 4 ..][0..2], .little) & 0xf8ff == 0x2800
-                    else
-                        conditional_loop.candidate(bytes);
-                    if (candidate) branch.cost = length;
-                }
-            }
+            branch.cost = nativeLoopBytes(bus.rom, target, op, opcode == 0xd100);
         }
         return branch;
     }
@@ -380,6 +367,21 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
     const before = self.internal_cycles;
     executeThumbLowAlu(self, opcode, op) catch return .{ .flow = .handoff };
     return .{ .cost = @intCast(self.internal_cycles - before) };
+}
+
+/// Return the backed loop length when a taken Thumb branch can enter a native loop.
+inline fn nativeLoopBytes(rom: []const u8, target: u32, op: u16, comptime arithmetic: bool) u6 {
+    const halfwords = 255 - @as(u8, @truncate(op));
+    if (halfwords < native_loop.min_ops or halfwords > native_loop.max_ops) return 0;
+    const len: u6 = @intCast(2 * halfwords);
+    const off = target & 0x01ff_ffff;
+    if (off + len > rom.len) return 0;
+    const bytes = rom[off..][0..len];
+    const candidate = if (arithmetic)
+        std.mem.readInt(u16, bytes[bytes.len - 4 ..][0..2], .little) & 0xf8ff == 0x2800
+    else
+        conditional_loop.candidate(bytes);
+    return if (candidate) len else 0;
 }
 
 inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
@@ -904,7 +906,18 @@ inline fn pollOperation(op: u16) enum { compute, load, other } {
 // A rejected instruction is left queued for the normal timed interpreter.
 inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *PollOperands) bool {
     switch (pollOperation(op)) {
-        .compute => stepThumb(self, bus, op),
+        .compute => {
+            // BLE and BLS encode the ordered backedges accepted by the record scanner.
+            // Other branches and loop lengths stay on the normal poll-learning path.
+            const ordered = op & 0xfbff;
+            if (@import("jit/target.zig").supported and
+                ordered >= 0xd9ff - native_loop.max_ops and ordered <= 0xd9ff - native_loop.min_ops)
+            {
+                const target = thumbBranchTarget(self.instruction_address + 4, op, false);
+                if (nativeLoopBytes(bus.rom, target, op, false) != 0) return false;
+            }
+            stepThumb(self, bus, op);
+        },
         .load => {
             const transfer = decodeThumbTransfer(self, op, op, self.instruction_address +% 4).?;
             const region = transfer.address >> 24;

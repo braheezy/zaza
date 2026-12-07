@@ -1,17 +1,20 @@
-//! Translate counted Thumb loops with a ROM byte load and a conditional EWRAM byte store.
+//! Translate counted Thumb loops with conditional byte stores or read-only work RAM scans.
 //! Each path charges its own fetches and refills. Guard failures leave the iteration unstarted.
 const std = @import("std");
 const timing = @import("../timing.zig");
 const Thumb = @import("thumb_aarch64.zig");
 const Native = @import("cache.zig");
 const Loop = @import("thumb_loop.zig");
-const Body = *const fn (*[15]u32, u32, [*]u8, [*]const u8, u32) callconv(.c) u64;
-const Path = struct { steps: u16 = 0, fetch: u16 = 0, cycles: u16 = 0 };
+pub const Body = *const fn (*[15]u32, u32, [*]u8, [*]const u8, u32, [*]const u8) callconv(.c) u64;
+const Path = struct { steps: u16 = 0, fetch: u16 = 0, cycles: u16 = 0, internal: u16 = 0 };
 pub const Entry = struct {
     bytes: [2 * Loop.max_ops]u8 = undefined,
     len: usize = 0,
     body: ?Body = null,
     costs: [2]Path = undefined,
+    pc: u32 = 0,
+    // For a scan, costs are indexed by RAM bank and literals are relative to aligned PC.
+    literal_end: ?usize = null,
     waitcnt: ?u16 = null,
 };
 
@@ -20,8 +23,9 @@ fn word(bytes: []const u8, i: usize) u16 {
 }
 
 pub fn candidate(bytes: []const u8) bool {
-    return (word(bytes, 0) & 0xf800 == 0x7800 or word(bytes, 1) & 0xf800 == 0x7800) and
-        word(bytes, bytes.len / 2 - 2) & 0xffc0 == 0x4280;
+    const first = word(bytes, 0) & 0xf800;
+    return (first == 0x4800 or first == 0x7800 or word(bytes, 1) & 0xf800 == 0x7800) and
+        compare(word(bytes, bytes.len / 2 - 2));
 }
 
 fn compare(op: u16) bool {
@@ -119,7 +123,7 @@ fn compile(bytes: []const u8, cache: *Native.Cache) ?Body {
 }
 
 /// Every successful iteration starts and ends immediately after a taken cartridge backedge.
-fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip: bool) Path {
+fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip: bool, scan_bank: ?u8) Path {
     var fifo: timing.CartridgePrefetch = if (prefetch) .{ .next_address = pc + 4, .halfword_cycles = seq } else .{};
     var nonseq = false;
     var path: Path = .{};
@@ -138,12 +142,14 @@ fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip
             fetch += if (prefetch) fifo.fetch(u32, target, .nonsequential, first + seq, seq) else first + seq;
         }
         const other: u8 = switch (op & 0xf800) {
-            0x7800 => first + fifo.stop() + 1,
+            0x4800 => first + seq + fifo.stop() + 1,
+            0x7800 => if (scan_bank) |bank| timing.ramAccessCycles(u8, bank) + 1 else first + fifo.stop() + 1,
             0x7000 => timing.ramAccessCycles(u8, 2),
             else => 0,
         };
         fifo.advance(other);
         nonseq = other != 0;
+        if (op & 0xf800 == 0x7800 or op & 0xf800 == 0x4800) path.internal += 1;
         path.steps += 1;
         path.fetch += fetch;
         path.cycles += fetch + other;
@@ -157,23 +163,38 @@ pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limi
     const cache = Native.current() orelse return .{};
     if (cache.disabled) return .{};
     const e = &cache.conditional_loops[(pc >> 1) % cache.conditional_loops.len];
-    if (e.len != bytes.len or !std.mem.eql(u8, e.bytes[0..bytes.len], bytes)) {
+    if (e.pc != pc or e.len != bytes.len or !std.mem.eql(u8, e.bytes[0..bytes.len], bytes)) {
         const body = compile(bytes, cache); // Publishing can recycle the arena and clear every entry.
-        e.* = .{ .len = bytes.len, .body = body };
+        const scan = if (body == null) @import("thumb_scan.zig").compile(pc, bytes, cache) else null;
+        e.* = .{
+            .pc = pc,
+            .len = bytes.len,
+            .body = if (scan) |plan| plan.body else body,
+            .literal_end = if (scan) |plan| plan.literal_end else null,
+        };
         @memcpy(e.bytes[0..bytes.len], bytes);
     }
     const body = e.body orelse return .{};
+    const literal_base = pc & 0x01ff_fffc;
+    const rom = if (e.literal_end) |end| blk: {
+        if (literal_base + end > @min(bus.rom.len, 0x0200_0000)) return .{};
+        break :blk bus.rom.ptr + literal_base;
+    } else bus.rom.ptr;
     if (e.waitcnt != bus.waitcnt) {
-        for (&e.costs, 0..) |*cost, i| cost.* = pathCost(bytes, pc, first, seq, bus.prefetchEnabled(), i != 0);
+        for (&e.costs, 0..) |*cost, i| {
+            const bank: ?u8 = if (e.literal_end != null) @intCast(2 + i) else null;
+            cost.* = pathCost(bytes, pc, first, seq, bus.prefetchEnabled(), bank != null or i != 0, bank);
+        }
         e.waitcnt = bus.waitcnt;
     }
     var r: Loop.Run = .{};
     while (limit - r.steps >= e.costs[0].steps and budget - r.cycles > @max(e.costs[0].cycles, e.costs[1].cycles)) {
-        const result = body(&cpu.registers, cpu.cpsr, &bus.ewram, bus.rom.ptr, @intCast(@min(bus.rom.len, 0x02000000)));
+        const result = body(&cpu.registers, cpu.cpsr, &bus.ewram, rom, @intCast(@min(bus.rom.len, 0x02000000)), &bus.iwram);
         if (result == 0) break;
         const cost = e.costs[@intCast(result >> 32)];
         cpu.cpsr = @truncate(result);
-        cpu.internal_cycles += 1;
+        cpu.internal_cycles += cost.internal;
+        if (e.literal_end != null and result >> 32 == 1) bus.iwram_data_cycles += 1;
         r.cycles += cost.cycles;
         r.fetch += cost.fetch;
         r.steps += cost.steps;
