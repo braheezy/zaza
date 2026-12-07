@@ -155,12 +155,15 @@ def main():
     reference = next(name for name in binaries if name != "Zaza")
     table = [f"| ROM title | Zaza FPS | {reference} FPS | Zaza / {reference} |",
              "| --- | ---: | ---: | ---: |"]
+    rows = []
     for index, rom in enumerate(roms, 1):
         print(f"[{index}/{len(roms)}] {rom.name} · {frames:,} frames per run", file=sys.stderr, flush=True)
         fps = benchmark(rom.resolve(strict=True), frames, bios, binaries)
         title = markdown_label(rom.stem) if glow else " ".join(rom.stem.splitlines()).replace("|", r"\|")
-        table.append(f"| {title} | {fps['Zaza']:,.1f} | {fps[reference]:,.1f} | "
-                     f"{fps['Zaza'] / fps[reference]:.2f}× |")
+        ratio = fps["Zaza"] / fps[reference]
+        row = f"| {title} | {fps['Zaza']:,.1f} | {fps[reference]:,.1f} | {ratio:.2f}× |"
+        rows.append((ratio, row))
+    table.extend(row for _, row in sorted(rows, key=lambda result: result[0]))
     markdown = "\n".join(table) + "\n"
     if glow:
         try:
