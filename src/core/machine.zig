@@ -4435,6 +4435,40 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
         try std.testing.expectEqual(reference.next_display_edge, candidate.next_display_edge);
     }
 
+    // Fill the remaining slots with distinct foreground states. A later recurring
+    // state can earn a slot even after those initial recordings are exhausted.
+    cache.irq.attempts = 1;
+    for (1..cache.irq.entries.len) |i| {
+        var other = vector;
+        other.cpu.registers[7] = @intCast(i);
+        _ = try other.stepBatchCached(32, .standard, &cache);
+    }
+    try std.testing.expectEqual(cache.irq.entries.len, cache.irq.len);
+    var replacement = vector;
+    replacement.cpu.registers[7] = 0xff;
+    cache.irq.attempts = 31;
+    var hot = vector;
+    try std.testing.expectEqual(length, try cache.irq.run(&hot, 32, hot.next_display_edge - hot.elapsed_cycles));
+    var short = replacement;
+    try std.testing.expectEqual(@as(usize, 0), try cache.irq.run(&short, 32, 1));
+    try std.testing.expectEqual(@as(usize, 1), try cache.irq.run(&short, 32, 1));
+    var prior = vector;
+    try std.testing.expectEqual(length, try cache.irq.run(&prior, 32, prior.next_display_edge - prior.elapsed_cycles));
+    try std.testing.expect(prior.bus.deferred_cycles != 0); // The failed trial preserved slot zero.
+    var reference = replacement;
+    for (0..length) |_| try reference.stepTimed();
+    for (0..128) |_| {
+        var probe = replacement;
+        const n = try cache.irq.run(&probe, 32, probe.next_display_edge - probe.elapsed_cycles);
+        if (probe.bus.deferred_cycles == 0) continue; // A miss or a training run.
+        try std.testing.expectEqual(length, n);
+        probe.bus.flushDeferred();
+        try std.testing.expectEqualDeep(reference.cpu, probe.cpu);
+        try std.testing.expectEqualDeep(reference.bus, probe.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, probe.elapsed_cycles);
+        break;
+    } else return error.ExpectedReplacementReplay;
+
     // A device write terminates the recording. It runs once during training and
     // remains queued after replay, so the display samples it at its live bus beat.
     vector.cpu.registers[6] = Bus.dispcnt_address;
@@ -4478,17 +4512,21 @@ test "IRQ template replays live foreground registers across different return add
     var training = vector;
     try std.testing.expectEqual(@as(usize, 7), try training.stepBatchCached(16, .standard, &cache));
     try std.testing.expectEqual(@as(usize, 1), cache.irq.template_count);
-    var live = vector;
-    for (&live.cpu.registers, 0..) |*reg, i| reg.* = @intCast(32 + i);
-    live.cpu.cpsr ^= 0xa0000000;
-    live.cpu.banked.irq[1] += 8;
-    live.cpu.spsr[3] ^= 0x20000020;
-    var reference = live;
-    try std.testing.expectEqual(@as(usize, 6), try live.stepBatchCached(16, .standard, &cache));
-    for (0..6) |_| try reference.stepTimed();
-    try std.testing.expectEqualDeep(reference.cpu, live.cpu);
-    try std.testing.expectEqualDeep(reference.bus, live.bus);
-    try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
+    // Even at a fixed return PC, the foreground registers and flags can change.
+    cache.irq.attempts = 8;
+    for ([_]u32{ 32, 64 }) |seed| {
+        var live = vector;
+        for (&live.cpu.registers, 0..) |*reg, i| reg.* = seed + @as(u32, @intCast(i));
+        live.cpu.cpsr ^= 0xa0000000;
+        live.cpu.banked.irq[1] += 8;
+        live.cpu.spsr[3] ^= 0x20000020;
+        var reference = live;
+        try std.testing.expectEqual(@as(usize, 6), try live.stepBatchCached(16, .standard, &cache));
+        for (0..6) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, live.cpu);
+        try std.testing.expectEqualDeep(reference.bus, live.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, live.elapsed_cycles);
+    }
 }
 
 test "IRQ replay guards writable handler code and preserves live flags across branches" {

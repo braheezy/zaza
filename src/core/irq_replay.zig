@@ -103,6 +103,8 @@ pub const Cache = struct {
     entries: [4]Entry = undefined,
     len: usize = 0,
     last_return: ?u32 = null,
+    // Once full, the low five bits count excess misses and the high bits rotate replacements.
+    // Until then this counter limits attempts to fill the initial slots.
     attempts: u8 = 0,
     templates: [2]Template = undefined,
     template_count: usize = 0,
@@ -121,9 +123,8 @@ pub const Cache = struct {
         const initial = BusState.get(b);
         if (different) {
             if (!seen) return 0;
-            for (self.templates[0..self.template_count]) |*template| {
-                if (template.replay(m, initial, budget, interval)) return template.entry.steps;
-            }
+            const steps = self.replayTemplate(m, initial, budget, interval);
+            if (steps != 0) return steps;
             if (self.template_count == self.templates.len or self.template_attempts >= 4 or budget < minimum) return 0;
             self.template_attempts += 1;
             const template = &self.templates[self.template_count];
@@ -154,14 +155,45 @@ pub const Cache = struct {
             e.costs.apply(b);
             m.elapsed_cycles += e.cycles;
             b.deferred_cycles = e.cycles;
+            // Successful exact replays offset misses so an active cache keeps its recordings.
+            if (self.len == self.entries.len and self.attempts % 32 != 0) self.attempts -= 1;
             return e.steps;
         }
-        if (self.len == self.entries.len or self.attempts == 8 or cap < minimum) return 0;
-        self.attempts += 1;
-        const entry = &self.entries[self.len];
-        const retired = try learn(entry, m, cap, interval);
-        if (entry.steps >= minimum) self.len += 1;
+        if (self.len < self.entries.len and self.attempts < 8 and cap >= minimum) {
+            self.attempts += 1;
+            const entry = &self.entries[self.len];
+            const retired = try learn(entry, m, cap, interval);
+            if (entry.steps >= minimum) {
+                self.len += 1;
+                if (self.len == self.entries.len) self.attempts = 0;
+            }
+            return retired;
+        }
+        if (self.len == self.entries.len and cap >= minimum) {
+            // Refresh after 32 excess misses. A device deadline can cut the trial short.
+            self.attempts +%= 1;
+            if (self.attempts % 32 == 0) return self.refresh(m, cap, interval);
+        }
+        // A fixed return PC can still interrupt different foreground register values.
+        return self.replayTemplate(m, initial, budget, interval);
+    }
+
+    /// Keep the trial recording off the hot replay stack until the cache needs a new entry.
+    noinline fn refresh(self: *Cache, m: anytype, cap: usize, interval: u64) !usize {
+        var replacement: Entry = undefined;
+        const retired = try learn(&replacement, m, cap, interval);
+        if (replacement.steps >= minimum) {
+            const slot = ((self.attempts -% 1) / 32) % self.entries.len;
+            self.entries[slot] = replacement;
+        }
         return retired;
+    }
+
+    inline fn replayTemplate(self: *Cache, m: anytype, initial: BusState, budget: usize, interval: u64) usize {
+        for (self.templates[0..self.template_count]) |*template| {
+            if (template.replay(m, initial, budget, interval)) return template.entry.steps;
+        }
+        return 0;
     }
 };
 
