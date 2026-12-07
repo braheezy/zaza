@@ -2,8 +2,8 @@
 
 `zaza` is a Game Boy Advance emulator. It hopes to be:
 
-- **performant**: Run many instances of `zqza` on the same machine, and fast
-- **accurate**: Strict timing adherence and cycle tracking
+- **performant**: Run many instances of `zaza` on the same machine, and fast
+- **accurate**: all commercial and homebrew games play without issue
 - **embeddable**: `libzaza` holds all emulation logic and thin clients can be created in hundreds of lines of code.
 
 https://github.com/user-attachments/assets/ee416915-b9ce-4e69-a9cd-52ba708f8d24
