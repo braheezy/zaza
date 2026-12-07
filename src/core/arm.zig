@@ -412,6 +412,42 @@ fn decodeArmTransfer(self: *Cpu, instruction: u32, extra: bool) error{Unsupporte
     };
 }
 
+/// Check that the load address and compare operands are stable across a work RAM poll.
+pub fn isStableRamPoll(cpu: *Cpu, load: u32, compare: u32) bool {
+    const dest: u4 = @truncate(load >> 12);
+    const left: u4 = @truncate(compare >> 16);
+    if (compare & 0xfff0_f000 == 0xe350_0000) { // CMP Rn, #imm
+        if (left != dest) return false;
+    } else if (compare & 0xfff0_fff0 == 0xe150_0000) { // CMP Rn, Rm
+        const right: u4 = @truncate(compare);
+        if (left != dest and right != dest) return false;
+    } else return false;
+
+    // Only unconditional, pre-indexed loads without writeback leave the base unchanged.
+    const halfword = load & 0xff30_00f0 == 0xe110_00b0;
+    if (!halfword and load & 0xfd30_0000 != 0xe510_0000) return false;
+    const base: u4 = @truncate(load >> 16);
+    if (base == dest or base == program_counter or dest == program_counter) return false;
+    const indexed = if (halfword) load & (1 << 22) == 0 else load & (1 << 25) != 0;
+    if (indexed) {
+        const index: u4 = @truncate(load);
+        if (index == dest or index == program_counter) return false;
+        // RRX uses carry, which the comparison can change on the next iteration.
+        if (!halfword and load & 0xff0 == 0x060) return false;
+    }
+    const transfer = decodeArmTransfer(cpu, load, halfword) catch return false;
+    return transfer.address >> 24 == 2 or transfer.address >> 24 == 3;
+}
+
+test "ARM poll replay rejects load addresses that can change on the next iteration" {
+    var cpu: Cpu = .{};
+    cpu.registers[1] = 0x0200_0000;
+    const cmp = 0xe152_0000; // CMP r2, r0
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe791_0000, cmp)); // LDR r0,[r1,r0]
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe791_0063, cmp)); // LDR r0,[r1,r3,RRX]
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe7b1_0003, cmp)); // LDR r0,[r1,r3]!
+}
+
 fn finishArmTransfer(self: *Cpu, bus: anytype, transfer: ArmTransfer) void {
     if (!transfer.load) {
         // A store of R15 sees the PC after the sequential fetch (instruction + 12).

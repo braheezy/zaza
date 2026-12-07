@@ -537,19 +537,7 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const bus = &self.bus;
     const pc = cpu.instruction_address;
     const q = cpu.pipeline.?;
-    // Positive immediate offset, no writeback. Keep the address independent of the load.
-    if (q[1] & 0xfff0f000 != 0xe3500000) return 0;
-    const displacement = if (q[0] & 0xffb00000 == 0xe5900000)
-        q[0] & 0xfff // LDR or LDRB immediate
-    else if (q[0] & 0xfff000f0 == 0xe1d000b0)
-        ((q[0] >> 4) & 0xf0) | (q[0] & 0xf) // LDRH split immediate
-    else
-        return 0;
-    const base: u4 = @truncate(q[0] >> 16);
-    const dest: u4 = @truncate(q[0] >> 12);
-    if (base == dest or base == 15 or dest == 15 or dest != @as(u4, @truncate(q[1] >> 16))) return 0;
-    const address = cpu.readRegister(base) +% displacement;
-    if (address >> 24 != 2 and address >> 24 != 3) return 0;
+    if (!@import("arm.zig").isStableRamPoll(cpu, q[0], q[1])) return 0;
     const offset = pc -% Bus.rom_base;
     if (offset >= 0x02000000 or offset + 20 > bus.rom.len or bus.matrix != null or
         bus.rtc != null or bus.dma_active or bus.immediate_dma_at != null) return 0;
@@ -909,11 +897,18 @@ test "ARM cartridge word copies agree with timed steps across sprite and RAM wri
     }
 }
 
-test "ARM byte and halfword RAM polls observe HBlank DMA on the same iteration as single stepping" {
+test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the same iteration as single stepping" {
     const std = @import("std");
-    for ([_]u32{ 0xe5d100b5, 0xe1d10bb4 }) |load| {
+    const cases = [_]struct { load: u32, cmp: u32, index: u32 = 0 }{
+        .{ .load = 0xe5d100b5, .cmp = 0xe3500000 }, // LDRB at +0xb5, CMP r0, #0
+        .{ .load = 0xe1d10bb4, .cmp = 0xe3500000 }, // LDRH at +0xb4
+        .{ .load = 0xe7910003, .cmp = 0xe1520000, .index = 0xb4 }, // LDR [r1,r3], CMP r2, r0
+        .{ .load = 0xe7910103, .cmp = 0xe1500002, .index = 0x2d }, // LDR [r1,r3,LSL #2], CMP r0, r2
+        .{ .load = 0xe11100b3, .cmp = 0xe1500002, .index = 0xffff_ff4c }, // LDRH [r1,-r3]
+    };
+    for (cases) |case| {
         const words = [_]u32{
-            load,       0xe3500000, 0x0afffffc, // Load byte at +0xb5 or halfword at +0xb4; CMP; BEQ
+            case.load,  case.cmp,   0x0afffffc, // BEQ back to the load
             0xe3a0402a, 0xeafffffe, 0,
             0,
         };
@@ -923,9 +918,10 @@ test "ARM byte and halfword RAM polls observe HBlank DMA on the same iteration a
                 batched.initCartridge(std.mem.asBytes(&words));
                 const bus = &batched.bus;
                 batched.cpu.registers[1] = base;
+                batched.cpu.registers[3] = case.index;
                 bus.writeData(u16, Bus.waitcnt_address, waitcnt);
                 bus.writeData(u32, Bus.iwram_base, 0x0100);
-                if (load == 0xe5d100b5) bus.writeData(u8, base + 0xb4, 0x5a);
+                if (case.load == 0xe5d100b5) bus.writeData(u8, base + 0xb4, 0x5a);
                 bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
                 bus.writeData(u32, 0x0400_00D8, base + 0xb4);
                 bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
@@ -938,7 +934,7 @@ test "ARM byte and halfword RAM polls observe HBlank DMA on the same iteration a
                     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
                     try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
                     if (batched.cpu.registers[4] == 42) {
-                        try std.testing.expectEqual(@as(u32, if (load == 0xe5d100b5) 1 else 0x0100), batched.cpu.registers[0]);
+                        try std.testing.expectEqual(@as(u32, if (case.load == 0xe5d100b5) 1 else 0x0100), batched.cpu.registers[0]);
                         break;
                     }
                 } else return error.ExpectedDmaWake;

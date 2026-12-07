@@ -4844,3 +4844,13 @@ Across eight runs per build with the order rotated, median wall throughput was 5
 Four alternating pairs per control gave Super Bubble Pop +2.3%, Mega Man Battle Network 3 White −0.2%, Animal Snap −0.2%, Dragon Ball Z – Taiketsu −0.3%, Wade Hixton −0.9% and ziggba interrupts −2.0%.
 
 In a separate ten-run comparison, the interpreter prototype reached 7,632 FPS. Copying contiguous register lists in bulk reached 7,605, extending sequential ARM dispatch reached 7,736, and enabling ordinary ARM64 JIT blocks in EWRAM reached 7,777. Omitted those additions. For a further mixer pass, compare the cost per four output samples in the direction-reversing routine at `0x02003588`, including its conditional branches and accumulator updates at `0x020035D0`.
+
+### Register-indexed ARM poll in Babar to the Rescue
+
+Babar to the Rescue (USA), ROM SHA-256 `4939b00cfc6476f499a6dd6e020d0e298b796b18c55baba69b71ee3d2b9d7f96`. From boot, the cartridge spins at `0x08015F4C` on `LDR r3,[r5,r1]`, `CMP r2,r3` and `BEQ`. It waits for the work RAM word at `0x030013CC` to differ from the saved value in r2. These three instructions accounted for 6,474 of 8,000 host samples on stock Zaza. In a three-run timing control, frames 2–3,000 took 1,553 ms of CPU time on stock Zaza, 756 ms on mGBA with idle detection enabled and 757 ms with it disabled.
+
+The ARM poll detector now accepts a stable register offset and a register comparison in either operand order. It executes one live iteration, checks the returning pipeline and fetch timing, and repeats whole iterations within the existing instruction and device deadlines. Loads that overwrite the address registers or use carry for the address still execute normally. The DMA regression test changes the watched word at HBlank and compares the CPU, bus and elapsed cycles against single stepping.
+
+Six rotated 3,000-frame runs per emulator, from fresh boot without input on ARM64 macOS, gave median wall throughput of 1,886 FPS for stock Zaza (`b3f6804`), 5,351 for the change and 3,729 for mGBA (`feeea8f5c`). The change won all six pairs against each. All 12 framebuffer checkpoints and the complete 1,645,407-frame stereo recording matched stock Zaza byte for byte. Against mGBA, the first frame differed and the other eleven matched.
+
+Four alternating pairs per control gave Nancy Drew +3.2%, ziggba interrupts +1.7%, Drome Racers +0.5%, Mighty Beanz −0.3%, Power Rangers – Wild Force −0.9% and Super Bubble Pop −2.0%.
