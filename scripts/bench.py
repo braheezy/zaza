@@ -7,7 +7,7 @@ from pathlib import Path
 import random
 import re
 import shutil
-from statistics import median
+from statistics import geometric_mean, median
 import subprocess
 import sys
 import tempfile
@@ -165,6 +165,11 @@ def main():
         rows.append((ratio, row))
     table.extend(row for _, row in sorted(rows, key=lambda result: result[0]))
     markdown = "\n".join(table) + "\n"
+    rendered_table = markdown
+    wins = sum(ratio > 1 for ratio, _ in rows)
+    mean_ratio = geometric_mean(ratio for ratio, _ in rows)
+    summary = (f"Zaza faster on {wins}/{len(rows)} ROMs ({wins / len(rows):.1%}) · "
+               f"Geometric mean Zaza / {reference}: {mean_ratio:.2f}×")
     if glow:
         try:
             # Give Glow only pipes so it cannot take over the terminal.
@@ -174,14 +179,11 @@ def main():
                 input=markdown, capture_output=True, text=True, check=True, timeout=10,
                 start_new_session=True, env=dict(os.environ, PAGER="cat"),
             )
-            if not result.stdout.strip():
-                print(markdown, end="")
-                return
-            print(result.stdout, end="", flush=True)
-            return
+            if result.stdout.strip():
+                rendered_table = result.stdout
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             print(f"Glow failed ({error}). Printing Markdown.", file=sys.stderr)
-    print(markdown, end="")
+    print(f"{rendered_table.rstrip()}\n\n{summary}", flush=True)
 
 
 if __name__ == "__main__":

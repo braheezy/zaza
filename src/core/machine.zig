@@ -1289,6 +1289,38 @@ test "BIOS conditional block copy matches timed execution at transfer boundaries
     }
 }
 
+test "BIOS signed byte loads and multiplies match timed execution at cycle boundaries" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    std.mem.writeInt(u32, bios[0..4], 0xe1d0_10d0, .little); // LDRSB r1, [r0]
+    std.mem.writeInt(u32, bios[4..8], 0xe002_0391, .little); // MUL r2, r1, r3
+    const rom = [_]u8{ 0x81, 0 };
+    for ([_]u32{ Bus.iwram_base, Bus.rom_base }) |address| {
+        var machine: Machine = undefined;
+        machine.initBios(&rom, &bios);
+        machine.cpu.registers[0] = address;
+        machine.cpu.registers[3] = 0x1_0203;
+        machine.bus.iwram[0] = rom[0];
+        var reference = machine;
+        for (0..2) |_| {
+            const start = reference.elapsed_cycles;
+            try reference.stepTimed();
+            const budget = reference.elapsed_cycles - start;
+            const code = machine.bus.codeMapping(.bios);
+            try std.testing.expectEqual(
+                0,
+                machine.cpu.runBiosArm(&machine.bus, code, 1, budget - 1).steps,
+            );
+            const run = machine.cpu.runBiosArm(&machine.bus, code, 1, budget);
+            try std.testing.expectEqual(1, run.steps);
+            machine.advanceClock(run.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        }
+    }
+}
+
 test "BIOS span leaves a store queued at a device edge and hands MMIO to the timed bus" {
     const std = @import("std");
     var bios: [Bus.bios_size_bytes]u8 = @splat(0);

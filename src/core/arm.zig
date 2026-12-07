@@ -1256,6 +1256,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
         const execute = condition == 14 or conditionPassed(condition, self.readFlags());
         var extra: u64 = 0;
         var rom_after: ?u32 = null;
+        const multiply = word & 0x0ff0_00f0 == 0x0000_0090;
         if (word & 0x0e00_0000 == 0x0a00_0000) {
             if (execute) {
                 const target = armBranchTarget(pc, word);
@@ -1274,9 +1275,26 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
             if (execute) {
                 extra = runArmRamBlock(self, bus, word, budget - run.cycles - 1) orelse break;
             }
+        } else if (multiply) {
+            if (execute) {
+                const destination: u4 = @truncate(word >> 16);
+                const left: u4 = @truncate(word);
+                const right: u4 = @truncate(word >> 8);
+                if (destination == program_counter or
+                    left == program_counter or right == program_counter) break;
+                const operand = self.readRegister(right);
+                extra = timing.multiplyCycles(operand, true);
+                if (budget - run.cycles <= extra) break;
+                self.writeGeneralRegister(destination, self.readRegister(left) *% operand);
+                self.internal_cycles += extra;
+            }
+        } else if (word & 0x0e50_00f0 == 0x0050_00d0) {
+            if (execute) {
+                extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, true) orelse break;
+            }
         } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e50_00f0 == 0x0040_00b0) {
             if (execute) {
-                extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after) orelse break;
+                extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, false) orelse break;
             }
         } else if (word != 0xe1a0_0000) { // MOV r0,r0 only advances the pipeline.
             const decoded = (decodeArmDataProcessing(word) catch break) orelse break;
@@ -1311,13 +1329,21 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
 
 // LZ77 reads compressed bytes and backreferences, then writes bytes to WRAM
 // or packs them into halfwords for VRAM. MMIO and special mappings use step.
-fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u32) ?u8 {
+fn biosTransfer(
+    self: *Cpu,
+    bus: anytype,
+    word: u32,
+    budget: u64,
+    rom_after: *?u32,
+    comptime signed_byte: bool,
+) ?u8 {
     const halfword = word & (1 << 26) == 0;
     const transfer = decodeArmTransfer(self, word, halfword) catch return null;
     if (transfer.data_register == program_counter or (transfer.writeback and transfer.base_register == program_counter)) return null;
     const address = transfer.address;
     const reg = transfer.data_register;
-    const cycles = if (halfword)
+    const byte_op: Cpu.TransferOperation = if (signed_byte) .signed_byte else .byte;
+    const cycles = if (halfword and !signed_byte)
         self.accessRam(bus, .work_and_video, .halfword, address, reg, false, budget) orelse return null
     else if (!transfer.load)
         self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
@@ -1328,11 +1354,11 @@ fn biosTransfer(self: *Cpu, bus: anytype, word: u32, budget: u64, rom_after: *?u
         const window: u2 = @truncate(address >> 25);
         const cost = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, window) + 1;
         if (cost > budget) return null;
-        self.writeGeneralRegister(reg, bus.rom[offset]);
+        self.writeGeneralRegister(reg, byte_op.loadValue(bus.rom[offset], address));
         self.internal_cycles += 1;
         rom_after.* = (address & ~@as(u32, 1)) + 2;
         break :read cost;
-    } else self.accessRam(bus, .video_byte_load, .byte, address, reg, true, budget) orelse return null;
+    } else self.accessRam(bus, .video_byte_load, byte_op, address, reg, true, budget) orelse return null;
     if (transfer.writeback and (!transfer.load or reg != transfer.base_register))
         self.writeGeneralRegister(transfer.base_register, transfer.updated_base);
     return cycles;
