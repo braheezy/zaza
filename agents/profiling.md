@@ -116,6 +116,25 @@ to compare against an earlier Zaza build.
 
 Pass `--zaza /path/to/zaza-cli` to benchmark an existing candidate executable against mGBA or the selected baseline.
 
+### Compare instruction families across memory regions
+
+Five small cartridges exercise a signed ARM poll, mixed-width ARM transfers, immediate word transfers, and the same Thumb cartridge-read loop running in each work RAM bank. The word loop and the IWRAM Thumb loop provide controls for paths that were already fast. Build them from the repository root with Clang's ARM assembler and Zig. [Workloads](../test/bench_cpu_paths.S)
+
+```bash
+(
+set -e
+out=.zig-cache/bench/cpu-paths
+mkdir -p "$out"
+for workload in ARM_SIGNED_POLL ARM_MIXED_TRANSFERS ARM_WORD_CONTROL THUMB_EWRAM THUMB_IWRAM; do
+    clang -target armv4t-none-eabi -D"$workload" -c test/bench_cpu_paths.S -o "$out/$workload.o"
+    zig objcopy -j .text -O binary "$out/$workload.o" "$out/$workload.gba"
+done
+python3 scripts/bench.py --frames 1500 "$out"/*.gba
+)
+```
+
+Add `--baseline /path/to/previous/zaza-cli` for a before-and-after comparison. Use the same commercial replay or opening panel on both builds to measure how often games benefit.
+
 ### Linked native block experiment
 
 On ARM64 macOS or Linux, build the BIOS and cartridge JIT separately from the

@@ -531,7 +531,7 @@ inline fn runArmForMapping(self: *Machine, limit: usize, mapping: ?Bus.CodeRegio
     return self.runArmInterval(limit, mapping, false);
 }
 
-/// Repeat a cartridge LDR/CMP/conditional-backedge after timing one live iteration.
+/// Repeat a stable cartridge load, flag test and taken branch up to the first event.
 fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const cpu = &self.cpu;
     const bus = &self.bus;
@@ -555,6 +555,7 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const nonsequential = bus.next_fetch_nonsequential;
     const rom_before = bus.rom_fetch_cycles;
     const iwram_before = bus.iwram_data_cycles;
+    const internal_before = cpu.internal_cycles;
     var cycles: u64 = 0;
     for (0..3) |_| cycles += try self.stepInstruction(.arm, bus);
     var repeats: u64 = 0;
@@ -562,11 +563,12 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
         std.meta.eql(fifo, bus.cartridge_prefetch))
     {
         repeats = @min((limit - 3) / 3, (budget - 1 - cycles) / cycles);
-        bus.bus_cycles += repeats * (cycles - 1);
+        const internal = cpu.internal_cycles - internal_before;
+        bus.bus_cycles += repeats * (cycles - internal);
         bus.rom_fetch_cycles += repeats * (bus.rom_fetch_cycles - rom_before);
         bus.iwram_data_cycles += repeats * (bus.iwram_data_cycles - iwram_before);
-        bus.cpu_internal_cycles += repeats;
-        cpu.internal_cycles += repeats;
+        bus.cpu_internal_cycles += repeats * internal;
+        cpu.internal_cycles += repeats * internal;
     }
     self.elapsed_cycles += (1 + repeats) * cycles;
     bus.deferred_cycles += (1 + repeats) * cycles;
@@ -593,7 +595,7 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         if (!pending_irq and mapping == .rom) {
             const remaining = bus.batch_deadline - self.elapsed_cycles -| 1;
             const queue = self.cpu.pipeline orelse return error.PipelineNotReady;
-            const span = if (queue[0] & 0x0e40_0000 == 0x0400_0000)
+            const span = if (@import("arm.zig").isSingleTransfer(queue[0]))
                 @import("arm.zig").runRomTransfers(&self.cpu, bus, limit - count, remaining)
             else
                 self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, remaining);
@@ -897,14 +899,56 @@ test "ARM cartridge word copies agree with timed steps across sprite and RAM wri
     }
 }
 
+test "streamed cartridge ARM transfer widths and writeback match timed steps" {
+    const std = @import("std");
+    const program = [_]u32{
+        0xe7e1_0103, // STRB r0,[r1,r3,LSL #2]!
+        0xe451_4001, // LDRB r4,[r1],#-1
+        0xe1c1_00b0, // STRH r0,[r1]
+        0xe191_50d3, // LDRSB r5,[r1,r3]
+        0xe151_60f3, // LDRSH r6,[r1,-r3]
+        0xe1d1_70b1, // LDRH r7,[r1,#1]
+        0xe791_8103, // LDR r8,[r1,r3,LSL #2]
+        0x05c1_3001, // STREQB r3,[r1,#1] (skipped)
+        0xe491_1004, // LDR r1,[r1],#4 (loaded value wins)
+        0xe1c9_00b0, // STRH r0,[r9] updates OAM.
+        0xe5c9_0002, // STRB r0,[r9,#2] is ignored by OAM.
+        0xeaff_fffe,
+        0,
+        0,
+    };
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |bank| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&program));
+            batched.cpu.registers[0] = 0x8081;
+            batched.cpu.registers[1] = bank + 0x100;
+            batched.cpu.registers[3] = 1;
+            batched.cpu.registers[9] = 0x0700_0000;
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            var reference = batched;
+            const steps = try batched.stepBatch(11);
+            try std.testing.expectEqual(@as(usize, 11), steps);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        }
+    }
+}
+
 test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the same iteration as single stepping" {
     const std = @import("std");
-    const cases = [_]struct { load: u32, cmp: u32, index: u32 = 0 }{
-        .{ .load = 0xe5d100b5, .cmp = 0xe3500000 }, // LDRB at +0xb5, CMP r0, #0
+    const cases = [_]struct { load: u32, cmp: u32, index: u32 = 0, expected: u32 = 0x100 }{
+        .{ .load = 0xe5d100b5, .cmp = 0xe3500000, .expected = 1 }, // LDRB at +0xb5, CMP r0, #0
         .{ .load = 0xe1d10bb4, .cmp = 0xe3500000 }, // LDRH at +0xb4
         .{ .load = 0xe7910003, .cmp = 0xe1520000, .index = 0xb4 }, // LDR [r1,r3], CMP r2, r0
         .{ .load = 0xe7910103, .cmp = 0xe1500002, .index = 0x2d }, // LDR [r1,r3,LSL #2], CMP r0, r2
         .{ .load = 0xe11100b3, .cmp = 0xe1500002, .index = 0xffff_ff4c }, // LDRH [r1,-r3]
+        .{ .load = 0xe1d10bd5, .cmp = 0xe3300000, .expected = 1 }, // LDRSB; TEQ r0,#0
+        .{ .load = 0xe1d10bf4, .cmp = 0xe3100c01 }, // LDRSH; TST r0,#0x100
+        .{ .load = 0xe1d10bf4, .cmp = 0xe3700000 }, // CMN r0,#0
+        .{ .load = 0xe1d10bf4, .cmp = 0xe1520310 }, // CMP r2,r0,LSL r3
     };
     for (cases) |case| {
         const words = [_]u32{
@@ -921,7 +965,7 @@ test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the sam
                 batched.cpu.registers[3] = case.index;
                 bus.writeData(u16, Bus.waitcnt_address, waitcnt);
                 bus.writeData(u32, Bus.iwram_base, 0x0100);
-                if (case.load == 0xe5d100b5) bus.writeData(u8, base + 0xb4, 0x5a);
+                if (case.expected == 1) bus.writeData(u8, base + 0xb4, 0x5a);
                 bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
                 bus.writeData(u32, 0x0400_00D8, base + 0xb4);
                 bus.writeData(u32, 0x0400_00DC, 0xA400_0001);
@@ -934,7 +978,7 @@ test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the sam
                     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
                     try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
                     if (batched.cpu.registers[4] == 42) {
-                        try std.testing.expectEqual(@as(u32, if (case.load == 0xe5d100b5) 1 else 0x0100), batched.cpu.registers[0]);
+                        try std.testing.expectEqual(case.expected, batched.cpu.registers[0]);
                         break;
                     }
                 } else return error.ExpectedDmaWake;
@@ -1496,9 +1540,8 @@ test "bounded Thumb byte searches preserve both exits and see HBlank DMA writes"
     }
 }
 
-test "IWRAM Thumb transfers and register operations match timed execution across HBlank DMA" {
+test "Work RAM Thumb transfers and register operations match timed execution across HBlank DMA" {
     const std = @import("std");
-    const pc = Bus.iwram_base + 0x102;
     const program = [_]u16{
         0x8008, // STRH r0, [r1] patches the instruction already fetched at pc+4.
         0x4698, // MOV r8, r3
@@ -1514,7 +1557,7 @@ test "IWRAM Thumb transfers and register operations match timed execution across
         0x467B, // MOV r3, pc hands off to the timed interpreter.
         0xE7FE, // B to self
     };
-    for (1..42) |distance| {
+    for ([_]u32{ Bus.iwram_base + 0x102, Bus.ewram_base + 0x102 }) |pc| for (1..42) |distance| {
         var batched: Machine = undefined;
         batched.initCartridge(&.{});
         const bus = &batched.bus;
@@ -1550,7 +1593,7 @@ test "IWRAM Thumb transfers and register operations match timed execution across
         try std.testing.expectEqual(@as(u32, 0x1234), batched.cpu.readRegister(8));
         try std.testing.expectEqual(@as(u32, pc + 26), batched.cpu.registers[3]);
         try std.testing.expectEqual(@as(u16, 0x222A), bus.readData(u16, pc + 4));
-    }
+    };
 }
 
 test "Thumb polling observes HBlank DMA at the same instruction as single stepping" {
@@ -2357,7 +2400,43 @@ test "Thumb record scans preserve literal timing, memory guards and the first ac
     }
 }
 
-test "Thumb register lists in ROM and IWRAM match timed steps through base writeback" {
+test "Thumb cartridge reads from both work RAM banks preserve the fetch latch and data sequence" {
+    const std = @import("std");
+    const rom = [_]u8{ 0x11, 0x82, 0x33, 0xc4, 0x55, 0xe6, 0x77, 0x88 };
+    const program = [_]u16{
+        0x7808, // LDRB r0,[r1]
+        0x5e8c, // LDRSH r4,[r1,r2]
+        0x680d, // LDR r5,[r1]
+        0x4045, // EOR r5,r0
+        0xe7fe,
+        0,
+        0,
+    };
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |pc| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(&rom);
+            for (program, 0..) |op, i| batched.bus.writeData(u16, pc + @as(u32, @intCast(2 * i)), op);
+            batched.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            batched.cpu.cpsr = 0x3f;
+            batched.cpu.registers[1] = Bus.rom_base + 5;
+            batched.cpu.registers[2] = 2;
+            batched.cpu.instruction_address = pc;
+            batched.cpu.pipeline = batched.bus.fetchThumbPair(pc);
+            var reference = batched;
+            for ([_]usize{ 2, 1, 8 }) |limit| {
+                const count = try batched.stepBatch(limit);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
+            try std.testing.expectEqual(@as(u32, 0xffff_ff88), batched.cpu.registers[4]);
+        }
+    }
+}
+
+test "Thumb register lists in ROM and both work RAM banks match timed steps through base writeback" {
     const std = @import("std");
     const words = [_]u16{
         0xc103, // STMIA r1!,{r0,r1}: store updated base second
@@ -2370,11 +2449,14 @@ test "Thumb register lists in ROM and IWRAM match timed steps through base write
         0,
         0,
     };
-    for ([_]u32{ Bus.rom_base, Bus.iwram_base }) |code| {
+    for ([_]u32{ Bus.rom_base, Bus.iwram_base + 0x100, Bus.ewram_base + 0x100 }) |code| {
         for ([_]u32{ Bus.iwram_base + 0x202, Bus.ewram_base + 0x3fff9 }) |buffer| {
             var batched: Machine = undefined;
             batched.initCartridge(std.mem.asBytes(&words));
-            if (code == Bus.iwram_base) @memcpy(batched.bus.iwram[0 .. words.len * 2], std.mem.asBytes(&words));
+            // Keep the code clear of data wrapping through the EWRAM mirror.
+            if (code != Bus.rom_base) {
+                for (words, 0..) |word, i| batched.bus.writeData(u16, code + @as(u32, @intCast(i * 2)), word);
+            }
             batched.bus.writeData(u16, Bus.waitcnt_address, 0x4317);
             batched.cpu.cpsr = 0xf2;
             batched.cpu.registers[0..8].* = .{ 0x12345678, buffer, buffer + 8, 42, buffer, buffer + 20, buffer, buffer + 4 };

@@ -4886,3 +4886,49 @@ All 36 IRQ tests passed, including replacement in a full cache and reusing a par
 In six separate runs per emulator, frames 2–3,000 took 1,093.7 ms of process CPU before, 863.3 ms after and 743.9 ms on mGBA, closing 65.9% of the CPU-time gap. Over frames 101–600, the changed build took 74.53 ms against mGBA’s 82.86 ms. Frames 2,401–2,500 still took 27.60 ms against 21.77 ms.
 
 Four alternating pairs per control gave Animal Snap +0.2%, Babar to the Rescue +0.0%, Cubix +2.9%, Island Xtreme Stunts +0.2%, Battle Network 3 White +0.6%, Quad Desert Fury +0.2%, Van Helsing +3.1% and ziggba interrupts +1.9%.
+
+### Interpreter coverage across instruction widths and work RAM banks
+
+A review of 85 commits from `7e15cdd` through `faf05fd` found two recurring splits in interpreter coverage. ARM work RAM polling gained word, halfword, byte and register-indexed loads in four separate changes (`bd8a45e`, `239ebad`, `e896b5e`, `55cdccd`). Thumb register operations, RAM transfers and Game Pak reads gained coverage in IWRAM while equivalent EWRAM code still left the mapped runner (`87541e0`, `32be6f9`). The cartridge ARM transfer loop in `d3c8d6a` likewise streamed only immediate word transfers.
+
+The portable interpreter now handles signed byte and halfword polls and the ARM flag tests CMP, CMN, TST and TEQ. A live iteration supplies the internal-cycle count, including a register-specified shift. The poll still requires an invariant RAM address, a taken backedge and enough time before the next device event. The cartridge ARM runner shares the timed decoder for indexed, signed and narrow transfers, and Thumb code in either work RAM bank can use the same register and memory operations. Each bank retains its own fetch cost and bus latch.
+
+The five fixed workloads allow an instruction-family claim to be retested without finding a game that happens to exercise it. The two Thumb cartridges copy the same instructions into different banks, read the cartridge, and write IWRAM. The two transfer cartridges compare the newly covered widths with the old immediate word path. A fifth polls signed RAM with a bit test. [Source and build commands](profiling.md#compare-instruction-families-across-memory-regions)
+
+ARM64 macOS, ReleaseFast, stock Zaza `faf05fd` and mGBA `feeea8f5c`. Each number is median whole-process FPS over six rotated runs per build, starting at cartridge entry with emibios, software video, no input and a fresh save directory. The fixtures ran for 1,500 frames each. The commercial openings ran for 3,000.
+
+| Workload | Stock FPS | Changed FPS | mGBA FPS | Zaza change |
+| --- | ---: | ---: | ---: | ---: |
+| Signed halfword ARM poll with TST | 3,431 | 17,857 | 9,031 | +420.4% |
+| Indexed ARM byte, signed halfword and halfword transfers | 2,996 | 5,095 | 8,717 | +70.0% |
+| Thumb cartridge reads and arithmetic in EWRAM | 2,108 | 4,676 | 6,029 | +121.8% |
+| Immediate ARM word transfers (control) | 8,571 | 8,379 | 10,013 | -2.2% |
+| Same Thumb loop in IWRAM (control) | 2,541 | 2,493 | 3,220 | -1.9% |
+
+The commercial panel reused an earlier random draw of ten from 928 ROMs (seed `117414731166302`). The combined rate divides 30,000 frames by the sum of the ten median run times.
+
+| Workload | Stock FPS | Changed FPS | mGBA FPS | Zaza change |
+| --- | ---: | ---: | ---: | ---: |
+| Mike Tyson Boxing | 18,616 | 18,170 | 16,848 | -2.4% |
+| David Beckham Soccer | 5,840 | 5,769 | 8,673 | -1.2% |
+| Rugrats – Castle Capers | 7,210 | 7,198 | 7,482 | -0.2% |
+| Konami Arcade Advanced | 6,150 | 6,119 | 5,512 | -0.5% |
+| Madagascar – Operation Penguin | 6,015 | 5,922 | 5,050 | -1.5% |
+| Power Rangers – Ninja Storm | 6,308 | 6,267 | 6,157 | -0.6% |
+| SpongeBob two-game compilation | 1,853 | 1,865 | 2,178 | +0.6% |
+| Juka and the Monophonic Menace | 8,744 | 8,730 | 2,856 | -0.2% |
+| Nancy Drew – Message in a Haunted Mansion | 6,761 | 6,880 | 5,630 | +1.8% |
+| Dungeons & Dragons – Eye of the Beholder | 6,278 | 6,280 | 5,950 | +0.0% |
+| Combined | 5,518 | 5,512 | 4,987 | -0.1% |
+
+Three separate controls cover games that motivated earlier interpreter changes.
+
+| Workload | Stock FPS | Changed FPS | mGBA FPS | Zaza change |
+| --- | ---: | ---: | ---: | ---: |
+| Babar to the Rescue | 5,832 | 5,926 | 4,005 | +1.6% |
+| Mighty Beanz | 7,838 | 7,679 | 8,522 | -2.0% |
+| Power Rangers – Wild Force | 3,456 | 3,449 | 3,940 | -0.2% |
+
+Routing every cartridge transfer through one general decoder cost 10.7% on the existing word control in a short 300-frame trial. In a separate 1,500-frame comparison, putting both transfer decoders inline brought the word control within 1.7% of stock, but Madagascar lost 2.6% and David Beckham lost 3.7%. The retained version keeps immediate word transfers and local branches first and calls the general decoder for other transfers. The ten-game result is flat in aggregate. The large gains apply to programs that spend time in the newly covered instruction sequences.
+
+Differential tests compare registers, pipeline, bus state and elapsed cycles against timed steps across HBlank DMA, banked registers, writeback, cartridge data sequencing, and self-modifying Thumb code. Across the ten-game panel, framebuffers at frames 100, 1,000, 2,000 and 3,000 and the entire stereo recording through frame 3,000 matched stock Zaza byte for byte.

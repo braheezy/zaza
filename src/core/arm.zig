@@ -415,27 +415,30 @@ fn decodeArmTransfer(self: *Cpu, instruction: u32, extra: bool) error{Unsupporte
 /// Check that the load address and compare operands are stable across a work RAM poll.
 pub fn isStableRamPoll(cpu: *Cpu, load: u32, compare: u32) bool {
     const dest: u4 = @truncate(load >> 12);
-    const left: u4 = @truncate(compare >> 16);
-    if (compare & 0xfff0_f000 == 0xe350_0000) { // CMP Rn, #imm
-        if (left != dest) return false;
-    } else if (compare & 0xfff0_fff0 == 0xe150_0000) { // CMP Rn, Rm
-        const right: u4 = @truncate(compare);
-        if (left != dest and right != dest) return false;
-    } else return false;
+    const test_op = (decodeArmDataProcessing(compare) catch return false) orelse return false;
+    if (test_op.condition != 14 or test_op.destination != 0) return false;
+    switch (test_op.operation) {
+        .tst, .teq, .cmp, .cmn => {},
+        else => return false,
+    }
+    if (!test_op.immediate and !test_op.registerShift() and test_op.operand & 0xff0 == 0x060)
+        return false; // RRX reads the carry that the preceding iteration may have changed.
+    if (test_op.source != dest and (test_op.immediate or @as(u4, @truncate(test_op.operand)) != dest))
+        return false;
 
-    // Only unconditional, pre-indexed loads without writeback leave the base unchanged.
-    const halfword = load & 0xff30_00f0 == 0xe110_00b0;
-    if (!halfword and load & 0xfd30_0000 != 0xe510_0000) return false;
+    // Pre-indexing without writeback keeps the effective address stable.
+    const extra = isArmExtraTransfer(load) and load & 0xff30_0000 == 0xe110_0000;
+    if (!extra and load & 0xfd30_0000 != 0xe510_0000) return false;
     const base: u4 = @truncate(load >> 16);
     if (base == dest or base == program_counter or dest == program_counter) return false;
-    const indexed = if (halfword) load & (1 << 22) == 0 else load & (1 << 25) != 0;
+    const indexed = if (extra) load & (1 << 22) == 0 else load & (1 << 25) != 0;
     if (indexed) {
         const index: u4 = @truncate(load);
         if (index == dest or index == program_counter) return false;
         // RRX uses carry, which the comparison can change on the next iteration.
-        if (!halfword and load & 0xff0 == 0x060) return false;
+        if (!extra and load & 0xff0 == 0x060) return false;
     }
-    const transfer = decodeArmTransfer(cpu, load, halfword) catch return false;
+    const transfer = decodeArmTransfer(cpu, load, extra) catch return false;
     return transfer.address >> 24 == 2 or transfer.address >> 24 == 3;
 }
 
@@ -446,6 +449,9 @@ test "ARM poll replay rejects load addresses that can change on the next iterati
     try std.testing.expect(!isStableRamPoll(&cpu, 0xe791_0000, cmp)); // LDR r0,[r1,r0]
     try std.testing.expect(!isStableRamPoll(&cpu, 0xe791_0063, cmp)); // LDR r0,[r1,r3,RRX]
     try std.testing.expect(!isStableRamPoll(&cpu, 0xe7b1_0003, cmp)); // LDR r0,[r1,r3]!
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe591_0000, 0xe152_0060)); // CMP r2,r0,RRX
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe591_0000, 0xe290_0001)); // ADDS r0,r0,#1
+    try std.testing.expect(!isStableRamPoll(&cpu, 0xe591_0000, 0x1310_0001)); // TSTNE r0,#1
 }
 
 fn finishArmTransfer(self: *Cpu, bus: anytype, transfer: ArmTransfer) void {
@@ -1119,7 +1125,29 @@ fn runArmRamTransfer(
     return cycles;
 }
 
-/// Run immediate word transfers, arithmetic and local branches while every bus beat fits before the deadline.
+/// Classify single ARM transfers using the same two encoding families as the timed decoder.
+pub inline fn isSingleTransfer(word: u32) bool {
+    return word & 0x0c00_0000 == 0x0400_0000 or isArmExtraTransfer(word);
+}
+
+/// Specialize the common immediate word form while sharing the address and writeback rules.
+fn transferFromRom(cpu: *Cpu, bus: anytype, word: u32, comptime immediate_word: bool) ?u8 {
+    const instruction = if (immediate_word) word & ~@as(u32, 0x0240_0000) else word;
+    const extra = !immediate_word and word & 0x0c00_0000 == 0;
+    const transfer = @call(.always_inline, decodeArmTransfer, .{ cpu, instruction, extra }) catch return null;
+    if (transfer.data_register == program_counter or transfer.base_register == program_counter) return null;
+    const region = transfer.address >> 24;
+    if (region != 2 and region != 3 and (region != 7 or transfer.load)) return null;
+    const width = if (immediate_word) .word else transfer.operation;
+    const cycles = switch (width) {
+        inline else => |op| cpu.accessRam(bus, .work_and_video, op, transfer.address, transfer.data_register, transfer.load, 63) orelse return null,
+    };
+    if (transfer.writeback and (!transfer.load or transfer.data_register != transfer.base_register))
+        cpu.writeGeneralRegister(transfer.base_register, transfer.updated_base);
+    return cycles;
+}
+
+/// Run single transfers, arithmetic and local branches while all bus beats fit before the deadline.
 pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
     var queue = cpu.pipeline orelse return .{};
     if (bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
@@ -1149,15 +1177,9 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
         var internal: u8 = 0;
         if (word & 0x0e40_0000 == 0x0400_0000) {
             if (execute) {
-                const transfer = @call(.always_inline, decodeArmTransfer, .{ cpu, word & ~@as(u32, 0x0240_0000), false }) catch break;
-                if (transfer.data_register == program_counter or transfer.base_register == program_counter) break;
-                const region = transfer.address >> 24;
-                if (region != 2 and region != 3 and (region != 7 or transfer.load)) break;
-                const cycles = cpu.accessRam(bus, .work_and_video, .word, transfer.address, transfer.data_register, transfer.load, 63) orelse break;
-                internal = @intFromBool(transfer.load);
+                const cycles = @call(.always_inline, transferFromRom, .{ cpu, bus, word, true }) orelse break;
+                internal = @intFromBool(word & (1 << 20) != 0);
                 data_cycles = cycles - internal;
-                if (transfer.writeback and (!transfer.load or transfer.data_register != transfer.base_register))
-                    cpu.writeGeneralRegister(transfer.base_register, transfer.updated_base);
             }
         } else if (word & 0x0f00_0000 == 0x0a00_0000) {
             if (execute) {
@@ -1165,6 +1187,12 @@ pub fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) Instr
                 if ((pc ^ target) >> 25 != 0 or (target & 0x01ff_ffff) + 8 > bus.rom.len or target & 0x1ffff == 0x1fffc or target +% 8 == pc) break;
                 next_pc = target;
                 branch = true;
+            }
+        } else if (isSingleTransfer(word)) {
+            if (execute) {
+                const cycles = @call(.never_inline, transferFromRom, .{ cpu, bus, word, false }) orelse break;
+                internal = @intFromBool(word & (1 << 20) != 0);
+                data_cycles = cycles - internal;
             }
         } else {
             const decoded = (decodeArmDataProcessing(word) catch break) orelse break;

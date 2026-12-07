@@ -61,6 +61,7 @@ fn ThumbDispatch(comptime BusPtr: type) type {
 /// Run mapped Thumb instructions, fetching lookahead before a store can overwrite RAM.
 pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
     const region = @TypeOf(code).region;
+    const work_ram = region == .iwram or region == .ewram;
     const fetch_cycles = @TypeOf(code).fetchCycles(u16);
     var run: InstructionRun = .{};
     var pc = self.instruction_address;
@@ -89,7 +90,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
             const reg: u3 = @truncate(op);
             const load = op & 0x0800 != 0;
             extra = self.accessRam(bus, .work, .byte, address, reg, load, available) orelse blk: {
-                if (region == .iwram and load) {
+                if (work_ram and load) {
                     if (self.readCartridgeFromRam(bus, .byte, address, reg, available)) |read| {
                         cartridge_end = read.next_address;
                         break :blk read.cycles;
@@ -126,8 +127,8 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                     run.cycles += scan.cycles;
                 }
             }
-        } else if (region == .iwram) {
-            extra = iwramThumbOperation(self, bus, op, fetch, available, &cartridge_end) orelse break;
+        } else if (work_ram) {
+            extra = workRamThumbOperation(self, bus, op, fetch, available, &cartridge_end) orelse break;
         } else if (region == .bios) {
             extra = biosThumbOperation(self, bus, code, op, fetch, available) orelse break;
         } else break;
@@ -146,7 +147,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         // BIOS fetches drive the entire aligned word, including on a branch refill.
         if (region == .bios) latch = code.read(u32, (pc + 2) & ~@as(u32, 3));
         bus.finishRamCodeRun(run.cycles - internal, internal, latch);
-        if (region == .iwram) bus.next_rom_data_address = last_cartridge_end;
+        if (work_ram) bus.next_rom_data_address = last_cartridge_end;
         if (region == .bios) {
             bus.bios_fetch_word = latch;
             bus.next_fetch_nonsequential = nonsequential;
@@ -156,7 +157,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
 }
 
 /// Continue register operations and RAM transfers that fit before the next device event.
-inline fn iwramThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, budget: u64, cartridge_end: *?u32) ?u8 {
+inline fn workRamThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, budget: u64, cartridge_end: *?u32) ?u8 {
     switch (op) {
         0x4000...0x43FF => return executeThumbRegisterAlu(self, op, op, budget),
         0x4400...0x46FF => {

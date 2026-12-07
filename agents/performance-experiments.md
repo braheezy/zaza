@@ -2,6 +2,8 @@
 
 Use the [profiling guide](profiling.md) for commands. Search the [experiment archive](performance-experiments-archive.md) by ROM, guest PC or subsystem before revisiting a hotspot. Its opening table records rejected experiments and the evidence needed to reconsider them.
 
+The last 85 commits repeatedly extended the same interpreter path by one instruction width or code bank. Five small bootable workloads now measure those combinations directly. The signed ARM poll ran 5.20× faster, mixed ARM transfers 1.70× and the EWRAM Thumb loop 2.22×. Across the previous random ten commercial openings, aggregate throughput moved from 5,518 to 5,512 FPS. [Fixtures, tradeoffs and game results](performance-experiments-archive.md#interpreter-coverage-across-instruction-widths-and-work-ram-banks)
+
 ## Where to profile next
 
 On Jurassic Park III, move the first briefing A press from input frame 4,600 to 4,603. Both emulators then enter the jungle on frame 4,789. Across the aligned frames 4,801–6,000, Zaza took 471.72 ms of process CPU time and mGBA took 437.69 ms. Profile those 1,200 jungle updates by subsystem. The [record-scan fixture](performance-experiments-archive.md#jurassic-park-iii-record-scan-at-0x0801ee4a) accounted for about 3.6 ms in the earlier matched window. [Mission-entry trace and input controls](performance-experiments-archive.md#jurassic-park-iii-briefing-input-and-mission-entry)
