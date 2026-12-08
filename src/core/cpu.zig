@@ -149,8 +149,12 @@ pub inline fn accessRam(
     if (load) {
         self.writeGeneralRegister(register, op.loadValue(std.mem.readInt(T, bytes, .little), address));
     } else {
-        std.mem.writeInt(T, bytes, @truncate(self.readRegister(register)), .little);
-        if (memory != .work and region == 6) bus.noteVramWrite(aligned, 1, @sizeOf(T));
+        const value: T = @truncate(self.readRegister(register));
+        if (memory != .work and region == 6) {
+            bus.storeMappedVram(T, aligned, bytes, value);
+        } else {
+            std.mem.writeInt(T, bytes, value, .little);
+        }
     }
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += internal;

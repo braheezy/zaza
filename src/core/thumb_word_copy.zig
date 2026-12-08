@@ -50,11 +50,20 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, queue: [2]u32, br
         // Mirrored guest addresses can alias even when the address ranges are disjoint.
         if (@intFromPtr(output.ptr) < @intFromPtr(source.ptr) + source.len and
             @intFromPtr(source.ptr) < @intFromPtr(output.ptr) + output.len) return .{};
-        @memcpy(output, source);
+        if (dst_region == 6) {
+            bus.copyMappedVram(u32, to, output, source);
+        } else {
+            @memcpy(output, source);
+        }
         cpu.registers[tmp] = std.mem.readInt(u32, output[output.len - 4 ..][0..4], .little);
         cpu.registers[src] += count * 4;
         cpu.internal_cycles += count;
         if (from >> 24 == 3) bus.iwram_data_cycles += @as(u64, count) * read_cycles;
+    } else if (dst_region == 6) {
+        for (0..count) |index| {
+            const offset: u32 = @as(u32, @intCast(index)) * 4;
+            bus.storeMappedVram(u32, to + offset, output[offset..][0..4], cpu.registers[tmp]);
+        }
     } else {
         const pattern = std.mem.toBytes(std.mem.nativeToLittle(u32, cpu.registers[tmp]));
         @memset(std.mem.bytesAsSlice([4]u8, output), pattern);
@@ -62,6 +71,6 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, queue: [2]u32, br
     cpu.registers[dst] += count * 4;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[dst] - 4, ~last, true).flags);
     if (dst_region == 3) bus.iwram_data_cycles += @as(u64, count) * write_cycles;
-    bus.noteWordWrites(to, count);
+    bus.noteWordWrites(to);
     return .{ .steps = count * step_count, .cycles = count * cycles };
 }

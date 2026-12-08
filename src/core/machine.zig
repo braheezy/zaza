@@ -2042,7 +2042,7 @@ test "cartridge Thumb VRAM batches match single stepping through HBlank" {
         0xFE, 0xE7, // B to self
     };
     // Cover unaligned mapped accesses, a bitmap mirror hole, and an OBJ mirror.
-    for ([_]u32{ 0x0001, 0x18000, 0x1C002 }) |offset| {
+    for ([_]u32{ 0x0000, 0x0001, 0x18000, 0x1C002 }) |offset| {
         for ([_]u16{ 0, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
             batched.initCartridge(&rom);
@@ -2072,6 +2072,9 @@ test "cartridge Thumb VRAM batches match single stepping through HBlank" {
                     &batched.rendered_frame[0],
                 );
             }
+            // The unaligned LDR rotates the word, making the following STR change it.
+            const expected_revision: u64 = if (offset == 0x18000) 0 else if (offset & 3 == 0) 2 else 3;
+            try std.testing.expectEqual(expected_revision, batched.bus.bg_vram_revision + batched.bus.obj_vram_revision);
         }
     }
 }

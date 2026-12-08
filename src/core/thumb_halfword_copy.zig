@@ -38,8 +38,7 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, pair: [2]u32, lim
     if (count < 2) return .{};
     const source = bus.ramTransferSpan(u16, from, count) orelse return .{};
     const target = bus.ramTransferSpan(u16, to, count) orelse return .{};
-    @memcpy(target, source);
-    bus.noteVramWrite(to, count, 2);
+    bus.copyMappedVram(u16, to, target, source);
     cpu.registers[tmp] = std.mem.readInt(u16, source[source.len - 2 ..][0..2], .little);
     cpu.registers[index] = offset + count * 2;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[index], ~last, true).flags);

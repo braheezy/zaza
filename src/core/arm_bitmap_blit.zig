@@ -95,11 +95,12 @@ pub noinline fn repeat(
             samples[lane] = bus.ewram[(source +% displacement) % bus.ewram.len];
             phase +%= stride;
         }
-        pixels.* = @select(u8, samples != @as(@Vector(4, u8), @splat(0)), samples, pixels.*);
+        const blended: [4]u8 = @select(u8, samples != @as(@Vector(4, u8), @splat(0)), samples, pixels.*);
+        const address = destination + @as(u32, @intCast(index)) * 4;
+        bus.storeMappedVram(u32, address, pixels, std.mem.readInt(u32, &blended, .little));
         last_byte = samples[3];
     }
 
-    bus.noteVramWrite(destination, words, 4);
     cpu.registers[1] = destination + 4 * words;
     cpu.registers[2] = last_byte;
     cpu.registers[6] = remaining - words;

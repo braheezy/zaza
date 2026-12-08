@@ -861,13 +861,12 @@ pub fn mappedWordSpan(self: *Bus, aligned: u32, count: u32) ?[]u8 {
     return memory[offset..][0 .. count * 4];
 }
 
-/// Apply the display invalidations for a completed contiguous store.
-pub fn noteWordWrites(self: *Bus, aligned: u32, count: u32) void {
+/// Apply the palette and OAM invalidations for a completed contiguous store.
+pub fn noteWordWrites(self: *Bus, aligned: u32) void {
     switch (aligned >> 24) {
         5 => if (aligned % self.palette.len < 512) {
             self.bg_palette_dirty = true;
         },
-        6 => self.noteVramWrite(aligned, count, 4),
         7 => if (self.oam_latch == .clean) {
             self.oam_latch = .dirty;
         },
@@ -900,9 +899,11 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
     const cycles = count * timing.ramAccessCycles(u32, region);
     if (load) {
         @memcpy(std.mem.sliceAsBytes(words), bytes);
+    } else if (region == 6) {
+        self.copyMappedVram(u32, aligned, bytes, std.mem.sliceAsBytes(words));
     } else {
         @memcpy(bytes, std.mem.sliceAsBytes(words));
-        self.noteWordWrites(aligned, count);
+        self.noteWordWrites(aligned);
     }
     self.next_fetch_nonsequential = true;
     self.next_rom_data_address = null;
@@ -1288,22 +1289,35 @@ inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
         // Byte writes duplicate in background VRAM and are ignored in sprite VRAM.
         const sprite_start: u32 = if (self.bitmapMode()) 0x14000 else 0x10000;
         if (offset >= sprite_start) return;
-        self.vram[offset & ~@as(u32, 1) ..][0..2].* = @splat(value);
+        const bytes = self.vram[offset & ~@as(u32, 1) ..][0..2];
+        self.storeMappedVram(u16, address, bytes, @as(u16, value) * 0x0101);
     } else {
-        std.mem.writeInt(T, self.vram[offset..][0..@sizeOf(T)], value, .little);
+        const bytes = self.vram[offset..][0..@sizeOf(T)];
+        self.storeMappedVram(T, address, bytes, value);
     }
-    self.noteVramWrite(address, 1, @sizeOf(T));
 }
 
-pub inline fn noteVramWrite(self: *Bus, address: u32, count: u32, comptime bytes_per_write: u32) void {
-    const offset = address & 0x1FFFF;
-    // The upper mirror maps to OBJ. Batched and individual writes must advance
-    // both revisions equally, including a block spanning the BG/OBJ boundary.
-    if (offset < 0x10000) {
-        const bg_count = @min(count, (0x10000 - offset) / bytes_per_write);
-        self.bg_vram_revision +%= bg_count;
-        if (bg_count != count) self.obj_vram_revision +%= count - bg_count;
-    } else self.obj_vram_revision +%= count;
+/// Store to a resolved VRAM destination. Callers account for the bus access.
+pub inline fn storeMappedVram(self: *Bus, comptime T: type, address: u32, bytes: *[@sizeOf(T)]u8, value: T) void {
+    if (std.mem.readInt(T, bytes, .little) == value) return;
+    std.mem.writeInt(T, bytes, value, .little);
+    // The upper mirror maps to OBJ.
+    if (address & 0x1FFFF < 0x10000) {
+        self.bg_vram_revision +%= 1;
+    } else {
+        self.obj_vram_revision +%= 1;
+    }
+}
+
+/// A span can cross the BG/OBJ boundary. Invalidate the bank of each changed value.
+pub fn copyMappedVram(self: *Bus, comptime T: type, address: u32, target: []u8, source: []const u8) void {
+    std.debug.assert(target.len == source.len);
+    const size = @sizeOf(T);
+    for (0..@divExact(source.len, size)) |index| {
+        const offset = index * size;
+        const value = std.mem.readInt(T, source[offset..][0..size], .little);
+        self.storeMappedVram(T, address + @as(u32, @intCast(offset)), target[offset..][0..size], value);
+    }
 }
 
 fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
@@ -1912,6 +1926,28 @@ test "VRAM byte stores honor the background and sprite boundary" {
     bus.writeData(u8, vram_base + 0x1C000, 0x78);
     try std.testing.expectEqual(@as(u16, 0x5656), bus.readData(u16, vram_base + 0x13FFE));
     try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, vram_base + 0x14000));
+}
+
+test "identical VRAM stores preserve revisions while charging the bus" {
+    var bus: Bus = .{ .rom = &.{} };
+    const background = vram_base + 0xFFFC;
+    const object = vram_base + 0x10000;
+    bus.writeData(u32, background, 0x1212_1212);
+    bus.writeData(u32, object, 0x3456_789A);
+
+    const before = bus.bus_cycles;
+    bus.writeData(u8, background + 1, 0x12);
+    bus.writeData(u16, background + 2, 0x1212);
+    bus.writeData(u32, object + 0x8000, 0x3456_789A);
+    try std.testing.expectEqual(@as(u64, 4), bus.bus_cycles - before);
+    try std.testing.expectEqual(@as(u64, 1), bus.bg_vram_revision);
+    try std.testing.expectEqual(@as(u64, 1), bus.obj_vram_revision);
+
+    var words = [_]u32{ 0x1212_1212, 0xFEDC_BA98 };
+    try std.testing.expect(bus.transferRegisterWords(background, &words, false));
+    try std.testing.expectEqual(@as(u64, 1), bus.bg_vram_revision);
+    try std.testing.expectEqual(@as(u64, 2), bus.obj_vram_revision);
+    try std.testing.expectEqual(@as(u32, 0xFEDC_BA98), bus.readData(u32, object));
 }
 
 test "OAM mirrors preserve both sprite attributes and affine coefficients" {

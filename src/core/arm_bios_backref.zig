@@ -83,8 +83,12 @@ pub noinline fn repeat(
         byte = input[0];
         if (output) |bytes| {
             packed_halfword |= byte << 8;
-            std.mem.writeInt(u16, bytes, @truncate(packed_halfword), .little);
-            if (dest_region == 6) bus.noteVramWrite(destination, 1, 2);
+            const value: u16 = @truncate(packed_halfword);
+            if (dest_region == 6) {
+                bus.storeMappedVram(u16, destination, bytes, value);
+            } else {
+                std.mem.writeInt(u16, bytes, value, .little);
+            }
             if (dest_region == 3) bus.iwram_data_cycles += write_cycles;
             destination +%= 2;
         } else {

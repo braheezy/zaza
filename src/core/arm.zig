@@ -1097,11 +1097,14 @@ noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u6
         const location = bytes[i * 4 ..][0..4];
         if (load) {
             self.writeGeneralRegister(register, std.mem.readInt(u32, location, .little));
+        } else if (region == 6) {
+            const aligned = range.address & ~@as(u32, 3);
+            const address = aligned + @as(u32, @intCast(i)) * 4;
+            bus.storeMappedVram(u32, address, location, self.readRegister(register));
         } else {
             std.mem.writeInt(u32, location, self.readRegister(register), .little);
         }
     }
-    if (!load and region == 6) bus.noteVramWrite(range.address & ~@as(u32, 3), count, 4);
     if (word & (1 << 21) != 0) self.writeGeneralRegister(base, range.updated_base);
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);
