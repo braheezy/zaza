@@ -1156,6 +1156,7 @@ pub inline fn isSingleTransfer(word: u32) bool {
 
 test {
     _ = @import("arm_bios_backref.zig");
+    _ = @import("arm_bios_mix.zig");
     _ = @import("arm_fade_wait.zig");
     _ = @import("arm_scanline_scroll.zig");
     _ = @import("arm_stereo_accumulate.zig");
@@ -1401,6 +1402,20 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
                     );
                     run.steps += copied.steps;
                     run.cycles += copied.cycles;
+                } else {
+                    const mixer = @import("arm_bios_mix.zig");
+                    if (word == mixer.backedge and self.readRegister(8) == 0) {
+                        const mixed = mixer.repeatFixedPhase(
+                            self,
+                            bus,
+                            target,
+                            queue,
+                            limit - run.steps,
+                            budget - run.cycles,
+                        );
+                        run.steps += mixed.steps;
+                        run.cycles += mixed.cycles;
+                    }
                 }
                 continue;
             }
@@ -1425,7 +1440,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
             if (execute) {
                 extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, true) orelse break;
             }
-        } else if (word & 0x0e40_0000 == 0x0440_0000 or word & 0x0e40_00f0 == 0x0040_00b0) {
+        } else if (word & 0x0c40_0000 == 0x0440_0000 or word & 0x0e40_00f0 == 0x0040_00b0) {
             if (execute) {
                 extra = biosTransfer(self, bus, word, budget - run.cycles - 1, &rom_after, false) orelse break;
             }
@@ -1460,7 +1475,7 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
     return run;
 }
 
-// Keep ordinary RAM and backed cartridge transfers inside the device interval.
+// Keep ordinary RAM and backed BIOS or cartridge transfers inside the device interval.
 fn biosTransfer(
     self: *Cpu,
     bus: anytype,
@@ -1489,7 +1504,14 @@ fn biosTransfer(
         break :irq_master 1;
     } else if (!transfer.load)
         self.accessRam(bus, .work, .byte, address, reg, false, budget) orelse return null
-    else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
+    else if (address < @import("bus.zig").bios_size_bytes) read: {
+        // Execution is inside BIOS, so this access sees the image rather than the fetch latch.
+        const bios = bus.bios orelse return null;
+        if (budget < 2) return null;
+        self.writeGeneralRegister(reg, byte_op.loadValue(bios[address], address));
+        self.internal_cycles += 1;
+        break :read 2;
+    } else if (address >= 0x0800_0000 and address < 0x0d00_0000) read: {
         const offset = address & 0x01ff_ffff;
         if (bus.matrix != null or offset >= bus.rom.len or bus.gpioRegister(address)) return null;
         // The intervening BIOS instruction fetch ends any Game Pak sequence.

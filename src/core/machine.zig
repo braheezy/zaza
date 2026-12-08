@@ -1288,7 +1288,8 @@ test "BIOS signed byte loads and multiplies match timed execution at cycle bound
     std.mem.writeInt(u32, bios[0..4], 0xe1d0_10d0, .little); // LDRSB r1, [r0]
     std.mem.writeInt(u32, bios[4..8], 0xe002_0391, .little); // MUL r2, r1, r3
     const rom = [_]u8{ 0x81, 0 };
-    for ([_]u32{ Bus.iwram_base, Bus.rom_base }) |address| {
+    bios[0x80] = rom[0];
+    for ([_]u32{ 0x80, Bus.iwram_base, Bus.rom_base }) |address| {
         var machine: Machine = undefined;
         machine.initBios(&rom, &bios);
         machine.cpu.registers[0] = address;
