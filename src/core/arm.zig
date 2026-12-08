@@ -1130,6 +1130,10 @@ pub inline fn isSingleTransfer(word: u32) bool {
     return word & 0x0c00_0000 == 0x0400_0000 or isArmExtraTransfer(word);
 }
 
+test {
+    _ = @import("arm_scanline_scroll.zig");
+}
+
 /// Specialize the common immediate word form while sharing the address and writeback rules.
 fn transferFromRom(
     cpu: *Cpu,
@@ -1178,6 +1182,8 @@ pub inline fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64
     if (word & 0x0e50_00f0 == 0x0050_00b0) {
         const transfer = decodeArmTransfer(cpu, word, true) catch unreachable;
         if (transfer.address == @import("bus.zig").vcount_address and !transfer.writeback) {
+            const scroll = @import("arm_scanline_scroll.zig").run(cpu, bus, limit, budget);
+            if (scroll.steps != 0) return scroll;
             return runRomTransferSpan(cpu, bus, limit, budget, true);
         }
     }
