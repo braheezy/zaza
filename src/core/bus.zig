@@ -213,10 +213,11 @@ fn syncPeripheralAccess(self: *Bus, address: u32, comptime halfword_read: bool) 
     const region = address >> 24;
     if (region != 0x04 and region < 0x0D) return;
     self.flushDeferred();
-    // VCOUNT and EEPROM readiness can change as time passes. Catch them up for
-    // this read, then let instruction retirement check the existing deadline.
+    // LCD status and EEPROM reads can use the timed bus beat while retirement
+    // checks the existing deadline.
     if (halfword_read and self.instruction_bus_origin != null and !self.dma_active and
-        (address == vcount_address or self.hasEepromAt(address)) and !self.readEndsBatch(address))
+        (address == dispstat_address or address == vcount_address or self.hasEepromAt(address)) and
+        !self.readEndsBatch(address))
     {
         // The cartridge's minute IRQ has no entry in the CPU's device deadline.
         if (self.rtc == null or !self.rtc.?.minuteIrqEnabled()) return;
