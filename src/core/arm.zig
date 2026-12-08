@@ -745,6 +745,17 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                     );
                     run.steps += clamped.steps;
                     run.cycles += clamped.cycles;
+                } else if (region == .iwram and word == @import("arm_byte_copy.zig").backedge) {
+                    const copied = @import("arm_byte_copy.zig").repeat(
+                        self,
+                        bus,
+                        target,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += copied.steps;
+                    run.cycles += copied.cycles;
                 }
                 continue;
             }
@@ -765,7 +776,9 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                     continue;
                 }
                 const data_budget = budget - run.cycles - fetch_cycles;
-                if ((region == .iwram or region == .ewram) and isPreindexedByteLoad(word)) {
+                if ((region == .iwram or region == .ewram) and
+                    (isPreindexedByteLoad(word) or word & 0x0f70_0000 == 0x0450_0000))
+                {
                     const read = loadMappedByte(self, bus, word, .byte, data_budget) orelse break;
                     run.cycles += read.cycles;
                     if (read.next_address) |address| {
@@ -1157,6 +1170,7 @@ pub inline fn isSingleTransfer(word: u32) bool {
 test {
     _ = @import("arm_bios_backref.zig");
     _ = @import("arm_bios_mix.zig");
+    _ = @import("arm_byte_copy.zig");
     _ = @import("arm_fade_wait.zig");
     _ = @import("arm_scanline_scroll.zig");
     _ = @import("arm_stereo_accumulate.zig");

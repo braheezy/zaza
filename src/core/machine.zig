@@ -3025,6 +3025,29 @@ test "IWRAM post-indexed byte loads respect deadlines, register aliases and cond
     try std.testing.expectEqual(data + 1, machine.cpu.readRegister(13));
 }
 
+test "IWRAM post-indexed Game Pak byte loads preserve writeback and ROM data timing" {
+    const std = @import("std");
+    const rom = [_]u8{ 0xa2, 0x43, 0x82, 0xbf };
+    for ([_]u16{ 0, 0x43df }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        machine.bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        machine.bus.writeData(u32, Bus.iwram_base, 0xe4dc_3001); // LDRB r3, [r12], #1.
+        machine.cpu.instruction_address = Bus.iwram_base;
+        machine.cpu.registers[12] = Bus.rom_base + 1;
+        machine.cpu.refillArmPipeline(&machine.bus);
+        var reference = machine;
+        try reference.stepTimed();
+        const exact = reference.elapsed_cycles;
+        const code = machine.bus.codeMapping(.iwram);
+        try std.testing.expectEqual(0, machine.cpu.runMappedArm(&machine.bus, code, 1, exact - 1, false).steps);
+        try std.testing.expectEqual(1, machine.cpu.runMappedArm(&machine.bus, code, 1, exact, false).steps);
+        machine.advanceClock(exact);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+}
+
 test "sequential ARM dispatch preserves writable lookahead, PC operands and device deadlines" {
     const std = @import("std");
     for ([_]u32{ Bus.ewram_base + 0x3fff0, Bus.iwram_base + 0x7ff0, Bus.vram_base }) |start| {
