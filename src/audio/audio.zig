@@ -73,16 +73,20 @@ fn mixStereo(self: *const Audio, muted: u6, peaks: ?*[6]u8) [2]i16 {
 
 const refill_threshold = 3 * @sizeOf(u32);
 
-/// Number of timer clocks the routed FIFOs can consume before requesting DMA.
-pub fn clocksBeforeRefill(self: *const Audio) u8 {
-    var clocks: u8 = std.math.maxInt(u8);
+/// Number of overflows each timer can deliver before its routed FIFOs request DMA.
+pub fn clocksBeforeRefill(self: *const Audio) [2]u8 {
+    var clocks: [2]u8 = @splat(std.math.maxInt(u8));
     if (!self.master_enabled) return clocks;
     for (self.fifos, 0..) |fifo, i| {
         const control = self.direct_control >> @intCast(8 + i * 4);
         if (control & 3 == 0) continue;
-        if (fifo.count <= refill_threshold) return 0;
+        const timer: u1 = @truncate(control >> 2);
         // The output stage drains one byte per tick and takes four queued bytes at once.
-        clocks = @min(clocks, @as(u8, fifo.output_bytes) + 1 + (fifo.count - refill_threshold - 1) / 4 * 4);
+        const remaining = if (fifo.count <= refill_threshold)
+            0
+        else
+            @as(u8, fifo.output_bytes) + 1 + (fifo.count - refill_threshold - 1) / 4 * 4;
+        clocks[timer] = @min(clocks[timer], remaining);
     }
     return clocks;
 }
@@ -440,12 +444,17 @@ test "channel meters retain routed pre-mute peaks without changing captured audi
 test "predicted quiet FIFO clocks end immediately before the first refill request" {
     for (0..33) |queued| {
         for (0..4) |output| {
-            var audio: Audio = .{ .master_enabled = true, .direct_control = 0x0100 };
-            audio.fifos[0].count = @intCast(queued);
-            audio.fifos[0].output_bytes = @intCast(output);
-            const quiet = audio.clocksBeforeRefill();
-            for (0..quiet) |_| try std.testing.expectEqual(0, audio.clockFifos(1));
-            try std.testing.expectEqual(1, audio.clockFifos(1));
+            for (0..2) |timer| {
+                const select: u16 = @intCast(timer << 10);
+                const overflow: u4 = @as(u4, 1) << @intCast(timer);
+                var audio: Audio = .{ .master_enabled = true, .direct_control = 0x0100 | select };
+                audio.fifos[0].count = @intCast(queued);
+                audio.fifos[0].output_bytes = @intCast(output);
+                const quiet = audio.clocksBeforeRefill();
+                try std.testing.expectEqual(std.math.maxInt(u8), quiet[1 - timer]);
+                for (0..quiet[timer]) |_| try std.testing.expectEqual(0, audio.clockFifos(overflow));
+                try std.testing.expectEqual(1, audio.clockFifos(overflow));
+            }
         }
     }
 }

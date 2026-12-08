@@ -73,15 +73,36 @@ pub fn cyclesUntilOverflow(self: *const Timers) u64 {
     return self.until_overflow;
 }
 
-/// Lower bound on successive overflows of each active timer when no timer can raise an IRQ.
-pub fn quietOverflowPeriod(self: *const Timers) ?u64 {
-    var period: u64 = no_deadline;
-    for (self.channels) |timer| {
-        if (timer.control & 0x80 == 0) continue;
-        if (timer.control & 0x44 != 0) return null;
-        period = @min(period, (@as(u64, 0x10000) - timer.reload) * prescalers[timer.control & 3]);
+/// A RAM poll can run across overflows that cannot trigger an IRQ or FIFO DMA.
+pub fn cyclesUntilIrqOrFifoRefill(self: *const Timers, quiet_clocks: [2]u8) u64 {
+    var earliest: u64 = no_deadline;
+    var has_clock = false;
+    for (self.channels, 0..) |timer, index| {
+        if (timer.control & 0x80 == 0) {
+            has_clock = false;
+            continue;
+        }
+        if (timer.control & 4 != 0) {
+            // A disconnected cascade never ticks. Keep clocked cascades on the ordinary horizon.
+            if (has_clock) return self.until_overflow;
+            continue;
+        }
+        has_clock = true;
+        const first = self.cyclesToOverflow(timer) - self.pending_cycles;
+        if (timer.control & 0x40 != 0) earliest = @min(earliest, first);
+        if (index < quiet_clocks.len and quiet_clocks[index] != std.math.maxInt(u8)) {
+            const period = (@as(u64, 0x10000) - timer.reload) * prescalers[timer.control & 3];
+            earliest = @min(earliest, first + period * quiet_clocks[index]);
+        }
     }
-    return if (period == no_deadline) null else period;
+    return earliest;
+}
+
+fn cyclesToOverflow(self: *const Timers, timer: Timer) u64 {
+    const ticks = @as(u64, 0x10000) - timer.counter;
+    const period = prescalers[timer.control & 3];
+    const phase = (@as(u16, self.divider) + timer.startup) % period;
+    return timer.startup + ticks * period - phase;
 }
 
 // Cascade timers only tick when a clock-driven timer overflows.
@@ -89,10 +110,7 @@ pub fn nextOverflow(self: *const Timers) u64 {
     var earliest: u64 = std.math.maxInt(u64);
     for (self.channels) |timer| {
         if (timer.control & 0x80 == 0 or timer.control & 4 != 0) continue;
-        const ticks = @as(u64, 0x10000) - timer.counter;
-        const period = prescalers[timer.control & 3];
-        const phase = (@as(u16, self.divider) + timer.startup) % period;
-        earliest = @min(earliest, timer.startup + ticks * period - phase);
+        earliest = @min(earliest, self.cyclesToOverflow(timer));
     }
     return earliest;
 }
@@ -178,6 +196,20 @@ test "timer reload writes do not replace a running counter and overflow cascades
     try std.testing.expectEqual(@as(u14, 0x18), timers.advance(1));
     try std.testing.expectEqual(@as(u16, 0xFFFD), timers.read(u16, base));
     try std.testing.expectEqual(@as(u14, 0x18), timers.advance(6));
+}
+
+test "RAM poll deadlines distinguish timer IRQs and FIFO clocks" {
+    var timers: Timers = .{};
+    timers.write(u32, base, 0x00c1_fc00);
+    timers.write(u32, base + 4, 0x0080_fc00);
+    timers.write(u32, base + 12, 0x0084_0000); // No input from the disabled timer 2.
+    _ = timers.advance(100);
+    try std.testing.expectEqual(925, timers.cyclesUntilOverflow());
+    const unused = std.math.maxInt(u8);
+    try std.testing.expectEqual(925 + 15 * 1024, timers.cyclesUntilIrqOrFifoRefill(.{ unused, 15 }));
+    try std.testing.expectEqual(65536 - 100, timers.cyclesUntilIrqOrFifoRefill(.{ unused, unused }));
+    timers.write(u32, base + 8, 0x0084_fff0); // Now timer 1 also clocks a cascade.
+    try std.testing.expectEqual(925, timers.cyclesUntilIrqOrFifoRefill(.{ unused, 15 }));
 }
 
 test "all timer prescalers retain fractional cycles and disabled timers stop" {

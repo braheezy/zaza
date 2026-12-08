@@ -722,6 +722,30 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 self.instruction_address = target;
                 run.cycles += 3 * fetch_cycles;
                 run.steps += 1;
+                const stereo = @import("arm_stereo_accumulate.zig");
+                if (region == .iwram and unbanked and word == stereo.backedge) {
+                    const mixed = stereo.repeat(
+                        self,
+                        bus,
+                        target,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
+                } else if (region == .iwram and unbanked and word == stereo.clamp_backedge) {
+                    const clamped = stereo.clampToBytes(
+                        self,
+                        bus,
+                        target,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += clamped.steps;
+                    run.cycles += clamped.cycles;
+                }
                 continue;
             }
         } else if (word & 0x0C00_0000 == 0x0400_0000) {
@@ -1131,8 +1155,10 @@ pub inline fn isSingleTransfer(word: u32) bool {
 }
 
 test {
+    _ = @import("arm_bios_backref.zig");
     _ = @import("arm_fade_wait.zig");
     _ = @import("arm_scanline_scroll.zig");
+    _ = @import("arm_stereo_accumulate.zig");
 }
 
 /// Specialize the common immediate word form while sharing the address and writeback rules.
@@ -1363,6 +1389,19 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
                 nonsequential = false;
                 run.cycles += 3;
                 run.steps += 1;
+                const backref = @import("arm_bios_backref.zig");
+                if (word == backref.backedge) {
+                    const copied = backref.repeat(
+                        self,
+                        bus,
+                        target,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += copied.steps;
+                    run.cycles += copied.cycles;
+                }
                 continue;
             }
         } else if (word & 0x0e00_0000 == 0x0800_0000) {

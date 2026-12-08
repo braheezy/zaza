@@ -445,15 +445,8 @@ noinline fn extendRamPoll(
             (channel.trigger() == .immediate or channel.trigger() == .hblank)) return 0;
     }
     var until_event = @min(frame_end - self.elapsed_cycles, bus.serial.cyclesUntilCompletion());
-    const overflow = bus.timers.cyclesUntilOverflow();
-    if (overflow < until_event) {
-        // Timers still clock the sound FIFOs during advanceClock. A poll can span
-        // their overflows until an interrupt or a FIFO refill can claim the CPU bus.
-        var interval = overflow;
-        if (bus.timers.quietOverflowPeriod()) |period| {
-            interval +|= period * bus.audio.clocksBeforeRefill();
-        }
-        until_event = @min(until_event, interval);
+    if (bus.timers.cyclesUntilOverflow() < until_event) {
+        until_event = @min(until_event, bus.timers.cyclesUntilIrqOrFifoRefill(bus.audio.clocksBeforeRefill()));
     }
     const compare: u64 = bus.dispstat >> 8;
     if (bus.dispstat & (1 << 5) != 0 and compare < timing.lines_per_frame) {
@@ -1857,7 +1850,8 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         0xfe, 0xe7, // B to self
     };
     const bios = [_]u8{0} ** Bus.bios_size_bytes;
-    for ([_]bool{ false, true }) |vblank_dma| {
+    for (0..3) |scenario| {
+        const vblank_dma = scenario != 0;
         var batched: Machine = undefined;
         batched.initCartridgeWithBios(&rom, &bios);
         const bus = &batched.bus;
@@ -1868,11 +1862,18 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         if (vblank_dma) {
             // HBlank sets IF every line, but IE masks it throughout this RAM wait.
             bus.writeData(u16, Bus.dispstat_address, 1 << 4);
-            // Timer 0 clocks FIFO A every 512 cycles without raising an interrupt.
+            // The FIFO timer can tick quietly even while another timer has an IRQ armed.
             bus.audio.master_enabled = true;
-            bus.audio.direct_control = 0x0100;
             for (0..8) |_| bus.audio.write(u32, 0x0400_00a0, 0x1234_5678);
-            bus.timers.write(u32, 0x0400_0100, 0x0080_fe00);
+            if (scenario == 1) {
+                bus.audio.direct_control = 0x0100;
+                bus.timers.write(u32, 0x0400_0100, 0x0080_fe00);
+            } else {
+                bus.audio.direct_control = 0x0500;
+                bus.timers.write(u32, 0x0400_0100, 0x00c1_fc00);
+                bus.timers.write(u32, 0x0400_0104, 0x0080_fe00);
+                bus.timers.write(u32, 0x0400_010c, 0x0084_0000);
+            }
             bus.writeData(u32, Bus.ewram_base, 1);
             bus.writeData(u32, 0x0400_00D4, Bus.ewram_base);
             bus.writeData(u32, 0x0400_00D8, address);
