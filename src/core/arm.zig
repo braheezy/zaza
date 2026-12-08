@@ -1131,6 +1131,7 @@ pub inline fn isSingleTransfer(word: u32) bool {
 }
 
 test {
+    _ = @import("arm_fade_wait.zig");
     _ = @import("arm_scanline_scroll.zig");
 }
 
@@ -1295,11 +1296,25 @@ fn runRomTransferSpan(
         run.steps += 1;
         fetch_total += fetch;
         run.cycles += @as(u64, fetch) + data_cycles + internal;
-        if (branch and word == 0x1afffffb) {
-            const extra = @import("arm_word_copy.zig").repeat(cpu, bus, next_pc, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo);
-            run.steps += extra.steps;
-            run.cycles += extra.cycles;
-            fetch_total += extra.fetch;
+        if (branch) {
+            const fade = @import("arm_fade_wait.zig");
+            switch (word) {
+                0x1afffffb => {
+                    const extra = @import("arm_word_copy.zig").repeat(cpu, bus, next_pc, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo);
+                    run.steps += extra.steps;
+                    run.cycles += extra.cycles;
+                    fetch_total += extra.fetch;
+                },
+                fade.fade_in_branch, fade.fade_out_branch => {
+                    const extra = if (word == fade.fade_in_branch)
+                        fade.repeat(cpu, bus, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo, true)
+                    else
+                        fade.repeat(cpu, bus, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo, false);
+                    run.steps += extra.steps;
+                    run.cycles += extra.cycles;
+                },
+                else => {},
+            }
         }
     }
     if (run.steps != 0) {
