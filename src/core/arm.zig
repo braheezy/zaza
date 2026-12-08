@@ -665,8 +665,22 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const unbanked = self.mode() == .system or self.mode() == .user;
     const alu = ArmAlu.init(self, unbanked);
     const jit = @import("jit/cache.zig");
+    const bitmap_blit = @import("arm_bitmap_blit.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        if (region == .iwram and unbanked and bitmap_blit.starts(queue)) {
+            const drawn = bitmap_blit.repeat(
+                self,
+                bus,
+                self.instruction_address,
+                queue,
+                limit - run.steps,
+                budget - run.cycles,
+            );
+            run.steps += drawn.steps;
+            run.cycles += drawn.cycles;
+            if (drawn.steps != 0) continue;
+        }
         if (cache) |native| {
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
                 run.steps += part.steps;
