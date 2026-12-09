@@ -99,7 +99,19 @@ pub fn cyclesUntilIrqOrFifoRefill(self: *const Timers, quiet_clocks: [2]u8) u64 
 }
 
 fn cyclesToOverflow(self: *const Timers, timer: Timer) u64 {
-    const ticks = @as(u64, 0x10000) - timer.counter;
+    return self.cyclesToTicks(timer, @as(u64, 0x10000) - timer.counter);
+}
+
+/// Time to the requested tick after sampling a free-running timer's counter.
+pub fn cyclesUntilTicks(self: *const Timers, index: u2, ticks: u16) u64 {
+    const timer = self.channels[index];
+    std.debug.assert(self.pending_cycles == 0);
+    std.debug.assert(timer.control & 0x84 == 0x80);
+    std.debug.assert(ticks != 0);
+    return self.cyclesToTicks(timer, ticks);
+}
+
+inline fn cyclesToTicks(self: *const Timers, timer: Timer, ticks: u64) u64 {
     const period = prescalers[timer.control & 3];
     const phase = (@as(u16, self.divider) + timer.startup) % period;
     return timer.startup + ticks * period - phase;

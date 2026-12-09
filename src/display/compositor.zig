@@ -421,12 +421,11 @@ pub const Display = struct {
             self.textFetch().fetchTextLine(&backgrounds, text_pixels, latch, enabled);
             return .{ .indexed = &text_pixels[layer] };
         }
-        return self.bitmapRowSource(y, mosaic);
+        return self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic));
     }
 
     /// Return a contiguous source row for a unit-step Mode 3 or Mode 4 background.
-    fn bitmapRowSource(self: Display, y: usize, mosaic: u16) ?RowSource {
-        const bg = AffineLine.init(self.registers, 0, y, mosaic);
+    fn bitmapRowSource(self: Display, bg: AffineLine) ?RowSource {
         if (bg.dx != 256 or bg.dy != 0 or bg.mosaic_width != 1) return null;
         const source_y = bg.start_y >> 8;
         if (bg.start_x >> 8 != 0 or source_y < 0 or source_y >= video.height) return null;
@@ -448,7 +447,7 @@ pub const Display = struct {
     ) bool {
         if (effect.control & 0x84 != 0x84 or effect.brightness == 0) return false;
         if (self.control & 0xE400 != 0x0400 or self.bg_pixel_mask != null) return false;
-        const source = self.bitmapRowSource(y, mosaic) orelse return false;
+        const source = self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic)) orelse return false;
         if (self.control & 0x1000 != 0 and Sprites.hasObjectCandidates(self.oam, y)) return false;
 
         const brighten = effect.control & 0x40 == 0;
@@ -484,7 +483,8 @@ pub const Display = struct {
         backdrop: Pixel,
         effect: Effects,
     ) void {
-        if (self.control & 7 <= 2) indexed: {
+        const mode = self.control & 7;
+        if (mode <= 2) indexed: {
             var ranks: [4]u8 = @splat(absent_rank);
             for (backgrounds, 0..) |layer, i| {
                 if (layer) |bg| {
@@ -501,6 +501,15 @@ pub const Display = struct {
             }
             self.composeIndexedEffects(row, ranks, bg_indices, objects, effect);
             return;
+        }
+        if (mode == 4) {
+            if (affine[0]) |bg| {
+                if (self.bitmapRowSource(bg)) |source| {
+                    bg_indices[2] = source.indexed.*;
+                    self.composeIndexedEffects(row, .{ absent_rank, absent_rank, bg.rank, absent_rank }, bg_indices, objects, effect);
+                    return;
+                }
+            }
         }
         for (row, objects, 0..) |*output, object, x| {
             var mask = self.windowMask(x, object.window);
@@ -1043,14 +1052,16 @@ test "Mode 4 fades preserve backdrop, sprite alpha and window effects" {
     for (0..128) |i| oam[8 * i + 1] = 2;
     std.mem.writeInt(u16, oam[0..2], 0x0400, .little); // Semitransparent OBJ.
     std.mem.writeInt(u16, oam[4..6], 512, .little);
+    std.mem.writeInt(u16, oam[8..10], 0x0800, .little); // OBJ window.
+    std.mem.writeInt(u16, oam[10..12], 4, .little);
+    std.mem.writeInt(u16, oam[12..14], 512, .little);
     var regs: DisplayRegisters = .{};
     regs.write(0x0400_000C, 1); // BG2 behind OBJ.
-    regs.write(0x0400_0020, 256);
     regs.write(0x0400_0052, 0x0808);
     regs.write(0x0400_0048, 0x34); // Both layers and effects inside WIN0.
-    regs.write(0x0400_004A, 0x14); // Both layers outside, effects disabled.
-    var display: Display = .{
-        .control = 0x3404,
+    regs.write(0x0400_004A, 0x3414); // Effects allowed in OBJ window, disabled outside.
+    const display: Display = .{
+        .control = 0xB404,
         .green_swap = true,
         .vertical_windows = .{ .active = .{ true, false } },
         .registers = &regs,
@@ -1058,20 +1069,23 @@ test "Mode 4 fades preserve backdrop, sprite alpha and window effects" {
         .palette = &palette,
         .oam = &oam,
     };
-    const visible: [video.width]u8 = @splat(0x0f);
     // Full-width and partial windows exercise uniform and per-pixel masks.
     for ([_]u16{ 240, 5 }) |end| {
         regs.write(0x0400_0040, end);
-        for ([_]u16{ 0x00bf, 0x00ff, 0x24ff, 0x00c4 }) |targets| {
+        for ([_]u16{ 0x00bf, 0x00ff, 0x24ff, 0x00c4, 0x3f40 }) |targets| {
             regs.write(0x0400_0050, targets);
             for (0..17) |level| {
                 regs.write(0x0400_0054, @intCast(level));
-                display.bg_pixel_mask = null;
+                regs.write(0x0400_0020, 256);
+                regs.write(0x0400_0028, 0);
                 var actual: [video.width]video.Rgb = undefined;
                 var expected: @TypeOf(actual) = undefined;
                 var latch: u16 = 0xabcd;
                 display.renderLine(0, &actual, &latch);
-                display.bg_pixel_mask = &visible;
+                // A step of 255 with this fractional origin samples the same
+                // columns but uses the general affine compositor.
+                regs.write(0x0400_0020, 255);
+                regs.write(0x0400_0028, video.width - 1);
                 display.renderLine(0, &expected, &latch);
                 try std.testing.expectEqualSlices(video.Rgb, &expected, &actual);
                 try std.testing.expectEqual(@as(u16, 0xabcd), latch);

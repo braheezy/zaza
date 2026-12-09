@@ -1,4 +1,4 @@
-agent/*
+agents/replays
 zig-out/
 CPU-TEST-RESOURCES.md
 *.pdf

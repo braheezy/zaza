@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Street Racing Syndicate | Batching the Thumb timer poll raised 3,000-frame opening throughput from 802 to 3,708 FPS against mGBA's 2,181. Compositing horizontal Mode 4 rows as indexed pixels raised the first racing segment from 1,128 to 1,359 FPS against mGBA's 1,476. [Profiles, gameplay replay, and verification](performance-experiments-archive.md#thumb-timer-pacing-in-street-racing-syndicate) |
 | Yu-Gi-Oh! Worldwide Edition | Streaming VRAM register-list stores and batching the title screen’s Thumb copy loop raised 3,000-frame throughput from 4,572 to 8,884 FPS against mGBA’s 6,860. [Profile and verification](performance-experiments-archive.md#thumb-vram-copies-in-yu-gi-oh-worldwide-edition) |
 | Kim Possible 2 – Drakken’s Demise | Batching an ARM poll of a cascaded timer raised 3,000-frame throughput from 2,506 to 3,207 FPS against mGBA’s 4,186. The animated intro accounted for nearly all of the original gap. [Phase timings, profile and output checks](performance-experiments-archive.md#cascaded-timer-polling-in-kim-possible-2) |
 | Moto Racer Advance | Batching IWRAM ARM scanline polls at the VCOUNT read raised 3,000-frame throughput from 1,361 to 4,093 FPS against mGBA’s 2,925. [Profile, timing and output checks](performance-experiments-archive.md#iwram-arm-scanline-polls-in-moto-racer-advance) |
