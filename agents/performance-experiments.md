@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Moto Racer Advance | Batching IWRAM ARM scanline polls at the VCOUNT read raised 3,000-frame throughput from 1,361 to 4,093 FPS against mGBA’s 2,925. [Profile, timing and output checks](performance-experiments-archive.md#iwram-arm-scanline-polls-in-moto-racer-advance) |
 | Atomic Betty | Batching the four-instruction ARM cartridge poll of the VBlank flag raised 3,000-frame throughput from 1,615 to 5,633 FPS against mGBA’s 6,100. [Profile and verification](performance-experiments-archive.md#arm-vblank-polling-in-atomic-betty) |
 | Piglet’s Big Game | Preserving scanline cache entries across same-value VRAM stores raised 3,000-frame throughput from 6,720 to 7,785 FPS against mGBA’s 9,684. Checking for the IRQ mixer sequence inside ARM block-transfer dispatch then brought Piglet’s to 0.98× mGBA. [VRAM write counts](performance-experiments-archive.md#same-value-vram-stores-in-piglets-big-game) · [Mixer timings and controls](performance-experiments-archive.md#irq-channel-mixing-in-piglets-big-game) |
 | Scooby-Doo + Scooby-Doo 2 | Batching the indexed ARM blitter at loop entry raised 3,000-frame selector throughput from 1,542 to 2,278 FPS against mGBA’s 2,209. [Profile and verification](performance-experiments-archive.md#batching-the-indexed-bitmap-blit-in-the-scooby-doo-two-pack) |

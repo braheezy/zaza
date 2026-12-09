@@ -1095,6 +1095,60 @@ test "ARM cartridge VBlank polls match timed execution at LCD edges and HBlank D
     }
 }
 
+test "IWRAM ARM VCOUNT polls match timed stepping across scanline edges" {
+    const std = @import("std");
+    const cases = [_]struct { branch: u32, edge: u64 }{
+        .{ .branch = 0x8aff_fffb, .edge = timing.cycles_per_frame }, // BHI, line 227 to 0.
+        .{ .branch = 0x9aff_fffb, .edge = 161 * timing.cycles_per_line }, // BLS, line 160 to 161.
+    };
+    for (cases) |case| {
+        const words = [_]u32{
+            0xe1d2_10b6, // LDRH r1,[r2,#6].
+            0xe201_10ff, // AND r1,r1,#255.
+            0xe351_00a0, // CMP r1,#160.
+            case.branch,
+            0xe3a0_402a, // MOV r4,#42.
+            0xeaff_fffe, // B to self.
+            0,
+            0,
+        };
+        var batched: Machine = undefined;
+        batched.initCartridge(&.{});
+        const bus = &batched.bus;
+        for (words, 0..) |word, index| {
+            std.mem.writeInt(u32, bus.iwram[index * 4 ..][0..4], word, .little);
+        }
+        batched.advanceClock(case.edge - 204);
+        bus.writeData(u32, 0x0400_0100, 0x0080_ff80); // Timer overflows during the poll.
+        batched.cpu.registers[2] = Bus.dispcnt_address;
+        batched.cpu.instruction_address = Bus.iwram_base;
+        batched.cpu.refillArmPipeline(bus);
+        // The old load retires once, then the branch must fetch the replacement.
+        var rewritten = batched;
+        std.mem.writeInt(u32, rewritten.bus.iwram[0..4], 0xe3a0_402b, .little); // MOV r4,#43.
+        var rewritten_reference = rewritten;
+        const rewritten_steps = try rewritten.stepBatch(8);
+        for (0..rewritten_steps) |_| try rewritten_reference.stepTimed();
+        try std.testing.expectEqual(@as(usize, 8), rewritten_steps);
+        try std.testing.expectEqualDeep(rewritten_reference.cpu, rewritten.cpu);
+        try std.testing.expectEqualDeep(rewritten_reference.bus, rewritten.bus);
+        try std.testing.expectEqual(@as(u32, 43), rewritten.cpu.registers[4]);
+
+        var reference = batched;
+        for (0..24) |index| {
+            const steps = try batched.stepBatch(33);
+            if (index == 0) try std.testing.expectEqual(@as(usize, 33), steps);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            if (batched.cpu.registers[4] == 42) break;
+        } else return error.ExpectedScanlinePollExit;
+        try std.testing.expectEqual(@as(u32, @intCast(case.edge / timing.cycles_per_line %
+            timing.lines_per_frame)), batched.cpu.registers[1]);
+    }
+}
+
 test "an uninterrupted CPU batch stops at the first display edge" {
     const std = @import("std");
     const rom = [_]u8{ 0xFE, 0xFF, 0xFF, 0xEA }; // B to self.

@@ -894,7 +894,23 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 } else {
                     run.cycles += @call(.never_inline, runArmRamTransfer, .{
                         self, bus, word, true, data_budget,
-                    }) orelse break;
+                    }) orelse {
+                        const vcount_poll = @import("arm_vcount_poll.zig");
+                        if (region != .iwram) break;
+                        if (word & vcount_poll.load_mask != vcount_poll.load_opcode) break;
+                        const polled = vcount_poll.repeat(
+                            self,
+                            bus,
+                            pc,
+                            queue,
+                            limit - run.steps,
+                            budget - run.cycles,
+                        );
+                        if (polled.steps == 0) break;
+                        run.steps += polled.steps;
+                        run.cycles += polled.cycles;
+                        continue;
+                    };
                 }
             }
         } else break;
