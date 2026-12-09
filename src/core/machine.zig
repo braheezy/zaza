@@ -18,6 +18,7 @@ const timing = @import("timing.zig");
 const input = @import("input.zig");
 const SaveMemory = @import("../hardware/save_memory.zig");
 const Serial = @import("../hardware/serial.zig");
+const Timers = @import("../hardware/timers.zig");
 
 cpu: Cpu,
 bus: Bus,
@@ -636,6 +637,75 @@ noinline fn repeatArmVBlankPoll(self: *Machine, limit: usize) !usize {
     return @intCast(steps * (1 + repeats));
 }
 
+/// Batch a cascaded timer poll before the next overflow can change its value.
+noinline fn repeatArmCascadePoll(self: *Machine, limit: usize, queue: [2]u32) !usize {
+    const std = @import("std");
+    const cpu = &self.cpu;
+    const bus = &self.bus;
+    const pc = cpu.instruction_address;
+    const offset = pc -% Bus.rom_base;
+    const deadline = bus.batch_deadline;
+    const budget = deadline -| self.elapsed_cycles;
+    const steps = 3;
+    // Bound both the measured iteration and its discarded lookahead fetches.
+    if (limit < 2 * steps or budget <= 128) return 0;
+    if (offset >= 0x0200_0000 or offset + 20 > @min(bus.rom.len, 0x0200_0000)) return 0;
+    if (bus.matrix != null or bus.rtc != null or bus.observed_read != null or
+        bus.immediate_dma_at != null or bus.dma_active) return 0;
+
+    const load = queue[0]; // LDRH value,[base].
+    const compare = queue[1]; // CMP threshold,value, without a shift.
+    const value: u4 = @truncate(load >> 12);
+    const base: u4 = @truncate(load >> 16);
+    const threshold: u4 = @truncate(compare >> 16);
+    if (base == 15 or threshold == 15 or value == 15) return 0;
+    if (value == base or value == threshold) return 0;
+    if (@as(u4, @truncate(compare)) != value) return 0;
+    const address = cpu.readRegister(base);
+    const timer_offset = address -% Timers.base;
+    if (timer_offset >= 16 or timer_offset & 3 != 0) return 0;
+    if (bus.timers.channels[timer_offset / 4].control & 0x84 != 0x84) return 0;
+    const code = bus.rom[offset..][0..12];
+    if (std.mem.readInt(u32, code[0..4], .little) != load or
+        std.mem.readInt(u32, code[4..8], .little) != compare or
+        std.mem.readInt(u32, code[8..12], .little) != 0xcaff_fffc) return 0; // BGT to LDRH.
+
+    const started = self.elapsed_cycles;
+    const fifo = bus.cartridge_prefetch;
+    const nonsequential = bus.next_fetch_nonsequential;
+    const rom_before = bus.rom_fetch_cycles;
+    try self.runArmCascadePollIteration();
+    // Timer reads close ordinary batches. This iteration stayed before the deadline.
+    bus.batch_deadline = deadline;
+    if (cpu.instruction_address != pc or bus.next_fetch_nonsequential != nonsequential or
+        !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
+
+    const period = self.elapsed_cycles - started;
+    const repeats = @min((limit - steps) / steps, (budget - period - 1) / period);
+    if (repeats < 2) return steps;
+
+    // Retire the final iteration normally so its data beat synchronizes the timer.
+    const skipped = repeats - 1;
+    const cycles = skipped * period;
+    bus.rom_fetch_cycles += skipped * (bus.rom_fetch_cycles - rom_before);
+    bus.bus_cycles += cycles - skipped;
+    bus.cpu_internal_cycles += skipped;
+    cpu.internal_cycles += skipped;
+    self.elapsed_cycles += cycles;
+    bus.deferred_cycles += cycles;
+    try self.runArmCascadePollIteration();
+    bus.batch_deadline = deadline;
+    return @intCast(steps * (1 + repeats));
+}
+
+fn runArmCascadePollIteration(self: *Machine) !void {
+    for (0..3) |_| {
+        const elapsed = try self.stepInstruction(.arm, &self.bus);
+        self.elapsed_cycles += elapsed;
+        self.bus.deferred_cycles += elapsed;
+    }
+}
+
 /// Retire ordinary ARM instructions until the device, mapping, or CPU mode needs attention.
 fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, comptime pending_irq: bool) !usize {
     const bus = &self.bus;
@@ -664,6 +734,14 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
             self.elapsed_cycles += span.cycles;
             bus.deferred_cycles += span.cycles;
             if (count == limit) break;
+            const next = self.cpu.pipeline.?;
+            if (next[0] & 0xfff0_0fff == 0xe1d0_00b0 and next[1] & 0xfff0_fff0 == 0xe150_0000) {
+                const polled = try self.repeatArmCascadePoll(limit - count, next);
+                if (polled != 0) {
+                    count += polled;
+                    continue;
+                }
+            }
         }
         if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
             const span = self.cpu.runBiosArm(bus, bus.codeMapping(.bios), limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
@@ -1092,6 +1170,42 @@ test "ARM cartridge VBlank polls match timed execution at LCD edges and HBlank D
             const expected_dma: u32 = if (case.edge == timing.vblank_start) 0x1234_5678 else 0;
             try std.testing.expectEqual(expected_dma, bus.readData(u32, Bus.ewram_base));
         }
+    }
+}
+
+test "ARM cartridge cascade polls match timed reads through a timer overflow" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe1d1_30b0, // LDRH r3,[r1].
+        0xe152_0003, // CMP r2,r3.
+        0xcaff_fffc, // BGT to LDRH.
+        0xe3a0_402a, // MOV r4,#42.
+        0xeaff_fffe, // B to self.
+        0,
+        0,
+    };
+    for ([_]u16{ 0, 0x4314 }) |waitcnt| {
+        var batched: Machine = undefined;
+        batched.initCartridge(std.mem.asBytes(&words));
+        const bus = &batched.bus;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        batched.advanceClock(timing.hblank_start - 280);
+        bus.timers.write(u32, 0x0400_0108, 0x00c0_fd00); // Timer 2 drives timer 3.
+        bus.timers.write(u32, 0x0400_010c, 0x0084_0005);
+        batched.cpu.registers[1] = 0x0400_010c;
+        batched.cpu.registers[2] = 6;
+        batched.cpu.refillArmPipeline(bus);
+        var reference = batched;
+        for (0..48) |index| {
+            const steps = try batched.stepBatch(53);
+            if (index == 0) try std.testing.expect(steps > words.len);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            if (batched.cpu.registers[4] == 42) break;
+        } else return error.ExpectedCascadePollExit;
+        try std.testing.expectEqual(@as(u32, 6), batched.cpu.registers[3]);
     }
 }
 
