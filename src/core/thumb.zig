@@ -9,6 +9,9 @@ const byte_scan = @import("thumb_byte_scan.zig");
 const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
 const conditional_loop = @import("jit/conditional_loop.zig");
+comptime {
+    std.debug.assert(word_copy.cartridge_bytes < 2 * native_loop.min_ops);
+}
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
 const program_counter = Cpu.program_counter;
@@ -236,7 +239,7 @@ inline fn biosThumbOperation(
 const ThumbStep = packed struct(u8) {
     // The runner charges Game Pak cycles after the handler returns.
     // ROM loads carry the number of halfword transfers. Taken branches carry
-    // the byte length of a native-loop candidate, or zero for an ordinary branch.
+    // the byte length of a loop candidate, or zero for an ordinary branch.
     cost: u6 = 0,
     flow: enum(u2) { next, branch, rom_load, handoff } = .next,
 };
@@ -274,7 +277,10 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         var branch = branchRomThumb(self, bus, target);
         const counted = opcode == 0xd100 or opcode == 0xdb00 or opcode == 0xd300 or opcode == 0xdd00 or opcode == 0xd900;
-        if (@import("jit/target.zig").supported and counted and branch.flow == .branch) {
+        if (branch.flow != .branch) return branch;
+        if (opcode == 0xd100 and op == word_copy.copy_branch and word_copy.startsCartridge(bus.rom, target)) {
+            branch.cost = word_copy.cartridge_bytes;
+        } else if (@import("jit/target.zig").supported and counted) {
             branch.cost = nativeLoopBytes(bus.rom, target, op, opcode == 0xd100);
         }
         return branch;
@@ -394,7 +400,7 @@ inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
     return .{ .flow = .branch };
 }
 
-/// Transfer a complete register list when all aligned beats fit in one work RAM bank.
+/// Transfer a complete register list within one RAM mapping or to VRAM.
 fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: bool, comptime load: bool, budget: u64) ?u8 {
     var list: u8 = @truncate(op);
     const link = stack and op & 0x100 != 0;
@@ -405,7 +411,8 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
     const push = stack and !load;
     const start = if (push) base -% (count * 4) else base;
     const region: u8 = @truncate(start >> 24);
-    if (region != 2 and region != 3) return null;
+    const vram = !stack and !load and region == 6;
+    if (region != 2 and region != 3 and !vram) return null;
     const data_cycles = count * timing.ramAccessCycles(u32, region);
     const cycles = data_cycles + @intFromBool(load);
     if (cycles > budget) return null;
@@ -420,7 +427,11 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
             self.registers[reg] = std.mem.readInt(u32, word, .little);
         } else {
             const value = if (!stack and reg == base_reg and offset != 0) writeback else self.registers[reg];
-            std.mem.writeInt(u32, word, value, .little);
+            if (vram) {
+                bus.storeMappedVram(u32, (start & ~@as(u32, 3)) + @as(u32, @intCast(offset)), word, value);
+            } else {
+                std.mem.writeInt(u32, word, value, .little);
+            }
         }
         offset += 4;
     }
@@ -490,7 +501,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
         total.cycles += part.cycles;
         total.edge_cycles = part.edge_cycles;
         total.backedge = part.backedge;
-        if (!@import("jit/target.zig").supported or part.native_bytes == 0) return total;
+        if (part.native_bytes == 0) return total;
         const pc = self.instruction_address;
         const fifo = bus.cartridge_prefetch;
         const window: u2 = @truncate(pc >> 25);
@@ -500,11 +511,22 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
             const offset = @TypeOf(code).offset(pc);
             const internal_before = self.internal_cycles;
             const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
-            const bytes = code.bytes[offset..][0..part.native_bytes];
-            const extra = if (bytes[bytes.len - 1] == 0xd1)
-                native_loop.run(self, bus, pc, bytes, limit - total.steps, deadline - total.cycles, first, sequential)
-            else
-                conditional_loop.run(self, bus, pc, bytes, limit - total.steps, deadline - total.cycles, first, sequential);
+            const room = deadline - total.cycles;
+            const left = limit - total.steps;
+            const extra = if (part.native_bytes == word_copy.cartridge_bytes) copy: {
+                const copied = word_copy.repeatCartridge(self, bus, pc, left, room - 1, .{
+                    .first = first,
+                    .sequential = sequential,
+                    .fifo = fifo,
+                });
+                break :copy native_loop.Run{ .steps = copied.steps, .cycles = copied.cycles, .fetch = copied.fetch };
+            } else if (@import("jit/target.zig").supported) native: {
+                const bytes = code.bytes[offset..][0..part.native_bytes];
+                break :native if (bytes[bytes.len - 1] == 0xd1)
+                    native_loop.run(self, bus, pc, bytes, left, room, first, sequential)
+                else
+                    conditional_loop.run(self, bus, pc, bytes, left, room, first, sequential);
+            } else unreachable;
             const internal = self.internal_cycles - internal_before;
             bus.cpu_internal_cycles += internal;
             bus.bus_cycles += extra.cycles - internal;
@@ -570,7 +592,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
             if (executed.cost != 0) {
                 if (!save_pending and run.cycles + fetch < deadline and run.steps + 1 < limit) {
-                    // Retire the taken branch and publish its refill before invoking native code.
+                    // Retire the taken branch and publish its refill before batching the loop.
                     run.native_bytes = executed.cost;
                     run.backedge = probe and !prefetch;
                     fetch_total += fetch;

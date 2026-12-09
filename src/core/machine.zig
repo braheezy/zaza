@@ -3002,6 +3002,84 @@ test "streamed Thumb copy instructions match timed bus and register updates" {
     }
 }
 
+test "streamed Thumb VRAM register stores match timed writes at VRAM boundaries" {
+    const std = @import("std");
+    const words = [_]u16{
+        0xc309, // STMIA r3!, {r0, r3}. Store the updated base in the second word.
+        0xc003, // STMIA r0!, {r0, r1}. Store the original base in the first word.
+        0x3401, // ADDS r4,#1.
+        0,
+        0,
+    };
+    for ([_]u32{ 0xfffd, 0x17ffd, 0x1a001 }) |offset| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&words));
+            const bus = &batched.bus;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.writeData(u16, Bus.dispcnt_address, 3);
+            const destination = Bus.vram_base + offset;
+            bus.writeData(u32, destination, Bus.vram_base + 0x100);
+            batched.cpu.registers[0] = Bus.vram_base + 0x100;
+            batched.cpu.registers[1] = 0x8765_4321;
+            batched.cpu.registers[3] = destination;
+            batched.cpu.cpsr |= Cpu.thumb_bit;
+            batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+            var reference = batched;
+            for (0..3) |_| {
+                try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+                try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            }
+        }
+    }
+}
+
+test "cartridge Thumb VRAM copy batches match timed execution across HBlank" {
+    const std = @import("std");
+    const words = [_]u16{
+        0xcc03, // LDMIA r4!, {r0, r1}.
+        0xc303, // STMIA r3!, {r0, r1}.
+        0x3a01, // SUBS r2,#1.
+        0x2a00, // CMP r2,#0.
+        0xd1fa, // BNE to LDMIA.
+        0x252a, // MOVS r5,#42.
+        0xe7fe, // B to self.
+        0,
+        0,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var batched: Machine = undefined;
+        batched.initCartridge(std.mem.asBytes(&words));
+        const bus = &batched.bus;
+        batched.advanceClock(timing.hblank_start - 160);
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        for (0..60) |index| {
+            const offset: u32 = @intCast(index * 4);
+            bus.writeData(u32, Bus.iwram_base + offset, 0x1000_0000 + offset);
+        }
+        const destination = Bus.vram_base + 0xffe0;
+        bus.writeData(u32, destination, 0x1000_0000); // One store leaves the word unchanged.
+        batched.cpu.registers[2] = 30;
+        batched.cpu.registers[3] = destination;
+        batched.cpu.registers[4] = Bus.iwram_base;
+        batched.cpu.cpsr |= Cpu.thumb_bit;
+        batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        for (0..16) |_| {
+            const steps = try batched.stepBatch(37);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            if (batched.cpu.registers[5] == 42) break;
+        } else return error.ExpectedThumbCopyExit;
+        try std.testing.expectEqual(@as(u32, 0), batched.cpu.registers[2]);
+    }
+}
+
 test "ARM condition gates undefined instructions and MOV ignores Rn" {
     const std = @import("std");
     const rom = [_]u8{

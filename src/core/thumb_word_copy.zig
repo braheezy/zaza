@@ -1,10 +1,94 @@
-//! Batch BIOS Thumb word copies and fills between device events.
+//! Batch Thumb word copies and fills between device events.
 const std = @import("std");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
 pub const copy_branch = 0xd1fa;
 pub const fill_branch = 0xd1fb;
+pub const cartridge_bytes = 10;
+
+/// The branch already verified that both refill halfwords are backed by ROM.
+pub inline fn startsCartridge(rom: []const u8, pc: u32) bool {
+    const offset = pc & 0x01ff_ffff;
+    const pair = std.mem.readInt(u32, rom[offset..][0..4], .little);
+    return pair & 0xf800_f800 == 0xc000_c800;
+}
+
+const CartridgeRun = struct { steps: usize = 0, cycles: u64 = 0, fetch: u64 = 0 };
+
+/// Fold taken `LDMIA; STMIA; SUBS; CMP; BNE` iterations from IWRAM to VRAM.
+pub noinline fn repeatCartridge(
+    cpu: *Cpu,
+    bus: anytype,
+    pc: u32,
+    limit: usize,
+    budget: u64,
+    clock: struct { first: u8, sequential: u8, fifo: timing.CartridgePrefetch },
+) CartridgeRun {
+    const steps = 5;
+    const offset = pc & 0x01ff_ffff;
+    // All lookahead and refill fetches must use the same Game Pak wait states.
+    if (offset + 14 > bus.rom.len or (pc & 0x1_ffff) + 14 > 0x2_0000) return .{};
+    const code = bus.rom[offset..][0..cartridge_bytes];
+    const load = std.mem.readInt(u16, code[0..2], .little);
+    const store = std.mem.readInt(u16, code[2..4], .little);
+    const list: u8 = @truncate(load);
+    if (load & 0xf800 != 0xc800 or store & 0xf8ff != 0xc000 | @as(u16, list)) return .{};
+    if (@popCount(list) != 2) return .{};
+    const subtract = std.mem.readInt(u16, code[4..6], .little);
+    const counter: u3 = @truncate(subtract >> 8);
+    if (subtract & 0xf8ff != 0x3801) return .{};
+    if (std.mem.readInt(u16, code[6..8], .little) != 0x2800 | (@as(u16, counter) << 8)) return .{};
+    if (std.mem.readInt(u16, code[8..10], .little) != copy_branch) return .{};
+
+    const source: u3 = @truncate(load >> 8);
+    const destination: u3 = @truncate(store >> 8);
+    const cursor_mask = (@as(u8, 1) << source) | (@as(u8, 1) << destination) |
+        (@as(u8, 1) << counter);
+    if (@popCount(cursor_mask) != 3 or list & cursor_mask != 0) return .{};
+    const remaining = cpu.registers[counter];
+    const from = cpu.registers[source];
+    const to = cpu.registers[destination];
+    if (remaining < 3 or from >> 24 != 3 or to >> 24 != 6 or (from | to) & 3 != 0) return .{};
+
+    // Two IWRAM beats and an internal clock for the load, four VRAM store clocks.
+    const data = [_]u8{ 3, 4, 0, 0, 0 };
+    const refill = clock.first + clock.sequential;
+    var fetch: u64 = 3 * @as(u64, clock.first) + 4 * @as(u64, clock.sequential);
+    if (bus.prefetchEnabled()) {
+        var fifo = clock.fifo;
+        var address = pc + 4;
+        var nonsequential = false;
+        fetch = 0;
+        for (data) |cycles| {
+            const miss = if (nonsequential) clock.first else clock.sequential;
+            fetch += fifo.fetch(u16, address, .sequential, miss, clock.sequential);
+            fifo.advance(cycles);
+            nonsequential = cycles != 0;
+            address += 2;
+        }
+        fetch += fifo.fetch(u32, pc, .nonsequential, refill, clock.sequential);
+        std.debug.assert(std.meta.eql(fifo, clock.fifo));
+    }
+    const cycles = fetch + 7;
+    const copies: u32 = @intCast(@min(limit / steps, budget / cycles, remaining - 1));
+    if (copies < 2) return .{};
+    const input = bus.ramWordSpan(from, copies * 2) orelse return .{};
+    const output = bus.ramWordSpan(to, copies * 2) orelse return .{};
+    bus.copyMappedVram(u32, to, output, input);
+    const low: u3 = @intCast(@ctz(list));
+    const high: u3 = @intCast(7 - @clz(list));
+    const bytes = copies * 8;
+    cpu.registers[low] = std.mem.readInt(u32, input[bytes - 8 ..][0..4], .little);
+    cpu.registers[high] = std.mem.readInt(u32, input[bytes - 4 ..][0..4], .little);
+    cpu.registers[source] = from + bytes;
+    cpu.registers[destination] = to + bytes;
+    cpu.registers[counter] = remaining - copies;
+    cpu.writeFlags(Cpu.addWithCarry(remaining - copies, ~@as(u32, 0), true).flags);
+    cpu.internal_cycles += copies;
+    bus.iwram_data_cycles += 2 * @as(u64, copies);
+    return .{ .steps = copies * steps, .cycles = copies * cycles, .fetch = copies * fetch };
+}
 
 /// A taken BNE refills the queue at NOP; CMP dest,end; [LDMIA]; STMIA; BNE.
 pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, queue: [2]u32, branch: u16, limit: usize, budget: u64) Cpu.InstructionRun {
