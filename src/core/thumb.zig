@@ -5,12 +5,15 @@ const std = @import("std");
 const timing = @import("timing.zig");
 const arm = @import("arm.zig");
 const halfword_copy = @import("thumb_halfword_copy.zig");
+const halfword_fill = @import("thumb_halfword_fill.zig");
 const byte_scan = @import("thumb_byte_scan.zig");
 const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
 const conditional_loop = @import("jit/conditional_loop.zig");
 comptime {
     std.debug.assert(word_copy.cartridge_bytes < 2 * native_loop.min_ops);
+    std.debug.assert(halfword_fill.cartridge_candidate < 2 * native_loop.min_ops);
+    std.debug.assert(halfword_fill.cartridge_candidate != word_copy.cartridge_bytes);
 }
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
@@ -239,7 +242,7 @@ inline fn biosThumbOperation(
 const ThumbStep = packed struct(u8) {
     // The runner charges Game Pak cycles after the handler returns.
     // ROM loads carry the number of halfword transfers. Taken branches carry
-    // the byte length of a loop candidate, or zero for an ordinary branch.
+    // a loop candidate (a native byte length or a reserved value).
     cost: u6 = 0,
     flow: enum(u2) { next, branch, rom_load, handoff } = .next,
 };
@@ -280,6 +283,8 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
         if (branch.flow != .branch) return branch;
         if (opcode == 0xd100 and op == word_copy.copy_branch and word_copy.startsCartridge(bus.rom, target)) {
             branch.cost = word_copy.cartridge_bytes;
+        } else if (opcode == 0xd100 and op == halfword_fill.back_edge and halfword_fill.startsCartridge(bus.rom, target)) {
+            branch.cost = halfword_fill.cartridge_candidate;
         } else if (@import("jit/target.zig").supported and counted) {
             branch.cost = nativeLoopBytes(bus.rom, target, op, opcode == 0xd100);
         }
@@ -462,7 +467,7 @@ inline fn loadCartridge(
     return .{ .flow = .rom_load, .cost = if (T == u32) 2 else 1 };
 }
 
-const ThumbRun = struct { native_bytes: u6 = 0, backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
+const ThumbRun = struct { loop_candidate: u6 = 0, backedge: bool = false, steps: usize = 0, cycles: u64 = 0, edge_cycles: u64 = 0 };
 
 /// Sample a CPU halfword status read wholly inside the current device interval.
 inline fn streamStatusRead(self: *Cpu, bus: anytype, op: u16, elapsed: u64, remaining: u64) ?ThumbStep {
@@ -501,7 +506,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
         total.cycles += part.cycles;
         total.edge_cycles = part.edge_cycles;
         total.backedge = part.backedge;
-        if (part.native_bytes == 0) return total;
+        if (part.loop_candidate == 0) return total;
         const pc = self.instruction_address;
         const fifo = bus.cartridge_prefetch;
         const window: u2 = @truncate(pc >> 25);
@@ -513,15 +518,18 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
             const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
             const room = deadline - total.cycles;
             const left = limit - total.steps;
-            const extra = if (part.native_bytes == word_copy.cartridge_bytes) copy: {
+            const extra = if (part.loop_candidate == word_copy.cartridge_bytes) copy: {
                 const copied = word_copy.repeatCartridge(self, bus, pc, left, room - 1, .{
                     .first = first,
                     .sequential = sequential,
                     .fifo = fifo,
                 });
                 break :copy native_loop.Run{ .steps = copied.steps, .cycles = copied.cycles, .fetch = copied.fetch };
+            } else if (part.loop_candidate == halfword_fill.cartridge_candidate) fill: {
+                const filled = halfword_fill.repeatCartridge(self, bus, pc, left, room - 1, first, sequential);
+                break :fill native_loop.Run{ .steps = filled.steps, .cycles = filled.cycles, .fetch = filled.fetch };
             } else if (@import("jit/target.zig").supported) native: {
-                const bytes = code.bytes[offset..][0..part.native_bytes];
+                const bytes = code.bytes[offset..][0..part.loop_candidate];
                 break :native if (bytes[bytes.len - 1] == 0xd1)
                     native_loop.run(self, bus, pc, bytes, left, room, first, sequential)
                 else
@@ -593,7 +601,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             if (executed.cost != 0) {
                 if (!save_pending and run.cycles + fetch < deadline and run.steps + 1 < limit) {
                     // Retire the taken branch and publish its refill before batching the loop.
-                    run.native_bytes = executed.cost;
+                    run.loop_candidate = executed.cost;
                     run.backedge = probe and !prefetch;
                     fetch_total += fetch;
                     run.cycles += fetch;

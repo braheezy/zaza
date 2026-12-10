@@ -1,0 +1,81 @@
+//! Batch a Thumb repeat run into consecutive EWRAM halfwords.
+const std = @import("std");
+const Cpu = @import("cpu.zig");
+const timing = @import("timing.zig");
+
+pub const back_edge = 0xd1f5;
+// Reserve a loop candidate value below the shortest native loop.
+pub const cartridge_candidate = 2;
+
+const words = [_]u16{
+    0x803a, // STRH r2,[r7]
+    0x3702, // ADDS r7,#2
+    0x0608, // LSLS r0,r1,#24
+    0x2180, // MOVS r1,#128
+    0x0449, // LSLS r1,r1,#17
+    0x1840, // ADDS r0,r0,r1
+    0x0e01, // LSRS r1,r0,#24
+    0x1600, // ASRS r0,r0,#24
+    0x2801, // CMP r0,#1
+    back_edge,
+};
+const code = blk: {
+    var bytes: [words.len * 2]u8 = undefined;
+    for (words, 0..) |word, index| std.mem.writeInt(u16, bytes[index * 2 ..][0..2], word, .little);
+    break :blk bytes;
+};
+
+/// The branch already verified that both refill halfwords are backed by ROM.
+pub inline fn startsCartridge(rom: []const u8, pc: u32) bool {
+    const offset = pc & 0x01ff_ffff;
+    return std.mem.readInt(u32, rom[offset..][0..4], .little) ==
+        std.mem.readInt(u32, code[0..4], .little);
+}
+
+pub noinline fn repeatCartridge(
+    cpu: *Cpu,
+    bus: anytype,
+    pc: u32,
+    limit: usize,
+    budget: u64,
+    first: u8,
+    sequential: u8,
+) struct { steps: usize = 0, cycles: u64 = 0, fetch: u64 = 0 } {
+    const offset = pc & 0x01ff_ffff;
+    const fetch_span = code.len + 4;
+    if (offset + fetch_span > bus.rom.len or (pc & 0x1_ffff) + fetch_span > 0x2_0000) return .{};
+    if (bus.hasCartridgeGpio() or !std.mem.eql(u8, bus.rom[offset..][0..code.len], &code)) return .{};
+    const address = cpu.registers[7];
+    const region = address >> 24;
+    if (region != 2 or address & 1 != 0) return .{};
+
+    // The branch refills the same queue each time. Only STRH occupies the data bus.
+    const store = timing.ramAccessCycles(u16, 2);
+    const refill = first + sequential;
+    var fetch: u64 = 2 * @as(u64, first) + words.len * @as(u64, sequential);
+    if (bus.prefetchEnabled()) {
+        var fifo = bus.cartridge_prefetch;
+        fetch = fifo.consume(u16, pc + 4);
+        fifo.advance(store);
+        for (1..words.len) |index| fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)));
+        fetch += fifo.fetch(u32, pc, .nonsequential, refill, sequential);
+        std.debug.assert(std.meta.eql(fifo, bus.cartridge_prefetch));
+    }
+    const cycles = fetch + store;
+    const counter: u8 = @truncate(cpu.registers[1]);
+    // The byte counter wraps and the interpreter retires the fall-through iteration.
+    const taken = 0 -% counter;
+    const count: u32 = @intCast(@min(limit / words.len, budget / cycles, taken));
+    if (count < 2) return .{};
+    const target = bus.ramTransferSpan(u16, address, count) orelse return .{};
+    const value: u16 = @truncate(cpu.registers[2]);
+    @memset(std.mem.bytesAsSlice(u16, target), std.mem.nativeToLittle(u16, value));
+
+    const next = counter +% @as(u8, @intCast(count));
+    const signed: i8 = @bitCast(next);
+    cpu.registers[0] = @bitCast(@as(i32, signed));
+    cpu.registers[1] = next;
+    cpu.registers[7] = address + count * 2;
+    cpu.writeFlags(Cpu.addWithCarry(cpu.registers[0], ~@as(u32, 1), true).flags);
+    return .{ .steps = count * words.len, .cycles = count * cycles, .fetch = count * fetch };
+}

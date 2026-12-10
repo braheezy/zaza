@@ -5115,3 +5115,46 @@ The remaining CPU-time gap per frame is largest in frames 2–300, where
 updated Zaza took 85.69 ms and mGBA took 69.10 ms. Match the opening scenes
 before comparing the remaining per-instruction cost in that window.
 [Updated phase timings](../.zig-cache/bench/world-tennis/lcd-phases.log)
+
+### Thumb EWRAM halfword runs in FIFA Soccer 2004
+
+The USA/Europe multilingual ROM (`SHA-1 031204fbbfd00a2ece04eae590596cdf676d9537`)
+stays at the language picker without input. All eight framebuffer checkpoints
+matched mGBA at native color precision. In frames 2–3,000, Zaza used 738 ms
+of process CPU time. mGBA used 526 ms with idle detection, 523 ms with idle
+detection disabled, and 498 ms with video disabled.
+[Language picker](../.zig-cache/bench/fifa-2004/frame-3000.png) ·
+[Phase timings](../.zig-cache/bench/fifa-2004/phases.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/fifa-2004/captures.log)
+
+The ten-instruction Thumb loop at `0x080020D6` accounted for 1,270 of
+4,221 Zaza samples. It expands a repeated halfword and advances a wrapping
+8-bit count. All 226 sampled write addresses were aligned in EWRAM. A second
+fill at `0x080032FA` accounted for 305 samples.
+[Host and guest profile](../.zig-cache/bench/fifa-2004/profile.log) ·
+[Loop disassembly](../.zig-cache/bench/fifa-2004/hot-20.asm) ·
+[Write addresses](../.zig-cache/bench/fifa-2004/operands.log)
+
+The cartridge Thumb runner now batches the repeating halfword stores after
+the taken branch. The run must fit in one EWRAM span and finish before the
+next device event. The fast path preserves the branch refill, wait states,
+counter and flags. [Fill implementation](../src/core/thumb_halfword_fill.zig)
+
+Six warmed, order-rotated 3,000-frame runs measured 3,929 FPS at
+`54504d1`, 5,335 FPS with batching, and 5,448 FPS in mGBA. The median paired
+gain was 36.2%. [Rotated timings](../.zig-cache/bench/fifa-2004/timing.log)
+
+Median paired control throughput changed by −0.63% in Yu-Gi-Oh! Worldwide
+Edition, −1.06% in Street Racing Syndicate, and +1.10% in World Tennis
+Stars over six pairs each. [Control timings](../.zig-cache/bench/fifa-2004/controls.log)
+
+In the updated phase runs, process CPU time for frames 2–3,000 dropped from
+747 to 543 ms. mGBA used 512 ms. A scripted match after language selection
+would measure a separate gameplay workload. [Updated phase timings](../.zig-cache/bench/fifa-2004/fill-phases.log)
+
+All 387 ReleaseFast tests passed. The fill test compares CPU and bus state
+with timed stepping across HBlank DMA and an EWRAM mirror boundary with
+Game Pak prefetch enabled and disabled. FIFA, Yu-Gi-Oh! Worldwide Edition,
+and Street Racing Syndicate each matched stock Zaza at 30 framebuffer
+checkpoints and produced byte-identical final BMPs and full WAV recordings.
+[Output comparisons](../.zig-cache/bench/fifa-2004/verify.log)

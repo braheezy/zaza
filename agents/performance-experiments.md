@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| FIFA Soccer 2004 | Batching Thumb halfword fills in EWRAM raised 3,000-frame language-picker throughput from 3,929 to 5,335 FPS, 97.9% of mGBA's 5,448 FPS. [Profiles, timings, and verification](performance-experiments-archive.md#thumb-ewram-halfword-runs-in-fifa-soccer-2004) |
 | World Tennis Stars | Batching masked ARM VCOUNT polls raised 3,000-frame opening throughput from 2,958 to 4,008 FPS, 91.2% of mGBA's 4,393 FPS. [Profiles, timings, and verification](performance-experiments-archive.md#masked-cartridge-vcount-polls-in-world-tennis-stars) |
 | Super Mario Advance 4 | Batching the IRQ stereo mixer into separate IWRAM buffers raised 3,000-frame opening throughput from 2,986 to 3,384 FPS against mGBA's 4,072. [Profiles, timings, and verification](performance-experiments-archive.md#planar-stereo-mixing-in-super-mario-advance-4) |
 | Driv3r | Batching cartridge ARM byte polls of VCOUNT raised 3,000-frame opening throughput from 2,560 to 3,384 FPS against mGBA's 3,650. The first 800 frames accounted for almost all of the original gap. [Profiles, timings, and verification](performance-experiments-archive.md#cartridge-vcount-byte-polls-in-driv3r) |

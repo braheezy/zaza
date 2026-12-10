@@ -3246,6 +3246,52 @@ test "cartridge Thumb VRAM copy batches match timed execution across HBlank" {
     }
 }
 
+test "cartridge Thumb halfword fills match timed execution across HBlank and EWRAM mirrors" {
+    const std = @import("std");
+    const words = [_]u16{
+        0x803a, 0x3702, 0x0608, 0x2180, 0x0449, 0x1840, 0x0e01, 0x1600, 0x2801, 0xd1f5,
+        0x252a, // MOVS r5,#42.
+        0xe7fe, // B to self.
+        0,
+        0,
+    };
+    const cases = [_]struct { counter: u32, destination: u32 }{
+        .{ .counter = 0x7c, .destination = Bus.ewram_base },
+        .{ .counter = 0xf0, .destination = Bus.ewram_base + 0x3fff8 },
+    };
+    for (cases) |case| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&words));
+            const bus = &batched.bus;
+            batched.advanceClock(timing.hblank_start - 158);
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.writeData(u32, 0x0400_00D4, case.destination);
+            bus.writeData(u32, 0x0400_00D8, Bus.iwram_base);
+            bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // HBlank DMA.
+            batched.cpu.registers[1] = case.counter;
+            batched.cpu.registers[2] = 0x1234_abcd;
+            batched.cpu.registers[7] = case.destination;
+            batched.cpu.cpsr |= Cpu.thumb_bit;
+            batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+            var reference = batched;
+            for (0..64) |_| {
+                const steps = try batched.stepBatch(67);
+                for (0..steps) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+                if (batched.cpu.registers[5] == 42) break;
+            } else return error.ExpectedThumbFillExit;
+            const count: u8 = 1 -% @as(u8, @truncate(case.counter));
+            try std.testing.expectEqual(case.destination + 2 * @as(u32, count), batched.cpu.registers[7]);
+            try std.testing.expectEqual(@as(u32, 1), batched.cpu.registers[1]);
+            try std.testing.expectEqual(@as(u32, 0xabcd_abcd), bus.readData(u32, Bus.iwram_base));
+        }
+    }
+}
+
 test "ARM condition gates undefined instructions and MOV ignores Rn" {
     const std = @import("std");
     const rom = [_]u8{
