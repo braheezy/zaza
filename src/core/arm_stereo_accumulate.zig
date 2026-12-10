@@ -21,6 +21,25 @@ const instructions = [_]u32{
 };
 pub const backedge = instructions[instructions.len - 1];
 
+const planar_sample = [_]u32{
+    0xe080_c424, // ADD r12, r0, r4, LSR #8.
+    0xe1dc_80d0, // LDRSB r8, [r12].
+    0xe1d1_c0f0, // LDRSH r12, [r1].
+    0xe02c_c896, // MLA r12, r6, r8, r12.
+    0xe0c1_c0b2, // STRH r12, [r1], #2.
+    0xe1d2_c0f0, // LDRSH r12, [r2].
+    0xe02c_c897, // MLA r12, r7, r8, r12.
+    0xe0c2_c0b2, // STRH r12, [r2], #2.
+    0xe084_4005, // ADD r4, r4, r5.
+};
+const planar_compare: u32 = 0xe151_0003;
+const planar_backedge: u32 = 0x3aff_fff4;
+const planar_quad_backedge: u32 = 0x3aff_ffd9;
+
+fn planarInstructions(comptime samples: usize) [samples * planar_sample.len + 2]u32 {
+    return planar_sample ** samples ++ [_]u32{ planar_compare, if (samples == 1) planar_backedge else planar_quad_backedge };
+}
+
 const clamp_instructions = [_]u32{
     0xe0d0_c0f2, // LDRSH r12, [r0], #2.
     0xe37c_007f, // CMN r12, #127.
@@ -136,6 +155,99 @@ pub noinline fn repeat(
     return run;
 }
 
+pub inline fn startsPlanar(pair: [2]u32) bool {
+    return pair[0] == planar_sample[0] and pair[1] == planar_sample[1];
+}
+
+/// Accumulate cartridge samples into separate IWRAM channels using the shared ARM register bank.
+pub noinline fn planar(cpu: *Cpu, bus: *Bus, pair: [2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const pc = cpu.instruction_address;
+    return if (bus.iwramWord(pc +% @as(u32, planar_sample.len * 4)) == planar_compare)
+        repeatPlanar(cpu, bus, pc, pair, limit, budget, 1)
+    else
+        repeatPlanar(cpu, bus, pc, pair, limit, budget, 4);
+}
+
+fn repeatPlanar(
+    cpu: *Cpu,
+    bus: *Bus,
+    pc: u32,
+    pair: [2]u32,
+    limit: usize,
+    budget: u64,
+    comptime samples: usize,
+) Cpu.InstructionRun {
+    const words = comptime planarInstructions(samples);
+    // Each signed byte costs one multiply clock plus one MLA cycle per channel.
+    // Three loads complete internally, and two halfword reads and writes use IWRAM.
+    const internal_per_sample = 7;
+    const fixed_cycles = words.len + 2 + samples * (4 + internal_per_sample);
+    if (limit < words.len or budget < fixed_cycles or bus.matrix != null or
+        bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const code = verifiedCode(&words, bus, pc, pair) orelse return .{};
+
+    const left_address = cpu.registers[1];
+    const right_address = cpu.registers[2];
+    const end = cpu.registers[3];
+    if (left_address >> 24 != 3 or right_address >> 24 != 3 or end >> 24 != 3 or
+        (left_address | right_address) & 1 != 0 or end <= left_address) return .{};
+    const groups: usize = @intCast(@min(limit / words.len, (end - left_address - 1) / (2 * samples), budget / fixed_cycles));
+    if (groups == 0) return .{};
+    const count: u32 = @intCast(groups * samples);
+    const left = bus.ramTransferSpan(u16, left_address, count) orelse return .{};
+    const right = bus.ramTransferSpan(u16, right_address, count) orelse return .{};
+    if (overlaps(left, code) or overlaps(right, code)) return .{};
+
+    const source = cpu.registers[0];
+    const stride = cpu.registers[5];
+    const left_gain = cpu.registers[6];
+    const right_gain = cpu.registers[7];
+    var phase = cpu.registers[4];
+    var run: Cpu.InstructionRun = .{};
+    var last_sample: u32 = undefined;
+    var last_mix: u32 = undefined;
+    groups_loop: for (0..groups) |group| {
+        var input: [samples]u32 = undefined;
+        var next_phase = phase;
+        var cycles: u64 = fixed_cycles;
+        // Validate every read and the full group budget before writing either channel.
+        for (&input) |*sample| {
+            const address = source +% (next_phase >> 8);
+            const offset = address & 0x01ff_ffff;
+            if (address < Bus.rom_base or address >= 0x0d00_0000 or offset >= bus.rom.len or
+                bus.gpioRegister(address)) break :groups_loop;
+            sample.* = Cpu.signExtendByte(bus.rom[offset]);
+            cycles += timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(address >> 25));
+            next_phase +%= stride;
+        }
+        if (cycles > budget - run.cycles) break;
+        for (input, 0..) |sample, lane| {
+            const offset = (group * samples + lane) * 2;
+            const left_sample = left[offset..][0..2];
+            const right_sample = right[offset..][0..2];
+            const left_mix = Cpu.signedHalfwordValue(std.mem.readInt(u16, left_sample, .little), 0) +% sample *% left_gain;
+            std.mem.writeInt(u16, left_sample, @truncate(left_mix), .little);
+            last_mix = Cpu.signedHalfwordValue(std.mem.readInt(u16, right_sample, .little), 0) +% sample *% right_gain;
+            std.mem.writeInt(u16, right_sample, @truncate(last_mix), .little);
+            last_sample = sample;
+        }
+        phase = next_phase;
+        run.steps += words.len;
+        run.cycles += cycles;
+    }
+    if (run.steps == 0) return run;
+    const mixed: u32 = @intCast(run.steps / words.len * samples);
+    cpu.registers[1] += mixed * 2;
+    cpu.registers[2] += mixed * 2;
+    cpu.registers[4] = phase;
+    cpu.registers[8] = last_sample;
+    cpu.registers[12] = last_mix;
+    cpu.writeFlags(Cpu.addWithCarry(cpu.registers[1], ~end, true).flags);
+    cpu.internal_cycles += @as(u64, mixed) * internal_per_sample;
+    bus.iwram_data_cycles += @as(u64, mixed) * 4;
+    return run;
+}
+
 /// Convert accumulated signed halfwords to two streams of clipped PCM bytes.
 pub noinline fn clampToBytes(
     cpu: *Cpu,
@@ -193,6 +305,51 @@ inline fn accumulate(bytes: *const [2]u8, product: u32) u32 {
     const old: i32 = std.mem.readInt(i16, bytes, .little);
     const scaled = @as(i32, @bitCast(product)) >> 6;
     return @bitCast(old +% scaled);
+}
+
+test "ARM planar stereo preserves IRQ registers and timing through taken backedges" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x80, 0x70, 0xfe, 0x11, 0x08, 0x2c, 0x55, 0xff } ** 2;
+    inline for (.{ 1, 4 }) |samples| {
+        const words = comptime planarInstructions(samples);
+        const limit = words.len * 3;
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            const bus = &machine.bus;
+            const start = Bus.iwram_base + 0x100;
+            for (words, 0..) |word, index| {
+                std.mem.writeInt(u32, bus.iwram[0x100 + index * 4 ..][0..4], word, .little);
+            }
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            machine.cpu.cpsr = 0xd2;
+            machine.cpu.instruction_address = start;
+            machine.cpu.registers[0] = Bus.rom_base;
+            machine.cpu.registers[1] = Bus.iwram_base + 0x1000;
+            // Exercise ordered updates even when the two output planes alias.
+            machine.cpu.registers[2] = Bus.iwram_base + if (waitcnt == 0) @as(u32, 0x1000) else 0x2000;
+            machine.cpu.registers[3] = machine.cpu.registers[1] + 2 * (samples * 3 + 1);
+            machine.cpu.registers[5] = 1 << 8;
+            machine.cpu.registers[6] = 97;
+            machine.cpu.registers[7] = @bitCast(@as(i32, -83));
+            machine.cpu.refillArmPipeline(bus);
+            var reference = machine;
+            for (0..limit) |_| try reference.stepTimed();
+            const budget = reference.elapsed_cycles;
+            const queue = machine.cpu.pipeline.?;
+            try std.testing.expectEqual(0, repeatPlanar(&machine.cpu, bus, start, queue, limit, 1, samples).steps);
+            const right = machine.cpu.registers[2];
+            machine.cpu.registers[2] = start + @as(u32, @intCast(bus.iwram.len));
+            try std.testing.expectEqual(0, repeatPlanar(&machine.cpu, bus, start, queue, limit, budget, samples).steps);
+            machine.cpu.registers[2] = right;
+            const mixed = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+            try std.testing.expectEqual(limit, mixed.steps);
+            try std.testing.expectEqual(budget, mixed.cycles);
+            bus.advanceWithinDisplayInterval(mixed.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
 }
 
 test "ARM stereo accumulation matches timed stepping through the taken backedge" {

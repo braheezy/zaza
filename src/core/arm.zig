@@ -666,6 +666,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const alu = ArmAlu.init(self, unbanked);
     const jit = @import("jit/cache.zig");
     const bitmap_blit = @import("arm_bitmap_blit.zig");
+    const stereo = @import("arm_stereo_accumulate.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         if (region == .iwram and unbanked and bitmap_blit.starts(queue)) {
@@ -680,6 +681,12 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             run.steps += drawn.steps;
             run.cycles += drawn.cycles;
             if (drawn.steps != 0) continue;
+        }
+        if (region == .iwram and stereo.startsPlanar(queue) and (unbanked or self.mode() == .irq)) {
+            const mixed = stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles);
+            run.steps += mixed.steps;
+            run.cycles += mixed.cycles;
+            if (mixed.steps != 0) continue;
         }
         if (cache) |native| {
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
@@ -736,7 +743,6 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 self.instruction_address = target;
                 run.cycles += 3 * fetch_cycles;
                 run.steps += 1;
-                const stereo = @import("arm_stereo_accumulate.zig");
                 if (region == .iwram and unbanked and word == stereo.backedge) {
                     const mixed = stereo.repeat(
                         self,

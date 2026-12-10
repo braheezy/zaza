@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| Super Mario Advance 4 | Batching the IRQ stereo mixer into separate IWRAM buffers raised 3,000-frame opening throughput from 2,986 to 3,384 FPS against mGBA's 4,072. [Profiles, timings, and verification](performance-experiments-archive.md#planar-stereo-mixing-in-super-mario-advance-4) |
 | Driv3r | Batching cartridge ARM byte polls of VCOUNT raised 3,000-frame opening throughput from 2,560 to 3,384 FPS against mGBA's 3,650. The first 800 frames accounted for almost all of the original gap. [Profiles, timings, and verification](performance-experiments-archive.md#cartridge-vcount-byte-polls-in-driv3r) |
 | LarryBoy and the Bad Apple | Letting the existing ARM mixer batch IWRAM channel records raised 3,000-frame opening throughput from 5,383 to 7,060 FPS against mGBA's 7,622. [Profiles, benchmarks, and verification](performance-experiments-archive.md#iwram-audio-channel-records-in-larryboy-and-the-bad-apple) |
 | Street Racing Syndicate | Batching the Thumb timer poll raised 3,000-frame opening throughput from 802 to 3,708 FPS against mGBA's 2,181. Compositing horizontal Mode 4 rows as indexed pixels raised the first racing segment from 1,128 to 1,359 FPS against mGBA's 1,476. [Profiles, gameplay replay, and verification](performance-experiments-archive.md#thumb-timer-pacing-in-street-racing-syndicate) |
