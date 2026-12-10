@@ -5064,3 +5064,54 @@ All 385 ReleaseFast tests passed. The mixer test compares CPU and bus state with
 Median paired throughput changed by −0.98% on Advance Wars 2 and +2.14% on ziggba interrupts in four pairs per control. Piglet's Big Game measured −2.64% in four pairs and −1.66% in ten additional pairs. [Control timings](../.zig-cache/bench/sma4/entry-timing.log) · [Piglet repeat](../.zig-cache/bench/sma4/entry-controls-repeat.log)
 
 Adding the two phase medians for frames 801–3,000 gives 660 ms of stock Zaza CPU time, 533 ms for the updated build, and 533 ms for mGBA. The cores scroll and animate differently at matching frame numbers in this range. The updated build took 368 ms in frames 2–800 against mGBA's 204 ms. Compare boots from a preformatted battery save to isolate the remaining setup cost. [Updated phase timings](../.zig-cache/bench/sma4/entry-phases.log)
+
+### Reversing against a divider in NASCAR Heat 2002
+
+The USA ROM at `e73d4e8` starts a fresh Arcade race as Steve Park, reverses across the first turn, and holds B and Right into a parking-lane divider from frames 6,373–7,272. Run `zaza-cli replay "$rom" 7272 reverse-wall.png --input-file agents/replays/nascar-reverse-wall.input` using the bundled BIOS. A control releases both buttons from the same state at frame 6,372. A free-reversing control measures the earlier frames 5,473–6,132. [Local input script](replays/nascar-reverse-wall.input) · [Wall checkpoint](../.zig-cache/bench/nascar-heat/reverse-wall-end.png)
+
+Six rotated headless runs per condition gave median wall throughput of 1,791 FPS against the divider, 1,958 FPS after releasing the controls, and 1,903 FPS in free reverse. Timing one frame at a time against the divider gave a 0.86 ms 99th percentile and a 1.05 ms maximum, including the CLI round trip. The sampled host stacks put 89% of the wall segment in CPU and bus work and 5% in the LCD renderer. The cartridge Thumb runner was the largest leaf, with 314 of 1,066 samples. [Headless timings](../.zig-cache/bench/nascar-heat/wall-summary.log) · [Host and guest profiles](../.zig-cache/bench/nascar-heat/wall-profile.log)
+
+On an M3 Pro, a temporary diagnostic build ran the normal desktop game loop with the same inputs and default player settings. It ran frames 1–6,100 before opening the window, then warmed through the approach. Both 900-frame windows produced and submitted every frame at 59.74 FPS, with zero yellow cues. At the wall, core time was 0.77 ms at the 99th percentile and 1.09 ms at maximum. Drawable acquisition through Metal submission took 0.25 ms at the 99th percentile. The longest gap between submissions was 25.2 ms in both runs. The reported drop into the 40s did not occur on this route. [Desktop stage timings](../.zig-cache/bench/nascar-heat/desktop-summary.log)
+
+The next comparison is an export of the exact in-game slowdown from **File → Save Last 30 Seconds for Bug Report…**. A desktop option to play a frame-indexed input file and export producer and submission timings would make this comparison repeatable without a diagnostic build.
+
+### Masked cartridge VCOUNT polls in World Tennis Stars
+
+The USA ROM (`SHA-1 c668815a2ccf0bc6c3816d0947218661437449bc`) spent
+1,046 of 2,117 Zaza profile samples at `0x080003E4–0x080003F0`. It reads
+VCOUNT as a halfword, masks the low byte, and compares it with scanline 159.
+A second loop with the opposite branch condition waits for line 159 to end.
+mGBA took 645 ms of process CPU time in frames 2–3,000, or 651 ms with idle
+detection off and 634 ms with video disabled. At native color precision, the
+cores matched on five of eight framebuffer checkpoints, including all four
+sampled from frames 1,500–3,000.
+[Profile](../.zig-cache/bench/world-tennis/profile.log) ·
+[Phase timings](../.zig-cache/bench/world-tennis/phases.log) ·
+[mGBA idle and PC samples](../.zig-cache/bench/world-tennis/scan-pc.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/world-tennis/captures.log)
+
+The cartridge LCD poll runner now recognizes this four-instruction loop when
+the live address register points to VCOUNT. It measures an ordinary iteration
+and charges the same bus and CPU cycles for repetitions before the next
+scheduled event. The address and threshold registers must remain fixed.
+[ARM LCD poll runner](../src/core/machine.zig#L662)
+
+Six warmed, order-rotated 3,000-frame runs measured 2,958 FPS at
+`e73d4e8`, 4,008 FPS with batching, and 4,393 FPS in mGBA. The median paired
+gain was 35.2%. [Rotated timings](../.zig-cache/bench/world-tennis/timing.log)
+
+Median paired control throughput changed by +0.24% in Driv3r, −1.03% in
+Atomic Betty, and −0.48% in Advance Wars 2 over four pairs each.
+[Control timings](../.zig-cache/bench/world-tennis/timing.log)
+
+All 386 ReleaseFast tests passed. The LCD polling test compares CPU, bus, and
+elapsed cycles with timed stepping across entry to and exit from scanline 159,
+with timer overflows, HBlank DMA, and two wait-state settings. World Tennis
+Stars, Driv3r, and Atomic Betty each matched stock Zaza at 30 framebuffer
+checkpoints and produced byte-identical final BMPs and full WAV captures.
+[Output comparisons](../.zig-cache/bench/world-tennis/verify.log)
+
+The remaining CPU-time gap per frame is largest in frames 2–300, where
+updated Zaza took 85.69 ms and mGBA took 69.10 ms. Match the opening scenes
+before comparing the remaining per-instruction cost in that window.
+[Updated phase timings](../.zig-cache/bench/world-tennis/lcd-phases.log)

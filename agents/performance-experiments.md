@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| World Tennis Stars | Batching masked ARM VCOUNT polls raised 3,000-frame opening throughput from 2,958 to 4,008 FPS, 91.2% of mGBA's 4,393 FPS. [Profiles, timings, and verification](performance-experiments-archive.md#masked-cartridge-vcount-polls-in-world-tennis-stars) |
 | Super Mario Advance 4 | Batching the IRQ stereo mixer into separate IWRAM buffers raised 3,000-frame opening throughput from 2,986 to 3,384 FPS against mGBA's 4,072. [Profiles, timings, and verification](performance-experiments-archive.md#planar-stereo-mixing-in-super-mario-advance-4) |
 | Driv3r | Batching cartridge ARM byte polls of VCOUNT raised 3,000-frame opening throughput from 2,560 to 3,384 FPS against mGBA's 3,650. The first 800 frames accounted for almost all of the original gap. [Profiles, timings, and verification](performance-experiments-archive.md#cartridge-vcount-byte-polls-in-driv3r) |
 | LarryBoy and the Bad Apple | Letting the existing ARM mixer batch IWRAM channel records raised 3,000-frame opening throughput from 5,383 to 7,060 FPS against mGBA's 7,622. [Profiles, benchmarks, and verification](performance-experiments-archive.md#iwram-audio-channel-records-in-larryboy-and-the-bad-apple) |
