@@ -475,11 +475,12 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
 
 fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel) void {
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
-    const source_step = switch ((channel.control >> 7) & 3) {
-        0 => @sizeOf(T),
+    const source_mode: u2 = @truncate(channel.control >> 7);
+    const source_step = switch (source_mode) {
+        // Treat reserved source mode 3 as incrementing.
+        0, 3 => @sizeOf(T),
         1 => -%@as(u32, @sizeOf(T)),
         2 => 0,
-        else => @panic("Prohibited DMA source mode"),
     };
     const destination_step = switch ((channel.control >> 5) & 3) {
         1 => -%@as(u32, @sizeOf(T)),
@@ -1787,6 +1788,37 @@ test "HBlank DMA repeats with a running source and a reloaded destination" {
 
     bus.advanceDevices(timing.vblank_start, timing.hblank_start);
     try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
+}
+
+test "VBlank DMA3 with reserved source mode increments and completes" {
+    inline for (.{ u16, u32 }) |T| {
+        const rom = [_]u8{ 0x34, 0x12, 0x78, 0x56, 0xcd, 0xab, 0x01, 0xef };
+        for ([_]u32{ rom_base, iwram_base }) |source| {
+            var bus: Bus = .{ .rom = &rom };
+            const channel = DMA.end - 12;
+            const destination = ewram_base;
+            const first = std.mem.readInt(T, rom[0..@sizeOf(T)], .little);
+            const second = std.mem.readInt(T, rom[@sizeOf(T)..][0..@sizeOf(T)], .little);
+            if (source == iwram_base) {
+                bus.writeData(T, source, first);
+                bus.writeData(T, source + @sizeOf(T), second);
+            }
+            bus.writeData(u32, channel, source);
+            bus.writeData(u32, channel + 4, destination);
+            const control: u16 = if (T == u16) 0xD1E0 else 0xD5E0;
+            bus.writeData(u32, channel + 8, @as(u32, control) << 16 | 2);
+
+            bus.advanceDevices(0, timing.vblank_start - 1);
+            try std.testing.expectEqual(@as(T, 0), bus.readData(T, destination));
+            bus.advanceDevices(timing.vblank_start - 1, 1);
+            try std.testing.expectEqual(first, bus.readData(T, destination));
+            try std.testing.expectEqual(second, bus.readData(T, destination + @sizeOf(T)));
+            try std.testing.expectEqual(source + 2 * @sizeOf(T), bus.dma.channels[3].next_source);
+            try std.testing.expectEqual(destination, bus.dma.channels[3].next_destination);
+            try std.testing.expectEqual(control & ~DMA.enable, bus.readData(u16, channel + 10));
+            try std.testing.expectEqual(@as(u16, 1 << 11), bus.irq_flags);
+        }
+    }
 }
 
 test "DMA3 beats into a bitmap VRAM hole still consume cycles and update the latch" {
