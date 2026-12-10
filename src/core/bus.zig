@@ -1015,9 +1015,8 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
             @as(u32, low orelse 0) | (@as(u32, high orelse 0) << 16);
         return wordLane(T, word, aligned_address);
     }
-    if (romWindow(aligned_address) == null) {
-        std.debug.panic("unmapped {d}-bit read at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
-    }
+    // Unused I/O addresses do not drive the data bus.
+    if (romWindow(aligned_address) == null) return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
     if (self.gpioRegister(aligned_address)) {
         const readable = if (self.solar) |s| s.readable else if (self.rumble) |r| r.readable else if (self.gyro) |g| g.readable else self.rtc.?.readable;
         if (readable) {
@@ -1533,6 +1532,19 @@ test "stores above the memory map consume bus cycles and leave open bus unchange
     try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
     try std.testing.expect(bus.next_fetch_nonsequential);
     try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, 0xFC0A_EE18));
+}
+
+test "unused I/O reads return open bus lanes and charge for each access" {
+    var bus: Bus = .{ .rom = &.{}, .prefetch_word = 0xAABB_CCDD };
+    // The high address hits the same unmapped I/O path as a Thumb word load.
+    const address = 0x0429_0430;
+    try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, address));
+    try std.testing.expectEqual(@as(u16, 0xAABB), bus.readData(u16, address + 2));
+    try std.testing.expectEqual(@as(u8, 0xCC), bus.readData(u8, address + 1));
+    bus.dma_bus_word = 0x1234_5678;
+    try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, address));
+    try std.testing.expectEqual(@as(u64, 4), bus.bus_cycles);
+    try std.testing.expect(bus.next_fetch_nonsequential);
 }
 
 test "WAITCNT masks reserved bits and exposes the prefetch enable bit" {
