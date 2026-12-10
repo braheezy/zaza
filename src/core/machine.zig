@@ -658,14 +658,15 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     return @intCast(3 * (1 + repeats));
 }
 
-/// Repeat a cartridge poll of the VBlank flag before the next device deadline.
-noinline fn repeatArmVBlankPoll(self: *Machine, limit: usize) !usize {
+/// Repeat a cartridge poll of the VBlank flag or VCOUNT before the next device edge.
+noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
     const cpu = &self.cpu;
     const bus = &self.bus;
     const pc = cpu.instruction_address;
     const offset = pc -% Bus.rom_base;
     const steps = 4;
-    const budget = bus.batch_deadline -| self.elapsed_cycles;
+    const deadline = bus.batch_deadline;
+    const budget = deadline -| self.elapsed_cycles;
     // Seven cartridge word accesses, the status read and load completion fit
     // within this bound in the first Game Pak window.
     if (limit < 2 * steps or budget <= 128 or
@@ -675,40 +676,41 @@ noinline fn repeatArmVBlankPoll(self: *Machine, limit: usize) !usize {
     const std = @import("std");
     const code = bus.rom[offset..];
     const queue = cpu.pipeline.?;
-    const literal = queue[0];
+    const setup = queue[0];
     const load = queue[1];
-    // LDR base,[pc,#offset]; LDRH value,[base].
-    if (literal & 0xffff_0003 != 0xe59f_0000 or load & 0xfff0_0fff != 0xe1d0_00b0) return 0;
-    const base: u4 = @truncate(literal >> 12);
+    const base: u4 = @truncate(setup >> 12);
     const value: u4 = @truncate(load >> 12);
     if (base != @as(u4, @truncate(load >> 16)) or base == 15 or value == 15) return 0;
-    const source = offset + 8 + (literal & 0xfff);
-    if (source + 4 > bus.rom.len or source >= 0x0200_0000 or
-        bus.gpioRegister(Bus.rom_base + source) or
-        std.mem.readInt(u32, bus.rom[source..][0..4], .little) != Bus.dispstat_address) return 0;
 
     const check = std.mem.readInt(u32, code[8..12], .little);
-    // TST value,#1 or ANDS dest,value,#1, followed by BEQ or BNE to the literal.
-    if (check & 0xfff0_ffff != 0xe310_0001 and
-        (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15)) return 0;
     if (@as(u4, @truncate(check >> 16)) != value) return 0;
+    if (setup & 0xffff_0fff == 0xe3a0_0301) {
+        // MOV base,#0x04000000; LDRB value,[base,#6]; CMP value,#line.
+        if (load & 0xfff0_0fff != 0xe5d0_0006 or check & 0xfff0_ff00 != 0xe350_0000) return 0;
+    } else {
+        // LDR base,[pc,#offset]; LDRH value,[base]; TST or ANDS of bit zero.
+        if (setup & 0xffff_0003 != 0xe59f_0000 or load & 0xfff0_0fff != 0xe1d0_00b0) return 0;
+        const source = offset + 8 + (setup & 0xfff);
+        if (source + 4 > bus.rom.len or source >= 0x0200_0000 or
+            bus.gpioRegister(Bus.rom_base + source) or
+            std.mem.readInt(u32, bus.rom[source..][0..4], .little) != Bus.dispstat_address) return 0;
+        if (check & 0xfff0_ffff != 0xe310_0001 and
+            (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15)) return 0;
+    }
     const branch = std.mem.readInt(u32, code[12..16], .little);
     if (branch != 0x0aff_fffb and branch != 0x1aff_fffb) return 0;
-    if (std.mem.readInt(u32, code[0..4], .little) != literal or
+    if (std.mem.readInt(u32, code[0..4], .little) != setup or
         std.mem.readInt(u32, code[4..8], .little) != load) return 0;
 
     const fifo = bus.cartridge_prefetch;
     const nonsequential = bus.next_fetch_nonsequential;
     const rom_before = bus.rom_fetch_cycles;
     const internal_before = cpu.internal_cycles;
-    var cycles: u64 = 0;
-    for (0..steps) |_| {
-        const elapsed = try self.stepInstruction(.arm, bus);
-        // The status load flushes deferred cycles before sampling the bus beat.
-        self.elapsed_cycles += elapsed;
-        bus.deferred_cycles += elapsed;
-        cycles += elapsed;
-    }
+    const before = self.elapsed_cycles;
+    try self.stepPollIteration(.arm, steps);
+    // A byte VCOUNT read closes an ordinary batch. The probe fit before the edge.
+    bus.batch_deadline = deadline;
+    const cycles = self.elapsed_cycles - before;
     if (cpu.instruction_address != pc or nonsequential != bus.next_fetch_nonsequential or
         !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
 
@@ -850,7 +852,7 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         if (mapping == .rom) {
             switch (pc -% self.cpu.instruction_address) {
                 8 => count += try self.repeatArmRamPoll(limit - count),
-                12 => count += try self.repeatArmVBlankPoll(limit - count),
+                12 => count += try self.repeatArmLcdPoll(limit - count),
                 else => {},
             }
         }
@@ -1219,16 +1221,20 @@ test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the sam
     }
 }
 
-test "ARM cartridge VBlank polls match timed execution at LCD edges and HBlank DMA" {
+test "ARM cartridge LCD polls match timed execution at display edges and HBlank DMA" {
     const std = @import("std");
-    const cases = [_]struct { check: u32, branch: u32, edge: u64 }{
-        .{ .check = 0xe312_0001, .branch = 0x0aff_fffb, .edge = timing.vblank_start }, // TST; BEQ.
-        .{ .check = 0xe212_3001, .branch = 0x1aff_fffb, .edge = timing.vblank_end }, // ANDS; BNE.
+    const cases = [_]struct { setup: u32, load: u32, check: u32, branch: u32, edge: u64 }{
+        // LDR/LDRH and TST or ANDS of the VBlank bit.
+        .{ .setup = 0xe59f_1010, .load = 0xe1d1_20b0, .check = 0xe312_0001, .branch = 0x0aff_fffb, .edge = timing.vblank_start },
+        .{ .setup = 0xe59f_1010, .load = 0xe1d1_20b0, .check = 0xe212_3001, .branch = 0x1aff_fffb, .edge = timing.vblank_end },
+        // MOV/LDRB and CMP of VCOUNT against 160 or 0.
+        .{ .setup = 0xe3a0_1301, .load = 0xe5d1_2006, .check = 0xe352_00a0, .branch = 0x1aff_fffb, .edge = timing.vblank_start },
+        .{ .setup = 0xe3a0_1301, .load = 0xe5d1_2006, .check = 0xe352_0000, .branch = 0x1aff_fffb, .edge = timing.cycles_per_frame },
     };
     for (cases) |case| {
         const words = [_]u32{
-            0xe59f_1010, 0xe1d1_20b0, // LDR r1,[pc,#16]; LDRH r2,[r1].
-            case.check,  case.branch,
+            case.setup, case.load,
+            case.check, case.branch,
             0xe3a0_402a,          0xeaff_fffe, // MOV r4,#42; B to self.
             Bus.dispstat_address, 0,
         };
@@ -1244,15 +1250,18 @@ test "ARM cartridge VBlank polls match timed execution at LCD edges and HBlank D
             bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // HBlank DMA.
             bus.writeData(u32, 0x0400_0100, 0x0080_ff3f); // Timer overflows during the poll.
             var reference = batched;
-            for (0..64) |_| {
+            var largest_batch: usize = 0;
+            for (0..128) |_| {
                 const steps = try batched.stepBatch(113);
+                if (batched.cpu.registers[4] != 42) largest_batch = @max(largest_batch, steps);
                 for (0..steps) |_| try reference.stepTimed();
                 try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
                 try std.testing.expectEqualDeep(reference.bus, batched.bus);
                 try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
                 try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
                 if (batched.cpu.registers[4] == 42) break;
-            } else return error.ExpectedVBlankPollExit;
+            } else return error.ExpectedLcdPollExit;
+            try std.testing.expect(largest_batch > 12);
             // HBlank DMA only transfers on visible scanlines.
             const expected_dma: u32 = if (case.edge == timing.vblank_start) 0x1234_5678 else 0;
             try std.testing.expectEqual(expected_dma, bus.readData(u32, Bus.ewram_base));
