@@ -5258,3 +5258,56 @@ reads, and both mixer phase paths. The Bee Game, Sunshine Stables,
 Scooby-Doo and Mighty Beanz each matched stock Zaza at 30 framebuffer
 checkpoints and produced byte-identical final BMP and WAV captures.
 [Output comparisons](../.zig-cache/bench/bee-stables/final-verify.log)
+
+### HBlank interrupt return and BIOS wait in The Bee Game
+
+After the blend callback changes at `80c2f61`, 696 of 5,606 host samples
+landed on the IWRAM epilogue page and 1,454 on the BIOS wait page. The
+3,000-frame no-input benchmark stays at the health-and-safety screen.
+Extending the IRQ recorder to replay the scanline-dependent blend callback
+was flat across six pairs. The trial matched stock output and stayed in
+the benchmark cache.
+[Host and guest profile](../.zig-cache/bench/bee-irq/profile.log) ·
+[Replay trial](../.zig-cache/bench/bee-irq/replay-timing.log)
+
+The BIOS wait batch handles a wake that does not satisfy the software
+interrupt mask. It checks the live queue and BIOS loop, keeps the flags
+and IME effects, and retires through the HALT write before the next
+device edge. The callback epilogue batch validates the IWRAM and BIOS
+instructions, restores the system and IRQ stacks, and refills the
+interrupted ARM BIOS pipeline. Both paths fall back when an enabled
+interrupt is pending or the remaining deadline is too short.
+[BIOS wait](../src/core/arm_bios_intrwait.zig) ·
+[IRQ return](../src/core/arm_irq_return.zig) ·
+[IWRAM wrapper disassembly](../.zig-cache/bench/bee-irq/wrapper.asm)
+
+The BIOS wait alone improved median paired throughput by 9.9%. Adding
+the callback epilogue brought the combined gain to 36.0% over
+`80c2f61`, from 5,919 to 8,068 FPS against mGBA's 8,561 FPS in six
+warmed rotations.
+[Wait-only timings](../.zig-cache/bench/bee-irq/wait-timing.log) ·
+[Combined timings](../.zig-cache/bench/bee-irq/tail-timing.log)
+
+The final runner advances the HALT wake clock and enters an ARM BIOS
+interrupt together when all three fetches fit before the next event.
+Eight warmed rotations measured stock at 5,833 FPS, the wait and return
+changes at 7,911 FPS, the final build at 8,100 FPS, and mGBA at 8,436 FPS.
+The final build gained 38.4% in paired runs and reached 96.0% of mGBA.
+Median paired controls moved +3.97% in Wild Force, −1.34% in Sunshine
+Stables, and −0.58% in Scooby-Doo.
+[Final timings and controls](../.zig-cache/bench/bee-irq/wake-timing.log)
+
+All 394 ReleaseFast tests passed. The timed comparisons cover a matching
+and nonmatching BIOS wait, IRQ-frame restoration from both work RAM
+banks, and a HALT wake close to a device edge. The Bee Game, Wild Force,
+and Sunshine Stables matched stock at 30 framebuffer checkpoints each
+and produced byte-identical final BMP and WAV captures.
+[Output comparisons](../.zig-cache/bench/bee-irq/wake-verify.log)
+
+A scripted replay dismissed the warning, entered Easy Adventure as Maya,
+and timed 3,000 frames from the first level after frame 2,680. Throughput
+was 5,053 FPS at `80c2f61` and 5,102 FPS with the change, a 0.73% median
+paired gain across six runs. The final framebuffer and full WAV matched
+stock. The level is the next workload to profile separately.
+[Local input route](replays/bee-game-adventure.input) ·
+[Gameplay timings](../.zig-cache/bench/bee-irq/gameplay-timing.log)

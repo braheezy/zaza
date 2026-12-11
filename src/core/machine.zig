@@ -289,6 +289,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
+        if (bus.power_mode == .halt and limit >= 2 and self.wakeBiosIntoIrq()) return 2;
         const dma_stall = self.dma_cycles_pending != 0;
         try self.stepTimed();
         if (profile != .standard and dma_stall) {
@@ -352,6 +353,27 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
             break :blk self.runThumbInterval(.rom, limit, interval, &cache.thumb, 0);
         },
     };
+}
+
+/// Retire the wake clock and IRQ entry together when all three fetches stay in BIOS.
+fn wakeBiosIntoIrq(self: *Machine) bool {
+    const bus = &self.bus;
+    const cpu = &self.cpu;
+    if (cpu.instruction_address > Bus.bios_size_bytes - 12 or !cpu.inArmState() or cpu.irqMasked() or
+        bus.bios == null or !bus.irqLine() or bus.vblank_irq_delay != 0 or
+        self.dma_cycles_pending != 0 or bus.immediate_dma_at != null or bus.dma_active or
+        bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0 or
+        bus.rtc != null or bus.sound_dma_requests != 0) return false;
+    const cycles = 4;
+    if (cycles >= @min(self.next_display_edge - self.elapsed_cycles, self.peripheralInterval())) return false;
+
+    bus.power_mode = .running;
+    bus.dma_bus_word = null;
+    const before = bus.bus_cycles;
+    cpu.enterIrq(bus);
+    @import("std").debug.assert(bus.bus_cycles - before == cycles - 1);
+    self.advanceClock(cycles);
+    return true;
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.
@@ -852,6 +874,16 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
             }
         }
         if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
+            const intrwait = @import("arm_bios_intrwait.zig");
+            if (self.cpu.instruction_address == intrwait.resume_pc) {
+                const waited = intrwait.retry(&self.cpu, bus, limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
+                if (waited.steps != 0) {
+                    self.elapsed_cycles += waited.cycles;
+                    bus.deferred_cycles += waited.cycles;
+                    bus.batch_deadline = 0;
+                    return count + waited.steps;
+                }
+            }
             const span = self.cpu.runBiosArm(bus, bus.codeMapping(.bios), limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
             count += span.steps;
             self.elapsed_cycles += span.cycles;
@@ -917,6 +949,18 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
     defer if (iwram) {
         bus.irq_access_deadline = 0;
     };
+    if (iwram and !thumb) {
+        const irq_return = @import("arm_irq_return.zig");
+        const queue = self.cpu.pipeline orelse return error.PipelineNotReady;
+        if (irq_return.starts(queue)) {
+            const returned = irq_return.run(&self.cpu, bus, limit, bus.batch_deadline - self.elapsed_cycles -| 1);
+            if (returned.steps != 0) {
+                self.elapsed_cycles += returned.cycles;
+                bus.deferred_cycles += returned.cycles;
+                return returned.steps;
+            }
+        }
+    }
     const region = self.cpu.instruction_address >> 24;
     var index: usize = 0;
     while (index < limit) {
@@ -5240,9 +5284,36 @@ test "timed bitmap rows use live data across page flips and format changes" {
 }
 
 test {
+    _ = @import("arm_bios_intrwait.zig");
+    _ = @import("arm_irq_return.zig");
     _ = @import("../tests/machine_execution_tests.zig");
     _ = @import("../tests/machine_timing_tests.zig");
     _ = @import("../tests/machine_display_tests.zig");
+}
+
+test "BIOS HALT wake and IRQ entry match timed execution before the next device edge" {
+    const std = @import("std");
+    for ([_]bool{ false, true }) |near_edge| {
+        var batch: Machine = undefined;
+        batch.initCartridgeWithBios(&.{}, @embedFile("emibios"));
+        const bus = &batch.bus;
+        batch.cpu.cpsr = 0x13;
+        batch.cpu.instruction_address = @import("arm_bios_intrwait.zig").resume_pc;
+        batch.cpu.refillArmPipeline(bus);
+        bus.power_mode = .halt;
+        bus.irq_enable = 2;
+        bus.irq_flags = 2;
+        bus.ime_enabled = true;
+        if (near_edge) batch.next_display_edge = batch.elapsed_cycles + 3;
+
+        var reference = batch;
+        const steps = try batch.stepBatch(2);
+        try std.testing.expectEqual(@as(usize, if (near_edge) 1 else 2), steps);
+        for (0..steps) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batch.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batch.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batch.elapsed_cycles);
+    }
 }
 
 test "IRQ prefix replay validates mutable code, input bytes and device deadlines" {

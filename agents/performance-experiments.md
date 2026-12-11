@@ -18,7 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
-| The Bee Game | Keeping HBlank blending and status reads in ARM spans raised 3,000-frame throughput from 4,924 to 5,334 FPS against mGBA's 7,820. [Profile and verification](performance-experiments-archive.md#hblank-blending-in-the-bee-game-and-interpolation-in-sunshine-stables) |
+| The Bee Game | Batching the callback and BIOS IRQ return, the BIOS wait retry, and IRQ entry from HALT raised 3,000-frame throughput from 5,833 to 8,100 FPS against mGBA's 8,436. [Profile and verification](performance-experiments-archive.md#hblank-interrupt-return-and-bios-wait-in-the-bee-game) |
 | Sunshine Stables | Batching signed-sample interpolation and halfword mixing raised 3,000-frame throughput from 8,087 to 9,997 FPS against mGBA's 12,224. [Profile and verification](performance-experiments-archive.md#hblank-blending-in-the-bee-game-and-interpolation-in-sunshine-stables) |
 | Scooby-Doo (USA) | Extending IWRAM VCOUNT batching to unmasked halfword polls raised 3,000-frame opening throughput from 1,743 to 3,911 FPS against mGBA's 2,845. [Profile, timings, and verification](performance-experiments-archive.md#unmasked-iwram-vcount-polls-in-scooby-doo) |
 | FIFA Soccer 2004 | Batching Thumb halfword fills in EWRAM raised 3,000-frame language-picker throughput from 3,929 to 5,335 FPS, 97.9% of mGBA's 5,448 FPS. [Profiles, timings, and verification](performance-experiments-archive.md#thumb-ewram-halfword-runs-in-fifa-soccer-2004) |
