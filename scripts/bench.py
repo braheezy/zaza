@@ -2,6 +2,9 @@
 """Benchmark GBA ROMs against mGBA or a Zaza baseline."""
 import argparse
 import csv
+import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import random
@@ -15,6 +18,32 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".zig-cache" / "bench"
+WIN_RECORD = ROOT / ".bench-wins.jsonl"
+
+
+def rom_digest(rom):
+    digest = hashlib.sha256()
+    with rom.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def recorded_wins():
+    try:
+        record = WIN_RECORD.open(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    with record:
+        fcntl.flock(record, fcntl.LOCK_SH)
+        return {json.loads(line)["sha256"] for line in record}
+
+
+def record_win(rom, digest, frames, fps):
+    entry = {"rom": rom.name, "sha256": digest, "frames": frames, "fps": fps}
+    with WIN_RECORD.open("a", encoding="utf-8") as record:
+        fcntl.flock(record, fcntl.LOCK_EX)
+        record.write(json.dumps(entry) + "\n")
 
 
 def interactive_glow():
@@ -101,6 +130,7 @@ def main():
                         help="ROM paths or directories to search recursively for .gba files")
     parser.add_argument("--count", type=int, metavar="N", help="benchmark at most N ROMs")
     parser.add_argument("--random", action="store_true", help="sample ROMs in random order without replacement")
+    parser.add_argument("--record", action="store_true", help="record ROMs where Zaza beats mGBA")
     parser.add_argument("--rom-list", type=Path, metavar="FILE",
                         help="read one ROM path per line, relative to FILE")
     parser.add_argument("--frames", type=int, default=3000,
@@ -118,6 +148,8 @@ def main():
 
     if args.count is not None and args.count < 1:
         parser.error("--count must be positive")
+    if args.record and args.baseline:
+        parser.error("--record requires an mGBA comparison")
     roms = []
     if args.rom_list is not None:
         rom_list = args.rom_list.expanduser().resolve()
@@ -140,6 +172,21 @@ def main():
         parser.error("missing ROMs:\n  " + "\n  ".join(missing))
     if args.random:
         candidates = list(dict.fromkeys(rom.resolve() for rom in roms))
+        if not args.baseline:
+            try:
+                wins = recorded_wins()
+                if wins or args.record:
+                    unseen = {}
+                    for rom in candidates:
+                        digest = rom_digest(rom)
+                        if digest not in wins:
+                            unseen.setdefault(digest, rom)
+                    candidates = list(unseen.values())
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                parser.error(f"cannot filter recorded wins from {WIN_RECORD}: {error}")
+            if not candidates:
+                print("All selected ROMs already have a recorded win against mGBA.")
+                return
         roms = random.sample(candidates, min(args.count or len(candidates), len(candidates)))
     elif args.count is not None:
         roms = roms[:args.count]
@@ -158,7 +205,14 @@ def main():
     rows = []
     for index, rom in enumerate(roms, 1):
         print(f"[{index}/{len(roms)}] {rom.name} · {frames:,} frames per run", file=sys.stderr, flush=True)
-        fps = benchmark(rom.resolve(strict=True), frames, bios, binaries)
+        resolved_rom = rom.resolve(strict=True)
+        digest = rom_digest(resolved_rom) if args.record else None
+        fps = benchmark(resolved_rom, frames, bios, binaries)
+        if args.record and fps["Zaza"] > fps["mGBA"]:
+            try:
+                record_win(rom, digest, frames, fps)
+            except OSError as error:
+                parser.error(f"cannot write benchmark win to {WIN_RECORD}: {error}")
         title = markdown_label(rom.stem) if glow else " ".join(rom.stem.splitlines()).replace("|", r"\|")
         ratio = fps["Zaza"] / fps[reference]
         row = f"| {title} | {fps['Zaza']:,.1f} | {fps[reference]:,.1f} | {ratio:.2f}× |"

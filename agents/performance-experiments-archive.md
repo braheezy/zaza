@@ -5311,3 +5311,53 @@ paired gain across six runs. The final framebuffer and full WAV matched
 stock. The level is the next workload to profile separately.
 [Local input route](replays/bee-game-adventure.input) ·
 [Gameplay timings](../.zig-cache/bench/bee-irq/gameplay-timing.log)
+
+### Stereo channel mixing in Spy Muppets and cartridge RAM polling in Tringo
+
+The no-input Spy Muppets run ends at the start screen. At `651e722`,
+1,125 of 2,721 host samples pointed to ARM code on the first IWRAM page.
+The two hottest channel paths at `0x03000054` and `0x03000090` load a
+voice record, read a signed cartridge sample and accumulate it into both
+stereo channels. One path wraps the sample pointer. The other disables the
+voice when it reaches the end. Both now run through the same ARM channel
+handler as the mono path. It verifies the queued and remaining instructions,
+preserves the banked link register and flags, and accounts for the
+conditional memory accesses within the event deadline.
+[Mixer implementation](../src/core/arm_channel_mix.zig) ·
+[IWRAM disassembly](../.zig-cache/bench/muppets-tringo/spy.asm)
+
+In Tringo, 2,902 of 4,995 host samples pointed to the four-instruction
+cartridge loop at `0x08000998`. It reloads the EWRAM flag address from a
+literal, reads the halfword into the same register, compares it to zero and
+branches back. The VBlank handler increments the flag. Turning off mGBA's
+idle detection had little effect on either ROM. The no-input Tringo run
+cycles through its attract screens and ends on the high-score table.
+[Host and guest profiles](../.zig-cache/bench/muppets-tringo/profile.log) ·
+[mGBA idle controls](../.zig-cache/bench/muppets-tringo/baseline.log)
+
+Extending the four-instruction poll recognizer raised Tringo from 2,012 to
+2,306 FPS. The cartridge transfer runner can take the branch internally,
+so the final path also checks for the poll when the runner hands back the
+literal load. It measures a complete iteration and repeats only if the
+branch is still taken and the prefetch state matches, stopping before the
+next device event. The timed tests exercise DMA changing the flag in each
+work RAM bank with cartridge prefetch on and off.
+[Backedge-only trial](../.zig-cache/bench/muppets-tringo/combined.log) ·
+[Poll implementation](../src/core/machine.zig)
+
+Six warmed rotations per game measured 3,000 frames from boot on ARM64 macOS.
+
+| Game | Zaza before (FPS) | Zaza after (FPS) | mGBA (FPS) | Zaza after / mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| Spy Muppets | 3,323.7 | 6,023.9 | 5,271.0 | 114.3% |
+| Tringo | 1,862.4 | 3,162.1 | 2,741.2 | 115.4% |
+
+Median paired throughput rose 9.9% in Atomic Betty, 1.6% in World Tennis
+Stars, 0.3% in LarryBoy and the Bad Apple, and 0.3% in The Bee Game.
+
+All 395 ReleaseFast tests passed. The stereo test compares timed execution
+across both work RAM banks, including the IRQ link register, sample wraps
+and one-shot completion. Each game matched stock Zaza at 30 framebuffer
+checkpoints and produced byte-identical final BMP and WAV captures.
+[Timings and controls](../.zig-cache/bench/muppets-tringo/final-bench.log) ·
+[Output comparisons](../.zig-cache/bench/muppets-tringo/final-verify.log)

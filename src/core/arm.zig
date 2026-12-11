@@ -845,7 +845,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
             const channel_mix = @import("arm_channel_mix.zig");
-            if (region == .iwram and channel_mix.starts(queue) and (unbanked or self.mode() == .irq)) {
+            if (region == .iwram and channel_mix.isChannelLoad(word) and (unbanked or self.mode() == .irq)) {
                 const mixed = channel_mix.mix(self, bus, &queue, limit - run.steps, budget - run.cycles);
                 run.steps += mixed.steps;
                 run.cycles += mixed.cycles;

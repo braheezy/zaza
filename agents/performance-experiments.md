@@ -18,6 +18,8 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Spy Muppets – License to Croak | Batching two stereo sample paths in IWRAM raised 3,000-frame throughput from 3,324 to 6,024 FPS against mGBA's 5,271. [Profile, timings, and verification](performance-experiments-archive.md#stereo-channel-mixing-in-spy-muppets-and-cartridge-ram-polling-in-tringo) |
+| Tringo | Batching the four-instruction ARM poll of a work RAM flag raised 3,000-frame throughput from 1,862 to 3,162 FPS against mGBA's 2,741. [Profile, timings, and verification](performance-experiments-archive.md#stereo-channel-mixing-in-spy-muppets-and-cartridge-ram-polling-in-tringo) |
 | The Bee Game | Batching the callback and BIOS IRQ return, the BIOS wait retry, and IRQ entry from HALT raised 3,000-frame throughput from 5,833 to 8,100 FPS against mGBA's 8,436. [Profile and verification](performance-experiments-archive.md#hblank-interrupt-return-and-bios-wait-in-the-bee-game) |
 | Sunshine Stables | Batching signed-sample interpolation and halfword mixing raised 3,000-frame throughput from 8,087 to 9,997 FPS against mGBA's 12,224. [Profile and verification](performance-experiments-archive.md#hblank-blending-in-the-bee-game-and-interpolation-in-sunshine-stables) |
 | Scooby-Doo (USA) | Extending IWRAM VCOUNT batching to unmasked halfword polls raised 3,000-frame opening throughput from 1,743 to 3,911 FPS against mGBA's 2,845. [Profile, timings, and verification](performance-experiments-archive.md#unmasked-iwram-vcount-polls-in-scooby-doo) |

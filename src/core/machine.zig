@@ -680,8 +680,8 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     return @intCast(3 * (1 + repeats));
 }
 
-/// Repeat a cartridge poll of the VBlank flag or VCOUNT before the next device edge.
-noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
+/// Repeat a four-instruction cartridge poll before the next device edge.
+noinline fn repeatArmShortPoll(self: *Machine, limit: usize) !usize {
     const cpu = &self.cpu;
     const bus = &self.bus;
     const pc = cpu.instruction_address;
@@ -689,7 +689,7 @@ noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
     const steps = 4;
     const deadline = bus.batch_deadline;
     const budget = deadline -| self.elapsed_cycles;
-    // Seven cartridge word accesses, the status read and load completion fit
+    // Seven cartridge word accesses, the halfword read and load completion fit
     // within this bound in the first Game Pak window.
     if (limit < 2 * steps or budget <= 128 or
         offset >= 0x0200_0000 or offset + 24 > @min(bus.rom.len, 0x0200_0000) or bus.matrix != null or
@@ -720,15 +720,21 @@ noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
         if (@as(u4, @truncate(first >> 12)) != base) return 0;
         if (second & 0xfff0_0fff != 0xe5d0_0006 or check & 0xfff0_ff00 != 0xe350_0000) return 0;
     } else {
-        // LDR base,[pc,#offset]; LDRH value,[base]; TST or ANDS of bit zero.
+        // LDR base,[pc,#offset]; LDRH value,[base]; test the resulting halfword.
         if (@as(u4, @truncate(first >> 12)) != base) return 0;
         if (first & 0xffff_0003 != 0xe59f_0000 or second & 0xfff0_0fff != 0xe1d0_00b0) return 0;
         const source = offset + 8 + (first & 0xfff);
-        if (source + 4 > bus.rom.len or source >= 0x0200_0000 or
-            bus.gpioRegister(Bus.rom_base + source) or
-            std.mem.readInt(u32, bus.rom[source..][0..4], .little) != Bus.dispstat_address) return 0;
-        if (check & 0xfff0_ffff != 0xe310_0001 and
-            (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15)) return 0;
+        if (source + 4 > bus.rom.len or source >= 0x0200_0000 or bus.gpioRegister(Bus.rom_base + source)) return 0;
+        const address = std.mem.readInt(u32, bus.rom[source..][0..4], .little);
+        if (address == Bus.dispstat_address) {
+            if (check & 0xfff0_ffff != 0xe310_0001 and
+                (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15)) return 0;
+        } else {
+            // The base is reloaded on each iteration, even if LDRH overwrites it.
+            const region = address >> 24;
+            if ((region != 2 and region != 3) or address & 1 != 0 or
+                check & 0xfff0_f000 != 0xe350_0000) return 0;
+        }
     }
     const branch = std.mem.readInt(u32, code[12..16], .little);
     if (branch != 0x0aff_fffb and branch != 0x1aff_fffb) return 0;
@@ -738,6 +744,7 @@ noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
     const fifo = bus.cartridge_prefetch;
     const nonsequential = bus.next_fetch_nonsequential;
     const rom_before = bus.rom_fetch_cycles;
+    const iwram_before = bus.iwram_data_cycles;
     const internal_before = cpu.internal_cycles;
     const before = self.elapsed_cycles;
     try self.stepPollIteration(.arm, steps);
@@ -747,11 +754,12 @@ noinline fn repeatArmLcdPoll(self: *Machine, limit: usize) !usize {
     if (cpu.instruction_address != pc or nonsequential != bus.next_fetch_nonsequential or
         !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
 
-    // The LCD status and fetch state stay identical until the next event.
+    // The load, flag result and fetch state stay identical until the next event.
     const repeats = @min((limit - steps) / steps, (budget - 1 - cycles) / cycles);
     const internal = cpu.internal_cycles - internal_before;
     bus.bus_cycles += repeats * (cycles - internal);
     bus.rom_fetch_cycles += repeats * (bus.rom_fetch_cycles - rom_before);
+    bus.iwram_data_cycles += repeats * (bus.iwram_data_cycles - iwram_before);
     bus.cpu_internal_cycles += repeats * internal;
     cpu.internal_cycles += repeats * internal;
     self.elapsed_cycles += repeats * cycles;
@@ -865,12 +873,16 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
             bus.deferred_cycles += span.cycles;
             if (count == limit) break;
             const next = self.cpu.pipeline.?;
-            if (next[0] & 0xfff0_0fff == 0xe1d0_00b0 and next[1] & 0xfff0_fff0 == 0xe150_0000) {
-                const polled = try self.repeatArmCascadePoll(limit - count, next);
-                if (polled != 0) {
-                    count += polled;
-                    continue;
-                }
+            // A transfer span can take the short backedge internally and end at the literal load.
+            const polled = if (next[0] & 0xffff_0003 == 0xe59f_0000 and next[1] & 0xfff0_0fff == 0xe1d0_00b0)
+                try self.repeatArmShortPoll(limit - count)
+            else if (next[0] & 0xfff0_0fff == 0xe1d0_00b0 and next[1] & 0xfff0_fff0 == 0xe150_0000)
+                try self.repeatArmCascadePoll(limit - count, next)
+            else
+                0;
+            if (polled != 0) {
+                count += polled;
+                continue;
             }
         }
         if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
@@ -903,7 +915,7 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         if (mapping == .rom) {
             switch (pc -% self.cpu.instruction_address) {
                 8 => count += try self.repeatArmRamPoll(limit - count),
-                12 => count += try self.repeatArmLcdPoll(limit - count),
+                12 => count += try self.repeatArmShortPoll(limit - count),
                 else => {},
             }
         }
@@ -1284,7 +1296,7 @@ test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the sam
     }
 }
 
-test "ARM cartridge LCD polls match timed execution at display edges and HBlank DMA" {
+test "ARM four-instruction cartridge polls match timed execution at display edges and HBlank DMA" {
     const std = @import("std");
     const cases = [_]struct {
         setup: u32,
@@ -1293,6 +1305,7 @@ test "ARM cartridge LCD polls match timed execution at display edges and HBlank 
         branch: u32,
         edge: u64,
         lead: u64 = timing.cycles_per_line + 128,
+        literal: u32 = Bus.dispstat_address,
     }{
         // LDR/LDRH and TST or ANDS of the VBlank bit.
         .{ .setup = 0xe59f_1010, .load = 0xe1d1_20b0, .check = 0xe312_0001, .branch = 0x0aff_fffb, .edge = timing.vblank_start },
@@ -1303,13 +1316,16 @@ test "ARM cartridge LCD polls match timed execution at display edges and HBlank 
         // LDRH/AND and register CMP, first waiting for line 159 and then leaving it.
         .{ .setup = 0xe1d1_20b0, .load = 0xe202_20ff, .check = 0xe152_0003, .branch = 0x1aff_fffb, .edge = timing.vblank_start - timing.cycles_per_line },
         .{ .setup = 0xe1d1_20b0, .load = 0xe202_20ff, .check = 0xe152_0003, .branch = 0x0aff_fffb, .edge = timing.vblank_start, .lead = 800 },
+        // The literal reloads the address after LDRH overwrites the same register.
+        .{ .setup = 0xe59f_2010, .load = 0xe1d2_20b0, .check = 0xe352_0000, .branch = 0x0aff_fffb, .edge = timing.hblank_start, .lead = 800, .literal = Bus.ewram_base },
+        .{ .setup = 0xe59f_2010, .load = 0xe1d2_20b0, .check = 0xe352_0000, .branch = 0x0aff_fffb, .edge = timing.hblank_start, .lead = 800, .literal = Bus.iwram_base + 4 },
     };
     for (cases) |case| {
         const words = [_]u32{
             case.setup, case.load,
             case.check, case.branch,
-            0xe3a0_402a,          0xeaff_fffe, // MOV r4,#42; B to self.
-            Bus.dispstat_address, 0,
+            0xe3a0_402a,  0xeaff_fffe, // MOV r4,#42; B to self.
+            case.literal, 0,
         };
         for ([_]u16{ 0, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
@@ -1317,11 +1333,12 @@ test "ARM cartridge LCD polls match timed execution at display edges and HBlank 
             batched.cpu.registers[1] = Bus.vcount_address;
             batched.cpu.registers[3] = 159;
             const bus = &batched.bus;
+            const destination = if (case.literal == Bus.dispstat_address) Bus.ewram_base else case.literal;
             bus.writeData(u16, Bus.waitcnt_address, waitcnt);
             batched.advanceClock(case.edge - case.lead);
             bus.writeData(u32, Bus.iwram_base, 0x1234_5678);
             bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
-            bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+            bus.writeData(u32, 0x0400_00D8, destination);
             bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // HBlank DMA.
             bus.writeData(u32, 0x0400_0100, 0x0080_ff3f); // Timer overflows during the poll.
             var reference = batched;
@@ -1335,11 +1352,11 @@ test "ARM cartridge LCD polls match timed execution at display edges and HBlank 
                 try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
                 try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
                 if (batched.cpu.registers[4] == 42) break;
-            } else return error.ExpectedLcdPollExit;
+            } else return error.ExpectedPollExit;
             try std.testing.expect(largest_batch > 12);
             // HBlank DMA only transfers on visible scanlines.
             const expected_dma: u32 = if (case.edge <= timing.vblank_start) 0x1234_5678 else 0;
-            try std.testing.expectEqual(expected_dma, bus.readData(u32, Bus.ewram_base));
+            try std.testing.expectEqual(expected_dma, bus.readData(u32, destination));
         }
     }
 }

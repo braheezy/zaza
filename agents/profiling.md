@@ -105,6 +105,19 @@ python3 scripts/bench.py ~/Games/gba --count 10 --random
 
 Directory inputs include nested files with a case-insensitive `.gba` extension, sorted by path. `--count N` caps the total across inputs. Add `--random` to sample distinct paths without replacement. Omitting the count runs the full selection.
 
+```bash
+python3 scripts/bench.py ~/Games/gba --count 10 --random --record
+```
+
+`--record` appends each completed win to the checkout's local
+`.bench-wins.jsonl` when Zaza's median-based FPS strictly exceeds mGBA's.
+Random mGBA comparisons skip recorded ROMs by SHA-256 before applying
+`--count`, even without `--record`. This also recognizes renamed copies.
+Run without `--random` to remeasure recorded ROMs. The record accumulates
+wins across builds and benchmark settings. Move it aside to start a fresh
+pass under a single configuration. Comparisons using `--baseline` do not use
+the record.
+
 Interactive terminal runs invoke Glow once after all measurements, with paging disabled, to render the comparison table. Redirected output and recognized agent or CI sessions use plain text. Pass `--plain` to force it.
 
 Use one unquoted path per line in a ROM list. Blank lines are ignored.
