@@ -10,10 +10,14 @@ const byte_scan = @import("thumb_byte_scan.zig");
 const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
 const conditional_loop = @import("jit/conditional_loop.zig");
+const remainder_loop = @import("thumb_remainder.zig");
 comptime {
     std.debug.assert(word_copy.cartridge_bytes < 2 * native_loop.min_ops);
     std.debug.assert(halfword_fill.cartridge_candidate < 2 * native_loop.min_ops);
     std.debug.assert(halfword_fill.cartridge_candidate != word_copy.cartridge_bytes);
+    std.debug.assert(remainder_loop.cartridge_candidate < 2 * native_loop.min_ops);
+    std.debug.assert(remainder_loop.cartridge_candidate != word_copy.cartridge_bytes);
+    std.debug.assert(remainder_loop.cartridge_candidate != halfword_fill.cartridge_candidate);
 }
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
@@ -285,6 +289,11 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
             branch.cost = word_copy.cartridge_bytes;
         } else if (opcode == 0xd100 and op == halfword_fill.back_edge and halfword_fill.startsCartridge(bus.rom, target)) {
             branch.cost = halfword_fill.cartridge_candidate;
+        } else if ((opcode == 0xe000 and op == remainder_loop.back_edge or
+            opcode == 0xd200 and (op == 0xd202 or op == 0xd204)) and
+            remainder_loop.starts(bus.rom, target))
+        {
+            branch.cost = remainder_loop.cartridge_candidate;
         } else if (@import("jit/target.zig").supported and counted) {
             branch.cost = nativeLoopBytes(bus.rom, target, op, opcode == 0xd100);
         }
@@ -538,6 +547,19 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
             } else if (part.loop_candidate == halfword_fill.cartridge_candidate) fill: {
                 const filled = halfword_fill.repeatCartridge(self, bus, pc, left, room - 1, first, sequential);
                 break :fill native_loop.Run{ .steps = filled.steps, .cycles = filled.cycles, .fetch = filled.fetch };
+            } else if (part.loop_candidate == remainder_loop.cartridge_candidate) remainder: {
+                const reduced = remainder_loop.run(self, bus.rom, left, room - 1, .{
+                    .first = first,
+                    .sequential = sequential,
+                    .prefetch = prefetch,
+                });
+                if (self.instruction_address != pc) {
+                    const pair = code.read(u32, self.instruction_address);
+                    self.pipeline = .{ @as(u16, @truncate(pair)), pair >> 16 };
+                    bus.prefetch_word = (pair >> 16) * 0x0001_0001;
+                    if (prefetch) bus.cartridge_prefetch.next_address = self.instruction_address + 4;
+                }
+                break :remainder native_loop.Run{ .steps = reduced.steps, .cycles = reduced.cycles, .fetch = reduced.fetch };
             } else if (@import("jit/target.zig").supported) native: {
                 const bytes = code.bytes[offset..][0..part.loop_candidate];
                 break :native if (bytes[bytes.len - 1] == 0xd1)

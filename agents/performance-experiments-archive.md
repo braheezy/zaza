@@ -5709,3 +5709,61 @@ The most sampled guest instruction after the change is the byte load at
 `0x03004AF0` in the relative-branch handler. The work RAM byte reads at
 `0x0300012C` and `0x03000134` also remain prominent.
 [Follow-up profile](../.zig-cache/bench/nhl-2002/profile-selected.log)
+
+### Thumb software remainder in Mega Man Zero 3
+
+Mega Man Zero 3 (USA), SHA-256
+`067f420fbd4aabc1ccc11adce410ee10c89aae5b9a7473e29b9b45a4ef2b8b0d`.
+At `6f6eade`, four warmed 3,000-frame openings measured 2,827 FPS
+in Zaza and 3,600 FPS in mGBA. Dropping mGBA's idle detection reduced
+throughput to 2,228 FPS. It detected the two-byte RAM wait at
+`0x08001A02`. The game runs HBlank DMA during much of the opening,
+which limits how far Zaza can batch this wait. The first two framebuffer
+checkpoints matched across emulators. The title animation and story
+scroll differed at later checkpoints.
+[Baseline timings](../.zig-cache/bench/zero3/baseline.log) ·
+[Device trace](../.zig-cache/bench/zero3/devices-run/trace) ·
+[Frame comparisons](../.zig-cache/bench/zero3/reference.log)
+
+The software remainder routine around `0x080FE508` accounted for
+1,800 of 7,112 attributed guest samples. The cartridge runner now
+executes complete four-bit iterations after verifying the immutable
+Thumb code and current fetch state. The batch accounts for each taken
+branch, register rotate, and cartridge wait state. It preserves the
+scratch registers and condition flags used by the correction code
+and leaves partial iterations to the normal runner.
+[Profile](../.zig-cache/bench/zero3/profile.log) ·
+[Remainder implementation](../src/core/thumb_remainder.zig)
+
+Handing newly learned RAM polls directly to the scheduler gained
+1.3% in three warmed pairs. Adding the linked-list scan at
+`0x080E9B1C` brought the paired gain to 2.1%. Combining both with
+remainder batching reached 3,318 FPS in Mega Man Zero 3 and slowed
+Mega Man Zero 2 by 4.9%. Recognizing the remainder loop from its first
+instruction alone still cost 4.0% in Zero 2. The control profile places
+most guest samples in Zero 2's unrelated RAM wait at `0x08000652`.
+[Poll trial](../.zig-cache/bench/zero3/poll-bench.log) ·
+[List trial](../.zig-cache/bench/zero3/list-bench.log) ·
+[Combined trial](../.zig-cache/bench/zero3/final-bench.log) ·
+[First-instruction recognition](../.zig-cache/bench/zero3/isolated-bench.log) ·
+[Zero 2 control profile](../.zig-cache/bench/zero3/profile-zero2-isolated.log)
+
+Recognizing the loop only after a taken branch to its first instruction
+raised paired throughput by 10.4% in Mega Man Zero 3. Across six warmed
+rotations, stock reached 2,846 FPS, the selected build reached 3,140 FPS,
+and mGBA reached 3,641 FPS. Four controls stayed within 0.8% of stock
+by paired median throughput. All 406 ReleaseFast tests passed. Zero 2 and 3
+matched stock at all 30 framebuffer checkpoints and produced
+byte-identical final BMP and WAV captures.
+[Selected timings](../.zig-cache/bench/zero3/branch-bench.log) ·
+[Regression checks](../.zig-cache/bench/zero3/branch-verify.log)
+
+The gameplay replay presses Start for two frames at input frame 1,600
+and A for two at 1,672. From frame 1,674 it repeats 118 released frames
+and two frames of A plus Start 100 times. It then repeats 58 released
+frames and two frames of A 30 times. Zero can move in the snow stage
+at frame 15,474. The replay holds Right plus B for 30 frames and
+captures through 15,540 for a gameplay check. Use this route to align
+and profile a window after the opening cutscenes.
+[Input recording](../.zig-cache/bench/zero3/play.input) ·
+[Gameplay hashes](../.zig-cache/bench/zero3/branch-play-verify.log)
