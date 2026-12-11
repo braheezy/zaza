@@ -5415,3 +5415,70 @@ matched on a scripted route that changed sunlight and completed the time
 and region settings.
 [No-input verification](../.zig-cache/bench/boktai2/tail-verify.log) ·
 [Calibration verification](../.zig-cache/bench/boktai2/tail-calibration.log)
+
+### Cascaded timer waits and byte audio mixing in Totally Spies!
+
+Totally Spies! (USA), SHA-256
+`86e3b9d899afad71e441865aededdc4a6ce0c894bf68678b4166961e48fb9e7d`.
+The 3,000-frame run plays the opening animation and reaches the title
+screen. At `2894d56`, 1,207 of 5,633 host samples pointed to the Thumb
+loop at `0x0823F596`. It loads timer 3, compares it to a threshold and
+branches back. Timer 3 is cascaded from timer 2 during the animation, so
+its value is stable until an upstream overflow. Another 1,023 samples
+pointed to the IWRAM mixer page, and 926 to the ARM drawing helpers
+on the `0x0823FB00` page.
+[Host and guest profile](../.zig-cache/bench/spies/profile.log) ·
+[Timer controls](../.zig-cache/bench/spies/timer.log)
+
+The Thumb timer loop shares the existing ARM batch for loads, compares
+and taken branches. It executes the first and last iterations at their
+original bus timing so the timer latch and cartridge prefetch stay in
+sync. The poll change alone raised throughput from 1,910 to 2,555 FPS
+against mGBA's 3,187 in six warmed rotations.
+[Poll trial](../.zig-cache/bench/spies/poll-bench.log)
+
+The IWRAM mixer at `0x03004BC0` scales signed cartridge PCM samples and
+adds them to an existing byte buffer. The batch checks the instruction
+sequence and the memory mapping, preserves the signed phase, and leaves
+the sample-end and buffer-end branches to the mapped interpreter. The
+same loop is present in Totally Spies! 2 and Driv3r.
+[Mixer implementation](../src/core/arm_channel_mix.zig) ·
+[Guest operands](../.zig-cache/bench/spies/operands.log)
+
+The first mixer probe ran at the taken branch. The follow-up profile
+still attributed 997 of 3,977 samples to the mixer loop, with none in the
+batch. The ordinary JIT can consume the subtract and branch together,
+so the batch now checks the live instruction pair at loop entry.
+[Backedge trial profile](../.zig-cache/bench/spies/profile-final.log)
+
+The cartridge drawing helpers copy words from EWRAM into rows 480 bytes
+apart in VRAM or EWRAM. The ordinary cartridge ARM transfer span now
+handles supported load- and store-multiple instructions through the
+existing work RAM and VRAM transfer helper. It reserves the opcode fetch
+and all data cycles before performing the transfer.
+[Transfer implementation](../src/core/arm.zig) ·
+[Guest drawing code](../.zig-cache/bench/spies/arm-rom.asm)
+
+Keeping the block transfers in the span raised paired throughput by
+4.0% over the initial mixer trial. Moving the mixer check to loop entry
+raised paired throughput another 27.1% in the final comparison. Five
+warmed rotations of the 3,000-frame opening measured 1,896 FPS on stock,
+2,534 with the timer change, 2,677 with the block transfers and backedge
+mixer check, 3,397 with the loop-entry check, and 3,161 on mGBA.
+In six control pairs each, median paired throughput rose 3.0% in
+Kim Possible 2, 0.5% in Totally Spies! 2, and 9.1% in Driv3r.
+It fell 0.8% in LarryBoy and the Bad Apple.
+[Block-transfer trial](../.zig-cache/bench/spies/final-bench.log) ·
+[Final timings](../.zig-cache/bench/spies/mix-entry-bench.log)
+
+The final profile put 243 of 3,292 samples on the IWRAM mixer page.
+The cartridge drawing page became the largest remaining hotspot with
+812 samples. It includes the halfword copy helper at `0x0823FB78`.
+[Final profile](../.zig-cache/bench/spies/profile-mix-entry.log)
+
+All 398 ReleaseFast tests passed. The tests cover cascade overflow
+with and without cartridge prefetch, signed mixer phase and accumulator
+state, and cartridge block transfers into EWRAM and VRAM. Totally Spies!,
+Kim Possible 2, and Driv3r matched stock at 30 framebuffer checkpoints
+per game and produced byte-identical final BMP and WAV captures.
+[Output verification](../.zig-cache/bench/spies/mix-entry-verify.log)

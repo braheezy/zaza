@@ -202,6 +202,119 @@ fn mixStereoVoice(
     return .{ .steps = words.len, .cycles = cycles };
 }
 
+const byte_steps = [_]u32{
+    0xe154_000a, // CMP r4,r10.
+    0xaa00_0012, // BGE to the sample end handler.
+    0xe1a0_6644, // ASR r6,r4,#12.
+    0xe084_4005, // ADD r4,r4,r5.
+    0xe193_70d6, // LDRSB r7,[r3,r6].
+    0xe1d1_80d0, // LDRSB r8,[r1].
+    0xe007_0799, // MUL r7,r9,r7.
+    0xe088_7447, // ADD r7,r8,r7,ASR #8.
+    0xe4c1_7001, // STRB r7,[r1],#1.
+    0xe252_2001, // SUBS r2,r2,#1.
+    0x1aff_fff4, // BNE to CMP.
+};
+pub inline fn startsBytes(queue: [2]u32) bool {
+    return queue[0] == byte_steps[0] and queue[1] == byte_steps[1];
+}
+
+/// Accumulate signed cartridge samples into consecutive work RAM bytes.
+/// Both exits remain queued for the mapped interpreter.
+pub noinline fn repeatBytes(cpu: *Cpu, bus: *Bus, queue: [2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const count = byte_steps.len;
+    if (limit < count or !startsBytes(queue)) return .{};
+    const pc = cpu.instruction_address;
+    const code = channelCode(&byte_steps, bus, pc) orelse return .{};
+    const output = cpu.registers[1];
+    const region: u8 = @truncate(output >> 24);
+    if (region != 2 and region != 3) return .{};
+    const source = cpu.registers[3];
+    if (source < Bus.rom_base or source >= 0x0d00_0000) return .{};
+    // Both loads complete internally. The signed-byte multiplier takes one more cycle.
+    const internal = 3;
+    const ram_cycles: u64 = 2 * timing.ramAccessCycles(u8, region);
+    const period = count + 2 + internal + ram_cycles +
+        timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(source >> 25));
+    const samples: u32 = @intCast(@min(cpu.registers[2] -| 1, limit / count, budget / period));
+    if (samples == 0) return .{};
+    const output_bytes = bus.ramTransferSpan(u8, output, samples) orelse return .{};
+    if (region == 3) {
+        const start = output % bus.iwram.len;
+        const code_start = pc % bus.iwram.len;
+        if (start < code_start + code.len and code_start < start + samples) return .{};
+    }
+
+    const gain = cpu.registers[9];
+    const end: i32 = @bitCast(cpu.registers[10]);
+    const stride = cpu.registers[5];
+    var phase = cpu.registers[4];
+    var mixed: u32 = 0;
+    var index: u32 = undefined;
+    var accumulator: u32 = undefined;
+    var value: u32 = undefined;
+    for (output_bytes) |*byte| {
+        const position: i32 = @bitCast(phase);
+        if (position >= end) break;
+        const sample_index: u32 = @bitCast(position >> 12);
+        const address = source +% sample_index;
+        const offset = address & 0x01ff_ffff;
+        if ((source ^ address) >> 25 != 0 or offset >= bus.rom.len or bus.gpioRegister(address)) break;
+        index = sample_index;
+        accumulator = Cpu.signExtendByte(byte.*);
+        const product: i32 = @bitCast(Cpu.signExtendByte(bus.rom[offset]) *% gain);
+        value = accumulator +% @as(u32, @bitCast(product >> 8));
+        byte.* = @truncate(value);
+        phase +%= stride;
+        mixed += 1;
+    }
+    if (mixed == 0) return .{};
+    cpu.registers[1] +%= mixed;
+    const last_count = cpu.registers[2] - mixed + 1;
+    cpu.registers[2] = last_count - 1;
+    cpu.registers[4] = phase;
+    cpu.registers[6..9].* = .{ index, value, accumulator };
+    cpu.writeFlags(Cpu.addWithCarry(last_count, ~@as(u32, 1), true).flags);
+    cpu.internal_cycles += @as(u64, mixed) * internal;
+    if (region == 3) bus.iwram_data_cycles += mixed * ram_cycles;
+    return .{ .steps = mixed * count, .cycles = mixed * period };
+}
+
+test "ARM byte sample batches preserve signed phase, flags and the next exit" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x7f, 0x80, 0x21, 0xf1, 0x33, 0x44 };
+    const pc = Bus.iwram_base;
+    const limit = byte_steps.len * 4;
+    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |base| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const output = base + 0x100;
+        for (byte_steps, 0..) |word, index| {
+            std.mem.writeInt(u32, bus.iwram[index * 4 ..][0..4], word, .little);
+        }
+        @memset(bus.ramTransferSpan(u8, output, 5).?, 0x81);
+        bus.writeData(u16, Bus.waitcnt_address, 0x4314);
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[1..6].* = .{ output, 5, Bus.rom_base + 2, @bitCast(@as(i32, -8192)), 4096 };
+        machine.cpu.registers[9] = @bitCast(@as(i32, -355));
+        machine.cpu.registers[10] = 8192;
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        for (0..limit) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const queue = machine.cpu.pipeline.?;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+        try std.testing.expectEqual(limit, span.steps);
+        try std.testing.expectEqual(budget, span.cycles);
+        try std.testing.expectEqual(0, repeatBytes(&machine.cpu, bus, queue, limit, budget).steps);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
+}
+
 test "IRQ channel mix prefix matches timed execution with cartridge samples" {
     const Machine = @import("machine.zig");
     const rom = [_]u8{ 0x7f, 0x80, 0xfe, 0x21 };

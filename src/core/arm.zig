@@ -668,6 +668,7 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const bitmap_blit = @import("arm_bitmap_blit.zig");
     const stereo = @import("arm_stereo_accumulate.zig");
     const interpolation = @import("arm_interpolated_mix.zig");
+    const channel_mix = @import("arm_channel_mix.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
@@ -686,8 +687,13 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
             run.cycles += drawn.cycles;
             if (drawn.steps != 0) continue;
         }
-        if (region == .iwram and stereo.startsPlanar(queue) and (unbanked or self.mode() == .irq)) {
-            const mixed = stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles);
+        if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue)) and
+            (unbanked or self.mode() == .irq))
+        {
+            const mixed = if (stereo.startsPlanar(queue))
+                stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles)
+            else
+                channel_mix.repeatBytes(self, bus, queue, limit - run.steps, budget - run.cycles);
             run.steps += mixed.steps;
             run.cycles += mixed.cycles;
             if (mixed.steps != 0) continue;
@@ -844,7 +850,6 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
-            const channel_mix = @import("arm_channel_mix.zig");
             if (region == .iwram and channel_mix.isChannelLoad(word) and (unbanked or self.mode() == .irq)) {
                 const mixed = channel_mix.mix(self, bus, &queue, limit - run.steps, budget - run.cycles);
                 run.steps += mixed.steps;
@@ -1374,6 +1379,14 @@ fn runRomTransferSpan(
                 }) orelse break;
                 internal = @intFromBool(word & (1 << 20) != 0);
                 data_cycles = cycles - internal;
+            }
+        } else if (word & 0x0e00_0000 == 0x0800_0000) {
+            if (execute) {
+                // Reserve the slowest opcode fetch before the block touches RAM.
+                const fetch_budget = @max(first, sequential) + @as(u8, @intFromBool(prefetch));
+                const cycles = runArmRamBlock(cpu, bus, word, budget - run.cycles - fetch_budget) orelse break;
+                internal = @intFromBool(word & (1 << 20) != 0);
+                data_cycles = @intCast(cycles - internal);
             }
         } else {
             const decoded = (decodeArmDataProcessing(word) catch break) orelse break;
