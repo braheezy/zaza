@@ -5158,3 +5158,43 @@ Game Pak prefetch enabled and disabled. FIFA, Yu-Gi-Oh! Worldwide Edition,
 and Street Racing Syndicate each matched stock Zaza at 30 framebuffer
 checkpoints and produced byte-identical final BMPs and full WAV recordings.
 [Output comparisons](../.zig-cache/bench/fifa-2004/verify.log)
+
+### Unmasked IWRAM VCOUNT polls in Scooby-Doo
+
+The standalone USA ROM (`SHA-1 bc641955e8bea6b55cbb4fcac5c21031ce274188`)
+used 1,441 ms of Zaza process CPU time in frames 2–3,000. mGBA used
+892 ms with idle detection, 890 ms with detection disabled, and 856 ms
+with video disabled. Six of eight framebuffer checkpoints matched at
+native color precision.
+[Phase timings](../.zig-cache/bench/scooby-usa/phases.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/scooby-usa/captures.log)
+
+The IWRAM ARM loop at `0x03005B9C` loads VCOUNT as a halfword, compares
+it with 159, and branches back on HI. Its load and compare accounted for
+4,295 of 7,647 Zaza CPU samples. The existing IWRAM poll batch now also
+accepts the sequence without the byte mask and charges seven cycles per
+taken iteration. The timed runner handles the first read across the next
+device edge.
+[Host and guest profile](../.zig-cache/bench/scooby-usa/profile.log) ·
+[Loop disassembly](../.zig-cache/bench/scooby-usa/iwram.asm) ·
+[Poll implementation](../src/core/arm_vcount_poll.zig)
+
+Six warmed, order-rotated 3,000-frame runs measured 1,743 FPS at
+`cea6203`, 3,911 FPS with the extended poll batch, and 2,845 FPS in mGBA.
+Zaza reached 1.37× mGBA, up from 0.61×.
+[Rotated timings](../.zig-cache/bench/scooby-usa/timing.log)
+
+The updated phase runs gave Zaza a CPU-time lead in all four windows.
+Frames 2–3,000 used 766 ms with the change, 1,728 ms in stock Zaza, and
+1,030 ms in mGBA. [Updated phase timings](../.zig-cache/bench/scooby-usa/vcount-phases.log)
+
+Median paired control throughput changed by −1.22% in Moto Racer Advance,
+−0.09% in the Scooby-Doo two-pack, and +1.57% in World Tennis Stars across
+four pairs each. [Control timings](../.zig-cache/bench/scooby-usa/timing.log)
+
+All 388 ReleaseFast tests passed. The IWRAM poll test covers both branch
+conditions for both loop forms, timer overflow, scanline boundaries and
+a rewrite of a prefetched load. Scooby-Doo, Moto Racer Advance and the
+Scooby-Doo two-pack each matched stock Zaza at 30 framebuffer checkpoints
+and produced byte-identical final BMPs and full WAV recordings.
+[Output comparisons](../.zig-cache/bench/scooby-usa/verify.log)

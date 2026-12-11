@@ -1377,9 +1377,11 @@ test "ARM cartridge cascade polls match timed reads through a timer overflow" {
 
 test "IWRAM ARM VCOUNT polls match timed stepping across scanline edges" {
     const std = @import("std");
-    const cases = [_]struct { branch: u32, edge: u64 }{
+    const cases = [_]struct { branch: u32, edge: u64, masked: bool = true }{
         .{ .branch = 0x8aff_fffb, .edge = timing.cycles_per_frame }, // BHI, line 227 to 0.
         .{ .branch = 0x9aff_fffb, .edge = 161 * timing.cycles_per_line }, // BLS, line 160 to 161.
+        .{ .branch = 0x8aff_fffc, .edge = timing.cycles_per_frame, .masked = false },
+        .{ .branch = 0x9aff_fffc, .edge = 161 * timing.cycles_per_line, .masked = false },
     };
     for (cases) |case| {
         const words = [_]u32{
@@ -1395,8 +1397,11 @@ test "IWRAM ARM VCOUNT polls match timed stepping across scanline edges" {
         var batched: Machine = undefined;
         batched.initCartridge(&.{});
         const bus = &batched.bus;
+        var offset: usize = 0;
         for (words, 0..) |word, index| {
-            std.mem.writeInt(u32, bus.iwram[index * 4 ..][0..4], word, .little);
+            if (!case.masked and index == 1) continue;
+            std.mem.writeInt(u32, bus.iwram[offset..][0..4], word, .little);
+            offset += 4;
         }
         batched.advanceClock(case.edge - 204);
         bus.writeData(u32, 0x0400_0100, 0x0080_ff80); // Timer overflows during the poll.

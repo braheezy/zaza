@@ -14,33 +14,31 @@ pub noinline fn repeat(
     limit: usize,
     budget: u64,
 ) Cpu.InstructionRun {
-    const steps = 4;
-    // Six IWRAM fetches, one I/O read and one load completion cycle.
-    const cycles = 8;
-    const repetitions: usize = @intCast(@min(limit / steps, budget / cycles));
-    if (repetitions < 2) return .{};
-
-    // LDRH value,[base,#imm]; AND value,value,#255.
+    // LDRH value,[base,#imm]; optional AND value,value,#255; CMP; branch.
     const load = queue[0];
-    const mask = queue[1];
     const value_register: u4 = @truncate(load >> 12);
     const base_register: u4 = @truncate(load >> 16);
     if (value_register == 15 or base_register == 15 or value_register == base_register) return .{};
-    if (mask != 0xe200_00ff | (@as(u32, value_register) * 0x0001_1000)) return .{};
+    const masked = queue[1] == 0xe200_00ff | (@as(u32, value_register) * 0x0001_1000);
+    const steps: u32 = if (masked) 4 else 3;
+    // One IWRAM fetch per instruction, two refill fetches, one I/O read and one load completion cycle.
+    const cycles = steps + 4;
+    const repetitions: usize = @intCast(@min(limit / steps, budget / cycles));
+    if (repetitions < 2) return .{};
 
     const offset = (load >> 4 & 0xf0) | (load & 0xf);
     if (cpu.readRegister(base_register) +% offset != Bus.vcount_address) return .{};
     if (bus.rtc != null or bus.observed_read != null or bus.dma_active or
         bus.immediate_dma_at != null) return .{};
     // Keep even the discarded lookahead fetches inside this IWRAM mirror.
-    if (target % bus.iwram.len + 24 > bus.iwram.len) return .{};
+    if (target % bus.iwram.len + (steps + 2) * @sizeOf(u32) > bus.iwram.len) return .{};
     // A branch refill must see the same instructions as the current pipeline.
-    if (bus.iwramWord(target) != load or bus.iwramWord(target + 4) != mask) return .{};
-    const compare = bus.iwramWord(target + 8);
+    if (bus.iwramWord(target) != load or bus.iwramWord(target + 4) != queue[1]) return .{};
+    const compare = if (masked) bus.iwramWord(target + 8) else queue[1];
     if (compare & 0xffff_ff00 != 0xe350_0000 | (@as(u32, value_register) << 16)) return .{};
-    const branch = bus.iwramWord(target + 12);
-    // BHI or BLS back over LDRH, AND and CMP.
-    if (branch | 0x1000_0000 != 0x9aff_fffb) return .{};
+    const branch = bus.iwramWord(target + (steps - 1) * @sizeOf(u32));
+    const backedge = if (masked) @as(u32, 0x9aff_fffb) else 0x9aff_fffc;
+    if (branch | 0x1000_0000 != backedge) return .{};
 
     // VCOUNT stays constant because the caller ends the budget before the next LCD edge.
     const line: u32 = bus.vcount;
