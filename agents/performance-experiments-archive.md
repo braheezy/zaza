@@ -5482,3 +5482,40 @@ state, and cartridge block transfers into EWRAM and VRAM. Totally Spies!,
 Kim Possible 2, and Driv3r matched stock at 30 framebuffer checkpoints
 per game and produced byte-identical final BMP and WAV captures.
 [Output verification](../.zig-cache/bench/spies/mix-entry-verify.log)
+
+### Thumb palette writes and reads in Backyard Baseball
+
+Backyard Baseball (USA), SHA-256
+`7c817528d9848c0390dba0fbd0ede3472833ab83a5cda76150ce8f3460dd899a`.
+The 3,000-frame run plays the opening and reaches the title screen.
+At `d262f8d`, 616 of 1,586 attributed guest PCs were in two Thumb
+palette fade routines at `0x0803622A` and `0x08036418`. They adjust
+individual RGB channels with halfword palette reads and writes. Turning
+off mGBA's idle detector had no measurable cost. The BIOS HALT PCs also
+accounted for a substantial share of the profile, which included
+scanline rendering and audio advancement during the waits.
+[Host and guest samples](../.zig-cache/bench/backyard/profile.log) ·
+[Reference timings](../.zig-cache/bench/backyard/baseline.log)
+
+The cartridge Thumb runner now handles halfword palette accesses inside
+its existing device interval. Reads use the same alignment and load
+rotation as timed stepping, and writes share the bus palette update
+and background-cache invalidation. The new timing test compares both
+palette halves through their mirrors on either side of HBlank, with
+Game Pak prefetch on and off.
+[Thumb runner](../src/core/thumb.zig) · [Palette writes](../src/core/bus.zig)
+
+Six warmed rotations measured 8,846 FPS on stock, 10,525 FPS with the
+change, and 10,918 FPS on mGBA. Paired throughput rose 19.5% and reached
+96.4% of mGBA. In six paired runs per control, throughput rose 3.9% in
+Backyard Baseball 2006, 1.2% in Totally Spies!, and 0.4% in FIFA Soccer
+2004. It fell 0.6% in The Bee Game. All 399 ReleaseFast tests passed. The ROM matched stock
+Zaza at 30 framebuffer checkpoints and produced byte-identical final
+BMP and WAV captures.
+[Timings](../.zig-cache/bench/backyard/final-bench.log) ·
+[Verification](../.zig-cache/bench/backyard/palette-verify.log)
+
+The follow-up profile still showed the IWRAM mixer around
+`0x0300065C–0x030007BC` and scanline rendering during BIOS HALT. A
+gameplay replay would show which cost persists after the title screen.
+[Follow-up profile](../.zig-cache/bench/backyard/profile-palette.log)

@@ -368,6 +368,16 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
                 load,
                 budget,
             ) orelse {
+                if (width == .halfword and transfer.address >> 24 == 5) {
+                    const offset = transfer.address & 0x3fe;
+                    if (load) {
+                        const value = std.mem.readInt(u16, bus.palette[offset..][0..2], .little);
+                        finishThumbLoad(self, transfer.register, width.loadValue(value, transfer.address));
+                    } else {
+                        bus.storePalette(u16, offset, @truncate(self.registers[transfer.register]));
+                    }
+                    return .{ .cost = 1 + @as(u6, @intFromBool(load)) };
+                }
                 if (width == .halfword and !load and bus.tryWriteOam(u16, transfer.address, @truncate(self.registers[transfer.register])))
                     return .{ .cost = @intCast(timing.ramAccessCycles(u16, 7)) };
                 if (load) return loadCartridge(self, bus, width, transfer.address, transfer.register);

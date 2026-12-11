@@ -1190,14 +1190,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         return;
     }
     if (paletteOffset(aligned_address)) |offset| {
-        if (offset < 512) self.bg_palette_dirty = true;
-        if (T == u8) {
-            // Palette RAM drives both byte lanes on a byte store.
-            const halfword_offset = offset & ~@as(u32, 1);
-            self.palette[halfword_offset..][0..2].* = @splat(value);
-        } else {
-            std.mem.writeInt(T, self.palette[offset..][0..@sizeOf(T)], value, .little);
-        }
+        self.storePalette(T, offset, value);
         return;
     }
     if (T == u16) {
@@ -1303,6 +1296,17 @@ inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
 }
 
 /// Store to a resolved VRAM destination. Callers account for the bus access.
+pub inline fn storePalette(self: *Bus, comptime T: type, offset: u32, value: T) void {
+    if (offset < 512) self.bg_palette_dirty = true;
+    if (T == u8) {
+        // Palette RAM drives both byte lanes on a byte store.
+        const halfword_offset = offset & ~@as(u32, 1);
+        self.palette[halfword_offset..][0..2].* = @splat(value);
+    } else {
+        std.mem.writeInt(T, self.palette[offset..][0..@sizeOf(T)], value, .little);
+    }
+}
+
 pub inline fn storeMappedVram(self: *Bus, comptime T: type, address: u32, bytes: *[@sizeOf(T)]u8, value: T) void {
     if (std.mem.readInt(T, bytes, .little) == value) return;
     std.mem.writeInt(T, bytes, value, .little);

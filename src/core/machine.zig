@@ -4999,6 +4999,45 @@ test "Thumb OAM stores across HBlank match timed execution" {
     }
 }
 
+test "Thumb cartridge halfword palette accesses preserve timing and mirrored colors" {
+    const std = @import("std");
+    const words = [_]u16{
+        0x880a, // LDRH r2,[r1].
+        0x8008, // STRH r0,[r1].
+        0x880b, // LDRH r3,[r1].
+        0,
+        0,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for ([_]u32{ 0x401, 0x601 }) |offset| {
+            for (1..12) |before_edge| {
+                var batched: Machine = undefined;
+                batched.initCartridge(std.mem.asBytes(&words));
+                const bus = &batched.bus;
+                bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+                bus.writeData(u16, Bus.palette_base + offset, 0x1234);
+                bus.bg_palette_dirty = false;
+                batched.cpu.cpsr |= Cpu.thumb_bit;
+                batched.cpu.registers[0] = 0x1f;
+                batched.cpu.registers[1] = Bus.palette_base + offset;
+                batched.cpu.refillThumbPipeline(bus);
+                batched.advanceClock(timing.hblank_start - before_edge);
+                var reference = batched;
+                var remaining: usize = 3;
+                while (remaining != 0) {
+                    const count = try batched.stepBatch(remaining);
+                    for (0..count) |_| try reference.stepTimed();
+                    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                    try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
+                    remaining -= count;
+                }
+            }
+        }
+    }
+}
+
 test "indexed rows observe host palette edits and HBlank DMA on the next line" {
     const std = @import("std");
     var machine: Machine = undefined;
