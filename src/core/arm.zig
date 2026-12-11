@@ -667,7 +667,11 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const jit = @import("jit/cache.zig");
     const bitmap_blit = @import("arm_bitmap_blit.zig");
     const stereo = @import("arm_stereo_accumulate.zig");
+    const interpolation = @import("arm_interpolated_mix.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
+    if (region == .ewram and interpolation.starts(queue)) {
+        run = interpolation.repeat(self, bus, queue, limit, budget);
+    }
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         if (region == .iwram and unbanked and bitmap_blit.starts(queue)) {
             const drawn = bitmap_blit.repeat(
@@ -776,6 +780,16 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                     );
                     run.steps += copied.steps;
                     run.cycles += copied.cycles;
+                } else if (region == .ewram and word == interpolation.backedge) {
+                    const mixed = interpolation.repeat(
+                        self,
+                        bus,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
                 }
                 continue;
             }
@@ -918,6 +932,13 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
                         continue;
                     };
                 }
+            }
+        } else if (region == .iwram and word & 0x0fbf_0fff == 0x010f_0000) {
+            if (execute) {
+                const destination: u4 = @truncate(word >> 12);
+                if (destination == program_counter) break;
+                const value = if (word & (1 << 22) != 0) self.readSpsr() else self.cpsr;
+                self.writeGeneralRegister(destination, value);
             }
         } else break;
         queue = .{ queue[1], next };
@@ -1220,6 +1241,7 @@ test {
     _ = @import("arm_fade_wait.zig");
     _ = @import("arm_scanline_scroll.zig");
     _ = @import("arm_stereo_accumulate.zig");
+    _ = @import("arm_interpolated_mix.zig");
 }
 
 /// Specialize the common immediate word form while sharing the address and writeback rules.
@@ -1245,8 +1267,9 @@ fn transferFromRom(
             cpu.internal_cycles += 1;
             return 2;
         }
-        if (!transfer.load and address >= 0x0400_0010 and address <= 0x0400_001e and
-            address & 1 == 0)
+        if (!transfer.load and address & 1 == 0 and
+            (address >= 0x0400_0010 and address <= 0x0400_001e or
+                address >= 0x0400_0050 and address <= 0x0400_0054))
         {
             bus.display_registers.write(address, @truncate(cpu.readRegister(transfer.data_register)));
             return 1;
@@ -1264,18 +1287,21 @@ fn transferFromRom(
 
 /// Run single transfers, arithmetic and local branches while all bus beats fit before the deadline.
 pub inline fn runRomTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
-    const word = (cpu.pipeline orelse return .{})[0];
     // Enter the display span on a VCOUNT load. Keep its additional decode work
     // out of ordinary cartridge transfer spans.
-    if (word & 0x0e50_00f0 == 0x0050_00b0) {
-        const transfer = decodeArmTransfer(cpu, word, true) catch unreachable;
-        if (transfer.address == @import("bus.zig").vcount_address and !transfer.writeback) {
-            const scroll = @import("arm_scanline_scroll.zig").run(cpu, bus, limit, budget);
-            if (scroll.steps != 0) return scroll;
-            return runRomTransferSpan(cpu, bus, limit, budget, true);
-        }
-    }
+    const display = runRomDisplayTransfers(cpu, bus, limit, budget);
+    if (display.steps != 0) return display;
     return runRomTransferSpan(cpu, bus, limit, budget, false);
+}
+
+pub inline fn runRomDisplayTransfers(cpu: *Cpu, bus: anytype, limit: usize, budget: u64) InstructionRun {
+    const word = (cpu.pipeline orelse return .{})[0];
+    if (word & 0x0e50_00f0 != 0x0050_00b0) return .{};
+    const transfer = decodeArmTransfer(cpu, word, true) catch unreachable;
+    if (transfer.address != @import("bus.zig").vcount_address or transfer.writeback) return .{};
+    const scroll = @import("arm_scanline_scroll.zig").run(cpu, bus, limit, budget);
+    if (scroll.steps != 0) return scroll;
+    return runRomTransferSpan(cpu, bus, limit, budget, true);
 }
 
 fn runRomTransferSpan(

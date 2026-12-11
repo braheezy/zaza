@@ -5198,3 +5198,63 @@ a rewrite of a prefetched load. Scooby-Doo, Moto Racer Advance and the
 Scooby-Doo two-pack each matched stock Zaza at 30 framebuffer checkpoints
 and produced byte-identical final BMPs and full WAV recordings.
 [Output comparisons](../.zig-cache/bench/scooby-usa/verify.log)
+
+### HBlank blending in The Bee Game and interpolation in Sunshine Stables
+
+The USA openings stay close to the same display workload in stock Zaza and
+mGBA. All five Sunshine Stables checkpoints matched at native color
+precision. The Bee Game matched at frame 100 and differed by 323 pixels at
+each of the other four checkpoints. mGBA's idle-detection switch left both
+timings within 1.3%. Disabling its software renderer raised throughput by
+6.9% in The Bee Game and 5.2% in Sunshine Stables.
+[Reference captures](../.zig-cache/bench/bee-stables/reference.log) ·
+[Baseline controls](../.zig-cache/bench/bee-stables/baseline.log)
+
+The Bee Game USA ROM (`SHA-1 3a073625e7d0f844b940d0d8a71216cdce335a47`)
+runs a HBlank callback at `0x08002CA0` that reads VCOUNT, writes BLDALPHA,
+and varies the blend coefficient on lines 132–156. The callback accounted
+for 360 of 1,954 Zaza samples. The ROM ARM runner now carries the existing
+VCOUNT transfer span forward after arithmetic and admits halfword blend
+writes strictly within the device interval.
+The mapped IWRAM runner also keeps ordinary CPSR and SPSR reads in the
+same span. The callback's mode changes still use the timed handler.
+[Callback disassembly](../.zig-cache/bench/bee-stables/bee-rom.asm) ·
+[ROM runner](../src/core/arm.zig) ·
+[Device-interval handoff](../src/core/machine.zig)
+
+Sunshine Stables USA (`SHA-1 29fa6cff3df328e45925343b8c73c1db2c3e16c7`)
+spends 512 of 1,185 Zaza samples in the IRQ mixer at `0x0201949C–0x020194F0`.
+All 262 operand samples use cartridge source pointers and EWRAM halfword
+destinations. The batch interpolates adjacent signed cartridge bytes,
+applies the gain, and updates the output and sample phase. It charges the
+instruction fetches, loads, stores, multiply cycles, and refills for both
+phase paths. The interpreter handles sample boundaries and the final
+iteration.
+[Stock samples](../.zig-cache/bench/bee-stables/profile.log) ·
+[Mixer disassembly](../.zig-cache/bench/bee-stables/ride-ewram.asm) ·
+[Operand samples](../.zig-cache/bench/bee-stables/operands.log) ·
+[Mixer implementation](../src/core/arm_interpolated_mix.zig)
+
+Six warmed, order-rotated 3,000-frame runs on ARM64 macOS compared stock
+Zaza at `623c9d4`, the updated build, and mGBA.
+
+| ROM | Stock Zaza FPS | Updated Zaza FPS | mGBA FPS | Median paired gain |
+| --- | ---: | ---: | ---: | ---: |
+| The Bee Game | 4,924 | 5,334 | 7,820 | +8.70% |
+| Sunshine Stables | 8,087 | 9,997 | 12,224 | +22.96% |
+
+The Bee Game reached 0.68× mGBA, and Sunshine Stables reached 0.82×.
+The Bee Game's interrupt wrapper around the display callback is the next
+area to compare.
+[Rotated timings](../.zig-cache/bench/bee-stables/final-timing.log)
+
+Median paired throughput changed by −0.16% in Scooby-Doo, −1.02% in Mighty
+Beanz and −1.13% in World Tennis Stars across six pairs each.
+[Control timings](../.zig-cache/bench/bee-stables/final-timing.log)
+
+All 391 ReleaseFast tests passed. The differential cases cover cartridge
+blend writes with two WAITCNT settings, conditional and banked status
+reads, and both mixer phase paths. The Bee Game, Sunshine Stables,
+Scooby-Doo and Mighty Beanz each matched stock Zaza at 30 framebuffer
+checkpoints and produced byte-identical final BMP and WAV captures.
+[Output comparisons](../.zig-cache/bench/bee-stables/final-verify.log)

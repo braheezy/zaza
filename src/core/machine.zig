@@ -826,10 +826,18 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         if (!pending_irq and mapping == .rom) {
             const remaining = bus.batch_deadline - self.elapsed_cycles -| 1;
             const queue = self.cpu.pipeline orelse return error.PipelineNotReady;
-            const span = if (@import("arm.zig").isSingleTransfer(queue[0]))
-                @import("arm.zig").runRomTransfers(&self.cpu, bus, limit - count, remaining)
-            else
-                self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, remaining);
+            const arm = @import("arm.zig");
+            const span = if (arm.isSingleTransfer(queue[0]))
+                arm.runRomTransfers(&self.cpu, bus, limit - count, remaining)
+            else alu: {
+                var run = self.cpu.runRomAluSpan(bus, bus.codeMapping(.rom), u32, limit - count, remaining);
+                if (run.steps != 0 and run.steps < limit - count) {
+                    const display = arm.runRomDisplayTransfers(&self.cpu, bus, limit - count - run.steps, remaining - run.cycles);
+                    run.steps += display.steps;
+                    run.cycles += display.cycles;
+                }
+                break :alu run;
+            };
             count += span.steps;
             self.elapsed_cycles += span.cycles;
             bus.deferred_cycles += span.cycles;
@@ -1372,6 +1380,65 @@ test "ARM cartridge cascade polls match timed reads through a timer overflow" {
             if (batched.cpu.registers[4] == 42) break;
         } else return error.ExpectedCascadePollExit;
         try std.testing.expectEqual(@as(u32, 6), batched.cpu.registers[3]);
+    }
+}
+
+test "IWRAM ARM status register reads match timed execution in the IRQ bank" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe10f_0000, // MRS r0,CPSR.
+        0xe14f_d000, // MRS sp,SPSR.
+        0x110f_1000, // MRSNE r1,CPSR.
+        0xe280_2001, // ADD r2,r0,#1.
+        0,
+        0,
+    };
+    var batch: Machine = undefined;
+    batch.initCartridge(&.{});
+    const bus = &batch.bus;
+    @memcpy(bus.iwram[0..@sizeOf(@TypeOf(words))], std.mem.asBytes(&words));
+    batch.cpu.cpsr = 0x4000_0092;
+    batch.cpu.spsr[batch.cpu.savedStatusIndex().?] = 0x6000_001f;
+    batch.cpu.instruction_address = Bus.iwram_base;
+    batch.cpu.refillArmPipeline(bus);
+    var reference = batch;
+    const span = batch.cpu.runMappedArm(bus, bus.codeMapping(.iwram), 4, 4, false);
+    try std.testing.expectEqual(@as(usize, 4), span.steps);
+    for (0..span.steps) |_| try reference.stepTimed();
+    bus.advanceWithinDisplayInterval(span.cycles);
+    try std.testing.expectEqualDeep(reference.cpu, batch.cpu);
+    try std.testing.expectEqualDeep(reference.bus, batch.bus);
+}
+
+test "ARM cartridge VCOUNT and blend writes match timed stepping after an ALU span" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe3a0_0301, // MOV r0,#0x04000000.
+        0xe1d0_30b6, // LDRH r3,[r0,#6].
+        0xe1a0_3803, // LSL r3,r3,#16.
+        0xe1a0_3823, // LSR r3,r3,#16.
+        0xe3a0_2010, // MOV r2,#16.
+        0xe353_0083, // CMP r3,#131.
+        0xe1c0_25b2, // STRH r2,[r0,#82].
+        0xeaff_fffe,
+        0,
+        0,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var batch: Machine = undefined;
+        batch.initCartridge(std.mem.asBytes(&words));
+        const bus = &batch.bus;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        batch.cpu.refillArmPipeline(bus);
+        batch.advanceClock(140 * timing.cycles_per_line);
+        var reference = batch;
+        const steps = try batch.stepBatch(7);
+        try std.testing.expectEqual(@as(usize, 7), steps);
+        for (0..steps) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batch.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batch.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batch.elapsed_cycles);
+        try std.testing.expectEqual(@as(u16, 16), bus.display_registers.stored(0x0400_0052));
     }
 }
 
