@@ -5361,3 +5361,57 @@ and one-shot completion. Each game matched stock Zaza at 30 framebuffer
 checkpoints and produced byte-identical final BMP and WAV captures.
 [Timings and controls](../.zig-cache/bench/muppets-tringo/final-bench.log) ·
 [Output comparisons](../.zig-cache/bench/muppets-tringo/final-verify.log)
+
+### RAM polling and interrupt replay in Boktai 2
+
+Boktai 2 – Solar Boy Django (USA), SHA-256
+`b51b6c667f4ff78f2e1462f8280af2e96e55fe872efdc85ecfc152f7c34e2483`.
+The 3,000-frame no-input run ends at the solar-sensor setup screen.
+At `f21dd59`, 670 of 3,901 Zaza samples pointed to the Thumb loop at
+`0x0822A79C`, which reads an IWRAM flag, compares it to zero and branches
+back. Another 1,330 pointed to the two IWRAM pages containing the ARM
+interrupt wrapper. In four warmed reference runs, disabling mGBA's idle
+detector reduced throughput from 4,430 to 2,515 FPS. Disabling video
+increased it to 4,520 FPS.
+[Profiles](../.zig-cache/bench/boktai2/profile.log) ·
+[Reference options](../.zig-cache/bench/boktai2/baseline.log)
+
+The Thumb poll already repeated within a device interval. It can now
+span quiet scanlines when the clock's minute interrupt is disabled.
+The IRQ recorder already stops at GPIO reads and writes. It can therefore
+replay prefixes on cartridges with GPIO while the clock's minute
+interrupt is disabled. The CPU's device deadline omits that interrupt,
+so enabling it still prevents both shortcuts.
+[Poll implementation](../src/core/machine.zig) ·
+[IRQ replay](../src/core/irq_replay.zig)
+
+The clock eligibility change raised Zaza from 2,727 to 3,327 FPS
+against mGBA's 4,228 in six warmed rotations. The IRQ entry range
+`0x03002D00–0x03002E0F` accounted for 792 of 3,901 samples at baseline
+and 257 of 2,971 after the change. The Thumb RAM poll and ARM return
+remained visible in the profile.
+[Timings and controls](../.zig-cache/bench/boktai2/rtc-bench.log) ·
+[Follow-up profile](../.zig-cache/bench/boktai2/profile-rtc.log)
+
+The ARM callback return at `0x03002E28` restores both IE and IME.
+The epilogue batch checks that the restore cannot expose an IRQ, validates
+both stack mappings, and refills the BIOS return queue. The same
+instruction sequence is present in the first Boktai and Contra Advance.
+Eight warmed rotations of the 3,000-frame Boktai 2 run measured 2,666 FPS
+on stock, 3,399 FPS with the clock eligibility change, 3,637 FPS with
+both changes, and 4,257 FPS on mGBA. The final build gained 35.9% in
+paired runs and reached 85.4% of mGBA's throughput.
+Across six paired control runs each, median throughput rose 2.4% in
+Boktai, 7.3% in Contra Advance, and 9.1% in Pokémon Emerald. It fell 1.6%
+in The Bee Game.
+[Epilogue implementation](../src/core/arm_irq_return.zig) ·
+[Final timings](../.zig-cache/bench/boktai2/tail-bench.log)
+
+All 396 ReleaseFast tests passed. The timed tests exercise a clock
+rollover, GPIO read handoff, and an epilogue that would expose a pending
+IRQ. Boktai 2 matched stock at 30 framebuffer checkpoints and produced
+byte-identical final BMP and WAV captures. Five additional checkpoints
+matched on a scripted route that changed sunlight and completed the time
+and region settings.
+[No-input verification](../.zig-cache/bench/boktai2/tail-verify.log) ·
+[Calibration verification](../.zig-cache/bench/boktai2/tail-calibration.log)

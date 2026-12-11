@@ -548,7 +548,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
 
 /// Continue past a status load when an EEPROM write has sent guest code into a polling loop.
 pub noinline fn runEepromPoll(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
-    if (bus.rtc != null and bus.rtc.?.minuteIrqEnabled()) return .{};
+    if (bus.rtcMinuteIrqEnabled()) return .{};
     return streamRomThumb(self, bus, code, limit, deadline, false, true);
 }
 

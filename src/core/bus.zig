@@ -220,7 +220,7 @@ fn syncPeripheralAccess(self: *Bus, address: u32, comptime halfword_read: bool) 
         !self.readEndsBatch(address))
     {
         // The cartridge's minute IRQ has no entry in the CPU's device deadline.
-        if (self.rtc == null or !self.rtc.?.minuteIrqEnabled()) return;
+        if (!self.rtcMinuteIrqEnabled()) return;
     }
     self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
@@ -1098,6 +1098,10 @@ fn writeGpio(self: *Bus, offset: u32, value: u16) void {
 /// GPIO peripherals can supply data in place of the cartridge ROM bytes.
 pub inline fn hasCartridgeGpio(self: *const Bus) bool {
     return self.rtc != null or self.solar != null or self.gyro != null or self.rumble != null;
+}
+
+pub inline fn rtcMinuteIrqEnabled(self: *const Bus) bool {
+    return if (self.rtc) |*rtc| rtc.minuteIrqEnabled() else false;
 }
 
 pub inline fn gpioRegister(self: *const Bus, address: u32) bool {

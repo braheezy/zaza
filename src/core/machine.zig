@@ -545,7 +545,7 @@ noinline fn extendRamPoll(
 ) usize {
     const bus = &self.bus;
     if (steps_left < loop.steps or frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
-        bus.rtc != null or bus.sound_dma_requests != 0) return 0;
+        bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0) return 0;
     // A masked HBlank still latches IF during advanceClock. This RAM-only loop cannot read it.
     if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) return 0;
 
@@ -2438,6 +2438,7 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
         // Start near VBlank so both event cases have several quiet scanlines first.
         const start = timing.vblank_start - 8 * timing.cycles_per_line;
         batched.advanceClock(start - batched.elapsed_cycles);
+        if (scenario == 2) bus.rtc = .{ .seconds = 59, .phase = std.math.maxInt(u24) - 2 };
         const address = if (vblank_dma) Bus.iwram_base else Bus.ewram_base;
         if (vblank_dma) {
             // HBlank sets IF every line, but IE masks it throughout this RAM wait.
@@ -5338,7 +5339,7 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
     var bios = [_]u8{0} ** Bus.bios_size_bytes;
     std.mem.writeInt(u32, bios[0x18..0x1c], 0xe59ff000, .little); // LDR pc,[pc]
     std.mem.writeInt(u32, bios[0x20..0x24], Bus.iwram_base, .little);
-    const rom = [_]u8{0} ** 16;
+    const rom = [_]u8{0} ** 0x100;
     var vector: Machine = undefined;
     vector.initCartridgeWithBios(&rom, &bios);
     const code = [_]u32{
@@ -5360,6 +5361,8 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
     vector.bus.ime_enabled = true;
     try vector.stepTimed();
     try std.testing.expectEqual(@as(u32, 0x18), vector.cpu.instruction_address);
+    vector.bus.rtc = .{ .seconds = 59, .phase = std.math.maxInt(u24) - 4 };
+    vector.bus.solar = .{ .readable = true };
 
     var cache: BatchCache(.standard) = .{};
     cache.irq.last_return = vector.cpu.banked.irq[1];
@@ -5369,7 +5372,7 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
     try std.testing.expectEqual(@as(usize, 1), cache.irq.len);
     // Force subsequent misses down the normal interpreter path.
     cache.irq.attempts = 8;
-    for (0..8) |scenario| {
+    for (0..9) |scenario| {
         var candidate = vector;
         var budget: usize = 32;
         switch (scenario) {
@@ -5384,6 +5387,7 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
                 candidate.cpu.internal_cycles += 128;
                 candidate.bus.cpu_internal_cycles += 128;
             },
+            8 => candidate.bus.rtc.?.battery.status |= 8,
             else => unreachable,
         }
         var reference = candidate;
@@ -5448,6 +5452,21 @@ test "IRQ prefix replay validates mutable code, input bytes and device deadlines
     try std.testing.expectEqualDeep(trained.cpu, replayed.cpu);
     try std.testing.expectEqualDeep(trained.bus, replayed.bus);
     try std.testing.expectEqual(trained.elapsed_cycles, replayed.elapsed_cycles);
+
+    // A GPIO load stays live even if the prefix was recorded with another solar level.
+    vector.cpu.registers[6] = Bus.rom_base + 0xc4;
+    vector.bus.solar.?.threshold = 1;
+    std.mem.writeInt(u32, vector.bus.iwram[24..28], 0xe1d640b0, .little); // LDRH r4,[r6]
+    cache = .{};
+    cache.irq.last_return = vector.cpu.banked.irq[1];
+    trained = vector;
+    try std.testing.expectEqual(length, try trained.stepBatchCached(32, .standard, &cache));
+    try std.testing.expectEqual(@as(u32, 0), trained.cpu.registers[4]);
+    replayed = vector;
+    replayed.bus.solar.?.count = 1;
+    try std.testing.expectEqual(length - 1, try replayed.stepBatchCached(32, .standard, &cache));
+    try replayed.stepTimed();
+    try std.testing.expectEqual(@as(u32, 8), replayed.cpu.registers[4]);
 }
 
 test "IRQ template replays live foreground registers across different return addresses" {
