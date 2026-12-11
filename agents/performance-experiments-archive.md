@@ -5606,3 +5606,48 @@ Row reuse and faded background drawing account for 296 samples in
 the follow-up. A gameplay replay can show how much of that rendering
 cost persists once the title screen is dismissed.
 [Follow-up profile](../.zig-cache/bench/monopoly/profile-halt.log)
+
+### Initializing the BIOS fetch latch for Jonny Moseley Mad Trix
+
+Jonny Moseley Mad Trix (USA) (En,Fr,De,Es,It), SHA-256
+`32fe927b16c18f7dbba68334c4c9edb2c4f5985168f2a10c1d6df983fc460c4d`.
+At `8bf4f13`, fast boot with the bundled BIOS measured 1,143 FPS in
+Zaza and 2,097 FPS in mGBA. Each emulator stayed on a blank screen.
+Of 9,907 attributed Zaza samples, 8,138 landed in the first BIOS page
+and 1,769 in the cartridge page near `0x0800ADCC`. The game was
+repeatedly entering the BIOS reset vector from cartridge code in ARM state.
+[Initial timings](../.zig-cache/bench/mad-trix/baseline.log) ·
+[Profile](../.zig-cache/bench/mad-trix/profile.log)
+
+The cartridge's Thumb code reads the protected BIOS address
+`0x00000110` at `0x0800F676`. Skipping the firmware left the latch
+at zero and took a different branch at `0x0800F67E`. The bundled
+firmware leaves `0xE129F000` in the fetch latch when handing off
+to the cartridge. Zaza now initializes that latch on fast boot.
+Seeding the same word in a local mGBA build matched the first 1,400
+instructions traced after a full BIOS boot.
+[BIOS read protection](https://mgba-emu.github.io/gbatek/#reading-from-bios-memory-00000000-00003fff) ·
+[Fast-boot trace](../.zig-cache/bench/mad-trix/trace-skip.log) ·
+[Seeded trace](../.zig-cache/bench/mad-trix/trace-skip-latch.log)
+
+Six warmed rotations measured 13,580 FPS for fixed Zaza and 12,019 FPS
+for the latch-initialized mGBA over 3,000 frames. Disabling mGBA's idle
+detection dropped it to 4,941 FPS. The largest attributed hotspot
+in the working Zaza run was the existing cartridge RAM poll at
+`0x080033C8`. The full firmware startup measured 5,383 FPS in fixed
+Zaza and 8,548 FPS in unmodified mGBA. The two full-boot runs matched
+every pixel at five sampled frames. The fast-boot runs matched 20 of
+30 checkpoints, with visible differences in the title animation.
+The stock comparison in `scripts/bench.py` still skips mGBA's BIOS
+startup, so its result for this cartridge compares different workloads.
+[Working timings](../.zig-cache/bench/mad-trix/real-bench.log) ·
+[Working profile](../.zig-cache/bench/mad-trix/profile-fixed.log) ·
+[Frame comparisons](../.zig-cache/bench/mad-trix/checkpoints.log)
+
+Starting from Zaza fast boot, press Start on frame 1,601 and press A
+on frames 1,692, 1,783, 1,874, and 1,995. Hold each input for one
+frame and release all buttons between presses. This enters Training
+and reaches active skiing by frame 2,175. The menu checkpoints
+matched in both emulators through character selection. Align the
+training descent before measuring gameplay throughput.
+[Training capture](../.zig-cache/bench/mad-trix/play/play.png)

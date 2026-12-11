@@ -76,13 +76,15 @@ pub fn initCartridgeWithBios(
 ) void {
     self.initCartridge(rom);
     self.bus.bios = bios;
-    // Reproduce the BIOS setup for the banked stacks and serial port.
+    // Reproduce the BIOS state at cartridge entry.
     self.cpu.cpsr = 0x1F; // System mode, ARM state.
     self.cpu.registers[13] = 0x0300_7F00;
     self.cpu.banked.irq[0] = 0x0300_7FA0;
     self.cpu.banked.supervisor[0] = 0x0300_7FE0;
     self.bus.serial.write(u16, Serial.rcnt_address, 0x8000);
     self.bus.post_boot = true;
+    // The final boot branch leaves this BIOS word in the fetch latch.
+    self.bus.bios_fetch_word = 0xe129_f000;
     // Match mGBA's cartridge handoff on line 126, 117 cycles before HBlank.
     // Starting at line zero can deliver VBlank while a game installs its IRQ callbacks.
     self.advanceClock(126 * timing.cycles_per_line + timing.hblank_start - 117);
@@ -1647,6 +1649,22 @@ test "one device interval follows BIOS ARM into cartridge Thumb" {
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqualDeep(reference.bus, batched.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+}
+
+test "cartridge fast boot exposes the post-BIOS fetch latch" {
+    const std = @import("std");
+    const rom = [_]u32{
+        0xe3a0_0000, // MOV r0,#0
+        0xe590_1000, // LDR r1,[r0]
+        0xe5d0_2006, // LDRB r2,[r0,#6]
+        0xeaff_fffe, // B to self
+    };
+    const bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    var machine: Machine = undefined;
+    machine.initCartridgeWithBios(std.mem.sliceAsBytes(&rom), &bios);
+    for (0..3) |_| try machine.stepTimed();
+    try std.testing.expectEqual(@as(u32, 0xe129_f000), machine.cpu.registers[1]);
+    try std.testing.expectEqual(@as(u32, 0x29), machine.cpu.registers[2]);
 }
 
 test "an IRQ interval crosses the Thumb callback and ARM return before resampling the IRQ" {
@@ -4410,7 +4428,7 @@ test "batched timer reads and IRQ propagation agree with individual timed steps"
 test "a BIOS SWI can read its literal and leaves a protected fetch word after return" {
     const std = @import("std");
     const rom = [_]u8{
-        0x00, 0x20, 0x91, 0xE5, // LDR r2, [r1], before any BIOS fetch.
+        0x00, 0x20, 0x91, 0xE5, // LDR r2, [r1], before the first SWI.
         0x01, 0x00, 0x00, 0xEF, // SWI
         0x00, 0x30, 0x91, 0xE5, // LDR r3, [r1], after the SWI returns.
         0x00, 0x00, 0x00, 0x00,
@@ -4429,12 +4447,13 @@ test "a BIOS SWI can read its literal and leaves a protected fetch word after re
     // A single interval crosses SWI entry and return with instruction-specific BIOS visibility.
     var batched = machine;
     try std.testing.expectEqual(@as(usize, 5), try batched.stepBatch(5));
+    try std.testing.expectEqual(@as(u32, 0xe129_f000), batched.cpu.readRegister(2));
     try std.testing.expectEqual(@as(u32, 0xe1a0_0000), batched.cpu.readRegister(3));
     try std.testing.expectEqual(@as(u32, 0x1234_5678), batched.cpu.readRegister(0));
 
     try std.testing.expectEqual(@as(u32, 0x0300_7F00), machine.cpu.readRegister(13));
     try machine.step();
-    try std.testing.expectEqual(@as(u32, 0), machine.cpu.readRegister(2));
+    try std.testing.expectEqual(@as(u32, 0xe129_f000), machine.cpu.readRegister(2));
     try machine.step();
     try std.testing.expectEqual(@as(u32, 8), machine.cpu.instruction_address);
     try std.testing.expectEqual(@as(u32, 0x0300_7FE0), machine.cpu.readRegister(13));
@@ -4480,7 +4499,7 @@ test "masked ARM batches preserve BIOS read protection and sample IRQ on unmask"
             var reference = batched;
             try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(if (acknowledge) 3 else 6));
             for (0..3) |_| try reference.stepTimed();
-            try std.testing.expectEqual(@as(u32, if (entry == 0x100) 0x12345678 else 0), batched.cpu.registers[6]);
+            try std.testing.expectEqual(@as(u32, if (entry == 0x100) 0x12345678 else 0xe129_f000), batched.cpu.registers[6]);
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
             try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
             try reference.stepTimed();

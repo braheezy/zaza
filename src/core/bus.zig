@@ -66,7 +66,7 @@ observed_read: ?u32 = null,
 display_registers: DisplayRegisters = .{},
 bios: ?*const [bios_size_bytes]u8 = null,
 executing_bios: bool = false,
-// Cartridge fast boot starts before any emulated BIOS instruction fetch.
+// Protected BIOS reads return the last word fetched from the BIOS.
 bios_fetch_word: u32 = 0,
 post_boot: bool = false,
 // Running and HALT retain their original save-state byte values.
