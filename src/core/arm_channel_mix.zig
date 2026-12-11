@@ -16,12 +16,13 @@ const instructions = [_]u32{
 
 pub inline fn isChannelLoad(word: u32) bool {
     const lr_bit = 1 << Cpu.link_register;
-    return word & ~@as(u32, lr_bit) == instructions[0];
+    return word & ~@as(u32, lr_bit) == instructions[0] or word == quiet_words[0];
 }
 
 pub noinline fn mix(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
     if (queue[0] == instructions[0] and queue[1] == instructions[1]) return mixMono(cpu, bus, queue, limit, budget);
     if (queue[0] == stereo_prefix[0] and queue[1] == stereo_prefix[1]) return mixStereo(cpu, bus, queue, limit, budget);
+    if (queue[0] == quiet_words[0] and queue[1] == quiet_words[1]) return mixQuietWords(cpu, bus, queue, limit, budget);
     return .{};
 }
 
@@ -202,6 +203,96 @@ fn mixStereoVoice(
     return .{ .steps = words.len, .cycles = cycles };
 }
 
+const quiet_words = [_]u32{
+    0xe8bc_00f0, // LDMIA r12!,{r4-r7}.
+    0xe7db_0428, // LDRB r0,[r11,r8,LSR #8].
+    0xe024_4099, // MLA r4,r9,r0,r4.
+    0xe088_800a, // ADD r8,r8,r10.
+    0xe7db_0428,
+    0xe025_5099,
+    0xe088_800a,
+    0xe7db_0428,
+    0xe026_6099,
+    0xe088_800a,
+    0xe7db_0428,
+    0xe027_7099,
+    0xe088_800a,
+    0xe8a1_00f0, // STMIA r1!,{r4-r7}.
+    0xe252_2004, // SUBS r2,r2,#4.
+    0x0a00_0014, // BEQ to the mixer epilogue.
+    0xe153_0008, // CMP r3,r8.
+    0xcaff_ffed, // BGT to LDMIA.
+};
+const quiet_exit_offset = (15 + 2 + 0x14) * 4;
+
+/// A zero-gain voice with a fixed phase leaves each in-place accumulator unchanged.
+fn mixQuietWords(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const steps = quiet_words.len;
+    const pc = cpu.instruction_address;
+    const offset = pc % bus.iwram.len;
+    const buffer = cpu.registers[1];
+    const region: u8 = @truncate(buffer >> 24);
+    if (cpu.registers[9] != 0 or cpu.registers[10] != 0 or buffer & 3 != 0 or
+        buffer != cpu.registers[12] or (region != 2 and region != 3)) return .{};
+    const remaining = cpu.registers[2];
+    if (remaining == 0 or remaining & 3 != 0 or limit < steps - 2 or budget < steps - 2) return .{};
+    const code = channelCode(&quiet_words, bus, pc) orelse return .{};
+    if (offset + quiet_exit_offset + 8 > bus.iwram.len or
+        std.mem.readInt(u32, code[0..4], .little) != queue[0] or
+        std.mem.readInt(u32, code[4..8], .little) != queue[1]) return .{};
+    const phase = cpu.registers[8];
+    const end = cpu.registers[3];
+    const flags = Cpu.addWithCarry(end, ~phase, true).flags;
+    if (!Cpu.conditionPassed(12, flags)) return .{};
+
+    const address = cpu.registers[11] +% (phase >> 8);
+    const rom_offset = address & 0x01ff_ffff;
+    var read_cycles: u8 = 1;
+    const sample: u8 = if (address >= Bus.unused_high_base) open: {
+        if (bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0) return .{};
+        // The last LDRB sees the ADD two instructions ahead in the pipeline.
+        const shift: u5 = @intCast((address & 3) * 8);
+        break :open @truncate(quiet_words[12] >> shift);
+    } else rom: {
+        if (address < Bus.rom_base or address >= 0x0d00_0000 or rom_offset >= bus.rom.len or
+            bus.gpioRegister(address)) return .{};
+        read_cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(address >> 25));
+        break :rom bus.rom[rom_offset];
+    };
+    // One LDM and four reads each complete internally. Each MLA takes two cycles.
+    const internal = 13;
+    const ram_cycles: u64 = 8 * timing.ramAccessCycles(u32, region);
+    const period = steps + 2 + internal + ram_cycles + 4 * @as(u64, read_cycles);
+    const before_exit = remaining / 4 - 1;
+    const regular: u32 = @intCast(@min(before_exit, limit / steps, budget / period));
+    const finished = regular == before_exit and limit - regular * steps >= steps - 2 and
+        budget - regular * period >= period - 2;
+    const groups = regular + @intFromBool(finished);
+    if (groups == 0) return .{};
+    const words = groups * 4;
+    const accumulators = bus.ramWordSpan(buffer, words) orelse return .{};
+    const last = accumulators[accumulators.len - 16 ..][0..16];
+    // With the same input and output address, STM writes back the words LDM read.
+    inline for (0..4) |index| {
+        cpu.registers[4 + index] = std.mem.readInt(u32, last[4 * index ..][0..4], .little);
+    }
+    cpu.registers[0] = sample;
+    cpu.registers[1] +%= words * 4;
+    cpu.registers[2] -= words;
+    cpu.registers[12] = cpu.registers[1];
+    cpu.internal_cycles += @as(u64, groups) * internal;
+    if (region == 3) bus.iwram_data_cycles += groups * ram_cycles;
+    if (finished) {
+        const target = pc + quiet_exit_offset;
+        cpu.instruction_address = target;
+        queue.* = .{ bus.iwramWord(target), bus.iwramWord(target + 4) };
+        cpu.writeFlags(Cpu.addWithCarry(4, ~@as(u32, 4), true).flags);
+        return .{ .steps = groups * steps - 2, .cycles = groups * period - 2 };
+    }
+    cpu.writeFlags(flags);
+    return .{ .steps = groups * steps, .cycles = groups * period };
+}
+
 const byte_steps = [_]u32{
     0xe154_000a, // CMP r4,r10.
     0xaa00_0012, // BGE to the sample end handler.
@@ -215,6 +306,48 @@ const byte_steps = [_]u32{
     0xe252_2001, // SUBS r2,r2,#1.
     0x1aff_fff4, // BNE to CMP.
 };
+
+test "quiet ARM word mixing preserves open bus, registers and both branch refills" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x09, 0x33, 0xff, 0x80 };
+    const pc = Bus.iwram_base;
+    for ([_]u32{ Bus.ewram_base + 0x100, Bus.iwram_base + 0x1000 }) |buffer| {
+        for ([_]u32{ Bus.rom_base + 1, Bus.unused_high_base + 2 }) |source| {
+            for ([_]u32{ 12, 16 }) |count| {
+                var machine: Machine = undefined;
+                machine.initCartridge(&rom);
+                const bus = &machine.bus;
+                for (quiet_words, 0..) |word, index| {
+                    std.mem.writeInt(u32, bus.iwram[index * 4 ..][0..4], word, .little);
+                }
+                for (0..count) |index| {
+                    const offset: u32 = @intCast(4 * index);
+                    bus.writeData(u32, buffer + offset, 0x1234_5678 + offset);
+                }
+                bus.writeData(u16, Bus.waitcnt_address, 0x4314);
+                machine.cpu.cpsr = 0xd2;
+                machine.cpu.instruction_address = pc;
+                machine.cpu.registers[1] = buffer;
+                machine.cpu.registers[2] = count;
+                machine.cpu.registers[3] = 12;
+                machine.cpu.registers[11] = source;
+                machine.cpu.registers[12] = buffer;
+                machine.cpu.refillArmPipeline(bus);
+
+                var reference = machine;
+                const limit = quiet_words.len * 3 - @as(usize, if (count == 12) 2 else 0);
+                for (0..limit) |_| try reference.stepTimed();
+                const budget = reference.elapsed_cycles;
+                const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+                try std.testing.expectEqual(limit, span.steps);
+                try std.testing.expectEqual(budget, span.cycles);
+                bus.advanceWithinDisplayInterval(span.cycles);
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, bus.*);
+            }
+        }
+    }
+}
 pub inline fn startsBytes(queue: [2]u32) bool {
     return queue[0] == byte_steps[0] and queue[1] == byte_steps[1];
 }

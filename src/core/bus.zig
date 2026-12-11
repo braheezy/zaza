@@ -47,7 +47,7 @@ const iwram_size_bytes = 32 * 1024;
 const vram_size_bytes = 96 * 1024;
 pub const oam_base: u32 = 0x0700_0000;
 const oam_size_bytes = 1024;
-const unused_high_base: u32 = 0x1000_0000;
+pub const unused_high_base: u32 = 0x1000_0000;
 
 // The caller owns both images and keeps them alive while the bus uses them.
 rom: []const u8,

@@ -1431,6 +1431,21 @@ fn runRomTransferSpan(
                     run.cycles += extra.cycles;
                     fetch_total += extra.fetch;
                 },
+                0x0aff_fff8, 0x1aff_fff8 => if (display_transfers) {
+                    const extra = @import("arm_vcount_poll.zig").repeatCartridge(
+                        cpu,
+                        bus,
+                        queue,
+                        word,
+                        limit - run.steps,
+                        budget - run.cycles,
+                        first,
+                        sequential,
+                        fifo,
+                    );
+                    run.steps += extra.steps;
+                    run.cycles += extra.cycles;
+                },
                 fade.fade_in_branch, fade.fade_out_branch => {
                     const extra = if (word == fade.fade_in_branch)
                         fade.repeat(cpu, bus, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo, true)

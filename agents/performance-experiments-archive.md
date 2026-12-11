@@ -5519,3 +5519,51 @@ The follow-up profile still showed the IWRAM mixer around
 `0x0300065C–0x030007BC` and scanline rendering during BIOS HALT. A
 gameplay replay would show which cost persists after the title screen.
 [Follow-up profile](../.zig-cache/bench/backyard/profile-palette.log)
+
+### VCOUNT waits and quiet IRQ mixing in Barbie Groovy Games
+
+Barbie Software – Groovy Games (USA), SHA-256
+`6f1be00d689168a35c9a04f21dad9b26026423dd3bfa1225339ac4c2af1f99c8`.
+The 3,000-frame no-input run reaches the animated title screen.
+At `b709dba`, 3,998 of 14,386 host samples pointed to the cartridge ARM
+page with the VCOUNT waits at `0x08024D4C` and `0x08024DA0`.
+Another 6,299 pointed to the IWRAM mixer page. The busiest part was
+the four-sample IRQ loop at `0x03001DA8`.
+[Host and guest samples](../.zig-cache/bench/groovy/profile.log) ·
+[VCOUNT disassembly](../.zig-cache/bench/groovy/rom.asm) ·
+[Mixer disassembly](../.zig-cache/bench/groovy/ram.asm)
+
+The cartridge ARM display runner now repeats taken VCOUNT polls that
+rebuild the register address in the loop. It checks the instructions and
+Game Pak prefetch state before charging copies of the iteration. The
+display deadline bounds the batch.
+
+Of 2,165 mixer register samples, 2,011 had zero gain and a stationary
+phase. The four MLA instructions then leave the in-place accumulator
+array unchanged. The batch preserves the last sample value, including
+the instruction word exposed by an unmapped read, and updates the
+registers, flags, instruction queue and bus timing for the corresponding
+taken branches. The live interpreter handles other voices.
+[Mixer operands](../.zig-cache/bench/groovy/operands.log)
+
+Eight warmed rotations measured 1,345 FPS on stock, 1,668 with the
+VCOUNT change, 2,777 with both changes, and 2,590 on mGBA. The combined
+build gained 105.7% in paired runs and reached 107.2% of mGBA.
+The mixer change added 66.5% over the VCOUNT-only build.
+Six control pairs per ROM measured throughput losses of 1.4% in the
+Barbie Superpack, 1.3% in World Tennis Stars, and 0.4% each in LarryBoy
+and The Bee Game.
+[VCOUNT-only trial](../.zig-cache/bench/groovy/poll-bench.log) ·
+[Final timings](../.zig-cache/bench/groovy/final-bench.log)
+
+All 401 ReleaseFast tests passed. The timed tests cover prefetch on and
+off, ROM-backed and unmapped sample reads, both work RAM banks, and both
+mixer branch refills. Groovy Games, the Barbie Superpack, and World
+Tennis Stars matched stock at 30 framebuffer checkpoints per ROM and
+produced byte-identical final BMP and WAV captures.
+[Output verification](../.zig-cache/bench/groovy/final-verify.log)
+
+The follow-up profile still puts the IWRAM mixer page first, with more
+of its samples at the voice setup before the batched loop. The next
+measurement is a gameplay replay with active voices.
+[Follow-up profile](../.zig-cache/bench/groovy/profile-final.log)

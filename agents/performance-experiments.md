@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Barbie Groovy Games | Batching cartridge VCOUNT waits and zero-gain IWRAM mixer iterations raised opening throughput from 1,345 to 2,777 FPS against mGBA's 2,590. [Profile, timings, and verification](performance-experiments-archive.md#vcount-waits-and-quiet-irq-mixing-in-barbie-groovy-games) |
 | Backyard Baseball | Keeping Thumb halfword palette accesses in the cartridge runner raised opening throughput from 8,846 to 10,525 FPS against mGBA's 10,918. [Profile, timings, and verification](performance-experiments-archive.md#thumb-palette-writes-and-reads-in-backyard-baseball) |
 | Totally Spies! | Batching the Thumb timer wait and IWRAM byte mixer, and keeping ARM block transfers in the cartridge runner, raised opening throughput from 1,896 to 3,397 FPS against mGBA's 3,161. [Profiles, timings, and verification](performance-experiments-archive.md#cascaded-timer-waits-and-byte-audio-mixing-in-totally-spies) |
 | Boktai 2 – Solar Boy Django | Allowing safe IRQ replay and quiet-scanline RAM polling on RTC cartridges, then batching the interrupt epilogue that restores IE and IME, raised 3,000-frame throughput from 2,666 to 3,637 FPS against mGBA's 4,257. [Profiles, timings, and verification](performance-experiments-archive.md#ram-polling-and-interrupt-replay-in-boktai-2) |
