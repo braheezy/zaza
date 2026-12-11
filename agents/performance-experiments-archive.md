@@ -5567,3 +5567,42 @@ The follow-up profile still puts the IWRAM mixer page first, with more
 of its samples at the voice setup before the batched loop. The next
 measurement is a gameplay replay with active voices.
 [Follow-up profile](../.zig-cache/bench/groovy/profile-final.log)
+
+### Grouping quiet HALT intervals in Monopoly
+
+Monopoly (USA), SHA-256
+`3a8e53c4076734e6d7e0654d6362fffeef0a0792114aca9eb7701beee5d3c7b0`.
+The 3,000-frame run reaches the title screen. At `16c2421`, 633 of
+1,066 attributed guest PCs were at the BIOS interrupt wait. Host
+samples at that address include clock advancement and scanline
+rendering. mGBA also spent the benchmark in the BIOS wait with no
+detected cartridge idle loop. Timer 0 clocks audio and feeds a
+cascaded timer 1 with a longer IRQ period.
+[Host and guest profile](../.zig-cache/bench/monopoly/profile.log) ·
+[Title screen device state](../.zig-cache/bench/monopoly/device-frames-0/reference.log)
+
+The frame runner advances across quiet scanlines during actual HALT.
+It still renders each line and stops at a device event that can change
+RAM or deliver an interrupt, or at the frame boundary. A cascaded
+timer deadline uses the number of upstream overflows needed for the
+next IRQ or FIFO refill. HBlank DMA, pending interrupts and immediate
+DMA retain their existing scheduling.
+[HALT runner](../src/core/machine.zig) ·
+[Timer deadlines](../src/hardware/timers.zig)
+
+Twelve warmed rotations measured 19,644 FPS on stock, 24,283 FPS
+with the change, and 24,496 FPS on mGBA. Paired throughput rose 23.9%.
+The candidate reached 99.1% of mGBA. All 403 ReleaseFast tests passed.
+Six control pairs per title measured +1.3% in the Shrek video, +0.3% in
+Dungeon Dice Monsters, −0.5% in The Bee Game, and −0.8% in Boktai 2.
+The timed tests cover cascaded IRQs, FIFO DMA, VBlank DMA, VCOUNT, and
+HBlank DMA. Monopoly matched stock at 30 framebuffer checkpoints and
+produced byte-identical final BMP and WAV captures.
+[Timings](../.zig-cache/bench/monopoly/halt-bench.log) ·
+[Output verification](../.zig-cache/bench/monopoly/halt-verify.log)
+
+Clock advancement fell from 220 of 1,570 host samples to 60 of 1,395.
+Row reuse and faded background drawing account for 296 samples in
+the follow-up. A gameplay replay can show how much of that rendering
+cost persists once the title screen is dismissed.
+[Follow-up profile](../.zig-cache/bench/monopoly/profile-halt.log)

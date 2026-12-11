@@ -289,7 +289,10 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
-        if (bus.power_mode == .halt and limit >= 2 and self.wakeBiosIntoIrq()) return 2;
+        if (bus.power_mode == .halt) {
+            if (limit >= 2 and self.wakeBiosIntoIrq()) return 2;
+            if (self.advanceQuietHalt(cache.thumb.frame_end)) return 1;
+        }
         const dma_stall = self.dma_cycles_pending != 0;
         try self.stepTimed();
         if (profile != .standard and dma_stall) {
@@ -540,24 +543,18 @@ inline fn peripheralInterval(self: *const Machine) u64 {
     return interval;
 }
 
-/// Repeat a RAM-only poll while no device can write its operands or deliver an interrupt.
-noinline fn extendRamPoll(
-    self: *Machine,
-    loop: *const Cpu.PollCache.Entry,
-    retired: u64,
-    steps_left: usize,
-    frame_end: u64,
-) usize {
+/// Stop at an edge that could change RAM or deliver an interrupt.
+inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
     const bus = &self.bus;
-    if (steps_left < loop.steps or frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
-        bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0) return 0;
+    if (frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
+        bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0) return null;
     // A masked HBlank still latches IF during advanceClock. This RAM-only loop cannot read it.
-    if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) return 0;
+    if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) return null;
 
     // frame_end is the next VBlank. HBlank DMA could change RAM on every line.
     for (bus.dma.channels) |channel| {
         if (channel.control & Dma.enable != 0 and
-            (channel.trigger() == .immediate or channel.trigger() == .hblank)) return 0;
+            (channel.trigger() == .immediate or channel.trigger() == .hblank)) return null;
     }
     var until_event = @min(frame_end - self.elapsed_cycles, bus.serial.cyclesUntilCompletion());
     if (bus.timers.cyclesUntilOverflow() < until_event) {
@@ -571,6 +568,32 @@ noinline fn extendRamPoll(
             timing.cycles_per_frame,
         ));
     }
+    return until_event;
+}
+
+/// Advance devices and render all intervening lines while the CPU stays halted.
+noinline fn advanceQuietHalt(self: *Machine, frame_end: u64) bool {
+    const bus = &self.bus;
+    if (bus.hasEnabledInterrupt() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or
+        bus.immediate_dma_at != null or bus.dma_active or bus.dispstat & (1 << 4) != 0 or
+        bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0) return false;
+    const until = self.quietScanlineInterval(frame_end) orelse return false;
+    if (until <= @min(self.next_display_edge - self.elapsed_cycles, bus.timers.cyclesUntilOverflow())) return false;
+    self.advanceClock(until);
+    return true;
+}
+
+/// Repeat a RAM-only poll while no device can write its operands or deliver an interrupt.
+noinline fn extendRamPoll(
+    self: *Machine,
+    loop: *const Cpu.PollCache.Entry,
+    retired: u64,
+    steps_left: usize,
+    frame_end: u64,
+) usize {
+    if (steps_left < loop.steps) return 0;
+    const bus = &self.bus;
+    const until_event = self.quietScanlineInterval(frame_end) orelse return 0;
     const repeats = @min(steps_left / loop.steps, ((until_event - 1) -| retired) / loop.cycles);
     const total = retired + repeats * loop.cycles;
     if (repeats == 0 or total < self.next_display_edge - self.elapsed_cycles) return 0;
@@ -5417,6 +5440,59 @@ test {
     _ = @import("../tests/machine_execution_tests.zig");
     _ = @import("../tests/machine_timing_tests.zig");
     _ = @import("../tests/machine_display_tests.zig");
+}
+
+test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
+    const std = @import("std");
+    const cases = enum { vblank_dma, vcount, cascade, fifo_dma, hblank_dma };
+    for (std.enums.values(cases)) |case| {
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&.{}, @embedFile("emibios"));
+        const bus = &batched.bus;
+        batched.advanceClock(timing.vblank_start - 8 * timing.cycles_per_line - batched.elapsed_cycles);
+        bus.power_mode = .halt;
+        bus.writeData(u16, Bus.palette_base, 0x7c00);
+        bus.writeData(u32, Bus.ewram_base, 0x001f);
+        switch (case) {
+            .vblank_dma, .hblank_dma => {
+                bus.writeData(u16, Bus.dispstat_address, 1 << 3);
+                bus.writeData(u32, 0x0400_00D4, Bus.ewram_base);
+                bus.writeData(u32, 0x0400_00D8, Bus.palette_base);
+                bus.writeData(u32, 0x0400_00DC, if (case == .vblank_dma) 0x9400_0001 else 0xA400_0001);
+            },
+            .vcount => {
+                bus.writeData(u16, Bus.dispstat_address, (157 << 8) | (1 << 5));
+                bus.writeData(u16, Bus.ie_address, 1 << 2);
+            },
+            .cascade => {
+                bus.timers.write(u32, Timers.base, 0x0080_ff00);
+                bus.timers.write(u32, Timers.base + 4, 0x00c4_fff0);
+                bus.writeData(u16, Bus.ie_address, 1 << 4);
+            },
+            .fifo_dma => {
+                bus.audio.master_enabled = true;
+                bus.audio.direct_control = 0x0100;
+                for (0..8) |_| bus.audio.write(u32, 0x0400_00A0, 0x1234_5678);
+                bus.timers.write(u32, Timers.base, 0x0080_ff00);
+                bus.writeData(u32, 0x0400_00BC, Bus.ewram_base);
+                bus.writeData(u32, 0x0400_00C0, 0x0400_00A0);
+                bus.writeData(u32, 0x0400_00C4, 0xb600_0004);
+            },
+        }
+        var reference = batched;
+        var cache: BatchCache(.standard) = .{};
+        cache.thumb.frame_end = timing.vblank_start;
+        try std.testing.expectEqual(1, try batched.stepBatchCached(100, .standard, &cache));
+        const elapsed = batched.elapsed_cycles - reference.elapsed_cycles;
+        try std.testing.expectEqual(case != .hblank_dma, elapsed > 2 * timing.cycles_per_line);
+        while (reference.elapsed_cycles < batched.elapsed_cycles) try reference.stepTimed();
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        try std.testing.expectEqual(reference.next_display_edge, batched.next_display_edge);
+        try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
+    }
 }
 
 test "BIOS HALT wake and IRQ entry match timed execution before the next device edge" {

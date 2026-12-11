@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| Monopoly | Grouping BIOS HALT intervals up to the next wakeup or DMA raised 3,000-frame opening throughput from 19,644 to 24,283 FPS against mGBA's 24,496. [Profile, timings, and verification](performance-experiments-archive.md#grouping-quiet-halt-intervals-in-monopoly) |
 | Barbie Groovy Games | Batching cartridge VCOUNT waits and zero-gain IWRAM mixer iterations raised opening throughput from 1,345 to 2,777 FPS against mGBA's 2,590. [Profile, timings, and verification](performance-experiments-archive.md#vcount-waits-and-quiet-irq-mixing-in-barbie-groovy-games) |
 | Backyard Baseball | Keeping Thumb halfword palette accesses in the cartridge runner raised opening throughput from 8,846 to 10,525 FPS against mGBA's 10,918. [Profile, timings, and verification](performance-experiments-archive.md#thumb-palette-writes-and-reads-in-backyard-baseball) |
 | Totally Spies! | Batching the Thumb timer wait and IWRAM byte mixer, and keeping ARM block transfers in the cartridge runner, raised opening throughput from 1,896 to 3,397 FPS against mGBA's 3,161. [Profiles, timings, and verification](performance-experiments-archive.md#cascaded-timer-waits-and-byte-audio-mixing-in-totally-spies) |
