@@ -642,17 +642,33 @@ pub const ArmDispatchHint = struct {
 
 /// Stream ARM from a fixed-latency mapping until the instruction or event budget ends.
 pub fn runMappedArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool) InstructionRun {
-    return runMappedArmLoop(self, bus, code, limit, budget, indexed_jumps, !indexed_jumps, null);
+    return runMappedArmLoop(self, bus, code, limit, budget, indexed_jumps, !indexed_jumps, false, null);
 }
 
 pub fn runMappedArmAdaptive(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, hint: *ArmDispatchHint) InstructionRun {
     const learning = hint.observations < ArmDispatchHint.sample_size;
     if (learning or hint.instructions >= ArmDispatchHint.sample_size * ArmDispatchHint.min_mean_steps)
-        return runMappedArmLoop(self, bus, code, limit, budget, false, true, if (learning) hint else null);
-    return runMappedArmLoop(self, bus, code, limit, budget, false, false, null);
+        return runMappedArmLoop(self, bus, code, limit, budget, false, true, false, if (learning) hint else null);
+    return runMappedArmLoop(self, bus, code, limit, budget, false, false, false, null);
 }
 
-noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64, comptime indexed_jumps: bool, comptime sequential: bool, hint: ?*ArmDispatchHint) InstructionRun {
+pub const opcode_table_jump = 0xe383_f403; // ORR pc,r3,#0x03000000
+
+pub fn runIwramOpcodeHandlers(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget: u64) InstructionRun {
+    return runMappedArmLoop(self, bus, code, limit, budget, true, false, true, null);
+}
+
+noinline fn runMappedArmLoop(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    limit: usize,
+    budget: u64,
+    comptime indexed_jumps: bool,
+    comptime sequential: bool,
+    comptime opcode_handlers: bool,
+    hint: ?*ArmDispatchHint,
+) InstructionRun {
     const region = @TypeOf(code).region;
     const fetch_cycles = @TypeOf(code).fetchCycles(u32);
     var queue = self.pipeline orelse return .{};
@@ -674,6 +690,34 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
         run = interpolation.repeat(self, bus, queue, limit, budget);
     }
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        if (opcode_handlers and queue[0] & 0xffff_fffe == 0xe1a0_28a0 and
+            queue[1] & 0xffef_ffff == 0xe20f_34ff and limit - run.steps >= 4 and
+            budget - run.cycles >= word_dispatch_cycles and runWordDispatch(self, bus, code, &queue))
+        {
+            run.steps += 4;
+            run.cycles += word_dispatch_cycles;
+            continue;
+        }
+        if (opcode_handlers and queue[0] == 0xe5da_0000 and queue[1] == 0xe1a0_0080 and
+            limit - run.steps >= 4)
+        {
+            const cycles = runBytecodeDispatch(self, bus, code, &queue, budget - run.cycles);
+            if (cycles != 0) {
+                run.steps += 4;
+                run.cycles += cycles;
+                continue;
+            }
+        }
+        if (opcode_handlers and queue[0] == 0xe5da_0001 and
+            queue[1] == 0xe5da_3002 and limit - run.steps >= 3)
+        {
+            const cycles = runPairedRomBytes(self, bus, code, &queue, budget - run.cycles);
+            if (cycles != 0) {
+                run.steps += 3;
+                run.cycles += cycles;
+                continue;
+            }
+        }
         if (region == .iwram and unbanked and bitmap_blit.starts(queue)) {
             const drawn = bitmap_blit.repeat(
                 self,
@@ -960,6 +1004,108 @@ noinline fn runMappedArmLoop(self: *Cpu, bus: anytype, code: anytype, limit: usi
     return run;
 }
 
+// Read an opcode and its halfword jump-table entry before refilling ARM in IWRAM.
+noinline fn runBytecodeDispatch(
+    cpu: *Cpu,
+    bus: anytype,
+    code: anytype,
+    queue: *[2]u32,
+    budget: u64,
+) u8 {
+    const pc = cpu.instruction_address;
+    if (!code.contains(pc +% 20) or bus.dma_active or bus.immediate_dma_at != null or
+        bus.observed_read != null) return 0;
+    // The live queue supplies LDRB r0,[r10] and LSL r0,r0,#1.
+    if (code.read(u32, pc +% 8) != 0xe19b_30b0 or // LDRH r3,[r11,r0]
+        code.read(u32, pc +% 12) != opcode_table_jump) return 0;
+
+    const address = cpu.readRegister(10);
+    const region: u8 = @truncate(address >> 24);
+    const byte: u8, const byte_cycles: u8 = if (region >= 8 and region < 13) rom: {
+        const offset = address & 0x01ff_ffff;
+        if (offset >= bus.rom.len or bus.matrix != null or bus.gpioRegister(address)) return 0;
+        break :rom .{
+            bus.rom[offset],
+            timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(address >> 25)),
+        };
+    } else .{
+        (bus.workRamBytes(u8, address) orelse return 0)[0],
+        timing.ramAccessCycles(u8, region),
+    };
+    const index = @as(u32, byte) * 2;
+    const entry = cpu.readRegister(11) +% index;
+    if (entry & 1 != 0 or !code.contains(entry)) return 0;
+    const handler = code.read(u16, entry);
+    const target = 0x0300_0000 | (@as(u32, handler) & ~@as(u32, 3));
+    if (!code.contains(target + 4)) return 0;
+
+    // Four instruction fetches, a two-word refill, two data beats and two load completions.
+    const cycles = 9 + byte_cycles;
+    if (cycles > budget) return 0;
+    cpu.registers[0] = index;
+    cpu.registers[3] = handler;
+    cpu.internal_cycles += 2;
+    bus.iwram_data_cycles += 1 + @as(u8, @intFromBool(region == 3));
+    cpu.instruction_address = target;
+    queue.* = .{ code.read(u32, target), code.read(u32, target + 4) };
+    return cycles;
+}
+
+const word_dispatch_cycles = 3 + iwram_load_pc_cycles;
+
+// Form an IWRAM table address, preserve the shifter carry, and load PC.
+noinline fn runWordDispatch(cpu: *Cpu, bus: anytype, code: anytype, queue: *[2]u32) bool {
+    const pc = cpu.instruction_address;
+    if (!code.contains(pc +% 20) or bus.dma_active or bus.immediate_dma_at != null) return false;
+    const source = queue[0] & 1;
+    const and_sets_flags = queue[1] & (1 << 20) != 0;
+    const orr = 0xe383_3c71 + source * 2 + (@as(u32, @intFromBool(!and_sets_flags)) << 20);
+    if (code.read(u32, pc +% 8) != orr or code.read(u32, pc +% 12) != 0xe793_f102)
+        return false;
+
+    const index = cpu.registers[source] >> 17;
+    const base = 0x0300_7100 + source * 512;
+    const target = iwramJumpTarget(bus, base + index * 4) orelse return false;
+    cpu.registers[2] = index;
+    cpu.registers[3] = base;
+    cpu.writeFlags(.{ .carry = and_sets_flags, .overflow = cpu.readFlags().overflow });
+    cpu.internal_cycles += 1;
+    bus.iwram_data_cycles += 1;
+    cpu.instruction_address = target;
+    queue.* = .{ code.read(u32, target), code.read(u32, target + 4) };
+    return true;
+}
+
+// Both loads fetch their next ARM instruction from IWRAM before reading the cartridge.
+noinline fn runPairedRomBytes(
+    cpu: *Cpu,
+    bus: anytype,
+    code: anytype,
+    queue: *[2]u32,
+    budget: u64,
+) u8 {
+    const pc = cpu.instruction_address;
+    if (!code.contains(pc +% 16) or code.read(u32, pc +% 8) != 0xe180_0403 or
+        bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null or
+        bus.observed_read != null) return 0;
+    const address = cpu.readRegister(10) +% 1;
+    const offset = address & 0x01ff_ffff;
+    if (address < 0x0800_0000 or address >= 0x0d00_0000 or offset == 0x01ff_ffff or
+        offset + 2 > bus.rom.len or bus.gpioRegister(address) or bus.gpioRegister(address + 1))
+        return 0;
+    const wait = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(address >> 25));
+    const cycles = 5 + 2 * wait;
+    if (cycles > budget) return 0;
+
+    const upper = bus.rom[offset + 1];
+    cpu.registers[0] = @as(u32, upper) << 8 | bus.rom[offset];
+    cpu.registers[3] = upper;
+    cpu.internal_cycles += 2;
+    cpu.instruction_address = pc +% 12;
+    queue.* = .{ code.read(u32, pc +% 12), code.read(u32, pc +% 16) };
+    return cycles;
+}
+
 // Continue straight-line integer arithmetic with the pipeline in registers.
 // These operations use ordinary registers and cannot observe or change memory.
 noinline fn runIwramProducts(
@@ -1049,7 +1195,7 @@ pub noinline fn runArmAfterCrossing(self: *Cpu, bus: anytype, source: anytype, l
     const destination = bus.codeMapping(if (@TypeOf(source).region == .iwram) .vram else .iwram);
     if (tryMappedArmRedirect(self, bus, destination, budget, .cross_only)) |cycles|
         return .{ .steps = 1, .cycles = cycles };
-    var run = runMappedArmLoop(self, bus, destination, limit, budget, false, false, null);
+    var run = runMappedArmLoop(self, bus, destination, limit, budget, false, false, false, null);
     if (run.steps != 0 and run.steps < limit) {
         if (tryMappedArmRedirect(self, bus, destination, budget - run.cycles, .cross_only)) |cycles| {
             run.steps += 1;

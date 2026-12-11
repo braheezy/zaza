@@ -1012,11 +1012,15 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
     }
     const region = self.cpu.instruction_address >> 24;
     var index: usize = 0;
+    var opcode_handlers = false;
+    const arm = @import("arm.zig");
     while (index < limit) {
         const before_edge = bus.batch_deadline - self.elapsed_cycles;
         const budget = before_edge -| 1;
         const run = if (thumb)
             self.cpu.runMappedThumb(bus, code, limit - index, budget)
+        else if (iwram and opcode_handlers)
+            arm.runIwramOpcodeHandlers(&self.cpu, bus, code, limit - index, budget)
         else if (mode == .ram_arm)
             self.cpu.runMappedArmAdaptive(bus, code, limit - index, budget, hint.?)
         else
@@ -1045,6 +1049,9 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
                 continue;
             }
         }
+        // Enable the additional patterns only after seeing the opcode-table jump.
+        if (iwram and !thumb and self.cpu.pipeline.?[0] == arm.opcode_table_jump)
+            opcode_handlers = true;
         const cycles = try self.stepInstruction(if (thumb) .sample_irq else .arm, &self.bus);
         index += 1;
         if (self.retireTimedInstruction(cycles)) return index;
@@ -4332,6 +4339,71 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
         }
         try std.testing.expectEqual(second + 4, batched.cpu.instruction_address);
         try std.testing.expectEqual(@as(u32, 3), batched.cpu.registers[0]);
+    }
+}
+
+test "IWRAM dispatch spans match the timed ARM reads and refills" {
+    const std = @import("std");
+    const entry = Bus.iwram_base + 0x100;
+    const target = entry + 0x100;
+    const halfword_table = Bus.iwram_base + 0x500;
+    const rom = [_]u8{ 0, 0x22, 0x34, 0x12, 0, 0, 0, 0 };
+    const scenarios = [_]struct {
+        words: [4]u32,
+        steps: usize = 4,
+        flags: u32 = 0xf000_001f,
+        r10: u32 = Bus.rom_base,
+        data_cycles: u64,
+    }{
+        // Opcode table with a Game Pak, EWRAM or IWRAM opcode byte.
+        .{ .words = .{ 0xe5da_0000, 0xe1a0_0080, 0xe19b_30b0, 0xe383_f403 }, .data_cycles = 1 + 5 },
+        .{ .words = .{ 0xe5da_0000, 0xe1a0_0080, 0xe19b_30b0, 0xe383_f403 }, .flags = 0xf000_0011, .r10 = Bus.ewram_base, .data_cycles = 1 + 3 },
+        .{ .words = .{ 0xe5da_0000, 0xe1a0_0080, 0xe19b_30b0, 0xe383_f403 }, .r10 = Bus.iwram_base, .data_cycles = 1 + 1 },
+        // Word table with carry set by the ANDS or cleared by the ORRS.
+        .{ .words = .{ 0xe1a0_28a0, 0xe21f_34ff, 0xe383_3c71, 0xe793_f102 }, .data_cycles = 1 },
+        .{ .words = .{ 0xe1a0_28a1, 0xe20f_34ff, 0xe393_3c73, 0xe793_f102 }, .data_cycles = 1 },
+        .{ .words = .{ 0xe5da_0001, 0xe5da_3002, 0xe180_0403, 0xe1a0_0000 }, .steps = 3, .r10 = Bus.rom_base + 1, .data_cycles = 10 },
+    };
+    for (scenarios) |case| {
+        var initial: Machine = undefined;
+        initial.initCartridge(&rom);
+        initial.cpu.cpsr = case.flags;
+        initial.cpu.registers[0..2].* = .{ 1 << 17, 1 << 17 };
+        initial.cpu.writeGeneralRegister(10, case.r10);
+        initial.cpu.writeGeneralRegister(11, halfword_table);
+        initial.bus.writeData(u8, Bus.ewram_base, 0);
+        initial.bus.writeData(u8, Bus.iwram_base, 0);
+        initial.bus.writeData(u16, halfword_table, @truncate(target | 3));
+        initial.bus.writeData(u32, Bus.iwram_base + 0x7104, target | 3);
+        initial.bus.writeData(u32, Bus.iwram_base + 0x7304, target | 3);
+        for (case.words, 0..) |word, index|
+            initial.bus.writeData(u32, entry + @as(u32, @intCast(index * 4)), word);
+        initial.bus.writeData(u32, target, 0xe3a0_7007); // MOV r7,#7.
+        initial.bus.writeData(u32, target + 4, 0xe3a0_7008); // MOV r7,#8.
+        initial.cpu.instruction_address = entry;
+        initial.cpu.refillArmPipeline(&initial.bus);
+
+        const word_table = case.words[3] == 0xe793_f102;
+        const refills: u64 = if (case.steps == 4) 2 else 0;
+        const completions: u64 = if (word_table) 1 else 2;
+        const exact = case.steps + refills + case.data_cycles + completions;
+        for (0..exact + 1) |budget| {
+            var batched = initial;
+            var scalar = initial;
+            const code = batched.bus.codeMapping(.iwram);
+            const run = @import("arm.zig").runIwramOpcodeHandlers(
+                &batched.cpu,
+                &batched.bus,
+                code,
+                case.steps,
+                budget,
+            );
+            try std.testing.expect(run.cycles <= budget);
+            if (budget == exact) try std.testing.expectEqual(case.steps, run.steps);
+            for (0..run.steps) |_| try scalar.step();
+            try std.testing.expectEqualDeep(scalar.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(scalar.bus, batched.bus);
+        }
     }
 }
 

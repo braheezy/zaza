@@ -5651,3 +5651,61 @@ and reaches active skiing by frame 2,175. The menu checkpoints
 matched in both emulators through character selection. Align the
 training descent before measuring gameplay throughput.
 [Training capture](../.zig-cache/bench/mad-trix/play/play.png)
+
+### ARM opcode dispatch and operand reads in NHL 2002
+
+NHL 2002 (USA), SHA-256
+`5767e661d887e07ccfeaf91f66f7845378e12070df4b19f86acc785894b22785`.
+At `bae4858`, four warmed 3,000-frame openings measured 1,387 FPS in
+Zaza and 2,013 FPS in mGBA. Turning off mGBA's idle detection gave
+2,053 FPS and disabling video gave 2,173 FPS. Both boots reached the
+title screen. The intro animation was at different points at frame
+1,600.
+[Baseline timings](../.zig-cache/bench/nhl-2002/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/nhl-2002/reference.log)
+
+Of 13,280 attributed guest PC samples, 3,300 were on the IWRAM page
+at `0x03005300`, 2,804 at `0x03000100`, and 1,890 at `0x03000A00`.
+The dispatcher at `0x030053CC` reads a cartridge opcode byte and jumps
+through a halfword table in IWRAM. Its handlers assemble two byte
+operands around `0x03000A20` and consult word tables starting near
+`0x03000100`. The mapped ARM runner now batches these sequences.
+It checks the queued opcodes and live code and table entries, charges
+both Game Pak wait states for the paired loads, and leaves partial
+sequences to the existing timed paths.
+[Profile](../.zig-cache/bench/nhl-2002/profile.log) ·
+[Operand samples](../.zig-cache/bench/nhl-2002/profile-regs.log) ·
+[ARM runner](../src/core/arm.zig)
+
+The opcode lookup alone rose from 1,338 to 1,627 FPS in three warmed
+rotations. Checking all three patterns in the shared runner reached
+1,789 FPS against stock's 1,399 and mGBA's 2,034 in six warmed rotations.
+Classic NES Donkey Kong lost 12.2% in paired runs. The narrower variant
+selects the new runner for the rest of a device interval after seeing
+the opcode-table jump.
+[Opcode dispatch timings](../.zig-cache/bench/nhl-2002/dispatch-bench.log) ·
+[Shared runner timings](../.zig-cache/bench/nhl-2002/combined-bench.log)
+
+The selected runner measured 1,780 FPS against stock's 1,389 and mGBA's
+2,047 in six warmed rotations. Median paired throughput increased 26.4%.
+Six control pairs per title measured −0.2% in Classic NES Donkey Kong,
++1.9% in Barbie Groovy Games, −0.4% in Monopoly, and −1.2% in The Bee Game.
+All 405 ReleaseFast tests passed. NHL 2002, Classic NES Donkey Kong,
+and Barbie Groovy Games matched stock at all 30 opening frame
+checkpoints and produced byte-identical final BMP and WAV captures.
+[Selected runner timings](../.zig-cache/bench/nhl-2002/selected-bench.log) ·
+[Regression checks](../.zig-cache/bench/nhl-2002/selected-verify.log)
+
+To reach a game from a fresh boot, use 3,000 frames with no input,
+then hold Start, A, Start, A, and Start for two frames each.
+Release for 70, 70, 70, and 90 frames between those presses.
+Play is underway at frame 4,200, where stock and the selected runner
+produced byte-identical video and audio captures. Use this route to
+align a gameplay-only comparison against mGBA.
+[Gameplay replay](../.zig-cache/bench/nhl-2002/play.input) ·
+[Gameplay hashes](../.zig-cache/bench/nhl-2002/selected-play-verify.log)
+
+The most sampled guest instruction after the change is the byte load at
+`0x03004AF0` in the relative-branch handler. The work RAM byte reads at
+`0x0300012C` and `0x03000134` also remain prominent.
+[Follow-up profile](../.zig-cache/bench/nhl-2002/profile-selected.log)

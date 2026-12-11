@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| NHL 2002 | Batching ARM opcode dispatch and operand reads raised 3,000-frame throughput from 1,389 to 1,780 FPS against mGBA's 2,047. [Profile, timings, and gameplay check](performance-experiments-archive.md#arm-opcode-dispatch-and-operand-reads-in-nhl-2002) |
 | Jonny Moseley Mad Trix | Initializing the protected BIOS fetch latch fixed a fast-boot hang. Over 3,000 frames of the working opening, Zaza ran at 13,580 FPS against 12,019 FPS in mGBA initialized with the same latch. [Boot trace, timings, and training input](performance-experiments-archive.md#initializing-the-bios-fetch-latch-for-jonny-moseley-mad-trix) |
 | Monopoly | Grouping BIOS HALT intervals up to the next wakeup or DMA raised 3,000-frame opening throughput from 19,644 to 24,283 FPS against mGBA's 24,496. [Profile, timings, and verification](performance-experiments-archive.md#grouping-quiet-halt-intervals-in-monopoly) |
 | Barbie Groovy Games | Batching cartridge VCOUNT waits and zero-gain IWRAM mixer iterations raised opening throughput from 1,345 to 2,777 FPS against mGBA's 2,590. [Profile, timings, and verification](performance-experiments-archive.md#vcount-waits-and-quiet-irq-mixing-in-barbie-groovy-games) |
