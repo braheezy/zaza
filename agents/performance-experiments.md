@@ -18,6 +18,9 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| My Little Pony – The Runaway Rainbow | Batching ARM tile copies and four-sample mixer groups raised opening throughput from 2,667 to 4,012 FPS against mGBA's 3,751. [Profile and timings](performance-experiments-archive.md#tile-copies-and-audio-mixing-in-my-little-pony) |
+| Desert Strike Advance | Replaying a verified mixed ARM and Thumb display poll raised opening throughput from 1,394 to 1,766 FPS against mGBA's 1,926. [Profile and timings](performance-experiments-archive.md#mixed-arm-and-thumb-display-polling-in-desert-strike-advance) |
+| Treasure Planet | Batching the four-voice ARM mixer at native and interpreted loop backedges raised opening throughput from 4,363 to 6,730 FPS against mGBA's 6,663. [Profile, controls, and gameplay replay](performance-experiments-archive.md#four-voice-arm-mixing-in-treasure-planet) |
 | The Sum of All Fears | Batching indexed ARM voice mixing and feedback raised opening throughput from 5,713 to 7,569 FPS against mGBA's 7,746. [Profile, controls, and mission replay](performance-experiments-archive.md#indexed-voice-mixing-and-feedback-in-the-sum-of-all-fears) |
 | Super Army War | Projecting paired timer waits and batching Thumb IRQ accesses raised opening throughput from 2,282 to 3,080 FPS against mGBA's 3,246. [Initial timer batch](performance-experiments-archive.md#paired-timer-polling-in-super-army-war) · [Follow-up measurements](performance-experiments-archive.md#projecting-paired-timer-waits-in-super-army-war) |
 | Bookworm | Batching a three-instruction ARM VCOUNT wait raised opening throughput from 1,732 to 3,173 FPS against mGBA's 2,443. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |

@@ -757,6 +757,19 @@ noinline fn runMappedArmLoop(
                 }
             }
         }
+        const halfword_copy = @import("arm_halfword_copy.zig");
+        if (region == .iwram and halfword_copy.starts(queue)) {
+            const copied = halfword_copy.copy(
+                self,
+                bus,
+                &queue,
+                limit - run.steps,
+                budget - run.cycles,
+            );
+            run.steps += copied.steps;
+            run.cycles += copied.cycles;
+            if (copied.steps != 0) continue;
+        }
         if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue) or
             channel_mix.mayStartMixerLoop(queue[0])) and
             (unbanked or self.mode() == .irq))
@@ -859,6 +872,19 @@ noinline fn runMappedArmLoop(
                     );
                     run.steps += copied.steps;
                     run.cycles += copied.cycles;
+                } else if (region == .iwram and unbanked and
+                    word == @import("arm_phase_mix.zig").backedge)
+                {
+                    const mixed = @import("arm_phase_mix.zig").repeat(
+                        self,
+                        bus,
+                        target,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
                 } else if (region == .ewram and word == interpolation.backedge) {
                     const mixed = interpolation.repeat(
                         self,

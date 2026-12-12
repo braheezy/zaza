@@ -14,6 +14,27 @@ const instructions = [_]u32{
     0xe15c_0009, // CMP r12, r9.
 };
 
+const phase_quad = [_]u32{
+    0xe891_1620, // LDM r1, {r5,r9,r10,r12}.
+    0xe1d3_00d0, // LDRSB r0, [r3].
+    0xe097_7008, // ADDS r7, r7, r8.
+    0xe0a3_3004, // ADC r3, r3, r4.
+    0xe025_5096, // MLA r5, r6, r0, r5.
+    0xe1d3_00d0,
+    0xe097_7008,
+    0xe0a3_3004,
+    0xe029_9096, // MLA r9, r6, r0, r9.
+    0xe1d3_00d0,
+    0xe097_7008,
+    0xe0a3_3004,
+    0xe02a_a096, // MLA r10, r6, r0, r10.
+    0xe1d3_00d0,
+    0xe097_7008,
+    0xe0a3_3004,
+    0xe02c_c096, // MLA r12, r6, r0, r12.
+    0xe8a1_1620, // STM r1!, {r5,r9,r10,r12}.
+};
+
 const indexed_voices = [_]u32{
     0xe490_3028, // LDR r3,[r0],#40.
     0xe353_0000, // CMP r3,#0.
@@ -66,14 +87,114 @@ pub noinline fn mixLoop(
 
 pub inline fn isChannelLoad(word: u32) bool {
     const lr_bit = 1 << Cpu.link_register;
-    return word & ~@as(u32, lr_bit) == instructions[0] or word == quiet_words[0];
+    return word & ~@as(u32, lr_bit) == instructions[0] or word == quiet_words[0] or
+        word == phase_quad[0];
 }
 
 pub noinline fn mix(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
     if (queue[0] == instructions[0] and queue[1] == instructions[1]) return mixMono(cpu, bus, queue, limit, budget);
     if (queue[0] == stereo_prefix[0] and queue[1] == stereo_prefix[1]) return mixStereo(cpu, bus, queue, limit, budget);
     if (queue[0] == quiet_words[0] and queue[1] == quiet_words[1]) return mixQuietWords(cpu, bus, queue, limit, budget);
+    if (queue[0] == phase_quad[0] and queue[1] == phase_quad[1]) {
+        return mixPhaseQuad(cpu, bus, queue, limit, budget);
+    }
     return .{};
+}
+
+fn mixPhaseQuad(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const steps = phase_quad.len;
+    const internal = 13; // LDM, four signed loads and four MLAs with byte multipliers.
+    const data_cycles = 8;
+    if (limit < steps or bus.hasCartridgeGpio()) return .{};
+    const pc = cpu.instruction_address;
+    const code = channelCode(&phase_quad, bus, pc) orelse return .{};
+    const destination = cpu.registers[1];
+    if (!isIwramWord(destination)) return .{};
+    const target = bus.ramWordSpan(destination, 4) orelse return .{};
+    const code_offset = pc % bus.iwram.len;
+    const target_offset = destination % bus.iwram.len;
+    if (target_offset < code_offset + code.len and code_offset < target_offset + target.len) {
+        return .{};
+    }
+
+    const rom = bus.rom[0..@min(bus.rom.len, 0x0200_0000)];
+    const read: u64 = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const cycles = steps + internal + data_cycles + 4 * read;
+    if (cycles > budget) return .{};
+    var address = cpu.registers[3];
+    var phase = cpu.registers[7];
+    var output: [4]u32 = undefined;
+    var sample: u32 = undefined;
+    var last_flags: @TypeOf(cpu.readFlags()) = undefined;
+    for (&output, 0..) |*value, index| {
+        const offset = address -% Bus.rom_base;
+        if (offset >= rom.len) return .{};
+        sample = Cpu.signExtendByte(rom[offset]);
+        const advance = Cpu.addWithCarry(phase, cpu.registers[8], false);
+        phase = advance.value;
+        last_flags = advance.flags;
+        address +%= cpu.registers[4] +% @as(u32, @intFromBool(advance.flags.carry));
+        const previous = std.mem.readInt(u32, target[index * 4 ..][0..4], .little);
+        value.* = previous +% sample *% cpu.registers[6];
+    }
+    for (output, 0..) |value, index| {
+        std.mem.writeInt(u32, target[index * 4 ..][0..4], value, .little);
+    }
+    cpu.registers[0] = sample;
+    cpu.registers[1] += 16;
+    cpu.registers[3] = address;
+    cpu.registers[7] = phase;
+    cpu.registers[5] = output[0];
+    cpu.registers[9] = output[1];
+    cpu.registers[10] = output[2];
+    cpu.registers[12] = output[3];
+    cpu.writeFlags(last_flags);
+    cpu.internal_cycles += internal;
+    bus.iwram_data_cycles += data_cycles;
+    finishMixerLoop(cpu, queue, steps, code);
+    return .{ .steps = steps, .cycles = cycles };
+}
+
+test "four mixed words match timed ARM sampling through fractional carry" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 1, 0x80, 0x31, 0x72, 0x95, 5, 9, 10, 11 };
+    var machine: Machine = undefined;
+    machine.initCartridge(&rom);
+    const bus = &machine.bus;
+    const pc = Bus.iwram_base + 0x100;
+    for (phase_quad, 0..) |word, index| {
+        bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), word);
+    }
+    bus.writeData(u16, Bus.waitcnt_address, 0x4317);
+    machine.cpu.instruction_address = pc;
+    machine.cpu.registers[1] = Bus.iwram_base + 0x200;
+    machine.cpu.registers[3] = Bus.rom_base;
+    machine.cpu.registers[4] = 1;
+    machine.cpu.registers[6] = 0xffff_3ac3;
+    machine.cpu.registers[7] = 0x8000_0000;
+    machine.cpu.registers[8] = 0x6000_0000;
+    machine.cpu.refillArmPipeline(bus);
+    var reference = machine;
+    for (0..phase_quad.len) |_| try reference.stepTimed();
+    const budget = reference.elapsed_cycles;
+    const run = machine.cpu.runMappedArm(
+        bus,
+        bus.codeMapping(.iwram),
+        phase_quad.len,
+        budget,
+        false,
+    );
+    try std.testing.expectEqual(phase_quad.len, run.steps);
+    try std.testing.expectEqual(budget, run.cycles);
+    bus.advanceWithinDisplayInterval(run.cycles);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, bus.*);
 }
 
 fn channelCode(comptime words: []const u32, bus: *Bus, pc: u32) ?*const [words.len * 4 + 8]u8 {

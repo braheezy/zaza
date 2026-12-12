@@ -3,6 +3,7 @@ const std = @import("std");
 const arm = @import("../arm.zig");
 const Emitter = @import("aarch64.zig").Emitter;
 const trace = @import("memory_trace.zig");
+const phase_mix = @import("../arm_phase_mix.zig");
 const capacity = 512 * 1024;
 pub const max_words = 20;
 // Generated arithmetic sees R0–R14 of the active bank. Its low return word
@@ -230,6 +231,13 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
         if (e.branch & (1 << 24) != 0) cpu.writeGeneralRegister(14, dest);
         dest = taken_dest;
         extra += 2;
+        if (e.branch == phase_mix.backedge) {
+            cpu.instruction_address = dest;
+            q.* = .{ bus.iwramWord(dest), bus.iwramWord(dest + 4) };
+            const cycles = @as(u64, n) + internal + extra;
+            const mixed = phase_mix.repeat(cpu, bus, dest, q.*, limit - n, budget - cycles);
+            return .{ .steps = n + mixed.steps, .cycles = cycles + mixed.cycles };
+        }
     }
     cpu.instruction_address = dest;
     q.* = .{ bus.iwramWord(dest), bus.iwramWord(dest + 4) };

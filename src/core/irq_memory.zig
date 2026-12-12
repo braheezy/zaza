@@ -106,6 +106,8 @@ pub const Recorder = struct {
     len: usize = 0,
     step: u8 = 0,
     eligible: bool = true,
+    observe_display_status: bool = false,
+    display_status: ?u16 = null,
 
     fn observe(self: *Recorder, comptime T: type, address: u32, value: T, write: bool, fetch: bool) void {
         const aligned = address & ~@as(u32, @sizeOf(T) - 1);
@@ -128,8 +130,18 @@ pub const Recorder = struct {
             self.len += 1;
             return;
         }
-        if (!write and aligned < Bus.bios_size_bytes) return;
+        if (!write and aligned < Bus.bios_size_bytes and !self.observe_display_status) return;
         if (!write and region >= 8 and region <= 12 and (aligned & 0x1ffffff) + @sizeOf(T) <= self.bus.rom.len and !self.bus.gpioRegister(aligned)) return;
+        if (self.observe_display_status) {
+            if (T == u16 and !write and !fetch and aligned == Bus.dispstat_address) {
+                if (self.display_status == null or self.display_status == value) {
+                    self.display_status = value;
+                    return;
+                }
+            }
+            self.eligible = false;
+            return;
+        }
         // Without a device event, IE, IF and IME depend only on their entry values
         // and on writes within the prefix. The cache guards and restores all three.
         const word = aligned & ~@as(u32, 3);

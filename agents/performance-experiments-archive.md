@@ -6361,3 +6361,138 @@ starting with the signed clamp loop at `0x030004E8`, which accounted
 for 162 samples in the stock opening.
 [Mission input](../.zig-cache/bench/sum-of-fears/play.input) ·
 [Mission timing and output checks](../.zig-cache/bench/sum-of-fears/play-mask.log)
+
+## Four-voice ARM mixing in Treasure Planet
+
+At `da54213`, the 3,000-frame opening of the USA ROM
+(SHA-256 `c5e7ac2ffdaa46ab4cc6afc6be4dcad192321825c716fca5cba31ab0efdadd57`)
+settles on the title screen. The initial control measured 4,154 FPS
+on Zaza, 6,363 FPS in mGBA and 6,437 FPS in mGBA with idle detection
+disabled. All five sampled frames matched at GBA color precision.
+[Opening controls](../.zig-cache/bench/treasure-planet/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/treasure-planet/reference.log)
+
+The system-mode IWRAM audio loop at `0x03000F14–0x03000F74`
+accounted for 1,810 of 3,281 attributed guest samples. It reads
+signed cartridge samples at four fixed-point phases and uses a ROM
+table to map the sum into the byte buffer. The guest patches the
+gain instructions in IWRAM as the voices change. Most samples at
+the BIOS HALT return PC were in device advancement and rendering.
+[Host and guest profile](../.zig-cache/bench/treasure-planet/guest.log) ·
+[Mixer disassembly](../.zig-cache/bench/treasure-planet/0-03000f00-arm.asm)
+
+The shared batch reads the live gain opcodes, applies each voice's
+predication and signed sample offset, and keeps the store and loop
+timing within the device deadline. The interpreter-only backedge
+hook gained 0.9%. Ordinary native ARM blocks can take the backedge
+directly. Calling the same batch there raised 3,000-frame throughput
+from 4,363 FPS to 6,730 FPS over six warmed, rotated runs, a paired
+gain of 54.3%. mGBA measured 6,663 FPS.
+[Interpreter trial](../.zig-cache/bench/treasure-planet/bench-phase.log) ·
+[Native trial](../.zig-cache/bench/treasure-planet/bench-native.log)
+
+Median paired changes were +0.6% in Hardcore Pinball, +0.2% in
+Super Army War, and −0.6% in The Sum of All Fears. All 419 ReleaseFast
+tests passed. The mixer test compares complete iterations and the
+loop exit against timed execution at two wait-state settings with
+patched gains, inactive voices and negative phase offsets.
+All four openings matched their stock Zaza recordings at 30
+framebuffer checkpoints and in the final BMP and full WAV.
+[ReleaseFast suite](../.zig-cache/bench/treasure-planet/build-native.log) ·
+[Opening output checks](../.zig-cache/bench/treasure-planet/verify-native.log)
+
+In six warmed pairs through the first playable area, throughput
+rose from 2,055 to 2,572 FPS over frames 4,401–5,600. The median
+paired gain was 25.5%. All ten checkpoints and the complete stereo
+recording matched stock. Rain and lightning differed across
+emulators in this route, so the gameplay timing compares the two
+Zaza builds. Profile display composition and device advancement in
+this area before extending the mixer further.
+[Gameplay input](../.zig-cache/bench/treasure-planet/play.input) ·
+[Gameplay timing and output checks](../.zig-cache/bench/treasure-planet/play-native.log)
+
+## Tile copies and audio mixing in My Little Pony
+
+The USA ROM (SHA-256
+`e88bbb0e6e492c61e79bd513702319c3662c9ef41decf7dd31a159c9df824191`)
+settles on the new-game menu. The baseline includes the four-voice
+mixer work from the Treasure Planet experiment. The initial opening
+measured 2,681 FPS on Zaza and 3,791 FPS in mGBA. Disabling mGBA
+idle detection changed its median to 3,788 FPS. The last two of
+five opening checkpoints differed at 34 and 113 pixels.
+
+The unrolled IWRAM ARM halfword copy at `0x030007CC–0x03000810`
+accounted for 565 of 2,715 attributed guest samples. It copies
+mostly cartridge data into VRAM. Batching adjacent copies before
+the next device event raised paired throughput by 19.5%, from
+2,680 to 3,204 FPS. The same profile attributed another 593 samples
+to the eight-sample mixer at `0x030008B0–0x03000944`. Its two
+four-sample groups now load and store the accumulator words as a
+batch and retain the carry from the sample phase advance.
+[Opening controls](../.zig-cache/bench/pony-desert/baseline.log) ·
+[Guest profile](../.zig-cache/bench/pony-desert/guest.log) ·
+[Copy-only timings](../.zig-cache/bench/pony-desert/bench-copy.log)
+
+With both batches, the final six warmed opening runs measured
+4,012 FPS against 2,667 FPS on stock Zaza and 3,751 FPS in mGBA.
+The median paired gain was 50.5%.
+[Final timings](../.zig-cache/bench/pony-desert/bench-retry-controls.log)
+
+The tutorial replay moves Rarity and advances the prompts. Over
+frames 6,781–7,980, six warmed pairs measured 3,698 FPS on stock
+and 4,730 FPS with the change, a paired gain of 28.5%. The ten
+checkpoints, final BMP and full WAV matched stock Zaza. mGBA
+showed different frames at several prompts.
+[Tutorial input](../.zig-cache/bench/pony-desert/play-pony-tutorial.input) ·
+[Tutorial timing and output checks](../.zig-cache/bench/pony-desert/play-pony-tutorial.log)
+
+## Mixed ARM and Thumb display polling in Desert Strike Advance
+
+The USA ROM (SHA-256
+`88a788d084770f38c9d6e5bfb9ae4beafbbbe37bf96cca3a4296e31351d0ebf3`)
+settles on an animated title screen. The initial opening measured
+1,410 FPS on Zaza and 1,933 FPS in mGBA. Disabling mGBA idle
+detection measured 1,937 FPS. The first two opening checkpoints
+matched, with visible differences at the later checkpoints.
+
+The hot path reads GBA DISPSTAT from a Thumb handler at
+`0x08001468` reached through an IWRAM ARM wrapper at `0x03000218`.
+Samples from the wrapper held the same interpreter input address
+and cartridge program counter. The display loop recorder admits
+only backed cartridge reads, work RAM accesses and a stable DISPSTAT
+read. It replays complete iterations after checking the CPU, bus
+and memory dependencies, up to the next device deadline.
+[Opening controls](../.zig-cache/bench/pony-desert/baseline.log) ·
+[Display-loop profiles](../.zig-cache/bench/pony-desert/guest.log) ·
+[Opening checkpoints](../.zig-cache/bench/pony-desert/reference.log)
+
+The first recording attempt was flat in six paired runs. A timed
+probe identified a complete 76-instruction loop taking 236 guest
+clocks. On display transitions, its first iteration can change the
+guest's cached display status before the registers settle. The
+retained version gates training on a repeated dispatcher input and
+allows a new bounded set of probes each frame. Six warmed runs rose
+from 1,394 to 1,766 FPS, a 26.5% paired gain, against 1,926 in mGBA.
+[First trial](../.zig-cache/bench/pony-desert/bench-combined.log) ·
+[Timed probe](../.zig-cache/bench/pony-desert/desert-diagnostic.log) ·
+[Retained opening timings](../.zig-cache/bench/pony-desert/bench-retry-desert.log)
+
+The combined build changed median paired throughput by +0.6% in
+Treasure Planet, less than 0.1% in Hardcore Pinball, and +1.1% in
+Super Army War. All 422 ReleaseFast tests passed. The display test
+records and replays a mixed ARM and Thumb loop through the normal
+scheduler and compares CPU state, bus state and timing with single
+stepping.
+[Control timings](../.zig-cache/bench/pony-desert/bench-retry-controls.log) ·
+[ReleaseFast suite](../.zig-cache/bench/pony-desert/build-retry.log) ·
+[Opening output checks](../.zig-cache/bench/pony-desert/verify-retry.log)
+
+The first-flight input launches the helicopter from the carrier
+and steers it over the water. Over frames 4,111–5,340, median
+throughput rose from 1,399 to 1,737 FPS across six warmed pairs,
+a paired gain of 23.9%. The ten checkpoints, final BMP and full
+WAV matched stock Zaza. mGBA's playback differed in the flight
+checkpoints, so the timing compares the two Zaza builds. Profile
+the remaining interpreter dispatch during flight.
+[Flight input](../.zig-cache/bench/pony-desert/play-desert.input) ·
+[Flight timing and output checks](../.zig-cache/bench/pony-desert/play-desert-retry.log)

@@ -326,6 +326,12 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
         const n = try blocks.execute(self, limit, cache.block_epoch);
         if (n != 0) return n;
     }
+    if (!arm and !pending_irq and mapping == .rom and
+        IrqCache.startsDisplayPoll(self.cpu.pipeline orelse return error.PipelineNotReady))
+    {
+        const n = try irq.display_poll.run(self, limit, interval);
+        if (n != 0) return n;
+    }
     const region = mapping orelse return if (arm) self.runArmForMapping(limit, null, pending_irq) else self.runScalarThumb(limit);
     // RAM runners observe writable code and can consult the host JIT.
     // A masked pending IRQ can become visible after a guest status change.
@@ -379,6 +385,59 @@ fn wakeBiosIntoIrq(self: *Machine) bool {
     @import("std").debug.assert(bus.bus_cycles - before == cycles - 1);
     self.advanceClock(cycles);
     return true;
+}
+
+test "a recorded display poll survives ARM and Thumb transitions and keeps timed state" {
+    const std = @import("std");
+    var rom: [64]u8 = @splat(0);
+    const thumb = [_]u16{
+        0xb570, // PUSH {r4-r6, lr}.
+        0x0400,
+        0x0c01,
+        0x2300,
+        0x480a, // LDR r0, [pc, #40].
+        0x8800, // LDRH r0, [r0].
+        0xbc70, // POP {r4-r6}.
+        0xb001, // ADD sp, #4.
+        0x4a09, // LDR r2, [pc, #36].
+        0x4710, // BX r2.
+    };
+    for (thumb, 0..) |word, i| std.mem.writeInt(u16, rom[i * 2 ..][0..2], word, .little);
+    std.mem.writeInt(u32, rom[0x34..0x38], Bus.dispstat_address, .little);
+    const arm_pc = Bus.iwram_base + 0x100;
+    std.mem.writeInt(u32, rom[0x38..0x3c], arm_pc, .little);
+
+    var machine: Machine = undefined;
+    machine.initCartridge(&rom);
+    const arm = [_]u32{
+        0xe3a0_0000, 0xe3a0_1000, 0xe3a0_2000,      0xe150_0000,
+        0xe59f_c000, 0xe12f_ff1c, Bus.rom_base + 1,
+    };
+    for (arm, 0..) |word, i| {
+        machine.bus.writeData(u32, arm_pc + @as(u32, @intCast(i * 4)), word);
+    }
+    machine.cpu.cpsr = 0x6000_003f;
+    machine.cpu.instruction_address = Bus.rom_base;
+    machine.cpu.registers[12] = Bus.rom_base + 1;
+    machine.cpu.registers[13] = Bus.iwram_base + 0x7000;
+    machine.cpu.refillThumbPipeline(&machine.bus);
+    var reference = machine;
+    var cache: BatchCache(.standard) = .{};
+    var total: usize = 0;
+    var replayed = false;
+    for (0..6) |_| {
+        const count = try machine.stepWithIrqCache(256, .standard, &cache, &machine.irq_cache);
+        total += count;
+        if (count > 16) {
+            replayed = true;
+            break;
+        }
+    }
+    try std.testing.expect(replayed);
+    for (0..total) |_| try reference.stepTimed();
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
 }
 
 // Skip stable polling iterations, then stream cartridge code up to a device event.

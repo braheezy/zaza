@@ -83,6 +83,130 @@ const Counters = struct {
         b.rom_fetch_cycles += v.rom;
         b.iwram_data_cycles += v.iwram;
     }
+
+    fn repeat(v: Counters, b: *Bus, count: u64) void {
+        b.bus_cycles += v.bus * count;
+        b.cpu_internal_cycles += v.internal * count;
+        b.rom_fetch_cycles += v.rom * count;
+        b.iwram_data_cycles += v.iwram * count;
+    }
+};
+
+const DisplayPoll = struct {
+    const Loop = struct {
+        cpu: Cpu,
+        bus_state: BusState,
+        waitcnt: u16,
+        status: u16,
+        steps: u8,
+        cycles: u64,
+        costs: Counters,
+        ram: memory.Effects,
+    };
+
+    // Visible, HBlank and VBlank intervals can each leave a different value in the guest.
+    loops: [4]Loop = undefined,
+    valid: [4]bool = @splat(false),
+    attempts: [4]u8 = @splat(0),
+    candidate_pc: [4]u32 = @splat(0),
+    candidate_input: [4]u32 = @splat(0),
+    attempt_frame: [4]u64 = @splat(0),
+
+    pub inline fn starts(queue: [2]u32) bool {
+        // PUSH; LSLS at the entry to a Thumb register dispatcher.
+        return queue[0] == 0xb570 and queue[1] == 0x0400;
+    }
+
+    pub noinline fn run(self: *DisplayPoll, m: anytype, limit: usize, interval: u64) !usize {
+        const b = &m.bus;
+        if (limit < minimum or interval < 128 or b.matrix != null or b.rtc != null or
+            b.dma_active or b.observed_read != null or b.sound_dma_requests != 0 or
+            b.timer_elapsed != 0) return 0;
+        const pc = m.cpu.instruction_address;
+        const offset = pc & 0x01ff_ffff;
+        if (pc >= 0x0d00_0000 or offset + 10 > b.rom.len or
+            !std.mem.eql(u8, b.rom[offset + 4 ..][0..6], &.{ 0x01, 0x0c, 0, 0x23, 0x0a, 0x48 }))
+            return 0; // LSRS; MOVS; LDR literal.
+        const status = b.dispstat;
+        const slot: u2 = @truncate(status);
+        const loop = &self.loops[slot];
+        if (self.valid[slot] and loop.cpu.instruction_address == pc and loop.status == status and
+            loop.waitcnt == b.waitcnt and sameCpu(&loop.cpu, &m.cpu))
+        {
+            const count = @min((interval - 1) / loop.cycles, limit / loop.steps);
+            if (count == 0) return 0;
+            if (std.meta.eql(loop.bus_state, BusState.get(b)) and loop.ram.mismatch(b) == null) {
+                const cycles = count * loop.cycles;
+                loop.ram.apply(b);
+                loop.costs.repeat(b, count);
+                m.cpu.internal_cycles += loop.costs.internal * count;
+                m.elapsed_cycles += cycles;
+                b.deferred_cycles = cycles;
+                return count * loop.steps;
+            }
+        }
+        const input = m.cpu.registers[0];
+        if (self.candidate_pc[slot] != pc or self.candidate_input[slot] != input) {
+            self.candidate_pc[slot] = pc;
+            self.candidate_input[slot] = input;
+            self.attempts[slot] = 0;
+            return 0;
+        }
+        // Leave short intervals to the ordinary runner when there is room for a probe
+        // but little room to reuse it. A new frame can have a different dispatcher state.
+        const training_window = if (self.valid[slot]) loop.cycles + 64 else 256;
+        if (interval < training_window) return 0;
+        const frame = m.elapsed_cycles / @import("timing.zig").cycles_per_frame;
+        if (self.attempt_frame[slot] != frame) {
+            self.attempt_frame[slot] = frame;
+            self.attempts[slot] = 0;
+        }
+        if (self.attempts[slot] >= 8) return 0;
+        self.attempts[slot] += 1;
+        return self.learn(slot, m, limit, interval);
+    }
+
+    fn learn(self: *DisplayPoll, slot: u2, m: anytype, limit: usize, interval: u64) !usize {
+        const b = &m.bus;
+        const before = m.cpu;
+        const initial = BusState.get(b);
+        const counters = Counters.get(b);
+        const start = m.elapsed_cycles;
+        const status = b.dispstat;
+        var recorder: memory.Recorder = .{ .bus = b, .observe_display_status = true };
+        b.batch_deadline = 0;
+        for (0..@min(limit, maximum)) |index| {
+            recorder.step = @intCast(index);
+            try m.recordIrqInstruction(&recorder);
+            const cycles = m.elapsed_cycles - start;
+            if (!recorder.eligible or cycles >= interval) return index + 1;
+            if (m.cpu.instruction_address != before.instruction_address) continue;
+            if (index + 1 >= minimum and recorder.display_status == status and
+                sameCpu(&before, &m.cpu) and std.meta.eql(initial, BusState.get(b)))
+            {
+                // The deadline precedes any change to DISPSTAT or asynchronous RAM write.
+                var effects: memory.Effects = undefined;
+                if (effects.compile(recorder.log[0..recorder.len]) and
+                    effects.mismatch(b) == null)
+                {
+                    self.loops[slot] = .{
+                        .cpu = before,
+                        .bus_state = initial,
+                        .waitcnt = b.waitcnt,
+                        .status = status,
+                        .steps = @intCast(index + 1),
+                        .cycles = cycles,
+                        .costs = Counters.get(b).since(counters),
+                        .ram = effects,
+                    };
+                    self.valid[slot] = true;
+                    self.attempts[slot] = 0;
+                }
+            }
+            return index + 1;
+        }
+        return @min(limit, maximum);
+    }
 };
 
 const Entry = struct {
@@ -109,6 +233,11 @@ pub const Cache = struct {
     templates: [2]Template = undefined,
     template_count: usize = 0,
     template_attempts: u8 = 0,
+    display_poll: DisplayPoll = .{},
+
+    pub inline fn startsDisplayPoll(queue: [2]u32) bool {
+        return DisplayPoll.starts(queue);
+    }
 
     pub fn run(self: *Cache, m: anytype, budget: usize, interval: u64) !usize {
         const b = &m.bus;
