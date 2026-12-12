@@ -6197,3 +6197,57 @@ compares the two Zaza builds.
 
 Profile the HBlank callback and audio mixer independently in Sword of
 Mana to measure which accounts for more of its remaining gap.
+
+### Paired timer polling in Super Army War
+
+Super Army War (USA), SHA-256
+`fd88b21fee3c8630d3cb278ffdf788fb10b1981dc83bd776009c3b377268c334`.
+On `f235e8c`, the 3,000-frame opening measured 861 FPS in Zaza and
+3,028 FPS in mGBA. Disabling mGBA idle detection gave 3,031 FPS.
+The opening captures matched pixel for pixel at 1,600 and 3,000.
+Earlier checkpoints differed at frames 100, 300 and 800.
+[Baseline and idle control](../.zig-cache/bench/super-army/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/super-army/reference.log)
+
+The Thumb loop at `0x0801660A–0x08016618` accounted for 12,036
+of 14,901 attributed guest samples. Timer 2 advances every 256 cycles
+and clocks the upper half in timer 3 on overflow. Each iteration reads
+the upper half first, reads the lower half, and tests whether 1,024
+ticks have elapsed since the previous update. The shared timer runner
+now recognizes this register flow and repeats whole iterations before
+the next timer or device deadline. The first and last iterations run
+through the timed bus to preserve the fetch state and sampled counters.
+[Host and guest profiles](../.zig-cache/bench/super-army/guest.log) ·
+[Wait-loop disassembly](../.zig-cache/bench/super-army/wait.asm) ·
+[Timer controls](../.zig-cache/bench/super-army/timer-frames-0/reference.log)
+
+Six warmed, rotated 3,000-frame openings measured 971 FPS on stock,
+2,278 FPS with the timer batch and 3,243 FPS in mGBA. Median paired
+throughput rose 132.5%. Paired control changes were −1.12% in Totally
+Spies!, −1.11% in Street Racing Syndicate and −1.39% in Bookworm.
+The four ROMs matched stock Zaza at 30 framebuffer checkpoints and
+produced byte-identical final BMP and WAV captures. All 416 ReleaseFast
+tests passed, including the paired timer wait compared with timed
+stepping through prescaler ticks and a 32-bit rollover.
+[Opening and control timings](../.zig-cache/bench/super-army/bench-timer.log) ·
+[Opening output checks](../.zig-cache/bench/super-army/verify-final.log) ·
+[ReleaseFast suite](../.zig-cache/bench/super-army/test-final.log)
+
+A shorter probe budget computed from WAITCNT measured +1.08% in a
+six-pair head-to-head comparison. The retained 128-cycle guard leaves
+more time for both timed iterations and at least one skip.
+[Probe budget comparison](../.zig-cache/bench/super-army/probe-budget.log)
+
+The campaign replay launches the helicopter and fires during the
+first mission. Both Zaza builds matched at all nine framebuffer
+checkpoints and in the final BMP and full WAV. The same input matched
+mGBA exactly at the last frame, with up to 41 differing pixels at
+the sampled intermediate mission checkpoints. Over frames 2,431–3,630,
+six warmed runs measured 2,136 FPS on stock, 2,147 FPS with the change
+and 2,389 FPS in mGBA. The median paired gain was 0.78%.
+[Mission input](../.zig-cache/bench/super-army/play.input) ·
+[Mission timing and output checks](../.zig-cache/bench/super-army/play-final.log)
+
+Profile the IWRAM audio IRQ handler at `0x0300000C` to see how much
+of the remaining opening and mission gaps it accounts for.
+[Post-change profile](../.zig-cache/bench/super-army/guest-timer.log)

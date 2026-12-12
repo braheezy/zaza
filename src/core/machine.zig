@@ -430,6 +430,8 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
             if (queue[0] & 0xffc0 == 0x8800) {
                 const polled = if (queue[1] & 0xfe00 == 0x1a00)
                     try self.repeatThumbTimerPoll(limit - count, queue)
+                else if (queue[1] & 0xffc0 == 0x0400)
+                    try self.repeatThumbWideTimerPoll(limit - count, queue)
                 else if (queue[1] & 0xffc0 == 0x4280)
                     try self.repeatCascadePoll(.thumb, limit - count, queue)
                 else
@@ -522,20 +524,96 @@ noinline fn repeatThumbTimerPoll(self: *Machine, limit: usize, queue: [2]u32) !u
         std.math.maxInt(u64);
     const available = @min(budget - period, until_exit) - 1;
     const repeats = @min((limit - steps) / steps, available / period);
-    if (repeats < 2) return steps;
+    return self.finishTimerPoll(.thumb, steps, 1, .{
+        .deadline = deadline,
+        .period = period,
+        .repeats = repeats,
+        .rom_before = rom_before,
+    });
+}
 
-    // A final timed load synchronizes lazy timers and updates the guest's live value and flags.
-    const skipped = repeats - 1;
-    const cycles = skipped * period;
-    bus.rom_fetch_cycles += skipped * (bus.rom_fetch_cycles - rom_before);
-    bus.bus_cycles += cycles - skipped;
-    bus.cpu_internal_cycles += skipped;
-    cpu.internal_cycles += skipped;
-    self.elapsed_cycles += cycles;
-    bus.deferred_cycles += cycles;
+/// Repeat a signed elapsed-time test on two adjacent cascaded timer counters.
+noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32) !usize {
+    const std = @import("std");
+    const cpu = &self.cpu;
+    const bus = &self.bus;
+    const pc = cpu.instruction_address;
+    const offset = pc -% Bus.rom_base;
+    const deadline = bus.batch_deadline;
+    const budget = deadline -| self.elapsed_cycles;
+    const steps = 8;
+    // Allow room for the timed probe and skipped iterations before a device event.
+    if (limit < 2 * steps or budget <= 128) return 0;
+    if (offset >= 0x0200_0000 or offset + 20 > @min(bus.rom.len, 0x0200_0000)) return 0;
+    if (bus.matrix != null or bus.rtc != null or bus.observed_read != null or
+        bus.immediate_dma_at != null or bus.dma_active) return 0;
+
+    const code = bus.rom[offset..][0..16];
+    var words: [steps]u16 = undefined;
+    inline for (0..steps) |index| {
+        words[index] = std.mem.readInt(u16, code[index * 2 ..][0..2], .little);
+    }
+    if (words[0] != queue[0] or words[1] != queue[1] or words[2] & 0xffc0 != 0x8800 or
+        words[7] != 0xdcf7) return 0; // LDRH and BGT to the first load.
+
+    const high: u3 = @truncate(words[0]);
+    const shifted: u3 = @truncate(words[1]);
+    const low: u3 = @truncate(words[2]);
+    const combined: u3 = @truncate(words[3]);
+    const elapsed: u3 = @truncate(words[4]);
+    const difference: u3 = @truncate(words[5]);
+    const high_base: u3 = @truncate(words[0] >> 3);
+    const low_base: u3 = @truncate(words[2] >> 3);
+    const baseline: u3 = @truncate(words[4] >> 6);
+    const target: u3 = @truncate(words[5] >> 3);
+
+    // Verify (high << 16) + low, then target - (combined - baseline).
+    if (words[1] != 0x0400 | (@as(u16, high) << 3) | shifted or shifted == low or
+        words[3] & 0xfff8 != 0x1800 | (@as(u16, low) << 6) | (@as(u16, shifted) << 3) or
+        words[4] & 0xfff8 != 0x1a00 | (@as(u16, baseline) << 6) | (@as(u16, combined) << 3) or
+        words[5] & 0xfff8 != 0x1a00 | (@as(u16, elapsed) << 6) | (@as(u16, target) << 3) or
+        words[6] != 0x2800 | (@as(u16, difference) << 8)) return 0;
+    var written: u8 = 0;
+    inline for (.{ high, shifted, low, combined, elapsed, difference }) |register| {
+        written |= @as(u8, 1) << register;
+    }
+    inline for (.{ high_base, low_base, baseline, target }) |register| {
+        if (written & (@as(u8, 1) << register) != 0) return 0;
+    }
+
+    const address = cpu.registers[low_base];
+    const timer_offset = address -% Timers.base;
+    if (timer_offset >= 12 or timer_offset & 3 != 0 or
+        cpu.registers[high_base] != address + 4) return 0;
+    const timer: u2 = @intCast(timer_offset / 4);
+    if (bus.timers.channels[timer].control & 0x84 != 0x80 or
+        bus.timers.channels[timer + 1].control & 0x84 != 0x84) return 0;
+
+    const before = self.elapsed_cycles;
+    const fifo = bus.cartridge_prefetch;
+    const nonsequential = bus.next_fetch_nonsequential;
+    const rom_before = bus.rom_fetch_cycles;
     try self.stepPollIteration(.thumb, steps);
     bus.batch_deadline = deadline;
-    return @intCast(steps * (1 + repeats));
+    if (cpu.instruction_address != pc or bus.next_fetch_nonsequential != nonsequential or
+        !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
+
+    // The branch is taken with a positive signed difference. The high half stays
+    // constant until the next overflow deadline. Measure ticks from the last low read.
+    const ticks = cpu.registers[difference];
+    std.debug.assert(ticks != 0 and ticks <= std.math.maxInt(i32));
+    const until_exit = if (ticks <= std.math.maxInt(u16))
+        bus.timers.cyclesUntilTicks(timer, @intCast(ticks))
+    else
+        std.math.maxInt(u64);
+    const period = self.elapsed_cycles - before;
+    const repeats = @min((limit - steps) / steps, (@min(budget - period, until_exit) - 1) / period);
+    return self.finishTimerPoll(.thumb, steps, 2, .{
+        .deadline = deadline,
+        .period = period,
+        .repeats = repeats,
+        .rom_before = rom_before,
+    });
 }
 
 inline fn peripheralInterval(self: *const Machine) u64 {
@@ -861,20 +939,36 @@ noinline fn repeatCascadePoll(self: *Machine, comptime mode: InstructionMode, li
 
     const period = self.elapsed_cycles - started;
     const repeats = @min((limit - steps) / steps, (budget - period - 1) / period);
-    if (repeats < 2) return steps;
+    return self.finishTimerPoll(mode, steps, 1, .{
+        .deadline = deadline,
+        .period = period,
+        .repeats = repeats,
+        .rom_before = rom_before,
+    });
+}
 
-    // Retire the final iteration normally so its data beat synchronizes the timer.
-    const skipped = repeats - 1;
-    const cycles = skipped * period;
-    bus.rom_fetch_cycles += skipped * (bus.rom_fetch_cycles - rom_before);
-    bus.bus_cycles += cycles - skipped;
-    bus.cpu_internal_cycles += skipped;
-    cpu.internal_cycles += skipped;
+/// Retire the last iteration normally to synchronize timers and publish its live registers.
+inline fn finishTimerPoll(
+    self: *Machine,
+    comptime mode: InstructionMode,
+    comptime steps: usize,
+    comptime loads: u64,
+    measured: struct { deadline: u64, period: u64, repeats: u64, rom_before: u64 },
+) !usize {
+    if (measured.repeats < 2) return steps;
+    const skipped = measured.repeats - 1;
+    const cycles = skipped * measured.period;
+    const internal = skipped * loads;
+    const bus = &self.bus;
+    bus.rom_fetch_cycles += skipped * (bus.rom_fetch_cycles - measured.rom_before);
+    bus.bus_cycles += cycles - internal;
+    bus.cpu_internal_cycles += internal;
+    self.cpu.internal_cycles += internal;
     self.elapsed_cycles += cycles;
     bus.deferred_cycles += cycles;
     try self.stepPollIteration(mode, steps);
-    bus.batch_deadline = deadline;
-    return @intCast(steps * (1 + repeats));
+    bus.batch_deadline = measured.deadline;
+    return @intCast(steps * (1 + measured.repeats));
 }
 
 fn stepPollIteration(self: *Machine, comptime mode: InstructionMode, comptime steps: usize) !void {
@@ -1483,6 +1577,59 @@ test "Thumb timer waits match timed reads at a prescaler tick and a counter wrap
                 if (batched.cpu.registers[5] == 42) break;
             } else return error.ExpectedThumbTimerPollExit;
             try std.testing.expect(batched.cpu.registers[0] >= case.threshold);
+        }
+    }
+}
+
+test "Thumb paired timer polls preserve timed reads at prescaler ticks and cascade rollover" {
+    const std = @import("std");
+    const words = [_]u16{
+        0x8823, // LDRH r3,[r4].
+        0x0419, // LSLS r1,r3,#16.
+        0x882a, // LDRH r2,[r5].
+        0x1889, // ADDS r1,r1,r2.
+        0x1b89, // SUBS r1,r1,r6.
+        0x1a42, // SUBS r2,r0,r1.
+        0x2a00, // CMP r2,#0.
+        0xdcf7, // BGT to the high read.
+        0x272a, // MOVS r7,#42.
+        0xe7fe, // B to self.
+    };
+    const cases = [_]struct { low: u32, high: u16, threshold: u32 }{
+        .{ .low = 0x00c0_ff00, .high = 0xffff, .threshold = 400 },
+        .{ .low = 0x0082_4000, .high = 0x1234, .threshold = 3 },
+    };
+    for (cases) |case| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var batched: Machine = undefined;
+            batched.initCartridge(std.mem.asBytes(&words));
+            const bus = &batched.bus;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.timers.write(u32, Timers.base + 8, case.low);
+            bus.timers.write(u32, Timers.base + 12, 0x0084_0000 | @as(u32, case.high));
+            // Hold the starting counters and reload both halves to zero at overflow.
+            bus.timers.write(u16, Timers.base + 8, 0);
+            bus.timers.write(u16, Timers.base + 12, 0);
+            batched.cpu.registers[0] = case.threshold;
+            batched.cpu.registers[4] = Timers.base + 12;
+            batched.cpu.registers[5] = Timers.base + 8;
+            batched.cpu.registers[6] = (@as(u32, case.high) << 16) | (case.low & 0xffff);
+            batched.cpu.cpsr |= Cpu.thumb_bit;
+            batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+            var reference = batched;
+            for (0..100) |index| {
+                const steps = try batched.stepBatch(71);
+                if (index == 0) try std.testing.expect(steps > words.len);
+                for (0..steps) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(reference.bus, bus.*);
+                try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                try std.testing.expectEqual(
+                    reference.dma_cycles_pending,
+                    batched.dma_cycles_pending,
+                );
+                if (batched.cpu.registers[7] == 42) break;
+            } else return error.ExpectedPairedTimerPollExit;
         }
     }
 }
