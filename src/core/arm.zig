@@ -684,11 +684,14 @@ noinline fn runMappedArmLoop(
     const bitmap_blit = @import("arm_bitmap_blit.zig");
     const stereo = @import("arm_stereo_accumulate.zig");
     const interpolation = @import("arm_interpolated_mix.zig");
+    const packed_audio = @import("arm_packed_audio.zig");
     const channel_mix = @import("arm_channel_mix.zig");
     const dual_sample = @import("arm_dual_sample_mix.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
+    } else if (region == .ewram and packed_audio.starts(queue)) {
+        run = packed_audio.mix(self, bus, &queue, limit, budget);
     }
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         if (opcode_handlers and queue[0] & 0xffff_fffe == 0xe1a0_28a0 and
@@ -758,14 +761,12 @@ noinline fn runMappedArmLoop(
             }
         }
         const halfword_copy = @import("arm_halfword_copy.zig");
-        if (region == .iwram and halfword_copy.starts(queue)) {
-            const copied = halfword_copy.copy(
-                self,
-                bus,
-                &queue,
-                limit - run.steps,
-                budget - run.cycles,
-            );
+        const pack = @import("arm_vram_pack.zig");
+        if (region == .iwram and (halfword_copy.starts(queue) or pack.starts(queue))) {
+            const copied = if (halfword_copy.starts(queue))
+                halfword_copy.copy(self, bus, &queue, limit - run.steps, budget - run.cycles)
+            else
+                pack.copy(self, bus, &queue, limit - run.steps, budget - run.cycles);
             run.steps += copied.steps;
             run.cycles += copied.cycles;
             if (copied.steps != 0) continue;
@@ -890,6 +891,16 @@ noinline fn runMappedArmLoop(
                         self,
                         bus,
                         queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
+                } else if (region == .ewram and word == packed_audio.backedge) {
+                    const mixed = packed_audio.mix(
+                        self,
+                        bus,
+                        &queue,
                         limit - run.steps,
                         budget - run.cycles,
                     );

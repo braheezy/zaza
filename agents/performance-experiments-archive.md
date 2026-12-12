@@ -6496,3 +6496,101 @@ checkpoints, so the timing compares the two Zaza builds. Profile
 the remaining interpreter dispatch during flight.
 [Flight input](../.zig-cache/bench/pony-desert/play-desert.input) ·
 [Flight timing and output checks](../.zig-cache/bench/pony-desert/play-desert-retry.log)
+
+## Masked HBlank requests during HALT in Ms. Pac-Man
+
+At `d533bc7`, the USA Maze Madness ROM (SHA-256
+`4b10ce1f8775f02604dfd020ac564d8b0cc2e0d867c4c8dcc5a0cf5a34e8a7dc`)
+spends much of the opening story in the BIOS interrupt wait.
+Stock Zaza and mGBA matched at all five opening checkpoints.
+The initial run measured 18,508 and 24,503 FPS respectively.
+Disabling mGBA idle detection measured 24,901 FPS.
+
+DISPSTAT enables HBlank requests while IE selects VBlank and
+timer 1. The scheduler previously ended a quiet HALT interval
+at each scanline edge under this configuration. Once HBlank IF
+is latched, another masked request has the same effect. Zaza
+can advance to the next wakeup or DMA boundary and draw the
+intervening lines in the same call. The new path keeps the
+ordinary event order for unlatched requests and VBlank DMA.
+[Opening controls](../.zig-cache/bench/maze-soccer/baseline.log) ·
+[Register checkpoints](../.zig-cache/bench/maze-soccer/registers-0.log) ·
+[Host and guest profiles](../.zig-cache/bench/maze-soccer/guest.log)
+
+Six warmed, rotated openings measured 23,474 FPS against 18,869
+on stock and 25,083 in mGBA. The median paired gain was 24.1%.
+The HALT differential test compares both masked request states
+against timed execution through the next display edge.
+[Final timings](../.zig-cache/bench/maze-soccer/bench-final.log) ·
+[ReleaseFast suite](../.zig-cache/bench/maze-soccer/build-final.log)
+
+The input route moves Ms. Pac-Man through the first maze and
+collects pellets. Across six warmed pairs in frames 5,831–6,880,
+Zaza measured 2,618 FPS on stock and 2,661 FPS with the change,
+a paired gain of 1.1%. Ten checkpoints and the final BMP and
+full WAV matched stock. The replay frames differed from mGBA,
+so gameplay timing compares the two Zaza builds.
+[Maze input](../.zig-cache/bench/maze-soccer/play-maze.input) ·
+[Maze timing and output checks](../.zig-cache/bench/maze-soccer/play-maze.log)
+
+## VRAM byte packing in Disney Sports – Soccer
+
+At the same baseline, the USA Soccer ROM (SHA-256
+`cb7ee4c90be3dd79d09721d3ef08459e14d6be33ab4d196a67119d8b62fa6fb1`)
+reached 2,033 FPS against 2,785 in mGBA. Four of five checkpoints
+matched at GBA color depth. Frame 3,000 was already in an attract
+match and differed at 490 pixels. Disabling mGBA idle detection
+lowered its median to 2,019 FPS. It detected the signed halfword
+wait at `0x0800041E`. HBlank DMA is live in the attract match,
+so Zaza's cached wait observes the intervening display edges.
+
+IWRAM ARM code at `0x03000E0C–0x03000F2C` packs unaligned
+VRAM bytes into a word. It accounted for 622 of 4,009 attributed
+guest samples. The checked batch preserves byte and word
+transfer timing, intermediate stores, overlapping source and
+destination behavior, and the next instructions in the pipeline.
+The copy trial gained 4.4% in paired runs.
+[Opening controls](../.zig-cache/bench/maze-soccer/baseline.log) ·
+[Pack-loop disassembly](../.zig-cache/bench/maze-soccer/1-03000e00-arm.asm) ·
+[First trial](../.zig-cache/bench/maze-soccer/bench-first.log)
+
+Building window masks once per scanline gave no additional gain
+in the opening. The counted pack profile showed that all 33
+samples at its entry had one to three bytes left, requiring a
+separate guard for partial words and the early branch.
+[Window-mask trial](../.zig-cache/bench/maze-soccer/bench-second.log)
+
+The EWRAM ARM interpolation loop at `0x02002DBC–0x02002E00`
+accounted for another 218 samples. It advances a fractional
+position, mixes into a rotating word, and leaves the word store
+to the caller. Batching complete iterations with their measured
+multiply, branch and cartridge-read costs raised the paired
+opening gain to 8.1% with the initial copy batch.
+[Interpolation trial](../.zig-cache/bench/maze-soccer/bench-third.log)
+
+Including the one- to three-byte tails, six warmed, rotated
+openings measured 2,366 FPS against 2,143 on stock and 2,912 in
+mGBA. The median paired gain was 10.8%. The differential tests
+compare timed execution for partial writes, overlap, fractional
+sample advances, and the mixed-word exit.
+[Final timings](../.zig-cache/bench/maze-soccer/bench-final.log) ·
+[ReleaseFast suite](../.zig-cache/bench/maze-soccer/build-final.log)
+
+The scripted match selects the Super Stars and Charmers and
+plays from kickoff. Across six warmed, rotated runs over frames
+4,831–6,180, stock Zaza measured 1,534 FPS, the update measured
+1,546 FPS, and mGBA measured 2,064 FPS. The paired Zaza gain was
+0.8%. Both Zaza builds matched at ten checkpoints and in the
+final BMP and full WAV. All eight match checkpoints matched
+mGBA at GBA color precision. Profile the RAM wait across HBlank
+DMA and compare device and composition costs in this match.
+[Match input](../.zig-cache/bench/maze-soccer/play-soccer.input) ·
+[Match timing and output checks](../.zig-cache/bench/maze-soccer/play-soccer.log)
+
+All five openings matched stock Zaza at 30 framebuffer checkpoints
+and in the final BMP and full WAV. All 424 ReleaseFast tests passed.
+The paired wall-time controls changed by +1.2% in My Little Pony,
+−0.2% in Desert Strike Advance, and −2.2% in Treasure Planet.
+Treasure Planet's 12-pair process CPU follow-up measured −1.4%.
+[Opening output checks](../.zig-cache/bench/maze-soccer/verify-final.log) ·
+[Treasure Planet CPU control](../.zig-cache/bench/maze-soccer/treasure-control-cpu.log)

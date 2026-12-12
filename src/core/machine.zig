@@ -810,9 +810,18 @@ inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
 /// Advance devices and render all intervening lines while the CPU stays halted.
 noinline fn advanceQuietHalt(self: *Machine, frame_end: u64) bool {
     const bus = &self.bus;
+    const hblank_requests = bus.dispstat & (1 << 4) != 0;
     if (bus.hasEnabledInterrupt() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or
-        bus.immediate_dma_at != null or bus.dma_active or bus.dispstat & (1 << 4) != 0 or
+        bus.immediate_dma_at != null or bus.dma_active or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0) return false;
+    if (hblank_requests) {
+        // A masked, latched HBlank request cannot wake HALT. VBlank DMA could
+        // clear or read IF at the endpoint, so keep the ordinary event order there.
+        if (bus.irq_flags & (1 << 1) == 0) return false;
+        for (bus.dma.channels) |channel| {
+            if (channel.control & Dma.enable != 0 and channel.trigger() == .vblank) return false;
+        }
+    }
     const until = self.quietScanlineInterval(frame_end) orelse return false;
     if (until <= @min(self.next_display_edge - self.elapsed_cycles, bus.timers.cyclesUntilOverflow())) return false;
     self.advanceClock(until);
@@ -6052,7 +6061,7 @@ test {
 
 test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
     const std = @import("std");
-    const cases = enum { vblank_dma, vcount, cascade, fifo_dma, hblank_dma };
+    const cases = enum { vblank_dma, vcount, cascade, fifo_dma, hblank_dma, masked, unlatched };
     for (std.enums.values(cases)) |case| {
         var batched: Machine = undefined;
         batched.initCartridgeWithBios(&.{}, @embedFile("emibios"));
@@ -6086,13 +6095,19 @@ test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
                 bus.writeData(u32, 0x0400_00C0, 0x0400_00A0);
                 bus.writeData(u32, 0x0400_00C4, 0xb600_0004);
             },
+            .masked, .unlatched => {
+                bus.writeData(u16, Bus.dispstat_address, (1 << 3) | (1 << 4));
+                bus.writeData(u16, Bus.ie_address, 1);
+                if (case == .masked) bus.requestInterrupt(1 << 1);
+            },
         }
         var reference = batched;
         var cache: BatchCache(.standard) = .{};
         cache.thumb.frame_end = timing.vblank_start;
         try std.testing.expectEqual(1, try batched.stepBatchCached(100, .standard, &cache));
         const elapsed = batched.elapsed_cycles - reference.elapsed_cycles;
-        try std.testing.expectEqual(case != .hblank_dma, elapsed > 2 * timing.cycles_per_line);
+        const quiet = case != .hblank_dma and case != .unlatched;
+        try std.testing.expectEqual(quiet, elapsed > 2 * timing.cycles_per_line);
         while (reference.elapsed_cycles < batched.elapsed_cycles) try reference.stepTimed();
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         try std.testing.expectEqual(reference.next_display_edge, batched.next_display_edge);

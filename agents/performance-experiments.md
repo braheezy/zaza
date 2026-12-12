@@ -18,6 +18,8 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Ms. Pac-Man – Maze Madness | Grouping quiet HALT intervals with masked, already-latched HBlank requests raised opening throughput from 18,869 to 23,474 FPS against mGBA's 25,083. [Profile and timings](performance-experiments-archive.md#masked-hblank-requests-during-halt-in-ms-pac-man) |
+| Disney Sports – Soccer | Batching VRAM byte packing and the interpolated mixer raised opening throughput from 2,143 to 2,366 FPS against mGBA's 2,912. [Profile and timings](performance-experiments-archive.md#vram-byte-packing-in-disney-sports--soccer) |
 | My Little Pony – The Runaway Rainbow | Batching ARM tile copies and four-sample mixer groups raised opening throughput from 2,667 to 4,012 FPS against mGBA's 3,751. [Profile and timings](performance-experiments-archive.md#tile-copies-and-audio-mixing-in-my-little-pony) |
 | Desert Strike Advance | Replaying a verified mixed ARM and Thumb display poll raised opening throughput from 1,394 to 1,766 FPS against mGBA's 1,926. [Profile and timings](performance-experiments-archive.md#mixed-arm-and-thumb-display-polling-in-desert-strike-advance) |
 | Treasure Planet | Batching the four-voice ARM mixer at native and interpreted loop backedges raised opening throughput from 4,363 to 6,730 FPS against mGBA's 6,663. [Profile, controls, and gameplay replay](performance-experiments-archive.md#four-voice-arm-mixing-in-treasure-planet) |
