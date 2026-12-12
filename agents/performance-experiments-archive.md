@@ -6133,3 +6133,67 @@ across device edges. The IWRAM mixer near `0x03000048` is the next
 code region to profile during Match Attack.
 [Post-change profile](../.zig-cache/bench/i-spy/profile-final.log) ·
 [Mixer disassembly](../.zig-cache/bench/i-spy/iwram-3000-0.asm)
+
+### VCOUNT, fractional audio and interrupt returns in Bookworm, Legacy of Goku and Sword of Mana
+
+On `4db02c0`, warmed 3,000-frame openings measured 3,020 versus
+3,841 FPS in Sword of Mana (USA, Australia), 1,713 versus 2,430 FPS
+in Bookworm (USA), and 4,790 versus 6,780 FPS in Dragon Ball Z – The
+Legacy of Goku (USA). Turning mGBA idle detection off gave similar
+throughput in all three. Bookworm and Legacy of Goku matched mGBA at
+all five framebuffer checkpoints. Sword of Mana differed at frame
+300 and matched at frames 100, 800, 1,600 and 3,000.
+[Baseline and renderer controls](../.zig-cache/bench/three-under70/baseline.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/three-under70/reference.log)
+
+- Bookworm spent 2,281 of 4,504 attributed samples at `0x08003974–0x0800397C`
+  polling VCOUNT for line 160. The cartridge display runner now repeats
+  this three-instruction poll within one device interval. It uses the
+  existing fetch timing model, including the nonsequential fetch after
+  the I/O read and the branch refill.
+- Legacy of Goku spent 878 of 1,791 attributed samples in the fractional
+  audio loops at `0x03003E64–0x03003EB0` and `0x03003F38–0x03003F84`.
+  The IWRAM runner now batches the mono and stereo forms. It preserves
+  sample address carries, signed accumulation, multiply timing and the
+  last queued instruction pair. Matching at the interpreter's taken
+  branch was flat. Matching the queued loads before native dispatch
+  raised opening throughput by 59.2% in paired runs.
+- Sword of Mana often switches back to IRQ mode at `0x0300165C` to
+  restore IE before returning to the BIOS. The shared IRQ epilogue runner
+  now accepts the stack layout that restores IE alone. Other opening
+  hotspots include the Thumb HBlank callback at `0x08088510` and the
+  signed-byte mixer in IWRAM around `0x03003A6C`.
+
+[Host and guest profiles](../.zig-cache/bench/three-under70/guest.log)
+· [Taken-branch trial](../.zig-cache/bench/three-under70/bench-combined.log)
+
+Six warmed, rotated 3,000-frame runs measured the final changes.
+
+| Game | Stock FPS | Candidate FPS | mGBA FPS | Median paired gain |
+| --- | ---: | ---: | ---: | ---: |
+| Sword of Mana | 3,156 | 3,362 | 4,040 | 6.4% |
+| Bookworm | 1,732 | 3,173 | 2,443 | 82.9% |
+| Legacy of Goku | 4,874 | 7,753 | 6,854 | 59.2% |
+
+All 415 ReleaseFast tests passed. The VCOUNT poll, audio mixer and
+interrupt return each have timed-step comparisons. The mixer also
+checks the live code bytes before repeating a queued instruction pair.
+[Opening and control timings](../.zig-cache/bench/three-under70/bench-verified.log) ·
+[ReleaseFast suite](../.zig-cache/bench/three-under70/build-verified.log)
+
+All three openings and the three controls matched stock at 30
+framebuffer checkpoints and in the final BMP and full WAV captures.
+The control timings moved by +0.74% in World Tennis Stars, −0.07% in
+Super Mario Advance 4 and −0.43% in Boktai 2.
+The Bookworm board replay also matched at every checkpoint and in the
+final BMP and WAV. Across frames 4,190–5,389, six warmed pairs raised
+Zaza throughput from 1,689 to 2,752 FPS, a 63.0% paired gain. The same
+input produced different letter grids in mGBA, so the board timing
+compares the two Zaza builds.
+[Opening output checks](../.zig-cache/bench/three-under70/verify-verified.log) ·
+[Bookworm board input](../.zig-cache/bench/three-under70/play.input) ·
+[Bookworm board checkpoints](../.zig-cache/bench/three-under70/play-check.log) ·
+[Bookworm board output check](../.zig-cache/bench/three-under70/play-verified.log)
+
+Profile the HBlank callback and audio mixer independently in Sword of
+Mana to measure which accounts for more of its remaining gap.

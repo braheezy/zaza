@@ -18,6 +18,9 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Bookworm | Batching a three-instruction ARM VCOUNT wait raised opening throughput from 1,732 to 3,173 FPS against mGBA's 2,443. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |
+| Dragon Ball Z – The Legacy of Goku | Batching fractional sample pairs before native dispatch raised opening throughput from 4,874 to 7,753 FPS against mGBA's 6,854. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |
+| Sword of Mana | Batching the ARM interrupt return that restores IE raised opening throughput from 3,156 to 3,362 FPS against mGBA's 4,040. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |
 | I Spy Challenger! | Batching the ARM work RAM poll with two branches raised 3,000-frame opening throughput from 3,971 to 5,503 FPS against mGBA's 5,891. [Profile, timings, and verification](performance-experiments-archive.md#two-branch-arm-polling-in-i-spy-challenger) |
 | Let's Ride! – Dreamer | Admitting the Thumb NOP in the shared poll runner raised 3,000-frame opening throughput from 2,220 to 2,952 FPS against mGBA's 3,344. [Profile, timings, and verification](performance-experiments-archive.md#thumb-nop-in-the-dreamer-vblank-wait) |
 | Cars – Mater-National Championship | Copying contiguous DMA bursts into work RAM and OAM raised opening throughput from 6,410 to 7,465 FPS against mGBA's 9,000. [Profile, trials, and race verification](performance-experiments-archive.md#dma-transfers-and-iwram-overlays-in-cars-mater-national-championship) |

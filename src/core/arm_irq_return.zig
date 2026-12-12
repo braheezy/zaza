@@ -24,6 +24,12 @@ const enable_epilogue = mode_switch ++ [_]u32{
     0xe169_f000, // MSR SPSR_fc,r0.
     0xe12f_ff1e, // BX lr.
 };
+const enable_only_epilogue = mode_switch ++ [_]u32{
+    0xe8bd_400b, // LDMIA sp!,{r0,r1,r3,lr}.
+    0xe1c3_10b0, // STRH r1,[r3] (IE).
+    0xe169_f000, // MSR SPSR_fc,r0.
+    0xe12f_ff1e, // BX lr.
+};
 const bios_return = [_]u32{
     0xe8bd_500f, // LDMIA sp!,{r0,r1,r2,r3,r12,lr}.
     0xe25e_f004, // SUBS pc,lr,#4.
@@ -35,6 +41,7 @@ fn encode(comptime words: []const u32) [words.len * 4]u8 {
 }
 const encoded = encode(&epilogue);
 const encoded_enable = encode(&enable_epilogue);
+const encoded_ie = encode(&enable_only_epilogue);
 const steps = epilogue.len + bios_return.len;
 
 pub inline fn starts(queue: [2]u32) bool {
@@ -50,9 +57,15 @@ pub noinline fn run(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instruc
     const queue = cpu.pipeline orelse return .{};
     if (pc >> 24 != 3 or !starts(queue) or offset + encoded.len + 8 > bus.iwram.len) return .{};
     if (!std.mem.eql(u8, bus.iwram[offset..][0..encoded.len], &encoded)) {
-        if (offset + encoded_enable.len + 8 > bus.iwram.len or
-            !std.mem.eql(u8, bus.iwram[offset..][0..encoded_enable.len], &encoded_enable)) return .{};
-        return restoreEnable(cpu, bus, limit, budget);
+        if (std.mem.eql(u8, bus.iwram[offset..][0..encoded_ie.len], &encoded_ie)) {
+            return restoreEnable(cpu, bus, limit, budget, false);
+        }
+        if (offset + encoded_enable.len + 8 <= bus.iwram.len and
+            std.mem.eql(u8, bus.iwram[offset..][0..encoded_enable.len], &encoded_enable))
+        {
+            return restoreEnable(cpu, bus, limit, budget, true);
+        }
+        return .{};
     }
     if (limit < steps) return .{};
 
@@ -104,8 +117,16 @@ pub noinline fn run(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instruc
 }
 
 /// Restore the saved enable registers and leave the BIOS return queued.
-fn restoreEnable(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.InstructionRun {
-    if (limit < enable_epilogue.len or bus.bios == null) return .{};
+fn restoreEnable(
+    cpu: *Cpu,
+    bus: *Bus,
+    limit: usize,
+    budget: u64,
+    comptime restores_ime: bool,
+) Cpu.InstructionRun {
+    const count = if (restores_ime) enable_epilogue.len else enable_only_epilogue.len;
+    const saved_words = if (restores_ime) 5 else 4;
+    if (limit < count or bus.bios == null) return .{};
     const system_sp = cpu.registers[Cpu.stack_pointer];
     const irq_sp = cpu.banked.irq[0];
     const system_region: u8 = @truncate(system_sp >> 24);
@@ -113,28 +134,31 @@ fn restoreEnable(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instructio
     if ((system_sp | irq_sp) & 3 != 0 or
         (system_region != 2 and system_region != 3) or (irq_region != 2 and irq_region != 3)) return .{};
     const system_stack = bus.ramWordSpan(system_sp, 1) orelse return .{};
-    const irq_stack = bus.ramWordSpan(irq_sp, 5) orelse return .{};
-    if (readWord(irq_stack, 3) != Bus.ie_address) return .{};
-    const link = readWord(irq_stack, 4);
+    const irq_stack = bus.ramWordSpan(irq_sp, saved_words) orelse return .{};
+    if (readWord(irq_stack, saved_words - 2) != Bus.ie_address) return .{};
+    const link = readWord(irq_stack, saved_words - 1);
     if (link & 3 != 0 or link > Bus.bios_size_bytes - 8) return .{};
-    const enabled: u16 = @as(u14, @truncate(readWord(irq_stack, 2)));
-    const ime = readWord(irq_stack, 1) & 1 != 0;
+    const enable_word = readWord(irq_stack, if (restores_ime) 2 else 1);
+    const enabled: u16 = @as(u14, @truncate(enable_word));
+    const ime = if (restores_ime) readWord(irq_stack, 1) & 1 != 0 else bus.ime_enabled;
     if ((bus.ime_enabled or ime) and enabled & bus.irq_flags != 0) return .{};
-    // Both LDMs complete internally. The writes take two cycles total and the BIOS refill takes two more.
+    // Both LDMs complete internally. Each IO write takes one cycle and the BIOS refill takes two.
     const system_cycles = timing.ramAccessCycles(u32, system_region);
-    const irq_cycles = 5 * timing.ramAccessCycles(u32, irq_region);
+    const irq_cycles = saved_words * timing.ramAccessCycles(u32, irq_region);
     const internal = 2;
-    const cycles = enable_epilogue.len + @as(u64, system_cycles) + irq_cycles + internal + 4;
+    const cycles = count + @as(u64, system_cycles) + irq_cycles + internal +
+        (if (restores_ime) @as(u64, 4) else 3);
     if (budget < cycles) return .{};
 
     cpu.registers[Cpu.stack_pointer] = system_sp + 4;
     cpu.registers[Cpu.link_register] = readWord(system_stack, 0);
-    cpu.banked.irq = .{ irq_sp + 20, link };
+    cpu.banked.irq = .{ irq_sp + saved_words * 4, link };
     cpu.cpsr = (cpu.cpsr & ~@as(u32, 0xdf)) | 0x92;
     cpu.spsr[3] = (cpu.spsr[3] & 0x00ff_ff00) | (readWord(irq_stack, 0) & 0xff00_00ff);
-    cpu.registers[0..4].* = .{
-        readWord(irq_stack, 0), readWord(irq_stack, 1), readWord(irq_stack, 2), Bus.ie_address,
-    };
+    cpu.registers[0] = readWord(irq_stack, 0);
+    cpu.registers[1] = readWord(irq_stack, 1);
+    if (restores_ime) cpu.registers[2] = enable_word;
+    cpu.registers[3] = Bus.ie_address;
     bus.irq_enable = enabled;
     bus.ime_enabled = ime;
     cpu.instruction_address = link;
@@ -143,7 +167,7 @@ fn restoreEnable(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instructio
     cpu.refillArmPipeline(bus);
     bus.iwram_data_cycles += @as(u64, if (system_region == 3) system_cycles else 0) +
         (if (irq_region == 3) @as(u64, irq_cycles) else 0);
-    return .{ .steps = enable_epilogue.len, .cycles = cycles };
+    return .{ .steps = count, .cycles = cycles };
 }
 
 inline fn readWord(stack: []const u8, comptime index: usize) u32 {
@@ -189,35 +213,50 @@ test "ARM callback and BIOS epilogues match timed execution through both stack m
     }
 }
 
-test "ARM callback epilogue restores IE and IME before refilling the BIOS queue" {
+test "ARM callback epilogues restore interrupt enables before refilling the BIOS queue" {
     const Machine = @import("machine.zig");
-    for ([_]u32{ Bus.iwram_base, Bus.ewram_base }) |base| {
+    const cases = [_]struct { base: u32, restores_ime: bool }{
+        .{ .base = Bus.iwram_base, .restores_ime = true },
+        .{ .base = Bus.ewram_base, .restores_ime = true },
+        .{ .base = Bus.iwram_base, .restores_ime = false },
+        .{ .base = Bus.ewram_base, .restores_ime = false },
+    };
+    for (cases) |case| {
+        const base = case.base;
+        const restores_ime = case.restores_ime;
+        const code: []const u8 = if (restores_ime) &encoded_enable else &encoded_ie;
+        const count = code.len / 4;
         var machine: Machine = undefined;
         machine.initCartridgeWithBios(&.{}, @embedFile("emibios"));
         const bus = &machine.bus;
-        @memcpy(bus.iwram[0..encoded_enable.len], &encoded_enable);
+        @memcpy(bus.iwram[0..code.len], code);
         const system_sp = base + 0x300;
         const irq_sp = base + 0x400;
-        const saved = [_]u32{ 0xa000_003f, 1, 0xffff_0080, Bus.ie_address, 0x138 };
+        const saved: []const u32 = if (restores_ime)
+            &.{ 0xa000_003f, 1, 0xffff_0080, Bus.ie_address, 0x138 }
+        else
+            &.{ 0xa000_003f, 0xffff_0080, Bus.ie_address, 0x138 };
         bus.writeData(u32, system_sp, Bus.rom_base);
         for (saved, 0..) |word, i| bus.writeData(u32, irq_sp + @as(u32, @intCast(4 * i)), word);
         bus.rtc = .{ .phase = std.math.maxInt(u24) - 4 };
+        bus.ime_enabled = !restores_ime;
         machine.cpu.cpsr = 0x4000_005f;
+        machine.cpu.registers[2] = 42;
         machine.cpu.registers[Cpu.stack_pointer] = system_sp;
         machine.cpu.banked.irq[0] = irq_sp;
         machine.cpu.spsr[3] = 0x0012_3400;
         machine.cpu.instruction_address = Bus.iwram_base;
         machine.cpu.refillArmPipeline(bus);
         var reference = machine;
-        for (0..enable_epilogue.len) |_| try reference.stepTimed();
+        for (0..count) |_| try reference.stepTimed();
         const budget = reference.elapsed_cycles - machine.elapsed_cycles;
 
-        try std.testing.expectEqual(0, run(&machine.cpu, bus, enable_epilogue.len, budget - 1).steps);
+        try std.testing.expectEqual(0, run(&machine.cpu, bus, count, budget - 1).steps);
         bus.irq_flags = 1 << 7;
-        try std.testing.expectEqual(0, run(&machine.cpu, bus, enable_epilogue.len, budget).steps);
+        try std.testing.expectEqual(0, run(&machine.cpu, bus, count, budget).steps);
         bus.irq_flags = 0;
-        const batch = run(&machine.cpu, bus, enable_epilogue.len, budget);
-        try std.testing.expectEqual(enable_epilogue.len, batch.steps);
+        const batch = run(&machine.cpu, bus, count, budget);
+        try std.testing.expectEqual(count, batch.steps);
         try std.testing.expectEqual(budget, batch.cycles);
         bus.advanceWithinDisplayInterval(batch.cycles);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);

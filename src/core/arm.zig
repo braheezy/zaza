@@ -733,6 +733,17 @@ noinline fn runMappedArmLoop(
                     run.steps += drawn.steps;
                     run.cycles += drawn.cycles;
                     if (drawn.steps != 0) continue;
+                } else if (stereo.startsFractional(queue)) {
+                    const mixed = stereo.fractional(
+                        self,
+                        bus,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
+                    if (mixed.steps != 0) continue;
                 }
             } else if (dual_sample.starts(queue)) {
                 switch (self.mode()) {
@@ -1529,7 +1540,9 @@ fn runRomTransferSpan(
         } else if (word & 0x0f00_0000 == 0x0a00_0000) {
             if (execute) {
                 const target = armBranchTarget(pc, word);
-                if ((pc ^ target) >> 25 != 0 or (target & 0x01ff_ffff) + 8 > bus.rom.len or target & 0x1ffff == 0x1fffc or target +% 8 == pc) break;
+                const display_poll = display_transfers and word | 0x1000_0000 == 0x1aff_fffc;
+                if ((pc ^ target) >> 25 != 0 or (target & 0x01ff_ffff) + 8 > bus.rom.len or
+                    target & 0x1ffff == 0x1fffc or (target +% 8 == pc and !display_poll)) break;
                 next_pc = target;
                 branch = true;
             }
@@ -1592,7 +1605,7 @@ fn runRomTransferSpan(
                     run.cycles += extra.cycles;
                     fetch_total += extra.fetch;
                 },
-                0x0aff_fff8, 0x1aff_fff8 => if (display_transfers) {
+                0x0aff_fffc, 0x1aff_fffc, 0x0aff_fff8, 0x1aff_fff8 => if (display_transfers) {
                     const extra = @import("arm_vcount_poll.zig").repeatCartridge(
                         cpu,
                         bus,

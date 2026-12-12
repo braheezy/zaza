@@ -36,6 +36,40 @@ const planar_compare: u32 = 0xe151_0003;
 const planar_backedge: u32 = 0x3aff_fff4;
 const planar_quad_backedge: u32 = 0x3aff_ffd9;
 
+const fractional_backedge: u32 = 0x8aff_ffeb;
+const fractional_mono = [_]u32{
+    0xe1d3_80d0, // LDRSB r8,[r3].
+    0xe1d1_c0f0, // LDRSH r12,[r1].
+    0xe1d1_00f2, // LDRSH r0,[r1,#2].
+    0xe02c_c798, // MLA r12,r8,r7,r12.
+    0xe020_0798, // MLA r0,r8,r7,r0.
+    0xe095_5006, // ADDS r5,r5,r6.
+    0xe0a3_3004, // ADC r3,r3,r4.
+    0xe0c1_c0b2, // STRH r12,[r1],#2.
+    0xe0c1_00b2, // STRH r0,[r1],#2.
+};
+const fractional_stereo = [_]u32{
+    0xe1d3_90d0, // LDRSB r9,[r3].
+    0xe1d1_00f0, // LDRSH r0,[r1].
+    0xe1d1_c0f2, // LDRSH r12,[r1,#2].
+    0xe020_0799, // MLA r0,r9,r7,r0.
+    0xe02c_c899, // MLA r12,r9,r8,r12.
+    fractional_mono[5],
+    fractional_mono[6],
+    fractional_mono[8],
+    fractional_mono[7],
+};
+
+fn fractionalInstructions(comptime mono: bool) [20]u32 {
+    const sample = if (mono) fractional_mono else fractional_stereo;
+    return sample ** 2 ++ [_]u32{ 0xe252_2002, fractional_backedge }; // SUBS r2,r2,#2; BHI.
+}
+
+pub inline fn startsFractional(pair: [2]u32) bool {
+    return (pair[0] == fractional_mono[0] and pair[1] == fractional_mono[1]) or
+        (pair[0] == fractional_stereo[0] and pair[1] == fractional_stereo[1]);
+}
+
 fn planarInstructions(comptime samples: usize) [samples * planar_sample.len + 2]u32 {
     return planar_sample ** samples ++ [_]u32{ planar_compare, if (samples == 1) planar_backedge else planar_quad_backedge };
 }
@@ -71,7 +105,8 @@ fn verifiedCode(comptime words: []const u32, bus: *Bus, pc: u32, pair: [2]u32) ?
         }
         break :blk bytes;
     };
-    if (!std.mem.eql(u8, code[8..encoded.len], encoded[8..])) return null;
+    // The backedge refills the queue from live RAM, which can differ from the entry queue.
+    if (!std.mem.eql(u8, code[0..encoded.len], &encoded)) return null;
     return code;
 }
 
@@ -166,6 +201,92 @@ pub noinline fn planar(cpu: *Cpu, bus: *Bus, pair: [2]u32, limit: usize, budget:
         repeatPlanar(cpu, bus, pc, pair, limit, budget, 1)
     else
         repeatPlanar(cpu, bus, pc, pair, limit, budget, 4);
+}
+
+/// Accumulate two complete sample pairs per taken backedge.
+pub noinline fn fractional(
+    cpu: *Cpu,
+    bus: *Bus,
+    pair: [2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const count = fractionalInstructions(true).len;
+    if (limit < count or bus.matrix != null or bus.hasCartridgeGpio() or
+        bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const mono = pair[0] == fractional_mono[0];
+    const pc = cpu.instruction_address;
+    const code = if (mono)
+        verifiedCode(&fractionalInstructions(true), bus, pc, pair) orelse return .{}
+    else
+        verifiedCode(&fractionalInstructions(false), bus, pc, pair) orelse return .{};
+    const remaining = cpu.registers[2];
+    if (remaining <= 2) return .{};
+
+    const output = cpu.registers[1];
+    const region: u8 = @truncate(output >> 24);
+    if ((region != 2 and region != 3) or output & 1 != 0) return .{};
+    const left_gain = cpu.registers[7];
+    const right_gain = cpu.registers[if (mono) 7 else 8];
+    const halfword_cycles = timing.ramAccessCycles(u16, region);
+    const reads_and_writes = 4 * @as(u64, halfword_cycles);
+    // Three loads complete internally and each MLA uses an extra accumulate cycle.
+    const internal: u64 = 5 + @as(u64, timing.multiplyCycles(left_gain, true)) +
+        timing.multiplyCycles(right_gain, true);
+    const sample_cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const cycles = count + 2 + 2 * (reads_and_writes + internal + sample_cycles);
+    const groups: u32 = @intCast(@min(limit / count, budget / cycles, (remaining - 1) / 2));
+    if (groups == 0) return .{};
+    const destinations = bus.ramTransferSpan(u16, output, groups * 4) orelse return .{};
+    if (region == 3 and overlaps(destinations, code)) return .{};
+
+    const rom_end = Bus.rom_base + @min(bus.rom.len, 0x0200_0000);
+    const stride = cpu.registers[4];
+    const fraction = cpu.registers[6];
+    var address = cpu.registers[3];
+    var phase = cpu.registers[5];
+    var retired: u32 = 0;
+    var last_sample: u32 = undefined;
+    var last_left: u32 = undefined;
+    var last_right: u32 = undefined;
+    for (0..groups) |group| {
+        const first_phase = phase +% fraction;
+        const second = address +% stride +% @intFromBool(first_phase < phase);
+        // Validate both signed loads before updating either accumulator.
+        if (address < Bus.rom_base or address >= rom_end or second < Bus.rom_base or
+            second >= rom_end) break;
+        const input = [2]u32{
+            Cpu.signExtendByte(bus.rom[address - Bus.rom_base]),
+            Cpu.signExtendByte(bus.rom[second - Bus.rom_base]),
+        };
+        for (input, 0..) |sample, lane| {
+            const offset = group * 8 + lane * 4;
+            const left = destinations[offset..][0..2];
+            const right = destinations[offset + 2 ..][0..2];
+            last_sample = sample;
+            last_left = Cpu.signedHalfwordValue(std.mem.readInt(u16, left, .little), 0) +%
+                sample *% left_gain;
+            last_right = Cpu.signedHalfwordValue(std.mem.readInt(u16, right, .little), 0) +%
+                sample *% right_gain;
+            std.mem.writeInt(u16, left, @truncate(last_left), .little);
+            std.mem.writeInt(u16, right, @truncate(last_right), .little);
+        }
+        phase = first_phase +% fraction;
+        address = second +% stride +% @intFromBool(phase < first_phase);
+        retired += 1;
+    }
+    if (retired == 0) return .{};
+    cpu.registers[if (mono) 8 else 9] = last_sample;
+    cpu.registers[if (mono) 12 else 0] = last_left;
+    cpu.registers[if (mono) 0 else 12] = last_right;
+    cpu.registers[1] += retired * 8;
+    cpu.registers[2] -= retired * 2;
+    cpu.registers[3] = address;
+    cpu.registers[5] = phase;
+    cpu.writeFlags(Cpu.addWithCarry(cpu.registers[2] + 2, ~@as(u32, 2), true).flags);
+    cpu.internal_cycles += 2 * retired * internal;
+    if (region == 3) bus.iwram_data_cycles += 2 * retired * reads_and_writes;
+    return .{ .steps = retired * count, .cycles = retired * cycles };
 }
 
 fn repeatPlanar(
@@ -343,6 +464,54 @@ test "ARM planar stereo preserves IRQ registers and timing through taken backedg
             try std.testing.expectEqual(0, repeatPlanar(&machine.cpu, bus, start, queue, limit, budget, samples).steps);
             machine.cpu.registers[2] = right;
             const mixed = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+            try std.testing.expectEqual(limit, mixed.steps);
+            try std.testing.expectEqual(budget, mixed.cycles);
+            bus.advanceWithinDisplayInterval(mixed.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
+}
+
+test "ARM fractional sample pairs match timed stepping through carries and two RAM banks" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x80, 0x70, 0xfe, 0x11, 0x08, 0x2c, 0x55, 0xff } ** 2;
+    inline for (.{ true, false }) |mono| {
+        const words = comptime fractionalInstructions(mono);
+        const limit = words.len * 3;
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            const bus = &machine.bus;
+            const start = Bus.iwram_base + 0x100;
+            for (words, 0..) |word, index| {
+                std.mem.writeInt(u32, bus.iwram[0x100 + index * 4 ..][0..4], word, .little);
+            }
+            const region = if (waitcnt == 0) Bus.iwram_base else Bus.ewram_base;
+            const output = region + 0x1002;
+            @memset(bus.ramTransferSpan(u16, output, 16).?, 0x82);
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            machine.cpu.cpsr = 0x1f;
+            machine.cpu.instruction_address = start;
+            machine.cpu.registers[1] = output;
+            machine.cpu.registers[2] = 8;
+            machine.cpu.registers[3] = Bus.rom_base + 1;
+            machine.cpu.registers[4] = 1;
+            machine.cpu.registers[5] = 0xc000_0000;
+            machine.cpu.registers[6] = 0x4000_0000;
+            machine.cpu.registers[7] = 511;
+            machine.cpu.registers[8] = @bitCast(@as(i32, -83));
+            machine.cpu.refillArmPipeline(bus);
+            var reference = machine;
+            for (0..limit) |_| try reference.stepTimed();
+            const budget = reference.elapsed_cycles;
+            const queue = machine.cpu.pipeline.?;
+            try std.testing.expectEqual(0, fractional(&machine.cpu, bus, queue, limit, 1).steps);
+            bus.iwram[0x100] ^= 1;
+            try std.testing.expectEqual(0, fractional(&machine.cpu, bus, queue, limit, budget).steps);
+            bus.iwram[0x100] ^= 1;
+            const code = bus.codeMapping(.iwram);
+            const mixed = machine.cpu.runMappedArm(bus, code, limit, budget, false);
             try std.testing.expectEqual(limit, mixed.steps);
             try std.testing.expectEqual(budget, mixed.cycles);
             bus.advanceWithinDisplayInterval(mixed.cycles);
