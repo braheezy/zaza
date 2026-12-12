@@ -273,7 +273,7 @@ fn BatchCache(comptime profile: CartridgeProfile) type {
         thumb: Cpu.PollCache = .{},
         trace: switch (profile) {
             .standard => struct {},
-            .advance_wars_2_usa => @import("../hardware/cartridge_profile.zig").Aw2PollTrace,
+            .advance_wars_usa, .advance_wars_2_usa => @import("../hardware/cartridge_profile.zig").AdvanceWarsPollTrace,
         } = .{},
     };
 }
@@ -298,7 +298,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
         const dma_stall = self.dma_cycles_pending != 0;
         try self.stepTimed();
         if (profile != .standard and dma_stall) {
-            if (next) |phase| trace.afterDma(bus, phase);
+            if (next) |phase| trace.afterDma(profile, bus, phase);
         }
         return 1;
     }
@@ -345,7 +345,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
             if (profile == .standard or arm or region != .rom or pending_irq)
                 break :blk self.runCodeInterval(limit, region, pending_irq, &cache.thumb, profile == .standard, cache.block_epoch);
             if (profile != .standard) {
-                if (try trace.run(self, next, limit, interval)) |run| {
+                if (try trace.run(profile, self, next, limit, interval)) |run| {
                     if (run.cycles > run.edge_cycles) self.advanceClock(run.cycles - run.edge_cycles);
                     if (run.edge_cycles != 0) self.advanceClock(run.edge_cycles);
                     break :blk run.instructions;
@@ -3715,9 +3715,100 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
             else => unreachable,
         }
         const expected = declined;
-        try std.testing.expect(@import("../hardware/cartridge_profile.zig").aw2Loop(&declined.cpu, &declined.bus) == null);
+        const cartridge = @import("../hardware/cartridge_profile.zig");
+        try std.testing.expect(cartridge.advanceWarsLoop(.advance_wars_2_usa, &declined.cpu, &declined.bus) == null);
         try std.testing.expectEqualDeep(expected.cpu, declined.cpu);
         try std.testing.expectEqualDeep(expected.bus, declined.bus);
+    }
+}
+
+test "Advance Wars poll periods preserve stack writes and yields around HBlank DMA" {
+    const std = @import("std");
+    const rom = try std.testing.allocator.alloc(u8, 0x7b400);
+    defer std.testing.allocator.free(rom);
+    @memset(rom, 0);
+    const parts = [_]struct { offset: usize, words: []const u16 }{
+        .{ .offset = 0x383cc, .words = &.{ 0xb510, 0x4c0c, 0x7820, 0x2800, 0xd111 } },
+        .{ .offset = 0x383fa, .words = &.{ 0xbc10, 0xbc01, 0x4700, 0x4434, 0x0300 } },
+        .{ .offset = 0x387de, .words = &.{ 0x6820, 0x2800, 0xd001, 0xf042, 0xfe02, 0xf000, 0xf806, 0xe7f7 } },
+        .{ .offset = 0x387f8, .words = &.{ 0xb500, 0x4806, 0x8801, 0x4a06, 0x1c10, 0x4388, 0x210f, 0x4008, 0x280f, 0xd101 } },
+        .{ .offset = 0x38810, .words = &.{ 0xbc01, 0x4700, 0x0130, 0x0400, 0x03ff, 0 } },
+        .{ .offset = 0x7b3ec, .words = &.{0x4700} },
+    };
+    for (parts) |part| {
+        for (part.words, 0..) |word, index|
+            std.mem.writeInt(u16, rom[part.offset + 2 * index ..][0..2], word, .little);
+    }
+
+    const profile = .advance_wars_usa;
+    const steps = 29;
+    const cycles = 141;
+    var initial: Machine = undefined;
+    initial.initCartridge(rom);
+    initial.cartridge_profile = profile;
+    initial.cpu.cpsr = 0x2000_003f;
+    initial.cpu.instruction_address = 0x0803_87fe;
+    initial.cpu.pipeline = .{ 0x4a06, 0x1c10 };
+    const registers = &initial.cpu.registers;
+    registers[0] = Bus.keyinput_address;
+    registers[1] = 0x3fe;
+    registers[2] = 0x3ff;
+    registers[4] = 0x0300_4478;
+    registers[13] = 0x0300_7de8;
+    registers[14] = 0x0803_87ed;
+    const stack = registers[13];
+    initial.bus.writeData(u32, stack, registers[14]);
+    initial.bus.writeData(u32, stack - 4, registers[4]);
+    initial.bus.writeData(u32, registers[4], 0x0803_83cd);
+    initial.bus.iwram[0x4434] = 1;
+    initial.bus.pressed_buttons = 1;
+    initial.bus.waitcnt = 0x45b7;
+    initial.bus.prefetch_word = 0x1c10_1c10;
+    initial.bus.cartridge_prefetch = .{
+        .next_address = 0x0803_8802,
+        .halfword_cycles = 2,
+        .progress = 2,
+    };
+
+    var reference = initial;
+    for (0..steps) |_| try reference.stepTimed();
+    try std.testing.expectEqual(initial.cpu.instruction_address, reference.cpu.instruction_address);
+    try std.testing.expectEqual(@as(u64, cycles), reference.elapsed_cycles);
+
+    var cache: BatchCache(profile) = .{};
+    var batched = initial;
+    try std.testing.expectEqual(@as(usize, steps), try batched.stepBatchCached(steps, profile, &cache));
+    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+    try std.testing.expect(cache.trace.loop != null);
+    for (1..cycles + 1) |edge| {
+        batched = initial;
+        const changes_flag = edge % 2 == 0;
+        batched.bus.dma.channels[0] = .{
+            .control = 0xa400,
+            .latched_count = 1,
+            .next_source = stack,
+            .next_destination = Bus.ewram_base,
+        };
+        batched.bus.dma.channels[1] = .{
+            .control = 0xa400,
+            .latched_count = 1,
+            .next_source = Bus.ewram_base + 4,
+            .next_destination = if (changes_flag) 0x0300_4434 else stack - 8,
+        };
+        if (!changes_flag) batched.bus.writeData(u32, Bus.ewram_base + 4, 0x1234_5678);
+        batched.advanceClock(batched.next_display_edge - edge);
+        reference = batched;
+        cache.trace.next = null;
+        for ([_]usize{ 2, steps, 2 * steps, 1, steps }) |limit| {
+            const retired = try batched.stepBatchCached(limit, profile, &cache);
+            for (0..retired) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (changes_flag and batched.bus.iwram[0x4434] == 0) break;
+        }
     }
 }
 

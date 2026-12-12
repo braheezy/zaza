@@ -5767,3 +5767,49 @@ captures through 15,540 for a gameplay check. Use this route to align
 and profile a window after the opening cutscenes.
 [Input recording](../.zig-cache/bench/zero3/play.input) ·
 [Gameplay hashes](../.zig-cache/bench/zero3/branch-play-verify.log)
+
+### Cycle-accurate keypad polling in Advance Wars
+
+Advance Wars (USA), SHA-256
+`72f5ad9283aa709ee9c5f2cc277a281753a86cd73c920d93e7e0f656d1261cdb`.
+At `9ba0969`, four warmed 3,000-frame openings measured 2,210 FPS in
+Zaza and 4,433 FPS in mGBA. Setting mGBA's idle optimization to ignore
+gave 2,429 FPS. The two mGBA settings produced identical captures at
+the five sampled frames. Zaza and mGBA displayed the same attract
+sequence with different timing in parts of the animation.
+[Baseline timings](../.zig-cache/bench/advance-wars/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/advance-wars/reference.log)
+
+mGBA's cartridge override identifies the idle point at `0x08038810`.
+The enclosing loop at `0x080387DE` dispatches the busy callback at
+`0x080383CC` and reads KEYINPUT each pass. Their three cartridge pages
+accounted for 2,564 of 4,468 attributed Zaza guest samples.
+The US revision now uses the same instruction-boundary replay as
+Advance Wars 2 when the busy flag, callback, keys, stack and Game Pak
+fetch state match. Its verified pass retires 29 instructions in 141
+cycles and touches two stack words. The differential test places
+HBlank DMA at every cycle, checks the stack writes visible to DMA,
+and alternates between changing the busy flag and writing an adjacent
+stack word the loop does not use.
+[Stock profile](../.zig-cache/bench/advance-wars/profile.log) ·
+[Replay implementation](../src/hardware/cartridge_profile.zig)
+
+Six warmed rotations measured 2,228 FPS on stock, 3,753 FPS with
+replay, and 4,455 FPS on mGBA. Median paired throughput increased 68.4%.
+The paired control changes were −0.6% in Advance Wars 2, −0.7% in
+Classic NES Donkey Kong, and +0.1% in Barbie Groovy Games.
+All 407 ReleaseFast tests passed. Advance Wars and Advance Wars 2
+matched stock at 30 framebuffer checkpoints and produced byte-identical
+final BMP and WAV captures. The scripted Advance Wars run also matched
+stock through the first Field Training map at frame 6,917.
+[Timings and controls](../.zig-cache/bench/advance-wars/trace-bench.log) ·
+[Opening verification](../.zig-cache/bench/advance-wars/trace-verify.log) ·
+[Sequel verification](../.zig-cache/bench/advance-wars/sequel-verify.log) ·
+[Field Training input](../.zig-cache/bench/advance-wars/play.input) ·
+[Field Training hashes](../.zig-cache/bench/advance-wars/play-verify.log)
+
+In the follow-up, the most sampled guest instruction was the signed
+sample load at `0x03000C88` in the IWRAM mixer. The effects compositor
+also remained prominent. Use the Field Training route to measure the
+mixer and renderer on the same gameplay window in both emulators.
+[Follow-up profile](../.zig-cache/bench/advance-wars/profile-trace.log)

@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| Advance Wars | Replaying the keypad wait at instruction boundaries raised 3,000-frame throughput from 2,228 to 3,753 FPS against mGBA's 4,455. [Profile, timings, and Field Training verification](performance-experiments-archive.md#cycle-accurate-keypad-polling-in-advance-wars) |
 | Mega Man Zero 3 | Batching complete Thumb remainder iterations raised 3,000-frame throughput from 2,846 to 3,140 FPS against mGBA's 3,641. Detecting the routine at its taken branches recovered the slowdown seen in Mega Man Zero 2. [Profile, timings, and gameplay check](performance-experiments-archive.md#thumb-software-remainder-in-mega-man-zero-3) |
 | NHL 2002 | Batching ARM opcode dispatch and operand reads raised 3,000-frame throughput from 1,389 to 1,780 FPS against mGBA's 2,047. [Profile, timings, and gameplay check](performance-experiments-archive.md#arm-opcode-dispatch-and-operand-reads-in-nhl-2002) |
 | Jonny Moseley Mad Trix | Initializing the protected BIOS fetch latch fixed a fast-boot hang. Over 3,000 frames of the working opening, Zaza ran at 13,580 FPS against 12,019 FPS in mGBA initialized with the same latch. [Boot trace, timings, and training input](performance-experiments-archive.md#initializing-the-bios-fetch-latch-for-jonny-moseley-mad-trix) |
