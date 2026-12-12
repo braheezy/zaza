@@ -734,11 +734,16 @@ noinline fn runMappedArmLoop(
                     run.cycles += drawn.cycles;
                     if (drawn.steps != 0) continue;
                 }
-            } else if (dual_sample.starts(queue) and self.mode() == .irq) {
-                const mixed = dual_sample.repeat(self, bus, queue, limit - run.steps, budget - run.cycles);
-                run.steps += mixed.steps;
-                run.cycles += mixed.cycles;
-                if (mixed.steps != 0) continue;
+            } else if (dual_sample.starts(queue)) {
+                switch (self.mode()) {
+                    .irq, .undefined_instruction => {
+                        const mixed = dual_sample.repeat(self, bus, queue, limit - run.steps, budget - run.cycles);
+                        run.steps += mixed.steps;
+                        run.cycles += mixed.cycles;
+                        if (mixed.steps != 0) continue;
+                    },
+                    else => {},
+                }
             }
         }
         if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue)) and

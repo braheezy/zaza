@@ -5926,3 +5926,52 @@ the following row.
 [Match verification](../.zig-cache/bench/beckham/final-play.log) ·
 [ReleaseFast suite](../.zig-cache/bench/beckham/build-irq-entry.log) ·
 [Follow-up host profile](../.zig-cache/bench/beckham/entry-profile.log)
+
+### Banked two-channel mixing in Hardcore Pinball
+
+Hardcore Pinball (USA, Europe), SHA-256
+`6a0c96543627c88005644e0ef73e0f5672136b638175f1fe4928f4f1b8e213c6`.
+At `6f35a26` the no-input opening measured 6,749 FPS in Zaza and
+10,540 FPS in mGBA. Turning off mGBA idle detection gave 10,603 FPS.
+Both emulators matched pixel for pixel at frames 100, 300, 800, 1,600
+and 3,000.
+[Baseline timings](../.zig-cache/bench/hardcore/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/hardcore/reference.log)
+
+The mixer at `0x030003EC–0x03000430` accounted for 704 of 1,364
+attributed guest samples. It uses the same two phase accumulators as
+the earlier IRQ mixer, with different PC-relative phase wrap literals.
+The handler uses the Undefined mode stack and link registers as
+scratch. Samples came from Game Pak ROM and IWRAM, and output went
+to EWRAM. The shared mixer resolves both literal addresses from the
+live code and charges each source bank's data timing. A stale queue,
+overlapping work RAM or a device deadline leaves execution to the
+ordinary runner.
+[Guest profile](../.zig-cache/bench/hardcore/profile.log) ·
+[IWRAM disassembly](../.zig-cache/bench/hardcore/hot.asm)
+
+Six warmed 3,000-frame openings measured 7,074 FPS on stock, 13,244 FPS
+with the mixer change, and 11,016 FPS in mGBA. Median paired throughput
+increased 87.4%. All 412 ReleaseFast tests passed. The target and all
+three controls matched stock at 30 opening framebuffer checkpoints
+and produced byte-identical final BMP and WAV captures. Paired
+throughput changed by −0.53% in David Beckham Soccer, +1.42% in
+Pinball of the Dead and +1.54% in NHL 2002.
+[Opening and control timings](../.zig-cache/bench/hardcore/final-bench.log) ·
+[Opening output checks](../.zig-cache/bench/hardcore/final-verify.log) ·
+[ReleaseFast suite](../.zig-cache/bench/hardcore/build-final.log)
+
+The Station table input launches the ball and drives the flippers.
+Frames 2,720, 2,840, 2,960 and 3,173 matched mGBA pixel for pixel.
+Both Zaza builds produced the same final screenshot and audio recording.
+Across frames 2,721–3,173, six warmed runs measured 2,794 FPS on stock,
+3,472 FPS with the change and 2,496 FPS in mGBA. Timing begins with
+the ball launch after the table loads. Median paired throughput
+increased 24.2% over stock.
+The next candidate in this title is the stride-64 signed-byte
+accumulation at `0x03000238–0x0300026C`. Profile it during a
+longer table run before changing it.
+[Station input](../.zig-cache/bench/hardcore/play.input) ·
+[Station checkpoints](../.zig-cache/bench/hardcore/play-reference.log) ·
+[Station output checks](../.zig-cache/bench/hardcore/final-play.log) ·
+[Station timings](../.zig-cache/bench/hardcore/final-play-timing.log)
