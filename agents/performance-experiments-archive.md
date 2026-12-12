@@ -5975,3 +5975,62 @@ longer table run before changing it.
 [Station checkpoints](../.zig-cache/bench/hardcore/play-reference.log) ·
 [Station output checks](../.zig-cache/bench/hardcore/final-play.log) ·
 [Station timings](../.zig-cache/bench/hardcore/final-play-timing.log)
+
+### DMA transfers and IWRAM overlays in Cars Mater-National Championship
+
+Cars – Mater-National Championship (USA) (En,Fr), SHA-256
+`f59e26915074ce04580013e2781d85cb5c0634fa38159c52c86fc4b2ae34d0a6`.
+At `ded9de3`, the 3,000-frame no-input run stayed on the language
+selector and measured 5,973 FPS in Zaza and 8,411 FPS in mGBA. Turning
+off mGBA idle detection gave 2,969 FPS. The opening matched mGBA
+pixel for pixel at frames 100, 300, 800, 1,600 and 3,000.
+[Baseline and idle control](../.zig-cache/bench/mater/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/mater/reference.log)
+
+The foreground compares an IWRAM frame counter at `0x080219EE`.
+Over 30 warmed frames, 15,939 of 16,219 scheduler entries at the
+three poll instructions had a cached entry for that PC. The quiet
+scanline extension ran 6,777 times. Audio FIFO refill boundaries
+frequently ended the wait interval.
+[Poll disassembly](../.zig-cache/bench/mater/idle.asm) ·
+[Scheduler census](../.zig-cache/bench/mater/scheduler.log)
+
+Menu frames upload Game Pak code overlays to IWRAM and object
+attributes from IWRAM to OAM. Contiguous transfers now copy directly
+between those memory banks, including destination mirrors. They
+preserve the Game Pak wait states, open-bus latch, FIFO state and OAM
+invalidation. The DMA-only trial raised opening throughput from 6,410
+to 7,465 FPS against mGBA's 9,000, a 16.4% median paired gain. Paired
+control changes were +1.73% in Cars, +1.08% in David Beckham Soccer,
++0.62% in Driv3r and −0.35% in NHL 2002. All 413 ReleaseFast tests
+passed. A separate 64-frame census measured
+1,317 ordinary JIT block invalidations and 1,103 executable code
+publications with zero arena recycles.
+[Stock host profile](../.zig-cache/bench/mater/host-profile.log) ·
+[DMA-only trial](../.zig-cache/bench/mater/dma-bench.log) ·
+[NHL control](../.zig-cache/bench/mater/dma-nhl-bench.log) ·
+[ReleaseFast test summary](../.zig-cache/bench/mater/build-dma-wrap.log) ·
+[JIT census](../.zig-cache/bench/mater/jit-census.log)
+
+A trial kept a previous verified native block for each hot overlay PC.
+It added 1.3% over DMA alone on the language selector and slowed NHL
+2002 by 3.8% against stock. Dropped the extra cache. Revisit from a
+profile that isolates the cost of checking overlay versions from
+normal native block dispatch.
+[Overlay trial](../.zig-cache/bench/mater/overlays-bench.log)
+
+The scripted Radiator Springs race matches mGBA in the menus and at
+the countdown on frame 6,836. The track and car line up after the start,
+with pixel differences in the road and car shadow. Frame 7,516 differed
+at 10,520 pixels and frame 8,116 at 176. The DMA change raised Zaza's
+throughput in frames 7,007–8,116 from 1,348 to 1,388 FPS, a 2.8%
+median paired gain. The final screenshot and full stereo capture
+matched stock. All four opening controls also matched stock video
+and audio. Use the replay to isolate the rendering differences
+and profile the running race.
+[Race input](../.zig-cache/bench/mater/play.input) ·
+[Cross-emulator race checkpoints](../.zig-cache/bench/mater/play-reference.log) ·
+[Race timings](../.zig-cache/bench/mater/dma-race-timing.log) ·
+[Race output check](../.zig-cache/bench/mater/dma-play.log) ·
+[Opening output checks](../.zig-cache/bench/mater/dma-verify.log) ·
+[NHL output check](../.zig-cache/bench/mater/dma-nhl-verify.log)

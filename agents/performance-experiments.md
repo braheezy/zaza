@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Cars – Mater-National Championship | Copying contiguous DMA bursts into work RAM and OAM raised opening throughput from 6,410 to 7,465 FPS against mGBA's 9,000. [Profile, trials, and race verification](performance-experiments-archive.md#dma-transfers-and-iwram-overlays-in-cars-mater-national-championship) |
 | Hardcore Pinball | Extending the shared two-channel ARM mixer to banked registers and RAM samples raised opening throughput from 7,074 to 13,244 FPS against mGBA's 11,016. [Profile, timings, and Station table verification](performance-experiments-archive.md#banked-two-channel-mixing-in-hardcore-pinball) |
 | David Beckham Soccer | Honoring HBlank affine origin writes fixed the compressed language menu. Batching two-channel ARM mixing raised opening throughput from 5,439 to 7,146 FPS against mGBA's 8,560. [Profile, timings, and match verification](performance-experiments-archive.md#affine-dma-and-two-channel-sample-mixing-in-david-beckham-soccer) |
 | Wolfenstein 3D | Batching the BIOS software-interrupt wrapper and division loops raised 3,000-frame throughput from 1,726 to 2,137 FPS against mGBA's 2,499. [Profile, timings, and first-level verification](performance-experiments-archive.md#bios-software-interrupts-in-wolfenstein-3d) |

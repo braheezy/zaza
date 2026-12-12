@@ -460,9 +460,9 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
             self.dma.channels[index].control &= ~DMA.enable;
         }
         if (channel.control & (1 << 10) == 0) {
-            self.transferDma(u16, index, channel);
+            self.transferDma(u16, index, channel, true);
         } else {
-            self.transferDma(u32, index, channel);
+            self.transferDma(u32, index, channel, true);
         }
         if (channel.control & (1 << 14) != 0) {
             self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
@@ -474,7 +474,7 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     }
 }
 
-fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel) void {
+fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool) void {
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
@@ -490,6 +490,14 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel)
     };
     var source = alignDataAddress(T, channel.next_source);
     var destination = alignDataAddress(T, channel.next_destination);
+    if (copy_spans and count >= 8 and destination_step == @sizeOf(T)) {
+        if (self.copyDmaSpan(T, source, destination, count, source_step)) |latch| {
+            const bytes = count * @sizeOf(T);
+            self.dma.channels[index].data_latch = latch;
+            self.finishDma(index, channel, (source + bytes) & DMA.sourceMask(index), (destination + bytes) & DMA.destinationMask(index));
+            return;
+        }
+    }
     const eeprom_input = T == u16 and index == 3 and self.hasEepromAt(destination);
     const eeprom_output = T == u16 and index == 3 and self.hasEepromAt(source);
     if (eeprom_input) self.save.beginEepromCommand();
@@ -521,11 +529,64 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel)
         destination = (destination +% destination_step) & DMA.destinationMask(index);
     }
     if (eeprom_input) self.save.finishEepromCommand(count);
+    self.finishDma(index, channel, source, destination);
+}
+
+fn finishDma(self: *Bus, index: usize, channel: DMA.Channel, source: u32, destination: u32) void {
     self.dma_bus_word = self.dma.channels[index].data_latch;
     self.dma.channels[index].latched_count = self.dma.channels[index].count;
     self.dma.channels[index].next_source = source;
     self.dma.channels[index].next_destination =
         if ((channel.control >> 5) & 3 == 3) channel.destination else destination;
+}
+
+/// Copy a contiguous DMA span between storage banks with no peripheral accesses.
+noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: u32, count: u32, source_step: u32) ?u32 {
+    const size = count * @sizeOf(T);
+    const source_region: u8 = @truncate(source >> 24);
+    const destination_region: u8 = @truncate(destination >> 24);
+    const rom = source_region >= 8 and source_region < 13;
+    if (!rom and (destination_region != 7 or source_step != @sizeOf(T) or
+        (source_region != 2 and source_region != 3))) return null;
+
+    const target: []u8 = switch (destination_region) {
+        2 => &self.ewram,
+        3 => &self.iwram,
+        7 => &self.oam,
+        else => return null,
+    };
+    if (size > target.len or (destination & 0x00ff_ffff) + size > 0x0100_0000) return null;
+    const write_cycles = @as(u64, count) * timing.ramAccessCycles(T, destination_region);
+    const input: []const u8 = if (rom) blk: {
+        const offset = source & 0x01ff_ffff;
+        if (source + size > 0x0d00_0000 or offset + size > @min(self.rom.len, 0x0200_0000) or
+            self.matrix != null or self.hasCartridgeGpio()) return null;
+        const window = romWindow(source).?;
+        // The first read and every crossed 128 KiB page start a new sequence.
+        const first = 1 + ((source & 0x1_ffff) + size - 1) / 0x2_0000;
+        const read_cycles = @as(u64, first) * timing.gamePakAccessCycles(T, .nonsequential, self.waitcnt, window) +
+            @as(u64, count - first) * timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window);
+        self.bus_cycles += self.cartridge_prefetch.stop() + read_cycles + write_cycles;
+        if (destination_region == 3) self.iwram_data_cycles += write_cycles;
+        break :blk self.rom[offset..][0..size];
+    } else blk: {
+        const span = self.ramTransferSpan(T, source, count) orelse return null;
+        const read_cycles = @as(u64, count) * timing.ramAccessCycles(T, source_region);
+        self.bus_cycles += read_cycles + write_cycles;
+        self.cartridge_prefetch.advance(read_cycles + write_cycles);
+        if (source_region == 3) self.iwram_data_cycles += read_cycles;
+        break :blk span;
+    };
+    const offset = destination % target.len;
+    const first = @min(size, target.len - offset);
+    @memcpy(target[offset..][0..first], input[0..first]);
+    @memcpy(target[0 .. size - first], input[first..]);
+    if (destination_region == 7 and self.oam_latch == .clean) self.oam_latch = .dirty;
+    self.next_fetch_nonsequential = true;
+    self.next_rom_data_address = null;
+    self.dma_sequential = true;
+    const value = std.mem.readInt(T, input[size - @sizeOf(T) ..][0..@sizeOf(T)], .little);
+    return if (T == u16) @as(u32, value) * 0x10001 else value;
 }
 
 pub fn prefetchEnabled(self: *const Bus) bool {
@@ -1781,6 +1842,56 @@ test "immediate DMA waits for two clocks and lets an in-flight CPU read finish" 
     _ = bus.readData(u16, iwram_base);
     try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, ewram_base));
     try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, ewram_base));
+}
+
+test "contiguous DMA copies match individual bus beats and open bus" {
+    const rom = comptime blk: {
+        var bytes: [0x20040]u8 = @splat(0);
+        for (0x1ffb0..bytes.len) |index| bytes[index] = @truncate(index * 7);
+        break :blk bytes;
+    };
+    inline for ([_]type{ u16, u32 }) |T| {
+        for ([_]struct { source: u32, destination: u32, control: u16 }{
+            .{ .source = rom_base + 0x1fff0, .destination = iwram_base + 0x8200, .control = 0x80 },
+            .{ .source = rom_base + 0x1fff0, .destination = iwram_base + 0x7ff0, .control = 0 },
+            .{ .source = rom_base + 0x1ffb0, .destination = ewram_base + 0x40200, .control = 0 },
+            .{ .source = iwram_base + 8, .destination = oam_base + 0x408, .control = 0x60 },
+            .{ .source = ewram_base + 8, .destination = oam_base + 0x420, .control = 0 },
+            .{ .source = iwram_base + 8, .destination = oam_base + 0x3f8, .control = 0 },
+        }) |case| {
+            const index = 3;
+            var bus: Bus = .{
+                .rom = &rom,
+                .waitcnt = 0x4574,
+                .cartridge_prefetch = .{ .next_address = rom_base + 6, .halfword_cycles = 2, .progress = 2 },
+                .oam_latch = .clean,
+            };
+            @memcpy(bus.iwram[8..72], rom[0x1ffb0..][0..64]);
+            @memcpy(bus.ewram[8..72], rom[0x1ffc0..][0..64]);
+            const channel: DMA.Channel = .{
+                .source = case.source,
+                .destination = case.destination,
+                .next_source = case.source,
+                .next_destination = case.destination,
+                .count = 16,
+                .latched_count = 16,
+                .control = DMA.enable | case.control | (if (T == u32) @as(u16, 0x400) else 0),
+            };
+            bus.dma.channels[index] = channel;
+            var reference = bus;
+            reference.dma.channels[index].control &= ~DMA.enable;
+            reference.dma_active = true;
+            reference.bus_cycles += 1;
+            reference.cartridge_prefetch.advance(1);
+            reference.transferDma(T, index, channel, false);
+            reference.bus_cycles += 1;
+            reference.cartridge_prefetch.advance(1);
+            reference.dma_active = false;
+
+            bus.runDma(.immediate);
+            try std.testing.expectEqualDeep(reference, bus);
+        }
+    }
 }
 
 test "HBlank DMA repeats with a running source and a reloaded destination" {
