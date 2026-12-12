@@ -956,10 +956,10 @@ noinline fn learnThumbPoll(
     return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
 }
 
-// Only low-register arithmetic, direct branches and side-effect-free loads can repeat.
+// Polls admit low-register arithmetic, NOP, direct branches and side-effect-free loads.
 inline fn pollOperation(op: u16) enum { compute, load, other } {
     return switch (op) {
-        0x0000...0x43FF, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
+        0x0000...0x43FF, 0x46C0, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
         0x4800...0x4FFF, 0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
         else => .other,
     };

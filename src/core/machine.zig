@@ -2347,8 +2347,16 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             0x2A, 0x24, // MOV r4, #42
             0xFE, 0xE7, // B to self
         },
+        &.{
+            0xC0, 0x46, // NOP (MOV r8, r8)
+            0x08, 0x88, // LDRH r0, [r1]
+            0x00, 0x28, // CMP r0, #0
+            0xFB, 0xD0, // BEQ to NOP
+            0x2A, 0x24, // MOV r4, #42
+            0xFE, 0xE7, // B to self
+        },
     };
-    for (roms, [_]u32{ Bus.ewram_base, Bus.iwram_base + 0x100 }) |rom, flag_address| {
+    for (roms, [_]u32{ Bus.ewram_base, Bus.iwram_base + 0x100, Bus.ewram_base }) |rom, flag_address| {
         for ([_]u16{ 0, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
             batched.initCartridge(rom);
@@ -2361,6 +2369,7 @@ test "Thumb polling observes HBlank DMA at the same instruction as single steppi
             batched.cpu.registers[1] = flag_address;
             batched.cpu.registers[2] = flag_address - 28;
             batched.cpu.registers[3] = 1;
+            batched.cpu.registers[8] = 0x1234_5678;
             const pc = Bus.rom_base + 0x0200_0000;
             batched.cpu.cpsr |= 1 << 5;
             batched.cpu.instruction_address = pc;

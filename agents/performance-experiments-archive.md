@@ -6034,3 +6034,52 @@ and profile the running race.
 [Race output check](../.zig-cache/bench/mater/dma-play.log) ·
 [Opening output checks](../.zig-cache/bench/mater/dma-verify.log) ·
 [NHL output check](../.zig-cache/bench/mater/dma-nhl-verify.log)
+
+### Thumb NOP in the Dreamer VBlank wait
+
+Let's Ride! – Dreamer (USA), SHA-256
+`7d672aa96b1a4aee2029d5161eaf444ee6b8a2f95e947ec07260df2b14148f21`.
+At `428d428` the 3,000-frame no-input opening measured 2,378 FPS in
+Zaza and 3,597 FPS in mGBA. With idle detection disabled, mGBA ran at
+2,702 FPS. Both emulators reached the main menu on the sampled frame
+3,000. Frames 100 and 800 also matched pixel for pixel. The publisher
+logo differed in brightness at frame 300 and the story sequence had
+different text positions at frame 1,600.
+[Baseline timing](../.zig-cache/bench/dreamer/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/dreamer/reference.log)
+
+The Thumb loop at `0x0800138C` polls the EWRAM VBlank flag at
+`0x02002C28`. It accounted for 52 of 305 attributed guest samples.
+Its `MOV r8, r8` stopped the poll learner on each iteration. The same
+instruction now goes through the timed Thumb interpreter during
+learning and the shared cache can repeat the verified loop up to a
+device event. The HBlank DMA regression test compares the loop with
+single-stepping across the flag write with two Game Pak wait states.
+[Guest profile](../.zig-cache/bench/dreamer/guest-profile.log) ·
+[Poll disassembly](../.zig-cache/bench/dreamer/rom-0x1350.asm)
+
+Six warmed, rotated 3,000-frame runs measured 2,220 FPS on stock,
+2,952 FPS with the NOP change and 3,344 FPS in mGBA. Median paired
+throughput increased 36.0%. All 413 ReleaseFast tests passed.
+Dreamer and the three controls matched stock at 30 framebuffer
+checkpoints and produced byte-identical final BMP and WAV captures.
+Median paired throughput changed by −0.76% in Sunshine Stables,
+−0.11% in Advance Wars and +0.18% in Wolfenstein 3D.
+[Opening and control timings](../.zig-cache/bench/dreamer/bench-nop.log) ·
+[Opening output checks](../.zig-cache/bench/dreamer/verify-nop.log) ·
+[ReleaseFast suite](../.zig-cache/bench/dreamer/build-nop.log)
+
+The Adventure replay creates a profile, advances the opening dialogue
+and walks around the stables. Both Zaza builds matched at all eight
+checkpoints and produced identical final video and full stereo captures.
+The same input reached the stables in mGBA with differences in animation
+and camera position. Across frames 8,588–9,067, six warmed pairs
+measured 2,422 FPS on stock and 3,965 FPS with the change, a 64.2%
+median paired gain.
+[Adventure input](../.zig-cache/bench/dreamer/play.input) ·
+[Adventure checkpoints and timings](../.zig-cache/bench/dreamer/play-check.log)
+
+Reprofile the Thumb software division routine at `0x08012080` during
+an aligned riding segment to see how much of the remaining gap it
+accounts for.
+[Division disassembly](../.zig-cache/bench/dreamer/rom-0x12080.asm)
