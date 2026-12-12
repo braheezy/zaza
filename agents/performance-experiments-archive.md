@@ -6666,3 +6666,61 @@ ReleaseFast tests passed.
 [Opening output checks](../.zig-cache/bench/donkey-mirra/verify.log) ·
 [Freeride input](../.zig-cache/bench/donkey-mirra/play-dave.input) ·
 [Freeride output and timings](../.zig-cache/bench/donkey-mirra/play-dave.log)
+
+## ARM decompression in Dragon Ball Z – Buu’s Fury
+
+At `bdcb7d5`, the USA cartridge (SHA-256
+`940ad5f01db4465b8877dfe739510cbf34f4ea3d390f3df13519808bc36f059e`)
+measured 2,612 FPS over 3,000 frames, against 3,731 in mGBA.
+The reference measured 3,732 FPS with idle detection disabled and
+3,815 with video disabled. It matched at all five framebuffer
+checkpoints at GBA color depth. The opening stays on the title
+screen after the publisher logos.
+
+The IWRAM decompressor at `0x03000040–0x030002D8` accounted for
+2,415 of 3,694 attributed samples. The back-reference loop at
+`0x03000264–0x03000270` took 519 samples. The bit-field reader at
+`0x0300028C–0x030002D0` took 536, and the twelve four-instruction
+single-bit readers accounted for another 865. The batches check
+live ARM opcodes and the remaining device interval. Overlapping
+back-references read the bytes written by earlier iterations.
+Bit reads preserve the cartridge word load timing, shift flags,
+registers, and IWRAM pipeline. Differential tests compare all of
+that state against timed execution across both word and loop
+boundaries.
+
+Six warmed, rotated opening runs measured 2,512 FPS on stock Zaza,
+3,803 with the batches, and 3,624 in mGBA. The median paired gain was
+51.3%, taking Zaza from 0.69× to 1.05× mGBA.
+
+The scripted Snake Way route measures 1,750 frames after the recap.
+It includes walking, the running tutorial and double-tap movement.
+Stock Zaza ran at 3,699 FPS, the update at 3,701, and mGBA at 3,853.
+The paired Zaza change was −0.1%. Both Zaza builds matched at all
+12 replay checkpoints and in the final BMP and full WAV. The active
+framebuffer checks differed from mGBA by at most seven pixels at GBA
+color depth. Sampling only the active route put 465 of 1,253 samples
+in the IWRAM audio mixer and its output conversion
+(`0x03000700–0x03000AFF`). The mixer is the next place to compare
+the remaining 4% gap in steady play.
+
+The opening and the three controls matched stock Zaza at 30
+checkpoints and in the final BMP and full WAV. All 428 ReleaseFast
+tests passed. The wall-time controls changed by −0.1% in Legacy
+of Goku, −0.5% in Classic NES Donkey Kong, and −2.9% in Disney
+Sports – Soccer. Soccer's twelve-pair process CPU follow-up measured
+−1.7%. A fast rejection check on the second instruction made Soccer
+another 1.7% slower and reduced Buu’s Fury's gain in the matched
+follow-up. The result above uses the original opcode check.
+
+[Opening controls](../.zig-cache/bench/buus-fury/baseline.log) ·
+[Guest samples](../.zig-cache/bench/buus-fury/guest.log) ·
+[Decoder disassembly](../.zig-cache/bench/buus-fury/0-03000200-arm.asm) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/buus-fury/reference.log) ·
+[Final timings](../.zig-cache/bench/buus-fury/bench.log) ·
+[Soccer CPU control](../.zig-cache/bench/buus-fury/soccer-cpu.log) ·
+[Opcode check trial](../.zig-cache/bench/buus-fury/prefilter-cpu.log) ·
+[Opening output checks](../.zig-cache/bench/buus-fury/verify.log) ·
+[Snake Way input](../.zig-cache/bench/buus-fury/play.input) ·
+[Snake Way timing and output checks](../.zig-cache/bench/buus-fury/play.log) ·
+[Snake Way samples](../.zig-cache/bench/buus-fury/profile-play.log)

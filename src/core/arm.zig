@@ -688,6 +688,7 @@ noinline fn runMappedArmLoop(
     const channel_mix = @import("arm_channel_mix.zig");
     const dual_sample = @import("arm_dual_sample_mix.zig");
     const vertex = @import("arm_vertex_transform.zig");
+    const byte_stream = @import("arm_byte_stream.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
@@ -766,6 +767,21 @@ noinline fn runMappedArmLoop(
                     run.steps += transformed.steps;
                     run.cycles += transformed.cycles;
                     if (transformed.steps != 0) continue;
+                }
+                if (!indexed_jumps) {
+                    if (byte_stream.match(queue)) |operation| {
+                        const consumed = byte_stream.run(
+                            self,
+                            bus,
+                            &queue,
+                            limit - run.steps,
+                            budget - run.cycles,
+                            operation,
+                        );
+                        run.steps += consumed.steps;
+                        run.cycles += consumed.cycles;
+                        if (consumed.steps != 0) continue;
+                    }
                 }
             } else if (dual_sample.starts(queue)) {
                 switch (self.mode()) {
