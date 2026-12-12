@@ -6251,3 +6251,52 @@ and 2,389 FPS in mGBA. The median paired gain was 0.78%.
 Profile the IWRAM audio IRQ handler at `0x0300000C` to see how much
 of the remaining opening and mission gaps it accounts for.
 [Post-change profile](../.zig-cache/bench/super-army/guest-timer.log)
+
+### Projecting paired timer waits in Super Army War
+
+At `a751a2d`, the timer wait still accounted for 1,968 of 3,171
+attributed guest samples. WAITCNT
+was `0x0000` at every 100-frame checkpoint, so the cartridge pipeline
+had fixed sequential, nonsequential and refill costs. The timer
+read beat and the next free-running timer tick can be projected from
+the live wait states, divider and pending clocks.
+[Follow-up profile](../.zig-cache/bench/super-army/guest-retained-rerun.log) ·
+[WAITCNT trace](../.zig-cache/bench/super-army/waitcnt-frames-0/reference.log)
+
+The shared Thumb runner now retires whole taken iterations with
+prefetch disabled and all fetches inside one 128 KiB cartridge
+window. It synchronizes the final low read at its original bus
+beat and publishes the last register and fetch state. The batch
+ends before the threshold sample or any device event. Prefetch-on
+waits still use timed probe iterations.
+[Direct timer trial](../.zig-cache/bench/super-army/bench-direct.log)
+
+The IWRAM Thumb runner now keeps aligned IE, IF and IME accesses
+inside the current device interval. The IRQ test checks that the
+runner yields when a write would expose a pending interrupt. The
+paired timer test compares exact state across prescaler ticks and
+rollover with slow or fast Game Pak waits, including prefetch.
+In a six-pair head-to-head, the IRQ work raised throughput from
+2,885 to 3,082 FPS over the direct timer change alone, a 6.8%
+median paired gain.
+[IRQ access timings](../.zig-cache/bench/super-army/bench-irq-only.log)
+
+Six warmed, rotated opening runs measured 2,282 FPS at `a751a2d`,
+3,080 FPS with both changes and 3,246 FPS in mGBA. Median paired
+throughput increased 34.8%. All 417 ReleaseFast tests passed. Super
+Army War and three controls matched the baseline at 30 framebuffer
+checkpoints and in their final BMP and full WAV captures.
+Paired control timings changed by +1.10% in Totally Spies!, +0.18% in
+Street Racing Syndicate and +0.63% in Bookworm.
+[Opening and control timings](../.zig-cache/bench/super-army/bench-timer-irq.log) ·
+[Opening output checks](../.zig-cache/bench/super-army/verify-timer-irq.log) ·
+[ReleaseFast suite](../.zig-cache/bench/super-army/build-timer-irq.log)
+
+The same first-mission input measured 2,157 FPS at `a751a2d`,
+2,271 FPS with both changes and 2,429 FPS in mGBA over frames
+2,431–3,630. Median paired gain was 4.9%. Zaza matched the baseline
+at all nine checkpoints and in the final BMP and full WAV. The final
+frame matched mGBA and sampled intermediate frames differed at up to
+41 pixels. Profile the remaining FIFO writes and IRQ returns during
+the mission to see whether batching those accesses would help.
+[Mission timing and output checks](../.zig-cache/bench/super-army/play-irq.log)

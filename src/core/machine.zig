@@ -532,6 +532,18 @@ noinline fn repeatThumbTimerPoll(self: *Machine, limit: usize, queue: [2]u32) !u
     });
 }
 
+const WideTimerRegisters = struct {
+    const steps = 8;
+    high: u3,
+    shifted: u3,
+    low: u3,
+    combined: u3,
+    elapsed: u3,
+    difference: u3,
+    baseline: u3,
+    target: u3,
+};
+
 /// Repeat a signed elapsed-time test on two adjacent cascaded timer counters.
 noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32) !usize {
     const std = @import("std");
@@ -541,12 +553,18 @@ noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32
     const offset = pc -% Bus.rom_base;
     const deadline = bus.batch_deadline;
     const budget = deadline -| self.elapsed_cycles;
-    const steps = 8;
-    // Allow room for the timed probe and skipped iterations before a device event.
-    if (limit < 2 * steps or budget <= 128) return 0;
+    const steps = WideTimerRegisters.steps;
+    if (limit < steps or budget < steps) return 0;
     if (offset >= 0x0200_0000 or offset + 20 > @min(bus.rom.len, 0x0200_0000)) return 0;
     if (bus.matrix != null or bus.rtc != null or bus.observed_read != null or
         bus.immediate_dma_at != null or bus.dma_active) return 0;
+
+    const high_base: u3 = @truncate(queue[0] >> 3);
+    const timer_offset = cpu.registers[high_base] -% (Timers.base + 4);
+    if (timer_offset >= 12 or timer_offset & 3 != 0) return 0;
+    const timer: u2 = @intCast(timer_offset / 4);
+    if (bus.timers.channels[timer].control & 0x84 != 0x80 or
+        bus.timers.channels[timer + 1].control & 0x84 != 0x84) return 0;
 
     const code = bus.rom[offset..][0..16];
     var words: [steps]u16 = undefined;
@@ -562,7 +580,6 @@ noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32
     const combined: u3 = @truncate(words[3]);
     const elapsed: u3 = @truncate(words[4]);
     const difference: u3 = @truncate(words[5]);
-    const high_base: u3 = @truncate(words[0] >> 3);
     const low_base: u3 = @truncate(words[2] >> 3);
     const baseline: u3 = @truncate(words[4] >> 6);
     const target: u3 = @truncate(words[5] >> 3);
@@ -581,14 +598,24 @@ noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32
         if (written & (@as(u8, 1) << register) != 0) return 0;
     }
 
-    const address = cpu.registers[low_base];
-    const timer_offset = address -% Timers.base;
-    if (timer_offset >= 12 or timer_offset & 3 != 0 or
-        cpu.registers[high_base] != address + 4) return 0;
-    const timer: u2 = @intCast(timer_offset / 4);
-    if (bus.timers.channels[timer].control & 0x84 != 0x80 or
-        bus.timers.channels[timer + 1].control & 0x84 != 0x84) return 0;
+    if (cpu.registers[low_base] != Timers.base + timer_offset) return 0;
+    if (!bus.prefetchEnabled() and bus.cartridge_prefetch.next_address == null and
+        pc & 0x1_ffff <= 0x2_0000 - 20)
+    {
+        return self.advanceWideTimerPoll(timer, limit, .{
+            .high = high,
+            .shifted = shifted,
+            .low = low,
+            .combined = combined,
+            .elapsed = elapsed,
+            .difference = difference,
+            .baseline = baseline,
+            .target = target,
+        });
+    }
 
+    // Allow room for the timed probe and skipped iterations before a device event.
+    if (limit < 2 * steps or budget <= 128) return 0;
     const before = self.elapsed_cycles;
     const fifo = bus.cartridge_prefetch;
     const nonsequential = bus.next_fetch_nonsequential;
@@ -614,6 +641,76 @@ noinline fn repeatThumbWideTimerPoll(self: *Machine, limit: usize, queue: [2]u32
         .repeats = repeats,
         .rom_before = rom_before,
     });
+}
+
+/// Retire taken iterations with fixed Game Pak waits and materialize the final timer sample.
+fn advanceWideTimerPoll(self: *Machine, timer: u2, limit: usize, regs: WideTimerRegisters) usize {
+    const std = @import("std");
+    const cpu = &self.cpu;
+    const bus = &self.bus;
+    const pending_irq = bus.peripheral_irq_pending | bus.peripheral_irq_new |
+        bus.peripheral_irq_sync;
+    if (bus.sound_dma_requests != 0 or bus.pending_timer_write != null or
+        bus.vblank_irq_delay != 0 or pending_irq != 0) return 0;
+    const steps = WideTimerRegisters.steps;
+    const first: u64 = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, 0);
+    const sequential: u64 = timing.gamePakAccessCycles(u16, .sequential, bus.waitcnt, 0);
+    const extra = if (bus.next_fetch_nonsequential) first - sequential else 0;
+    // The two reads break sequential fetch, and the branch refills with two more beats.
+    const fetch_cycles = 3 * first + (steps - 1) * sequential;
+    const period = fetch_cycles + 4;
+    const budget = bus.batch_deadline - self.elapsed_cycles;
+    const max_count = @min(limit / steps, (budget -| (extra + 1)) / period);
+    if (max_count == 0) return 0;
+
+    // The first load takes S + 2 cycles, followed by a nonsequential shift fetch.
+    const before_read = first + sequential + 2;
+    const read_cycles = sequential + 1;
+    const pending = bus.deferred_cycles - bus.timer_elapsed;
+    const sample = bus.timers.sampleBeforeOverflow(
+        timer,
+        pending + extra + before_read + read_cycles,
+    );
+    const high = bus.timers.channels[timer + 1].counter;
+    const high_word = @as(u32, high) << 16;
+    const baseline = cpu.registers[regs.baseline];
+    const target = cpu.registers[regs.target];
+    const difference = target -% ((high_word | sample.counter) -% baseline);
+    if (@as(i32, @bitCast(difference)) <= 0) return 0;
+
+    const until_exit = sample.until_tick + @as(u64, difference - 1) * sample.period;
+    const repetitions = @min(max_count, 1 + (until_exit - 1) / period);
+    const cycles = extra + repetitions * period;
+    const read_start = extra + (repetitions - 1) * period + before_read;
+    const low = bus.sampleBatchedTimer(Timers.base + @as(u32, timer) * 4, .{
+        .preceding_cycles = read_start,
+        .read_cycles = read_cycles,
+    });
+    const combined = high_word | low;
+    const elapsed = combined -% baseline;
+    const remaining = target -% elapsed;
+    std.debug.assert(@as(i32, @bitCast(remaining)) > 0);
+    // Write in instruction order since the destinations can share registers.
+    cpu.registers[regs.high] = high;
+    cpu.registers[regs.shifted] = high_word;
+    cpu.registers[regs.low] = low;
+    cpu.registers[regs.combined] = combined;
+    cpu.registers[regs.elapsed] = elapsed;
+    cpu.registers[regs.difference] = remaining;
+    cpu.writeFlags(.{ .carry = true });
+
+    const internal = repetitions * 2;
+    cpu.internal_cycles += internal;
+    bus.cpu_internal_cycles += internal;
+    bus.bus_cycles += cycles - internal;
+    bus.rom_fetch_cycles += extra + repetitions * fetch_cycles;
+    bus.next_fetch_nonsequential = false;
+    bus.next_rom_data_address = null;
+    bus.prefetch_word = cpu.pipeline.?[1] * 0x0001_0001;
+    bus.dma_bus_word = null;
+    bus.deferred_cycles = cycles - read_start;
+    self.elapsed_cycles += cycles;
+    return @intCast(repetitions * steps);
 }
 
 inline fn peripheralInterval(self: *const Machine) u64 {
@@ -1117,8 +1214,13 @@ fn runBatchWithHint(self: *Machine, limit: usize, comptime mode: BatchMode, hint
     const iwram = mode == .iwram_jumps or (mode == .ram_arm and mapped_region == .iwram);
     const thumb = mode == .mapped_thumb;
     // Timed control-register accesses can use live IRQ flags until this mapped run's device event.
-    if (iwram) bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles + (bus.batch_deadline - self.elapsed_cycles);
-    defer if (iwram) {
+    const irq_control = mapped_region == .iwram and
+        (!thumb or (bus.observed_read == null and !bus.rtcMinuteIrqEnabled()));
+    if (irq_control) {
+        bus.irq_access_deadline = bus.bus_cycles + bus.cpu_internal_cycles +
+            (bus.batch_deadline - self.elapsed_cycles);
+    }
+    defer if (irq_control) {
         bus.irq_access_deadline = 0;
     };
     if (iwram and !thumb) {
@@ -1581,6 +1683,42 @@ test "Thumb timer waits match timed reads at a prescaler tick and a counter wrap
     }
 }
 
+test "IWRAM Thumb IRQ accesses stay batched until an enable exposes a pending IRQ" {
+    const std = @import("std");
+    for ([_]bool{ true, false }) |acknowledge| {
+        const words = [_]u16{
+            0x8808, // LDRH r0,[r1] (IF).
+            if (acknowledge) 0x8008 else 0x800a, // STRH r0 or r2,[r1].
+            0x801a, // STRH r2,[r3] (IME).
+            0x881c, // LDRH r4,[r3].
+            0x272a, // MOVS r7,#42.
+            0xe7fe, // B to self.
+        };
+        var batched: Machine = undefined;
+        batched.initCartridge(&.{});
+        const bus = &batched.bus;
+        for (words, 0..) |word, index| {
+            std.mem.writeInt(u16, bus.iwram[index * 2 ..][0..2], word, .little);
+        }
+        bus.irq_enable = 2;
+        bus.irq_flags = 2;
+        batched.cpu.cpsr |= Cpu.thumb_bit;
+        batched.cpu.instruction_address = Bus.iwram_base;
+        batched.cpu.registers[1] = Bus.if_address;
+        batched.cpu.registers[2] = 1;
+        batched.cpu.registers[3] = Bus.ime_address;
+        batched.cpu.refillThumbPipeline(bus);
+        var reference = batched;
+        const steps = try batched.stepBatch(5);
+        try std.testing.expectEqual(if (acknowledge) @as(usize, 5) else 3, steps);
+        for (0..steps) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+        try std.testing.expectEqual(!acknowledge, bus.irqLine());
+    }
+}
+
 test "Thumb paired timer polls preserve timed reads at prescaler ticks and cascade rollover" {
     const std = @import("std");
     const words = [_]u16{
@@ -1600,7 +1738,7 @@ test "Thumb paired timer polls preserve timed reads at prescaler ticks and casca
         .{ .low = 0x0082_4000, .high = 0x1234, .threshold = 3 },
     };
     for (cases) |case| {
-        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for ([_]u16{ 0, 0x000c, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
             batched.initCartridge(std.mem.asBytes(&words));
             const bus = &batched.bus;
@@ -1616,6 +1754,8 @@ test "Thumb paired timer polls preserve timed reads at prescaler ticks and casca
             batched.cpu.registers[6] = (@as(u32, case.high) << 16) | (case.low & 0xffff);
             batched.cpu.cpsr |= Cpu.thumb_bit;
             batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+            // The first lookahead can start a fresh sequence after a data access.
+            bus.next_fetch_nonsequential = waitcnt == 0x000c;
             var reference = batched;
             for (0..100) |index| {
                 const steps = try batched.stepBatch(71);

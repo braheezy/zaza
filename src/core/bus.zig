@@ -196,6 +196,18 @@ pub fn flushDeferred(self: *Bus) void {
     self.advanceWithinDisplayInterval(cycles);
 }
 
+/// Materialize the last timer data beat of a CPU batch at its instruction phase.
+pub fn sampleBatchedTimer(self: *Bus, address: u32, timing_read: struct {
+    preceding_cycles: u64,
+    read_cycles: u64,
+}) u16 {
+    self.deferred_cycles += timing_read.preceding_cycles;
+    self.flushDeferred();
+    self.advanceTimers(timing_read.read_cycles);
+    self.timer_elapsed = timing_read.read_cycles;
+    return self.timers.read(u16, address);
+}
+
 inline fn isIrqOrWaitcnt(address: u32) bool {
     return address >= ie_address and address < ime_address + 4;
 }
@@ -1172,6 +1184,18 @@ pub inline fn gpioRegister(self: *const Bus, address: u32) bool {
 
 fn hasEepromAt(self: *const Bus, address: u32) bool {
     return self.save.containsEeprom(self.rom.len, address);
+}
+
+/// Read live interrupt registers while their device state is stable.
+pub fn readQuietIrqHalfword(self: *const Bus, address: u32) ?u16 {
+    if (self.irq_access_deadline == 0 or self.immediate_dma_at != null or
+        self.observed_read != null) return null;
+    return switch (address) {
+        ie_address => self.irq_enable,
+        if_address => self.irq_flags,
+        ime_address => @intFromBool(self.ime_enabled),
+        else => null,
+    };
 }
 
 /// Store a halfword within a known device interval if the next instruction can still run.

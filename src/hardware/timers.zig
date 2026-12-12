@@ -114,6 +114,26 @@ pub fn cyclesUntilTicks(self: *const Timers, index: u2, ticks: u16) u64 {
     return self.cyclesToTicks(timer, ticks);
 }
 
+/// Project a clock-driven counter at a bus beat before any channel can overflow.
+pub fn sampleBeforeOverflow(self: *const Timers, index: u2, ahead: u64) struct {
+    counter: u16,
+    until_tick: u64,
+    period: u16,
+} {
+    const timer = self.channels[index];
+    std.debug.assert(timer.control & 0x84 == 0x80);
+    std.debug.assert(ahead < self.until_overflow);
+    const elapsed = self.pending_cycles + ahead;
+    const period = prescalers[timer.control & 3];
+    const first = self.cyclesToTicks(timer, 1);
+    const ticks = if (elapsed < first) 0 else 1 + (elapsed - first) / period;
+    return .{
+        .counter = timer.counter + @as(u16, @intCast(ticks)),
+        .until_tick = first + ticks * period - elapsed,
+        .period = period,
+    };
+}
+
 inline fn cyclesToTicks(self: *const Timers, timer: Timer, ticks: u64) u64 {
     const period = prescalers[timer.control & 3];
     const phase = (@as(u16, self.divider) + timer.startup) % period;

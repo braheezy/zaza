@@ -138,7 +138,15 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 }
             }
         } else if (work_ram) {
-            extra = workRamThumbOperation(self, bus, op, fetch, available, &cartridge_end) orelse break;
+            extra = workRamThumbOperation(
+                self,
+                bus,
+                op,
+                fetch,
+                available,
+                &cartridge_end,
+                region == .iwram,
+            ) orelse break;
         } else if (region == .bios) {
             extra = biosThumbOperation(self, bus, code, op, fetch, available) orelse break;
         } else break;
@@ -167,7 +175,15 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
 }
 
 /// Continue register operations and RAM transfers that fit before the next device event.
-inline fn workRamThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, budget: u64, cartridge_end: *?u32) ?u8 {
+inline fn workRamThumbOperation(
+    self: *Cpu,
+    bus: anytype,
+    op: u16,
+    fetch: u32,
+    budget: u64,
+    cartridge_end: *?u32,
+    comptime allow_irq: bool,
+) ?u8 {
     switch (op) {
         0x4000...0x43FF => return executeThumbRegisterAlu(self, op, op, budget),
         0x4400...0x46FF => {
@@ -181,6 +197,21 @@ inline fn workRamThumbOperation(self: *Cpu, bus: anytype, op: u16, fetch: u32, b
             const transfer = decodeThumbTransfer(self, op, op, fetch).?;
             return switch (transfer.width()) {
                 inline else => |width| self.accessRam(bus, .work, width, transfer.address, transfer.register, transfer.isLoad(), budget) orelse blk: {
+                    if (allow_irq and width == .halfword and transfer.address >> 24 == 4 and
+                        transfer.address & 1 == 0)
+                    {
+                        const cycles: u8 = 1 + @as(u8, @intFromBool(transfer.isLoad()));
+                        if (budget < cycles) return null;
+                        if (transfer.isLoad()) {
+                            const value = bus.readQuietIrqHalfword(transfer.address) orelse
+                                return null;
+                            finishThumbLoad(self, transfer.register, value);
+                        } else {
+                            const value: u16 = @truncate(self.registers[transfer.register]);
+                            if (!bus.writeQuietIrqHalfword(transfer.address, value)) return null;
+                        }
+                        break :blk cycles;
+                    }
                     if (!transfer.isLoad()) return null;
                     const read = self.readCartridgeFromRam(bus, width, transfer.address, transfer.register, budget) orelse return null;
                     cartridge_end.* = read.next_address;
