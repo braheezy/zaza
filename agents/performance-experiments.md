@@ -18,6 +18,7 @@ Trace Zazaâ€™s handling of the WarioWare RAM poll at `0x08000F62` in frames 11â€
 
 | Opening | Finding |
 | --- | --- |
+| David Beckham Soccer | Honoring HBlank affine origin writes fixed the compressed language menu. Batching two-channel ARM mixing raised opening throughput from 5,439 to 7,146 FPS against mGBA's 8,560. [Profile, timings, and match verification](performance-experiments-archive.md#affine-dma-and-two-channel-sample-mixing-in-david-beckham-soccer) |
 | Wolfenstein 3D | Batching the BIOS software-interrupt wrapper and division loops raised 3,000-frame throughput from 1,726 to 2,137 FPS against mGBA's 2,499. [Profile, timings, and first-level verification](performance-experiments-archive.md#bios-software-interrupts-in-wolfenstein-3d) |
 | Advance Wars | Replaying the keypad wait at instruction boundaries raised 3,000-frame throughput from 2,228 to 3,753 FPS against mGBA's 4,455. [Profile, timings, and Field Training verification](performance-experiments-archive.md#cycle-accurate-keypad-polling-in-advance-wars) |
 | Mega Man Zero 3 | Batching complete Thumb remainder iterations raised 3,000-frame throughput from 2,846 to 3,140 FPS against mGBA's 3,641. Detecting the routine at its taken branches recovered the slowdown seen in Mega Man Zero 2. [Profile, timings, and gameplay check](performance-experiments-archive.md#thumb-software-remainder-in-mega-man-zero-3) |

@@ -5863,3 +5863,66 @@ halfword read and the surrounding memory accesses.
 [First-level input](../.zig-cache/bench/wolf3d/play.input) ·
 [First-level verification](../.zig-cache/bench/wolf3d/final-play.log) ·
 [Cross-emulator checkpoints](../.zig-cache/bench/wolf3d/play-reference.log)
+
+### Affine DMA and two-channel sample mixing in David Beckham Soccer
+
+David Beckham Soccer (USA) (En,Es), SHA-256
+`506a3b9d2f5ed6af8ee3150172b8b467fee34389c1ba6bbff0e81bbab5b9adb4`.
+At `269fea0` the 3,000-frame opening measured 5,412 FPS in Zaza and
+8,466 FPS in mGBA. Disabling mGBA idle detection gave 4,601 FPS and
+disabling software video gave 8,749 FPS. Both emulators reach the
+language menu. mGBA detects the Thumb loop at `0x0800083A`, which
+compares the byte at `0x02000006` with the previously read value.
+[Baseline and idle control](../.zig-cache/bench/beckham/baseline.log)
+
+HBlank DMA writes new affine origins, including BG2Y, from work RAM.
+For example, it writes `0x5000` before visible line 80. The old renderer
+added another 80 rows at the identity scale, so the lower half of the
+bitmap disappeared. The renderer retains the live affine origin across
+reference and increment writes and reloads the frame origin at VBlank.
+It matches mGBA at frames 100, 800, 1,600 and 3,000. The fading logo at
+frame 300 still differs.
+[Scanline trace](../.zig-cache/bench/beckham/registers-detail.log) ·
+[mGBA image comparison](../.zig-cache/bench/beckham/reference-affine.log) ·
+[GBATEK affine reference registers](https://problemkaputt.de/gbatek.htm#lcdiobgrotationscaling)
+
+The RAM wait accounted for 403 attributed guest samples at the three
+loop instructions. The IWRAM mixer at `0x030031D0–0x03003214` was
+the other main hotspot. It loads two signed samples from the cartridge,
+mixes them to an output byte, and wraps each voice phase independently.
+The ARM runner checks the live loop and batches taken iterations
+within the device deadline. The batch preserves the phase, scratch
+registers, output bytes, and bus and internal cycle counts.
+[Stock sample profile](../.zig-cache/bench/beckham/stock-profile.log) ·
+[Mixer disassembly](../.zig-cache/bench/beckham/mixer.asm)
+
+A backedge-only entry measured flat. Checking at the loop entry before
+native dispatch raised throughput, and the unrestricted build slowed
+NHL 2002 by 2.5%. The retained check runs only in IRQ mode. Six warmed
+3,000-frame openings per build measured 5,439 FPS
+on stock, 5,492 with the graphics fix, 7,146 with both changes and
+8,560 in mGBA. Median paired throughput increased 31.5% over stock
+and 30.4% over the graphics fix alone. The paired control changes
+were −1.0% in FIFA Soccer 2004, −1.5% in NHL 2002 and −0.3% in
+Driv3r. All three controls matched stock at 30 framebuffer
+checkpoints and across the complete audio recording.
+[Backedge trial](../.zig-cache/bench/beckham/combined-bench.log) ·
+[Unrestricted loop-entry timings](../.zig-cache/bench/beckham/entry-controls.log) ·
+[Final timings and controls](../.zig-cache/bench/beckham/final-bench.log) ·
+[Control verification](../.zig-cache/bench/beckham/final-control-verify.log)
+
+The scripted friendly enters an Albania–Argentina match. Both
+emulators matched pixel for pixel at four sampled match checkpoints.
+The mixer change matched the graphics fix at 30 opening framebuffer
+checkpoints and across the full audio recording. The match also
+produced a byte-identical final screenshot and audio recording.
+All 412 ReleaseFast tests passed. The follow-up profile still shows
+the cartridge Thumb wait and its scanline handoffs as a remaining
+target. HBlank DMA must still write the affine registers before
+the following row.
+[Match input](../.zig-cache/bench/beckham/play.input) ·
+[mGBA match checkpoints](../.zig-cache/bench/beckham/play-reference.log) ·
+[Opening verification](../.zig-cache/bench/beckham/final-verify.log) ·
+[Match verification](../.zig-cache/bench/beckham/final-play.log) ·
+[ReleaseFast suite](../.zig-cache/bench/beckham/build-irq-entry.log) ·
+[Follow-up host profile](../.zig-cache/bench/beckham/entry-profile.log)

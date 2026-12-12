@@ -327,6 +327,8 @@ common machine state. A change to field order, width, or meaning requires a
 format revision. The power-mode byte is 0 for running and 1 for HALT in v1.
 A cartridge with only an RTC writes v3, which appends the battery settings, calendar time, subsecond phase and serial transaction after the common payload and any mapper extension. Solar cartridges append their GPIO pins, sampled threshold, counter and light level in v4 (solar only) or v5 (following the RTC payload). Older states start with a fresh solar conversion. Tilt cartridges use v6 (tilt only) or v7 (tilt and RTC), preserving the last conversion and any pending sample command. Rumble cartridges use v8 (rumble only) or v9 (rumble and RTC) to preserve the motor and GPIO state. Custom peripheral combinations use v10, with a wiring byte before the common machine payload. Other cartridges use v2 in STOP (power-mode byte 2) and v1 while running or halted. The reader also accepts pre-RTC states.
 
+Mid-frame states with live affine origins that differ from the values projected from line zero use v14. The wiring byte uses bit 5 for Gate presence, and the payload appends four signed 32-bit origin corrections in BG2 X, BG2 Y, BG3 X, BG3 Y order. Earlier states reconstruct the origins from their saved display registers and scanline.
+
 ## Portable backups
 
 Choose **File → Backup → Export Backup…** to save a ZIP. You can export while playing. Finish any active recording and close other player windows first. Zaza flushes the current cartridge save before writing the archive.

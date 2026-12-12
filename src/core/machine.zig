@@ -1165,6 +1165,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     // Sample the visible line before the bus applies HBlank DMA writes.
     var display = self.currentDisplay();
     display.control = control;
+    display.affine_bias = self.bus.display_registers.affine_bias;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
     display.objects = &cache.tiled.objects;
@@ -5531,6 +5532,42 @@ test "composited bitmap rows track pixels in upper VRAM, affine origins and pale
             try std.testing.expectEqual(video.decodeColor(expected), machine.rendered_frame[0][0]);
         }
     }
+}
+
+test "HBlank DMA reloads the affine origin for the following bitmap row" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, @embedFile("emibios"));
+    const bus = &machine.bus;
+    bus.dispcnt = 0x0404;
+    bus.bg_enable_ready = 4;
+    bus.bg_enable_previous = 4;
+    bus.writeData(u16, Bus.palette_base + 2, 0x001f);
+    bus.writeData(u16, Bus.palette_base + 4, 0x7c00);
+    bus.writeData(u16, Bus.palette_base + 6, 0x03e0);
+    @memset(bus.vram[0..video.width], 1);
+    @memset(bus.vram[7 * video.width ..][0..video.width], 2);
+    @memset(bus.vram[4 * video.width ..][0..video.width], 3);
+    @memset(bus.vram[6 * video.width ..][0..video.width], 1);
+    bus.writeData(u32, Bus.iwram_base, 7 << 8);
+    bus.writeData(u32, Bus.iwram_base + 4, 4 << 8);
+    bus.writeData(u32, Dma.base, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 4, 0x0400_002c);
+    bus.writeData(u16, Dma.base + 8, 1);
+    bus.writeData(u16, Dma.base + 10, 0xa660);
+
+    machine.advanceClock(timing.hblank_start);
+    try std.testing.expectEqual(video.decodeColor(0x001f), machine.rendered_frame[0][0]);
+    machine.advanceClock(timing.cycles_per_line);
+    try std.testing.expectEqual(video.decodeColor(0x7c00), machine.rendered_frame[1][0]);
+    bus.writeData(u16, Dma.base + 10, 0);
+    bus.writeData(u16, 0x0400_0026, 0x0200);
+    machine.advanceClock(timing.cycles_per_line);
+    try std.testing.expectEqual(video.decodeColor(0x03e0), machine.rendered_frame[2][0]);
+    machine.advanceClock(timing.cycles_per_line);
+    try std.testing.expectEqual(video.decodeColor(0x001f), machine.rendered_frame[3][0]);
+    machine.advanceClock(timing.vblank_start - machine.elapsed_cycles);
+    try std.testing.expectEqualDeep(@as([2][2]i32, @splat(@splat(0))), bus.display_registers.affine_bias);
 }
 
 test "forced blank rows follow mid-frame transitions and checkpoint restore" {

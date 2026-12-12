@@ -330,6 +330,7 @@ pub fn advanceDevices(self: *Bus, old_phase: u64, cycles: u64) void {
     var events: u14 = 0;
     const until_vblank = timing.cyclesUntil(old_phase, timing.vblank_start, timing.cycles_per_frame);
     if (cycles >= until_vblank) {
+        self.display_registers.affine_bias = @splat(@splat(0));
         if (self.dispstat & 8 != 0 and self.irq_flags & 1 == 0) {
             // IF latches at line 160. IRQ entry follows later, as in mGBA.
             self.vblank_irq_delay = @intCast(7 -| (cycles - until_vblank));
@@ -1196,7 +1197,13 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     if (T == u16) {
         if (aligned_address == vcount_address) return; // VCOUNT is read-only.
         if (DisplayRegisters.contains(aligned_address)) {
-            self.display_registers.write(aligned_address, value);
+            if (aligned_address >= 0x0400_0020 and aligned_address < 0x0400_0040) {
+                // Once a row has been drawn, HBlank writes feed the following row.
+                const next_line = self.display_phase / timing.cycles_per_line +
+                    @intFromBool(self.display_phase % timing.cycles_per_line >= timing.hblank_start);
+                const line: i32 = if (next_line < video.height) @intCast(next_line) else 0;
+                self.display_registers.writeAtLine(aligned_address, value, line);
+            } else self.display_registers.write(aligned_address, value);
             return;
         }
     }

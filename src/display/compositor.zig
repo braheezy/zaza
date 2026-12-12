@@ -47,6 +47,7 @@ pub const Display = struct {
     vram: *const [background_vram_size + object_vram_size]u8,
     palette: *const [1024]u8,
     oam: *const [1024]u8,
+    affine_bias: [2][2]i32 = @splat(@splat(0)),
 
     text_generation: ?u64 = null,
     objects: ?*Sprites.ObjectSnapshot = null,
@@ -160,7 +161,8 @@ pub const Display = struct {
             // Integer-aligned, untransformed artwork has no additional texels to reveal.
             if (self.registers.stored(0x0400_0020 + offset) != 256 or self.registers.stored(0x0400_0022 + offset) != 0 or
                 self.registers.stored(0x0400_0024 + offset) != 0 or self.registers.stored(0x0400_0026 + offset) != 256 or
-                self.registers.affineReference(0x0400_0028 + offset) & 0xff != 0 or self.registers.affineReference(0x0400_002c + offset) & 0xff != 0) break;
+                (self.registers.affineReference(0x0400_0028 + offset) + self.affine_bias[i][0]) & 0xff != 0 or
+                (self.registers.affineReference(0x0400_002c + offset) + self.affine_bias[i][1]) & 0xff != 0) break;
         } else return;
         for (1..4) |phase| {
             var private_latch = latch;
@@ -220,7 +222,7 @@ pub const Display = struct {
         for (&affine, 0..) |*layer, i| {
             if (mode == 0 or (i == 1 and mode != 2)) continue;
             if (self.control & (@as(u16, 0x400) << @intCast(i)) != 0) {
-                var bg = AffineLine.init(self.registers, i, y, mosaic);
+                var bg = AffineLine.init(self.registers, i, y, mosaic, self.affine_bias[i]);
                 if (enhanced and bg.control & 0x40 == 0) {
                     const offset: u32 = @intCast(i * 16);
                     const pb: i16 = @bitCast(self.registers.stored(0x0400_0022 + offset));
@@ -421,7 +423,7 @@ pub const Display = struct {
             self.textFetch().fetchTextLine(&backgrounds, text_pixels, latch, enabled);
             return .{ .indexed = &text_pixels[layer] };
         }
-        return self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic));
+        return self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic, self.affine_bias[0]));
     }
 
     /// Return a contiguous source row for a unit-step Mode 3 or Mode 4 background.
@@ -447,7 +449,7 @@ pub const Display = struct {
     ) bool {
         if (effect.control & 0x84 != 0x84 or effect.brightness == 0) return false;
         if (self.control & 0xE400 != 0x0400 or self.bg_pixel_mask != null) return false;
-        const source = self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic)) orelse return false;
+        const source = self.bitmapRowSource(AffineLine.init(self.registers, 0, y, mosaic, self.affine_bias[0])) orelse return false;
         if (self.control & 0x1000 != 0 and Sprites.hasObjectCandidates(self.oam, y)) return false;
 
         const brighten = effect.control & 0x40 == 0;

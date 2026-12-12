@@ -685,6 +685,7 @@ noinline fn runMappedArmLoop(
     const stereo = @import("arm_stereo_accumulate.zig");
     const interpolation = @import("arm_interpolated_mix.zig");
     const channel_mix = @import("arm_channel_mix.zig");
+    const dual_sample = @import("arm_dual_sample_mix.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
@@ -718,18 +719,27 @@ noinline fn runMappedArmLoop(
                 continue;
             }
         }
-        if (region == .iwram and unbanked and bitmap_blit.starts(queue)) {
-            const drawn = bitmap_blit.repeat(
-                self,
-                bus,
-                self.instruction_address,
-                queue,
-                limit - run.steps,
-                budget - run.cycles,
-            );
-            run.steps += drawn.steps;
-            run.cycles += drawn.cycles;
-            if (drawn.steps != 0) continue;
+        if (region == .iwram) {
+            if (unbanked) {
+                if (bitmap_blit.starts(queue)) {
+                    const drawn = bitmap_blit.repeat(
+                        self,
+                        bus,
+                        self.instruction_address,
+                        queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += drawn.steps;
+                    run.cycles += drawn.cycles;
+                    if (drawn.steps != 0) continue;
+                }
+            } else if (dual_sample.starts(queue) and self.mode() == .irq) {
+                const mixed = dual_sample.repeat(self, bus, queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
         }
         if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue)) and
             (unbanked or self.mode() == .irq))

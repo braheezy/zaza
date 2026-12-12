@@ -6,6 +6,7 @@ const Bus = @import("../core/bus.zig");
 const Rows = @This();
 const Valid = std.StaticBitSet(video.height);
 const Key = struct {
+    affine_bias: [2][2]i32,
     regs: [40]u16,
     control: u16,
     windows: [2]bool,
@@ -168,10 +169,11 @@ fn begin(self: *Rows, bus: *const Bus, display: Display) void {
 fn registersMatch(key: *const Key, display: Display) bool {
     const a = &key.regs;
     const b = &display.registers.values;
+    const mode = display.control & 7;
+    if (mode != 0 and !std.meta.eql(key.affine_bias, display.affine_bias)) return false;
     if (std.mem.eql(u16, a, b)) return true;
     // BGnCNT occupies 0..4, scroll pairs 4..12, and the two affine
     // transforms 12..28. Games can update inactive layers between frames.
-    const mode = display.control & 7;
     if (mode >= 3) return false;
     for (0..4) |i| {
         if (display.control & (@as(u16, 0x100) << @intCast(i)) == 0) continue;
@@ -214,6 +216,7 @@ pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u
     }
     self.valid.set(y);
     key.* = .{
+        .affine_bias = display.affine_bias,
         .regs = display.registers.values,
         .control = display.control,
         .windows = display.vertical_windows.active,

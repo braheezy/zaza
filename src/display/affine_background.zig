@@ -25,7 +25,7 @@ rank: u5,
 control: u16,
 
 /// Resolve the affine origin and source increments for one screen row.
-pub fn init(regs: *const DisplayRegisters, index: usize, y: usize, mosaic: u16) AffineLine {
+pub fn init(regs: *const DisplayRegisters, index: usize, y: usize, mosaic: u16, bias: [2]i32) AffineLine {
     const offset: u32 = @intCast(index * 16);
     const control = regs.stored(0x0400_000C + @as(u32, @intCast(index * 2)));
     const use_mosaic = control & (1 << 6) != 0;
@@ -33,8 +33,8 @@ pub fn init(regs: *const DisplayRegisters, index: usize, y: usize, mosaic: u16) 
     const pb: i16 = @bitCast(regs.stored(0x0400_0022 + offset));
     const pd: i16 = @bitCast(regs.stored(0x0400_0026 + offset));
     return .{
-        .start_x = regs.affineReference(0x0400_0028 + offset) + pb * line,
-        .start_y = regs.affineReference(0x0400_002C + offset) + pd * line,
+        .start_x = regs.affineReference(0x0400_0028 + offset) + pb * line + bias[0],
+        .start_y = regs.affineReference(0x0400_002C + offset) + pd * line + bias[1],
         .dx = @bitCast(regs.stored(0x0400_0020 + offset)),
         .dy = @bitCast(regs.stored(0x0400_0024 + offset)),
         .mosaic_width = if (use_mosaic) mosaicSize(mosaic, 0) else 1,

@@ -75,7 +75,8 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     inline for (comptime std.meta.tags(Peripheral)) |p| {
         if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
     }
-    const version: u8 = if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
+    const version: u8 = if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -88,7 +89,14 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     const digest_offset = writer.end;
     try writer.splatByteAll(0, 32);
     if (version >= 10) {
-        const wiring: Wiring = .{ .gyro = bus.gyro != null, .rtc = bus.rtc != null, .solar = bus.solar != null, .tilt = bus.tilt != null, .rumble = bus.rumble != null };
+        const wiring: Wiring = .{
+            .gyro = bus.gyro != null,
+            .rtc = bus.rtc != null,
+            .solar = bus.solar != null,
+            .tilt = bus.tilt != null,
+            .rumble = bus.rumble != null,
+            .gate = version >= 14 and bus.serial.gate != null,
+        };
         try writer.writeByte(@bitCast(wiring));
     }
     try transferMachine(writer, &machine.machine);
@@ -101,6 +109,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         if (version >= 13) try transfer(writer, &gate.kind);
         try transfer(writer, gate);
     }
+    if (version >= 14) try transfer(writer, &bus.display_registers.affine_bias);
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -123,7 +132,8 @@ const Wiring = packed struct(u8) {
     tilt: bool,
     rumble: bool,
     gyro: bool = false,
-    reserved: u3 = 0,
+    gate: bool = false,
+    reserved: u2 = 0,
 };
 
 pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data: []const u8) !void {
@@ -134,7 +144,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 13) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 14) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -149,7 +159,8 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         .tilt = version == 6 or version == 7,
         .rumble = version == 8 or version == 9,
     };
-    if (wiring.reserved != 0 or (version < 12 and wiring.gyro != (version == 11))) return error.InvalidState;
+    if (wiring.reserved != 0 or (version < 14 and wiring.gate) or
+        (version < 12 and wiring.gyro != (version == 11))) return error.InvalidState;
     const bus = &next.machine.bus;
     if (recorded) {
         inline for (comptime std.meta.tags(@import("libzaza").Peripheral)) |p| {
@@ -213,10 +224,18 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         if (@abs(gyro.rate) > 100) return error.InvalidState;
         if (bus.gyro != null) bus.gyro = gyro;
     } else if (bus.gyro != null) bus.gyro = .{};
-    if (version >= 12) {
+    if (wiring.gate or version == 12 or version == 13) {
         bus.serial.gate = .{};
         if (version >= 13) try transfer(&reader, &bus.serial.gate.?.kind);
         try transfer(&reader, &bus.serial.gate.?);
+    }
+    if (version >= 14) {
+        try transfer(&reader, &bus.display_registers.affine_bias);
+        for (bus.display_registers.affine_bias) |layer| {
+            for (layer) |axis| {
+                if (@abs(axis) > 0x0100_0000) return error.InvalidState;
+            }
+        }
     }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
@@ -271,6 +290,8 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) value.scanline_cache = .{};
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "cartridge_profile")) {
                 // The destination already has the profile for this immutable cartridge.
+            } else if (comptime T == @FieldType(Bus, "display_registers") and std.mem.eql(u8, f.name, "affine_bias")) {
+                if (reading) value.affine_bias = @splat(@splat(0)); // Version 14 appends the live origins.
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "observed_read")) {
                 // The scheduler installs this observation for one batch.
                 if (reading) value.observed_read = null;
@@ -378,6 +399,34 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
     try std.testing.expectEqual(null, emulator.machine.bus.observed_read);
+}
+
+test "affine raster state preserves live origins and optional Gate wiring" {
+    const a = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    const bus = &machine.machine.bus;
+    const identity = cartridgeIdentity(&machine, .none);
+    var data: std.Io.Writer.Allocating = .init(a);
+    defer data.deinit();
+    try encode(&data, identity, &machine);
+    try std.testing.expectEqual(1, data.written()[magic.len]);
+    bus.display_registers.affine_bias = .{ .{ -256, 512 }, .{ 0, -128 } };
+    try decode(a, identity, &machine, data.written());
+    try std.testing.expectEqualDeep(@as([2][2]i32, @splat(@splat(0))), bus.display_registers.affine_bias);
+    for ([_]bool{ false, true }) |with_gate| {
+        const bias: [2][2]i32 = .{ .{ -256, 512 }, .{ 0, -128 } };
+        bus.display_registers.affine_bias = bias;
+        bus.serial.gate = if (with_gate) .{} else null;
+        data.writer.end = 0;
+        try encode(&data, identity, &machine);
+        try std.testing.expectEqual(14, data.written()[magic.len]);
+        bus.display_registers.affine_bias = @splat(@splat(0));
+        bus.serial.gate = null;
+        try decode(a, identity, &machine, data.written());
+        try std.testing.expectEqualDeep(bias, bus.display_registers.affine_bias);
+        try std.testing.expectEqual(with_gate, bus.serial.gate != null);
+    }
 }
 
 test "version 3 restores the RTC after an older IRQ cache and rebuilds the cache" {
