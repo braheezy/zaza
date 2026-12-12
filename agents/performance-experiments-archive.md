@@ -6083,3 +6083,53 @@ Reprofile the Thumb software division routine at `0x08012080` during
 an aligned riding segment to see how much of the remaining gap it
 accounts for.
 [Division disassembly](../.zig-cache/bench/dreamer/rom-0x12080.asm)
+
+### Two-branch ARM polling in I Spy Challenger
+
+I Spy Challenger! (USA), SHA-256
+`24c222bb1813f24eb7ef737b9b43417452b196dcc46293351fd1bc56771936be`.
+At `e958aef`, the 3,000-frame opening measured 3,869 FPS in Zaza
+and 5,817 FPS in mGBA. Turning off mGBA idle detection gave 5,844 FPS.
+Both emulators matched at frames 100, 300, 800, 1,600 and 3,000.
+The opening benchmark settles on the new-player menu.
+[Baseline and idle control](../.zig-cache/bench/i-spy/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/i-spy/reference.log)
+
+The poll at `0x08001268–0x0800127C` accounted for 1,290 of 1,976
+attributed guest samples. Each iteration loads the address of an EWRAM
+flag from a ROM literal, reads a word, then jumps to a backward branch
+while the flag is clear. The existing short ARM poll runner now accepts
+aligned work RAM word loads and this two-branch form. It follows the
+untaken condition to the ordinary interpreter and counts both branch
+refills when repeating the loop. The differential test checks the
+first flag change through HBlank DMA and timer edges.
+[Guest and host profile](../.zig-cache/bench/i-spy/guest.log) ·
+[Wait-loop disassembly](../.zig-cache/bench/i-spy/rom-1220.asm)
+
+Six warmed, rotated 3,000-frame runs measured 3,971 FPS on stock,
+5,503 FPS with the change and 5,891 FPS in mGBA. Median paired
+throughput increased 38.5%. Paired throughput changed by +1.04% in
+World Tennis Stars, −1.09% in Babar to the Rescue and +3.51% in Dreamer.
+All 413 ReleaseFast tests passed. The four ROMs matched stock at 30
+opening framebuffer checkpoints and produced identical final BMP and WAV
+captures.
+[Opening and control timings](../.zig-cache/bench/i-spy/bench-final.log) ·
+[Opening output checks](../.zig-cache/bench/i-spy/verify-final.log) ·
+[ReleaseFast test summary](../.zig-cache/bench/i-spy/build.log)
+
+The Match Attack replay creates a profile, starts the first level and
+shoots at several objects. Both Zaza builds matched at all eight
+checkpoints and produced byte-identical final BMP and WAV captures.
+The same inputs yielded different scores in mGBA after frame 2,142.
+Across frames 1,943–3,142, six warmed pairs measured 3,043 FPS on
+stock and 3,157 FPS with the change, a 4.1% median paired gain.
+[Match Attack input](../.zig-cache/bench/i-spy/play.input) ·
+[Match Attack checkpoints and timings](../.zig-cache/bench/i-spy/play-check.log)
+
+The ARM wait remains the largest opening hotspot at 578 of 1,079
+attributed guest samples. Measure the cost of re-probing the loop at
+each scheduler interval before trying to reuse a validated iteration
+across device edges. The IWRAM mixer near `0x03000048` is the next
+code region to profile during Match Attack.
+[Post-change profile](../.zig-cache/bench/i-spy/profile-final.log) ·
+[Mixer disassembly](../.zig-cache/bench/i-spy/iwram-3000-0.asm)

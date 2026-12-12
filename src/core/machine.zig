@@ -710,18 +710,18 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     return @intCast(3 * (1 + repeats));
 }
 
-/// Repeat a four-instruction cartridge poll before the next device edge.
+/// Repeat a short cartridge poll before the next device edge.
 noinline fn repeatArmShortPoll(self: *Machine, limit: usize) !usize {
     const cpu = &self.cpu;
     const bus = &self.bus;
     const pc = cpu.instruction_address;
     const offset = pc -% Bus.rom_base;
-    const steps = 4;
+    const test_steps = 4;
     const deadline = bus.batch_deadline;
     const budget = deadline -| self.elapsed_cycles;
-    // Seven cartridge word accesses, the halfword read and load completion fit
-    // within this bound in the first Game Pak window.
-    if (limit < 2 * steps or budget <= 128 or
+    // Ten cartridge word accesses, a RAM read and load completion fit within
+    // this bound in the first Game Pak window.
+    if (limit < 2 * test_steps or budget <= 128 or
         offset >= 0x0200_0000 or offset + 24 > @min(bus.rom.len, 0x0200_0000) or bus.matrix != null or
         bus.rtc != null or bus.dma_active or bus.immediate_dma_at != null or
         bus.observed_read != null) return 0;
@@ -750,24 +750,32 @@ noinline fn repeatArmShortPoll(self: *Machine, limit: usize) !usize {
         if (@as(u4, @truncate(first >> 12)) != base) return 0;
         if (second & 0xfff0_0fff != 0xe5d0_0006 or check & 0xfff0_ff00 != 0xe350_0000) return 0;
     } else {
-        // LDR base,[pc,#offset]; LDRH value,[base]; test the resulting halfword.
+        // A cartridge literal supplies the address read by the next load.
         if (@as(u4, @truncate(first >> 12)) != base) return 0;
-        if (first & 0xffff_0003 != 0xe59f_0000 or second & 0xfff0_0fff != 0xe1d0_00b0) return 0;
+        const word_load = second & 0xfff0_0fff == 0xe590_0000;
+        if (first & 0xffff_0003 != 0xe59f_0000 or
+            (!word_load and second & 0xfff0_0fff != 0xe1d0_00b0)) return 0;
         const source = offset + 8 + (first & 0xfff);
         if (source + 4 > bus.rom.len or source >= 0x0200_0000 or bus.gpioRegister(Bus.rom_base + source)) return 0;
         const address = std.mem.readInt(u32, bus.rom[source..][0..4], .little);
         if (address == Bus.dispstat_address) {
-            if (check & 0xfff0_ffff != 0xe310_0001 and
-                (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15)) return 0;
+            if (word_load or (check & 0xfff0_ffff != 0xe310_0001 and
+                (check & 0xfff0_0fff != 0xe210_0001 or (check >> 12) & 15 == 15))) return 0;
         } else {
-            // The base is reloaded on each iteration, even if LDRH overwrites it.
+            // The base is reloaded on each iteration, even if the load overwrites it.
             const region = address >> 24;
-            if ((region != 2 and region != 3) or address & 1 != 0 or
+            const alignment_mask: u32 = if (word_load) 3 else 1;
+            if ((region != 2 and region != 3) or address & alignment_mask != 0 or
                 check & 0xfff0_f000 != 0xe350_0000) return 0;
         }
     }
     const branch = std.mem.readInt(u32, code[12..16], .little);
-    if (branch != 0x0aff_fffb and branch != 0x1aff_fffb) return 0;
+    const forward = branch == 0x0a00_0000 or branch == 0x1a00_0000;
+    const steps = test_steps + @as(usize, @intFromBool(forward));
+    if (forward) {
+        if (limit < 2 * steps or code.len < 28 or offset + 28 > 0x0200_0000 or
+            std.mem.readInt(u32, code[20..24], .little) != 0xeaff_fff9) return 0;
+    } else if (branch != 0x0aff_fffb and branch != 0x1aff_fffb) return 0;
     if (std.mem.readInt(u32, code[0..4], .little) != first or
         std.mem.readInt(u32, code[4..8], .little) != second) return 0;
 
@@ -777,11 +785,15 @@ noinline fn repeatArmShortPoll(self: *Machine, limit: usize) !usize {
     const iwram_before = bus.iwram_data_cycles;
     const internal_before = cpu.internal_cycles;
     const before = self.elapsed_cycles;
-    try self.stepPollIteration(.arm, steps);
+    try self.stepPollIteration(.arm, test_steps);
+    if (forward and cpu.instruction_address == pc + 20) {
+        try self.stepPollIteration(.arm, 1);
+    }
     // A VCOUNT read can close an ordinary batch. The probe fit before the edge.
     bus.batch_deadline = deadline;
     const cycles = self.elapsed_cycles - before;
-    if (cpu.instruction_address != pc or nonsequential != bus.next_fetch_nonsequential or
+    if (cpu.instruction_address != pc) return test_steps;
+    if (nonsequential != bus.next_fetch_nonsequential or
         !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
 
     // The load, flag result and fetch state stay identical until the next event.
@@ -911,7 +923,9 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
             if (count == limit) break;
             const next = self.cpu.pipeline.?;
             // A transfer span can take the short backedge internally and end at the literal load.
-            const polled = if (next[0] & 0xffff_0003 == 0xe59f_0000 and next[1] & 0xfff0_0fff == 0xe1d0_00b0)
+            const load = next[1] & 0xfff0_0fff;
+            const polled = if (next[0] & 0xffff_0003 == 0xe59f_0000 and
+                (load == 0xe1d0_00b0 or load == 0xe590_0000))
                 try self.repeatArmShortPoll(limit - count)
             else if (next[0] & 0xfff0_0fff == 0xe1d0_00b0 and next[1] & 0xfff0_fff0 == 0xe150_0000)
                 try self.repeatCascadePoll(.arm, limit - count, next)
@@ -1356,13 +1370,14 @@ test "ARM immediate and register-indexed RAM polls observe HBlank DMA on the sam
     }
 }
 
-test "ARM four-instruction cartridge polls match timed execution at display edges and HBlank DMA" {
+test "ARM short cartridge polls match timed execution at display edges and HBlank DMA" {
     const std = @import("std");
     const cases = [_]struct {
         setup: u32,
         load: u32,
         check: u32,
         branch: u32,
+        forward: bool = false,
         edge: u64,
         lead: u64 = timing.cycles_per_line + 128,
         literal: u32 = Bus.dispstat_address,
@@ -1379,13 +1394,17 @@ test "ARM four-instruction cartridge polls match timed execution at display edge
         // The literal reloads the address after LDRH overwrites the same register.
         .{ .setup = 0xe59f_2010, .load = 0xe1d2_20b0, .check = 0xe352_0000, .branch = 0x0aff_fffb, .edge = timing.hblank_start, .lead = 800, .literal = Bus.ewram_base },
         .{ .setup = 0xe59f_2010, .load = 0xe1d2_20b0, .check = 0xe352_0000, .branch = 0x0aff_fffb, .edge = timing.hblank_start, .lead = 800, .literal = Bus.iwram_base + 4 },
+        // A word poll branches forward to an unconditional back edge while the flag is zero.
+        .{ .setup = 0xe59f_1010, .load = 0xe591_2000, .check = 0xe352_0000, .branch = 0x0a00_0000, .forward = true, .edge = timing.hblank_start, .lead = 800, .literal = Bus.ewram_base },
     };
     for (cases) |case| {
         const words = [_]u32{
             case.setup, case.load,
             case.check, case.branch,
-            0xe3a0_402a,  0xeaff_fffe, // MOV r4,#42; B to self.
-            case.literal, 0,
+            0xea00_0001, // B to the exit at offset 28.
+            if (case.forward) 0xeaff_fff9 else 0, // B to the first load.
+            case.literal,
+            0xe3a0_402a, 0xeaff_fffe, // MOV r4,#42; B to self.
         };
         for ([_]u16{ 0, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
