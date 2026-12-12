@@ -5813,3 +5813,53 @@ sample load at `0x03000C88` in the IWRAM mixer. The effects compositor
 also remained prominent. Use the Field Training route to measure the
 mixer and renderer on the same gameplay window in both emulators.
 [Follow-up profile](../.zig-cache/bench/advance-wars/profile-trace.log)
+
+### BIOS software interrupts in Wolfenstein 3D
+
+Wolfenstein 3D (USA, Europe), SHA-256
+`b7d5fdbffd307e7648ba602ccab580d1abcb5ee3b343b5b7c3df6cefd7dbf07a`.
+At `197093c`, the 3,000-frame opening measured 1,749 FPS in Zaza and
+2,544 FPS in mGBA. Disabling idle detection in mGBA gave 2,567 FPS.
+The two emulators matched pixel for pixel at frames 100, 300, 800,
+1,600 and 3,000.
+[Baseline timings](../.zig-cache/bench/wolf3d/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/wolf3d/reference.log)
+
+The cartridge routine at `0x08002CB0` repeatedly reads the timer at
+`0x0400010C` and calls BIOS division through SWI 6 at `0x0801289C`.
+The timer routine's page accounted for 1,414 of 5,001 attributed guest
+samples. The BIOS software-interrupt wrapper's page accounted for 1,211
+and the division routine's two pages accounted for another 553.
+[Stock profile](../.zig-cache/bench/wolf3d/profile.log)
+
+The ARM runner recognizes the live BIOS wrapper for Thumb Game Pak
+calls, preserves both stack frames and the fetch latches, and finishes
+each batch before the next device event. The division runner groups
+complete taken iterations of the normalization and quotient loops.
+Both paths check the executing BIOS instructions and are shared across
+cartridges.
+
+Six warmed rotations on ARM64 macOS measured 1,726 FPS on stock, 2,137
+FPS with both batches, and 2,499 FPS on mGBA. Median paired throughput
+increased 23.9%. A separate three-run trial of the wrapper alone gained
+20.4%. Median paired throughput changed by +0.51% in Mega Man Zero 3,
++0.59% in Doom and +0.47% in Classic NES Donkey Kong. All 409 ReleaseFast
+tests passed, including register, stack, fetch-latch and cycle
+comparisons against single stepping. Wolfenstein, Mega Man Zero 3
+and Doom matched stock at 30 framebuffer checkpoints each and
+produced byte-identical final BMP and full WAV captures.
+[Final timings and controls](../.zig-cache/bench/wolf3d/final-bench.log) ·
+[Wrapper-only trial](../.zig-cache/bench/wolf3d/swi-bench.log) ·
+[ReleaseFast test summary](../.zig-cache/bench/wolf3d/build-final.log) ·
+[Opening verification](../.zig-cache/bench/wolf3d/final-verify.log)
+
+The recorded input enters the first level and turns and moves through
+its opening corridor. Stock and optimized Zaza match at frame 2,759
+and across the full audio capture. Both emulators reach the corridor,
+with different camera angles under the same input. Align the gameplay
+starting view before measuring first-level throughput. The opening profile still
+points to the cartridge Thumb timer routine, especially the timed
+halfword read and the surrounding memory accesses.
+[First-level input](../.zig-cache/bench/wolf3d/play.input) ·
+[First-level verification](../.zig-cache/bench/wolf3d/final-play.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/wolf3d/play-reference.log)

@@ -1662,6 +1662,16 @@ pub fn runBiosArm(self: *Cpu, bus: anytype, code: anytype, limit: usize, budget:
                     );
                     run.steps += copied.steps;
                     run.cycles += copied.cycles;
+                } else if (word == @import("arm_bios_div.zig").normalize_backedge or
+                    word == @import("arm_bios_div.zig").divide_backedge)
+                {
+                    const division = @import("arm_bios_div.zig");
+                    const reduced = if (word == division.normalize_backedge)
+                        division.normalize(self, code, target, queue, limit - run.steps, budget - run.cycles)
+                    else
+                        division.divide(self, code, target, queue, limit - run.steps, budget - run.cycles);
+                    run.steps += reduced.steps;
+                    run.cycles += reduced.cycles;
                 } else {
                     const mixer = @import("arm_bios_mix.zig");
                     if (word == mixer.backedge and self.readRegister(8) == 0) {

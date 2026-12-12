@@ -924,6 +924,21 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
         }
         if (!pending_irq and self.cpu.instruction_address < Bus.bios_size_bytes) {
             const intrwait = @import("arm_bios_intrwait.zig");
+            const swi = @import("arm_bios_swi.zig");
+            switch (self.cpu.instruction_address) {
+                swi.vector, swi.entry, swi.exit => {
+                    const budget = bus.batch_deadline - self.elapsed_cycles -| 1;
+                    const wrapper = swi.run(&self.cpu, bus, limit - count, budget);
+                    if (wrapper.steps != 0) {
+                        count += wrapper.steps;
+                        self.elapsed_cycles += wrapper.cycles;
+                        bus.deferred_cycles += wrapper.cycles;
+                        if (!self.cpu.inArmState() or count == limit) break;
+                        continue;
+                    }
+                },
+                else => {},
+            }
             if (self.cpu.instruction_address == intrwait.resume_pc) {
                 const waited = intrwait.retry(&self.cpu, bus, limit - count, bus.batch_deadline - self.elapsed_cycles -| 1);
                 if (waited.steps != 0) {
