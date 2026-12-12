@@ -6300,3 +6300,64 @@ frame matched mGBA and sampled intermediate frames differed at up to
 41 pixels. Profile the remaining FIFO writes and IRQ returns during
 the mission to see whether batching those accesses would help.
 [Mission timing and output checks](../.zig-cache/bench/super-army/play-irq.log)
+
+## Indexed voice mixing and feedback in The Sum of All Fears
+
+At `0e9a16c`, the 3,000-frame opening of the USA multilingual ROM
+(SHA-256 `0a1b8862cf09f26416e4cd1a7e7c0f340b1be779f86f1d3d7ed902315965d873`)
+settles on the language selector. In the initial runs stock Zaza
+measured 5,253 FPS, mGBA measured 7,338 FPS, and disabling mGBA's idle
+detection reduced it to 2,660 FPS. Zaza already recognizes the Thumb
+RAM poll at `0x08005B2E`. That wait accounted for 443 of 2,622
+attributed guest samples. The frame at 800 differed during the intro.
+The checkpoints at 100, 300, 1,600 and 3,000 matched across emulators.
+[Idle controls](../.zig-cache/bench/sum-of-fears/baseline.log) ·
+[Opening checkpoints](../.zig-cache/bench/sum-of-fears/reference.log)
+
+The IWRAM ARM audio IRQ contributed the largest sampled cost. Voice
+mixing at `0x030003E4–0x03000434` accounted for 486 attributed samples,
+including 401 in the loop at `0x030003F8`. The feedback loop at
+`0x030004AC` accounted for 355 attributed samples. The
+shared mapped runner matches the instruction sequences and batches
+complete iterations within the device deadline. The voice loop keeps
+the predicated reads and signed sample timing. The feedback loop
+preserves the order of its RAM writes, including when operands alias.
+[Host and guest profiles](../.zig-cache/bench/sum-of-fears/guest.log) ·
+[Audio IRQ disassembly](../.zig-cache/bench/sum-of-fears/0-03000400-arm.asm)
+
+The first-opcode dispatch check improved the opening by 30.9% in six
+warmed, rotated runs. Bookworm's first control dropped 5.8% in wall
+throughput and 0.9% in a 12-pair process CPU follow-up. Hardcore
+Pinball dropped 2.2% in the CPU follow-up. Moving the full two-word
+comparison into mapped dispatch dropped Hardcore Pinball's
+throughput by 3.1% in the same CPU control.
+[First-opcode timings](../.zig-cache/bench/sum-of-fears/bench-mixer.log) ·
+[First-opcode CPU controls](../.zig-cache/bench/sum-of-fears/control-cpu-mixer.log) ·
+[Two-word CPU control](../.zig-cache/bench/sum-of-fears/control-cpu-pair.log)
+
+The retained check tests for an unconditional immediate word load into
+r3 and confirms the instruction pair in the mixer. Across six warmed,
+rotated 3,000-frame runs it reached 7,569 FPS against 5,713 on stock
+and 7,746 in mGBA. Median paired throughput rose 32.5%. The paired
+controls changed by −0.8% in Bookworm, −0.2% in Dragon Ball Z – The
+Legacy of Goku, and −2.4% in Hardcore Pinball. Pinball's 12-pair CPU
+control measured −2.8%. All four ROMs matched stock Zaza at 30
+framebuffer checkpoints and in the final BMP and full WAV. All 418
+ReleaseFast tests passed, including the timed-step comparison for
+IRQ bank state, active and inactive voices, and overlapping writes.
+[Opening timings](../.zig-cache/bench/sum-of-fears/bench-mask.log) ·
+[Pinball CPU control](../.zig-cache/bench/sum-of-fears/control-cpu-mask.log) ·
+[Output checks](../.zig-cache/bench/sum-of-fears/verify-mask.log) ·
+[ReleaseFast suite](../.zig-cache/bench/sum-of-fears/build-mask.log)
+
+The scripted replay assembles the team, starts Operation 01, and moves
+and fires in the first room. Across six warmed pairs over frames
+5,041–6,240, throughput rose from 2,287 to 2,542 FPS, a paired gain
+of 11.1%. Both builds matched at all ten checkpoints and in the final
+BMP and full WAV. mGBA matched through team setup and showed pixel
+differences after mission entry, so the mission timing compares the
+two Zaza builds. Profile the remaining audio work in this route,
+starting with the signed clamp loop at `0x030004E8`, which accounted
+for 162 samples in the stock opening.
+[Mission input](../.zig-cache/bench/sum-of-fears/play.input) ·
+[Mission timing and output checks](../.zig-cache/bench/sum-of-fears/play-mask.log)

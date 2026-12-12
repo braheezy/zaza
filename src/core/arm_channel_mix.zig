@@ -1,4 +1,4 @@
-//! Batch ARM channel updates that mix a signed sample and advance its phase.
+//! Batch ARM sample mixing and feedback loops.
 const std = @import("std");
 const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
@@ -13,6 +13,56 @@ const instructions = [_]u32{
     0xe08c_c82a, // ADD r12, r12, r10, LSR #16.
     0xe15c_0009, // CMP r12, r9.
 };
+
+const indexed_voices = [_]u32{
+    0xe490_3028, // LDR r3,[r0],#40.
+    0xe353_0000, // CMP r3,#0.
+    0xe1a0_3104, // LSL r3,r4,#2.
+    0x0797_3003, // LDREQ r3,[r7,r3].
+    0x059c_2000, // LDREQ r2,[r12].
+    0x0193_10de, // LDRSBEQ r1,[r3,lr].
+    0x0025_5192, // MLAEQ r5,r2,r1,r5.
+    0xe28c_c028, // ADD r12,r12,#40.
+    0xe284_4001, // ADD r4,r4,#1.
+    0xe354_0003, // CMP r4,#3.
+    0xdaff_fff4, // BLE to the first load.
+};
+
+const feedback = [_]u32{
+    0xe59c_3000, // LDR r3,[r12].
+    0xe1a0_110e, // LSL r1,lr,#2.
+    0xe790_2001, // LDR r2,[r0,r1].
+    0xe585_3000, // STR r3,[r5].
+    0xe1a0_20c2, // ASR r2,r2,#1.
+    0xe58c_2000, // STR r2,[r12].
+    0xe082_2003, // ADD r2,r2,r3.
+    0xe584_2000, // STR r2,[r4].
+    0xe28e_e001, // ADD lr,lr,#1.
+    0xe780_2001, // STR r2,[r0,r1].
+    0xe35e_000f, // CMP lr,#15.
+    0xdaff_fff3, // BLE to the first load.
+};
+
+pub inline fn mayStartMixerLoop(word: u32) bool {
+    // Both loops start with an unconditional immediate word load into r3.
+    return word & 0xfe50_f000 == 0xe410_3000;
+}
+
+pub noinline fn mixLoop(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    if (queue[0] == indexed_voices[0] and queue[1] == indexed_voices[1]) {
+        return mixIndexedVoices(cpu, bus, queue, limit, budget);
+    }
+    if (queue[0] == feedback[0] and queue[1] == feedback[1]) {
+        return mixFeedback(cpu, bus, queue, limit, budget);
+    }
+    return .{};
+}
 
 pub inline fn isChannelLoad(word: u32) bool {
     const lr_bit = 1 << Cpu.link_register;
@@ -41,6 +91,225 @@ fn channelCode(comptime words: []const u32, bus: *Bus, pc: u32) ?*const [words.l
     const code = bus.iwram[offset..][0 .. size + 8];
     if (!std.mem.eql(u8, code[8..size], encoded[8..])) return null;
     return code;
+}
+
+fn mixerLoopCode(comptime words: []const u32, bus: *Bus, pc: u32) ?*const [words.len * 4 + 8]u8 {
+    const code = channelCode(words, bus, pc) orelse return null;
+    // A taken backedge refills both instructions from live IWRAM.
+    if (bus.iwramWord(pc) != words[0] or bus.iwramWord(pc + 4) != words[1]) return null;
+    return code;
+}
+
+fn finishMixerLoop(cpu: *Cpu, queue: *[2]u32, comptime count: usize, code: []const u8) void {
+    const size: u32 = @intCast(count * 4);
+    cpu.instruction_address += size;
+    queue.* = .{
+        std.mem.readInt(u32, code[size..][0..4], .little),
+        std.mem.readInt(u32, code[size + 4 ..][0..4], .little),
+    };
+}
+
+test "ARM mixer loops preserve the IRQ bank, predication and ordered feedback writes" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x80, 0x7f, 0xea, 0x43 };
+    inline for (.{ &indexed_voices, &feedback }, 0..) |words, fixture| {
+        for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            const bus = &machine.bus;
+            const code = Bus.iwram_base + 0x100;
+            const state = Bus.iwram_base + 0x300;
+            const gains = Bus.iwram_base + 0x400;
+            const table = Bus.iwram_base + 0x500;
+            const samples = Bus.iwram_base + 0x600;
+            for (words, 0..) |word, index| {
+                bus.writeData(u32, code + @as(u32, @intCast(index * 4)), word);
+            }
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            machine.cpu.cpsr = 0x92;
+            machine.cpu.instruction_address = code;
+            const iterations: usize = if (fixture == 0) 4 else 16;
+            if (fixture == 0) {
+                for (0..4) |index| {
+                    const channel: u32 = @intCast(index);
+                    bus.writeData(u32, state + channel * 40, channel & 1);
+                    bus.writeData(u32, gains + channel * 40, 0xffff_ffde);
+                }
+                bus.writeData(u32, table, Bus.rom_base);
+                bus.writeData(u32, table + 8, samples);
+                bus.writeData(u8, samples + 1, 0x81);
+                machine.cpu.registers[0] = state;
+                machine.cpu.registers[7] = table;
+                machine.cpu.registers[12] = gains;
+                machine.cpu.writeGeneralRegister(Cpu.link_register, 1);
+            } else {
+                for (0..16) |index| {
+                    const sample: i32 = @as(i32, @intCast(index)) * 99 - 333;
+                    bus.writeData(u32, samples + @as(u32, @intCast(index * 4)), @bitCast(sample));
+                }
+                bus.writeData(u32, state, 13);
+                machine.cpu.registers[0] = samples;
+                // The scratch write aliases a future filter input.
+                machine.cpu.registers[4] = samples + 4;
+                machine.cpu.registers[5] = gains;
+                machine.cpu.registers[12] = state;
+            }
+            machine.cpu.refillArmPipeline(bus);
+            var reference = machine;
+            const limit = iterations * words.len;
+            for (0..limit) |_| try reference.stepTimed();
+            const budget = reference.elapsed_cycles;
+            const mapping = bus.codeMapping(.iwram);
+            const run = machine.cpu.runMappedArm(bus, mapping, limit, budget + 2, false);
+            try std.testing.expectEqual(limit, run.steps);
+            try std.testing.expectEqual(budget, run.cycles);
+            bus.advanceWithinDisplayInterval(run.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
+}
+
+fn isIwramWord(address: u32) bool {
+    return address >> 24 == 3 and address & 3 == 0;
+}
+
+fn mixIndexedVoices(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const steps = indexed_voices.len;
+    if (limit < steps or budget < steps + 2 or cpu.registers[4] >= 4) return .{};
+    const code = mixerLoopCode(&indexed_voices, bus, cpu.instruction_address) orelse return .{};
+    const table = cpu.registers[7];
+    const sample_index = cpu.readRegister(Cpu.link_register);
+    var channel = cpu.registers[4];
+    var state = cpu.registers[0];
+    var gain_address = cpu.registers[12];
+    var accumulator = cpu.registers[5];
+    var source = cpu.registers[3];
+    var sample = cpu.registers[1];
+    var gain = cpu.registers[2];
+    var internal: u64 = 0;
+    var iwram_cycles: u64 = 0;
+    var run: Cpu.InstructionRun = .{};
+    for (0..@min(4 - channel, limit / steps)) |_| {
+        if (!isIwramWord(state)) break;
+        const active = bus.iwramWord(state) == 0;
+        const offset = channel * 4;
+        const refill: u64 = if (channel == 3) 0 else 2;
+        var next_internal: u64 = 1;
+        var next_iwram: u64 = 1;
+        var rom_cycles: u64 = 0;
+        var next_source = offset;
+        var next_sample = sample;
+        var next_gain = gain;
+        if (active) {
+            const entry = table +% offset;
+            if (!isIwramWord(entry) or !isIwramWord(gain_address)) break;
+            next_source = bus.iwramWord(entry);
+            next_gain = bus.iwramWord(gain_address);
+            const address = next_source +% sample_index;
+            next_internal += 5; // Three loads and one signed-byte MLA.
+            next_iwram += 2;
+            if (address >> 24 == 3) {
+                next_sample = Cpu.signExtendByte(bus.iwram[address % bus.iwram.len]);
+                next_iwram += 1;
+            } else {
+                const rom_offset = address & 0x01ff_ffff;
+                if (address < Bus.rom_base or address >= 0x0d00_0000 or
+                    rom_offset >= bus.rom.len or bus.gpioRegister(address)) break;
+                next_sample = Cpu.signExtendByte(bus.rom[rom_offset]);
+                rom_cycles = timing.gamePakAccessCycles(
+                    u8,
+                    .nonsequential,
+                    bus.waitcnt,
+                    @truncate(address >> 25),
+                );
+            }
+        }
+        const cycles = steps + refill + next_internal + next_iwram + rom_cycles;
+        if (cycles > budget - run.cycles) break;
+        if (active) accumulator +%= next_sample *% next_gain;
+        internal += next_internal;
+        iwram_cycles += next_iwram;
+        run.steps += steps;
+        run.cycles += cycles;
+        source = next_source;
+        sample = next_sample;
+        gain = next_gain;
+        state +%= 40;
+        gain_address +%= 40;
+        channel += 1;
+    }
+    if (run.steps == 0) return run;
+    cpu.registers[0..6].* = .{ state, sample, gain, source, channel, accumulator };
+    cpu.registers[12] = gain_address;
+    cpu.writeFlags(Cpu.addWithCarry(channel, ~@as(u32, 3), true).flags);
+    cpu.internal_cycles += internal;
+    bus.iwram_data_cycles += iwram_cycles;
+    if (channel == 4) finishMixerLoop(cpu, queue, steps, code);
+    return run;
+}
+
+fn mixFeedback(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const steps = feedback.len;
+    const internal_cycles = 2;
+    const data_cycles = 6;
+    const taken_cycles = steps + internal_cycles + data_cycles + 2;
+    if (limit < steps or budget < taken_cycles) return .{};
+    const index = cpu.readRegister(Cpu.link_register);
+    if (index >= 16) return .{};
+    const code = mixerLoopCode(&feedback, bus, cpu.instruction_address) orelse return .{};
+    const iterations: u32 = @intCast(@min(16 - index, limit / steps, budget / taken_cycles));
+    const sample_address = cpu.registers[0] +% (index * 4);
+    const addresses = [4]u32{ sample_address, cpu.registers[4], cpu.registers[5], cpu.registers[12] };
+    const code_offset = cpu.instruction_address % bus.iwram.len;
+    for (addresses, 0..) |address, slot| {
+        if (!isIwramWord(address)) return .{};
+        const offset = address % bus.iwram.len;
+        const size = if (slot == 0) iterations * 4 else 4;
+        if (offset + size > bus.iwram.len or
+            (offset < code_offset + code.len and code_offset < offset + size)) return .{};
+    }
+    const samples = bus.ramWordSpan(sample_address, iterations).?;
+    const mixed = bus.ramWordSpan(addresses[1], 1).?[0..4];
+    const previous = bus.ramWordSpan(addresses[2], 1).?[0..4];
+    const state = bus.ramWordSpan(addresses[3], 1).?[0..4];
+    var prior: u32 = undefined;
+    var output: u32 = undefined;
+    for (0..iterations) |iteration| {
+        const slot = samples[iteration * 4 ..][0..4];
+        prior = std.mem.readInt(u32, state, .little);
+        const input: i32 = @bitCast(std.mem.readInt(u32, slot, .little));
+        const half: u32 = @bitCast(input >> 1);
+        output = half +% prior;
+        // Preserve the order of writes even when data words share a RAM address.
+        std.mem.writeInt(u32, previous, prior, .little);
+        std.mem.writeInt(u32, state, half, .little);
+        std.mem.writeInt(u32, mixed, output, .little);
+        std.mem.writeInt(u32, slot, output, .little);
+    }
+    const next = index + iterations;
+    cpu.registers[1..4].* = .{ (next - 1) * 4, output, prior };
+    cpu.writeGeneralRegister(Cpu.link_register, next);
+    cpu.writeFlags(Cpu.addWithCarry(next, ~@as(u32, 15), true).flags);
+    cpu.internal_cycles += iterations * internal_cycles;
+    bus.iwram_data_cycles += iterations * data_cycles;
+    if (next == 16) finishMixerLoop(cpu, queue, steps, code);
+    return .{
+        .steps = iterations * steps,
+        .cycles = iterations * taken_cycles - 2 * @as(u64, @intFromBool(next == 16)),
+    };
 }
 
 /// Enter with r8–r12 in their shared bank and an IWRAM instruction queue.

@@ -757,13 +757,16 @@ noinline fn runMappedArmLoop(
                 }
             }
         }
-        if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue)) and
+        if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue) or
+            channel_mix.mayStartMixerLoop(queue[0])) and
             (unbanked or self.mode() == .irq))
         {
             const mixed = if (stereo.startsPlanar(queue))
                 stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles)
+            else if (channel_mix.startsBytes(queue))
+                channel_mix.repeatBytes(self, bus, queue, limit - run.steps, budget - run.cycles)
             else
-                channel_mix.repeatBytes(self, bus, queue, limit - run.steps, budget - run.cycles);
+                channel_mix.mixLoop(self, bus, &queue, limit - run.steps, budget - run.cycles);
             run.steps += mixed.steps;
             run.cycles += mixed.cycles;
             if (mixed.steps != 0) continue;

@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| The Sum of All Fears | Batching indexed ARM voice mixing and feedback raised opening throughput from 5,713 to 7,569 FPS against mGBA's 7,746. [Profile, controls, and mission replay](performance-experiments-archive.md#indexed-voice-mixing-and-feedback-in-the-sum-of-all-fears) |
 | Super Army War | Projecting paired timer waits and batching Thumb IRQ accesses raised opening throughput from 2,282 to 3,080 FPS against mGBA's 3,246. [Initial timer batch](performance-experiments-archive.md#paired-timer-polling-in-super-army-war) · [Follow-up measurements](performance-experiments-archive.md#projecting-paired-timer-waits-in-super-army-war) |
 | Bookworm | Batching a three-instruction ARM VCOUNT wait raised opening throughput from 1,732 to 3,173 FPS against mGBA's 2,443. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |
 | Dragon Ball Z – The Legacy of Goku | Batching fractional sample pairs before native dispatch raised opening throughput from 4,874 to 7,753 FPS against mGBA's 6,854. [Profile and timings](performance-experiments-archive.md#vcount-fractional-audio-and-interrupt-returns-in-bookworm-legacy-of-goku-and-sword-of-mana) |
