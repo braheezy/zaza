@@ -18,6 +18,8 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Classic NES Series – Donkey Kong | Batching indexed ARM byte operations raised opening throughput from 1,259 to 1,613 FPS against mGBA's 1,843. [Profile and timings](performance-experiments-archive.md#indexed-arm-byte-operations-in-classic-nes-donkey-kong) |
+| Dave Mirra Freestyle BMX 3 | Batching fixed-point ARM vertex transforms raised opening throughput from 2,704 to 2,801 FPS against mGBA's 3,774. The scripted freeride gained 7.2% in paired runs. [Profile, timings and replay](performance-experiments-archive.md#fixed-point-arm-vertex-transforms-in-dave-mirra-bmx-3) |
 | Ms. Pac-Man – Maze Madness | Grouping quiet HALT intervals with masked, already-latched HBlank requests raised opening throughput from 18,869 to 23,474 FPS against mGBA's 25,083. [Profile and timings](performance-experiments-archive.md#masked-hblank-requests-during-halt-in-ms-pac-man) |
 | Disney Sports – Soccer | Batching VRAM byte packing and the interpolated mixer raised opening throughput from 2,143 to 2,366 FPS against mGBA's 2,912. [Profile and timings](performance-experiments-archive.md#vram-byte-packing-in-disney-sports--soccer) |
 | My Little Pony – The Runaway Rainbow | Batching ARM tile copies and four-sample mixer groups raised opening throughput from 2,667 to 4,012 FPS against mGBA's 3,751. [Profile and timings](performance-experiments-archive.md#tile-copies-and-audio-mixing-in-my-little-pony) |

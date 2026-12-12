@@ -687,6 +687,7 @@ noinline fn runMappedArmLoop(
     const packed_audio = @import("arm_packed_audio.zig");
     const channel_mix = @import("arm_channel_mix.zig");
     const dual_sample = @import("arm_dual_sample_mix.zig");
+    const vertex = @import("arm_vertex_transform.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
@@ -694,6 +695,13 @@ noinline fn runMappedArmLoop(
         run = packed_audio.mix(self, bus, &queue, limit, budget);
     }
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        const byte_ops = @import("arm_indexed_byte_ops.zig");
+        if (indexed_jumps and region == .iwram and unbanked and byte_ops.starts(queue)) {
+            const group = byte_ops.run(self, bus, &queue, limit - run.steps, budget - run.cycles);
+            run.steps += group.steps;
+            run.cycles += group.cycles;
+            if (group.steps != 0) continue;
+        }
         if (opcode_handlers and queue[0] & 0xffff_fffe == 0xe1a0_28a0 and
             queue[1] & 0xffef_ffff == 0xe20f_34ff and limit - run.steps >= 4 and
             budget - run.cycles >= word_dispatch_cycles and runWordDispatch(self, bus, code, &queue))
@@ -747,6 +755,17 @@ noinline fn runMappedArmLoop(
                     run.steps += mixed.steps;
                     run.cycles += mixed.cycles;
                     if (mixed.steps != 0) continue;
+                } else if (!indexed_jumps and vertex.starts(queue)) {
+                    const transformed = vertex.transform(
+                        self,
+                        bus,
+                        &queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += transformed.steps;
+                    run.cycles += transformed.cycles;
+                    if (transformed.steps != 0) continue;
                 }
             } else if (dual_sample.starts(queue)) {
                 switch (self.mode()) {

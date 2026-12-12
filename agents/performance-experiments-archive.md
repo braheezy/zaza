@@ -6594,3 +6594,75 @@ The paired wall-time controls changed by +1.2% in My Little Pony,
 Treasure Planet's 12-pair process CPU follow-up measured −1.4%.
 [Opening output checks](../.zig-cache/bench/maze-soccer/verify-final.log) ·
 [Treasure Planet CPU control](../.zig-cache/bench/maze-soccer/treasure-control-cpu.log)
+
+## Indexed ARM byte operations in Classic NES Donkey Kong
+
+At `da2a22d`, the USA/Europe cartridge (SHA-256
+`eb95e91780768410ed5236e9e19c30796b69b1f0386564045a2d2c11497c5d09`)
+measured 1,268 FPS over its first 3,000 frames, against 1,821 in mGBA.
+The reference measured 1,839 FPS with idle detection disabled and 2,017
+with video disabled. All five reference framebuffer checkpoints matched
+at GBA color depth, including the attract sequence.
+
+The rotate and dispatch handler at `0x03004A1C–0x03004A40` accounted
+for 2,977 of 11,127 attributed samples. The related byte-read handlers
+at `0x0300332C–0x03003340` accounted for another 579. Both fetch an
+operand from EWRAM and index an IWRAM byte. The checked batch handles
+the rotate or mask, preserves the signed dispatch condition, and
+refills ARM from the table target or the fallthrough. The general
+runner handles other instruction sequences, memory layouts and
+deadlines.
+
+Six warmed, rotated runs measured 1,259 FPS on stock Zaza, 1,613
+with the batch, and 1,843 in mGBA. The paired gain was 26.1%,
+taking Zaza from 0.68× to 0.88× mGBA.
+
+[Opening controls](../.zig-cache/bench/donkey-mirra/baseline.log) ·
+[Guest samples](../.zig-cache/bench/donkey-mirra/guest.log) ·
+[Rotate disassembly](../.zig-cache/bench/donkey-mirra/0-03004a00-arm.asm) ·
+[Reference checkpoints](../.zig-cache/bench/donkey-mirra/reference.log) ·
+[Final timings](../.zig-cache/bench/donkey-mirra/bench.log)
+
+## Fixed-point ARM vertex transforms in Dave Mirra BMX 3
+
+At the same revision, the USA/Europe cartridge (SHA-256
+`c20d61f5f8524ee33b73697128143b0ab211996bc0972e03178446691ecf691d`)
+measured 2,677 FPS over 3,000 frames, against 3,768 in mGBA.
+The reference measured 3,772 FPS with idle detection disabled and 4,814
+with video disabled. The first four sampled checkpoints matched at GBA
+color depth. At frame 3,000, both emulators were rendering the skatepark
+demo from different camera positions.
+
+The IWRAM ARM mapped runner accounted for 1,229 of 3,600 host samples.
+The guest loop at `0x03003AC4–0x03003BC8` reads packed vertices,
+optionally morphs them, applies a fixed-point scale and matrix,
+then tracks signed XY minima and writes the output vertices. The
+batch checks live instructions, mapped operands and overlap, and
+charges each multiply according to its ARM7 operand. The differential
+test covers both morph and projection branches, the loop backedge,
+the final refill and the complete CPU and bus state.
+
+Six warmed, rotated runs measured 2,704 FPS on stock Zaza, 2,801
+with the batch, and 3,774 in mGBA. The paired gain was 3.5%,
+taking Zaza from 0.72× to 0.74× mGBA. In a separate 1,200-frame
+Skate Park freeride, the paired gain was 7.2% (1,293 to 1,380 FPS).
+The Zaza builds matched at all 12 replay checkpoints and in the
+final BMP and full WAV. The rider and camera diverged from mGBA
+after entering the park, so the freeride timing uses the two Zaza
+builds. The rasterizer around `0x03003300–0x030038FF` is the next
+hotspot to isolate on that replay.
+
+Both targets and all three controls matched stock Zaza at 30
+opening checkpoints and in the final BMP and full WAV. The paired
+controls changed by +0.04% in Treasure Planet, −0.61% in Desert
+Strike Advance, and −0.97% in Disney Sports – Soccer. All 426
+ReleaseFast tests passed.
+
+[Opening controls](../.zig-cache/bench/donkey-mirra/baseline.log) ·
+[Guest samples](../.zig-cache/bench/donkey-mirra/guest.log) ·
+[Vertex-loop entry](../.zig-cache/bench/donkey-mirra/1-03003a00-arm.asm) ·
+[Vertex-loop body](../.zig-cache/bench/donkey-mirra/1-03003b00-arm.asm) ·
+[Final timings](../.zig-cache/bench/donkey-mirra/bench.log) ·
+[Opening output checks](../.zig-cache/bench/donkey-mirra/verify.log) ·
+[Freeride input](../.zig-cache/bench/donkey-mirra/play-dave.input) ·
+[Freeride output and timings](../.zig-cache/bench/donkey-mirra/play-dave.log)
