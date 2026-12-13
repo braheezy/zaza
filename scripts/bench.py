@@ -19,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".zig-cache" / "bench"
 WIN_RECORD = ROOT / ".bench-wins.jsonl"
+SLOW_ROM_SNAPSHOT = ROOT / "scripts" / "bench-slow-roms.csv"
 
 
 def rom_digest(rom):
@@ -52,6 +53,24 @@ def record_win(rom, digest, frames, fps):
             record.write(json.dumps(entry) + "\n")
 
 
+def ranked_slow_roms(roms):
+    by_title = {}
+    for rom in roms:
+        if rom.suffix.lower() == ".gba":
+            by_title.setdefault(rom.stem, rom)
+
+    ranked = []
+    with SLOW_ROM_SNAPSHOT.open(encoding="utf-8", newline="") as snapshot:
+        for entry in csv.DictReader(snapshot):
+            rom = by_title.get(entry["rom"])
+            if rom is None:
+                continue
+            ratio = float(entry["zaza_fps"]) / float(entry["mgba_fps"])
+            if ratio < 1:
+                ranked.append((ratio, rom))
+    return [rom for _, rom in sorted(ranked, key=lambda entry: entry[0])]
+
+
 def interactive_glow():
     markers = ("CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "AGENT")
     if not (sys.stdin.isatty() and sys.stdout.isatty()) or any(os.environ.get(k) for k in markers):
@@ -75,7 +94,8 @@ def run_cmake(*args):
 
 def build(baseline, zaza=None):
     if zaza is None:
-        subprocess.run(["zig", "build", "cli", "-Doptimize=ReleaseFast", "-p", CACHE / "zaza"],
+        subprocess.run(["zig", "build", "cli", "-Doptimize=ReleaseFast",
+                        "-Dbuild-revision=benchmark", "-p", CACHE / "zaza"],
                        cwd=ROOT, check=True)
         zaza = CACHE / "zaza/bin/zaza-cli"
     else:
@@ -136,6 +156,8 @@ def main():
                         help="ROM paths or directories to search recursively for .gba files")
     parser.add_argument("--count", type=int, metavar="N", help="benchmark at most N ROMs")
     parser.add_argument("--random", action="store_true", help="sample ROMs in random order without replacement")
+    parser.add_argument("--slowest", type=int, metavar="N",
+                        help="benchmark up to N ROMs with the lowest Zaza/mGBA ratios in the saved snapshot")
     parser.add_argument("--record", action="store_true", help="skip recorded wins and record new wins against mGBA")
     parser.add_argument("--rom-list", type=Path, metavar="FILE",
                         help="read one ROM path per line, relative to FILE")
@@ -154,6 +176,11 @@ def main():
 
     if args.count is not None and args.count < 1:
         parser.error("--count must be positive")
+    if args.slowest is not None:
+        if args.slowest < 1:
+            parser.error("--slowest must be positive")
+        if args.count is not None or args.random:
+            parser.error("--slowest cannot be combined with --count or --random")
     if args.record and args.baseline:
         parser.error("--record requires an mGBA comparison")
     roms = []
@@ -176,10 +203,17 @@ def main():
     missing = [str(rom) for rom in roms if not rom.is_file()]
     if missing:
         parser.error("missing ROMs:\n  " + "\n  ".join(missing))
+    if args.slowest is not None:
+        try:
+            roms = ranked_slow_roms(roms)
+        except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError, csv.Error) as error:
+            parser.error(f"cannot read benchmark snapshot {SLOW_ROM_SNAPSHOT}: {error}")
+        if not roms:
+            parser.error(f"no selected ROMs match slower results in {SLOW_ROM_SNAPSHOT}")
     if args.random:
         roms = list(dict.fromkeys(rom.resolve() for rom in roms))
     digests = {}
-    if not args.baseline and (args.record or args.random):
+    if not args.baseline and (args.record or args.random or args.slowest is not None):
         try:
             wins = recorded_wins()
             if wins or args.record:
@@ -189,6 +223,8 @@ def main():
                     if digest not in seen:
                         seen.add(digest)
                         digests[rom] = digest
+                        if args.slowest is not None and len(digests) == args.slowest:
+                            break
                 roms = list(digests)
         except (OSError, ValueError, KeyError, TypeError) as error:
             parser.error(f"cannot filter recorded wins from {WIN_RECORD}: {error}")
@@ -197,6 +233,8 @@ def main():
             return
     if args.random:
         roms = random.sample(roms, min(args.count or len(roms), len(roms)))
+    elif args.slowest is not None:
+        roms = roms[:args.slowest]
     elif args.count is not None:
         roms = roms[:args.count]
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None

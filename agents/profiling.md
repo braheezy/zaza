@@ -106,6 +106,18 @@ python3 scripts/bench.py ~/Games/gba --count 10 --random
 Directory inputs include nested files with a case-insensitive `.gba` extension, sorted by path. `--count N` caps the total across inputs. Add `--random` to sample distinct paths without replacement. Omitting the count runs the full selection.
 
 ```bash
+python3 scripts/bench.py ~/Games/gba --slowest 10 --record
+```
+
+`--slowest N` matches ROM filenames without the `.gba` extension against
+[`scripts/bench-slow-roms.csv`](../scripts/bench-slow-roms.csv). It runs up to
+N available ROMs that lost in the snapshot, starting with the lowest ratio
+computed from the saved FPS values. It skips recorded winners before applying
+the limit for mGBA comparisons. Add `--record` to log new wins so subsequent
+runs advance through the list. The CSV is a historical snapshot and stays
+fixed between runs. `--slowest` replaces `--count` and `--random`.
+
+```bash
 python3 scripts/bench.py ~/Games/gba --count 10 --random --record
 ```
 
@@ -113,8 +125,9 @@ python3 scripts/bench.py ~/Games/gba --count 10 --random --record
 random sampling, and benchmarks each remaining ROM image once. It appends a
 win to the checkout's local `.bench-wins.jsonl` when Zaza's median-based FPS
 strictly exceeds mGBA's. SHA-256 also recognizes renamed copies. Random mGBA
-comparisons skip recorded winners even without `--record`. Omit both
-`--record` and `--random` to remeasure recorded winners. The record accumulates
+comparisons skip recorded winners even without `--record`. Use explicit ROM
+paths without `--record`, `--random` or `--slowest` to remeasure recorded
+winners. The record accumulates
 wins across builds and benchmark settings. Move it aside to start a fresh
 pass under a single configuration. Comparisons using `--baseline` do not use
 the record.
@@ -133,9 +146,11 @@ baseline. Both emulators use the bundled emibios image by default. Pass
 The runner needs Python 3, the Zig version pinned in `build.zig.zon`, CMake,
 a native C toolchain, and a sibling `../mgba` checkout. It builds Zaza
 `ReleaseFast` and mGBA `Release` with `BUILD_PERF=ON` under
-`.zig-cache/bench/`. Each ROM runs with a fresh temporary configuration
-directory. mGBA uses idle-loop detection. Use `--baseline /path/to/zaza-cli`
-to compare against an earlier Zaza build.
+`.zig-cache/bench/`. The benchmark Zaza binary embeds the fixed revision label
+`benchmark` so unrelated Git changes preserve Zig's compile cache. Each ROM
+runs with a fresh temporary configuration directory. mGBA uses idle-loop
+detection. Use `--baseline /path/to/zaza-cli` to compare against an earlier
+Zaza build.
 
 Pass `--zaza /path/to/zaza-cli` to benchmark an existing candidate executable against mGBA or the selected baseline.
 

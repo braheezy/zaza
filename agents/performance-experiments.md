@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Back Track | Batching opaque and transparent ARM halfword copies raised opening throughput from 1,791 to 4,743 FPS against mGBA's 2,541. [Profile, timings, and first-level replay](performance-experiments-archive.md#counted-arm-halfword-copies-in-back-track) |
 | SEGA Smash Pack | Following a Thumb call inside the VBlank wait raised opening throughput from 2,296 to 5,813 FPS against mGBA’s 4,128. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
 | Mario Golf – Advance Tour | Batching the three pitch-dependent PCM variants raised opening throughput from 2,687 to 3,352 FPS against mGBA’s 3,919. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
 | Madden NFL 2004 | Batching the EEPROM ready wait raised opening throughput from 4,888 to 5,675 FPS against mGBA’s 6,166. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |

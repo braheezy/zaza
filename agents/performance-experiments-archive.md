@@ -7038,3 +7038,50 @@ race with a frame-aligned reference replay.
 [Opening output checks](../.zig-cache/bench/last-four/verify-strides.log) ·
 [Gameplay inputs](../.zig-cache/bench/last-four/input) ·
 [Gameplay trials and output checks](../.zig-cache/bench/last-four/play-strides.log)
+
+## Counted ARM halfword copies in Back Track
+
+Back Track (USA, Europe), SHA-256
+`8878bfc3c6c5eacfc0c9e2a90d7c97068046376b93c50a5a0d5d1ec6d04eef94`,
+spent 5,336 of 7,548 guest-attributed samples in two IWRAM blitters during
+the first 3,000 display frames. The loop at `0x030001BC` copies every
+halfword from cartridge ROM to VRAM. The loop at `0x030001FC` tests the
+halfword for zero and preserves the destination for transparent pixels.
+Both are busiest in the animated menu and attract sequence.
+
+The shared mapped ARM runner recognizes the instruction encodings and checks
+the live loop, distinct registers, cartridge and VRAM bounds, remaining
+iterations, and device deadline. Each IWRAM opcode fetch breaks the cartridge
+data sequence, so the batch charges a nonsequential Game Pak read and a load
+completion cycle per halfword. The masked variant charges a VRAM write only
+when its condition passes. The last subtraction supplies the guest flags.
+Timed single-step tests compare the resulting CPU, pipeline, and bus state
+across two WAITCNT settings and a VRAM bank boundary.
+
+Six warmed 3,000-frame runs per emulator rotated the order of stock Zaza,
+candidate Zaza, and mGBA. Median wall throughput was 1,791, 4,743, and
+2,541 FPS respectively. The candidate reached 1.87× mGBA and gained 165.5%
+in the median paired throughput comparison. Both cores used software video
+and the bundled BIOS. Six of ten cross-emulator framebuffer checkpoints
+agreed at GBA color depth. The other checkpoints include different frames of
+the animated opening and attract sequence. Stock and candidate Zaza agreed
+at all 30 opening checkpoints and produced byte-identical final BMP and WAV.
+Golden Sun and Street Racing Syndicate matched those same checks and changed
+by −0.82% and −0.22% in paired throughput.
+
+In a scripted first-level run, the two copies accounted for 176 of 1,316
+guest-attributed samples in frames 1,400–2,230. Over six alternating trials in
+that window, stock and candidate reached 1,811 and 2,037 FPS, a paired gain
+of 12.4%. Seven framebuffer checkpoints, the final BMP and the full WAV
+matched. The largest group was the fixed-point texture column at
+`0x0300040C–0x03000420`, with 344 samples. It reads indexed byte samples and
+writes duplicated pixels at 240-byte VRAM strides. Profile that loop in a
+frame-aligned first-level comparison.
+
+[Opening profile](../.zig-cache/bench/back-track/profile.log) ·
+[Opening checkpoints against mGBA](../.zig-cache/bench/back-track/captures.log) ·
+[Opening and control timings](../.zig-cache/bench/back-track/bench.log) ·
+[Opening and control output checks](../.zig-cache/bench/back-track/verify.log) ·
+[First-level input](../.zig-cache/bench/back-track/gameplay/input.txt) ·
+[First-level profile](../.zig-cache/bench/back-track/profile-play.log) ·
+[First-level timings and output checks](../.zig-cache/bench/back-track/play.log)

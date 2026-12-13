@@ -41,7 +41,8 @@ pub fn build(b: *Build) void {
     cli_step.dependOn(notices);
     const build_info = b.addOptions();
     var git_status: u8 = undefined;
-    const revision = b.runAllowFail(&.{ "git", "describe", "--always", "--dirty" }, &git_status, .ignore) catch "unknown";
+    const revision = b.option([]const u8, "build-revision", "Override the Git revision in build metadata") orelse
+        b.runAllowFail(&.{ "git", "describe", "--always", "--dirty" }, &git_status, .ignore) catch "unknown";
     build_info.addOption([]const u8, "revision", std.mem.trimEnd(u8, revision, "\r\n"));
     build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);

@@ -1138,8 +1138,22 @@ noinline fn runMappedArmLoop(
                     run.cycles += @call(.never_inline, runArmRamTransfer, .{
                         self, bus, word, true, data_budget,
                     }) orelse {
-                        const vcount_poll = @import("arm_vcount_poll.zig");
                         if (region != .iwram) break;
+                        if (unbanked and word & halfword_copy.postindexed_load_mask == halfword_copy.postindexed_load) {
+                            const copied = halfword_copy.repeat(
+                                self,
+                                bus,
+                                queue,
+                                limit - run.steps,
+                                budget - run.cycles,
+                            );
+                            if (copied.steps != 0) {
+                                run.steps += copied.steps;
+                                run.cycles += copied.cycles;
+                                continue;
+                            }
+                        }
+                        const vcount_poll = @import("arm_vcount_poll.zig");
                         if (word & vcount_poll.load_mask != vcount_poll.load_opcode) break;
                         const polled = vcount_poll.repeat(
                             self,
