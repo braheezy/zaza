@@ -721,6 +721,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
 // Each slot watches an aligned RAM word or the individual LCD register read by the loop.
 const PollOperands = struct {
     addresses: [2]u32 = .{ 0, 0 },
+    high_register: ?u4 = null,
     cacheable: bool = true,
 
     fn observe(self: *PollOperands, address: u32) void {
@@ -732,6 +733,14 @@ const PollOperands = struct {
             }
         }
         self.cacheable = false;
+    }
+
+    fn observeHigh(self: *PollOperands, register: u4) void {
+        if (self.high_register) |previous| {
+            if (previous != register) self.cacheable = false;
+        } else {
+            self.high_register = register;
+        }
     }
 
     inline fn sample(address: u32, bus: anytype) u32 {
@@ -753,7 +762,10 @@ pub const PollCache = struct {
     entries: [slot_count]Entry = undefined,
 
     pub const Entry = struct {
+        const HighOperand = struct { register: u4, value: u32 };
+
         registers: [8]u32,
+        high_operand: ?HighOperand,
         flags: u32,
         pipeline: ?[2]u32,
         fifo: timing.CartridgePrefetch,
@@ -807,6 +819,10 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
         bus.next_rom_data_address == entry.next_rom_data_address and
         std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
         std.mem.eql(u32, self.registers[0..8], &entry.registers) and
+        (if (entry.high_operand) |operand|
+            self.readRegister(operand.register) == operand.value
+        else
+            true) and
         (entry.addresses[0] == 0 or bus.peekPollOperand(entry.addresses[0]) == entry.values[0]) and
         (entry.addresses[1] == 0 or bus.peekPollOperand(entry.addresses[1]) == entry.values[1]))
     {
@@ -935,6 +951,10 @@ noinline fn learnThumbPoll(
                 cache.pcs[slot] = start_pc;
                 entry.* = .{
                     .registers = registers,
+                    .high_operand = if (watched.high_register) |register|
+                        .{ .register = register, .value = self.readRegister(register) }
+                    else
+                        null,
                     .flags = flags,
                     .pipeline = pipeline,
                     .fifo = fifo,
@@ -987,10 +1007,11 @@ noinline fn learnThumbPoll(
     return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
 }
 
-// Polls admit low-register arithmetic, NOP, direct branches and side-effect-free loads.
-inline fn pollOperation(op: u16) enum { compute, load, other } {
+// A poll may read a high register, while all writable operands stay in the low bank.
+inline fn pollOperation(op: u16) enum { compute, move_high, load, other } {
     return switch (op) {
         0x0000...0x43FF, 0x46C0, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
+        0x4640...0x4677 => .move_high, // MOV low register, r8-r14.
         0x4800...0x4FFF, 0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
         else => .other,
     };
@@ -1000,6 +1021,10 @@ inline fn pollOperation(op: u16) enum { compute, load, other } {
 // A rejected instruction is left queued for the normal timed interpreter.
 inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *PollOperands) bool {
     switch (pollOperation(op)) {
+        .move_high => {
+            watched.observeHigh(@truncate(op >> 3));
+            stepThumb(self, bus, op);
+        },
         .compute => {
             // BLE and BLS encode the ordered backedges accepted by the record scanner.
             // Other branches and loop lengths stay on the normal poll-learning path.

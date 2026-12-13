@@ -29,6 +29,10 @@ def rom_digest(rom):
     return digest.hexdigest()
 
 
+def win_digests(record):
+    return {json.loads(line)["sha256"] for line in record}
+
+
 def recorded_wins():
     try:
         record = WIN_RECORD.open(encoding="utf-8")
@@ -36,14 +40,16 @@ def recorded_wins():
         return set()
     with record:
         fcntl.flock(record, fcntl.LOCK_SH)
-        return {json.loads(line)["sha256"] for line in record}
+        return win_digests(record)
 
 
 def record_win(rom, digest, frames, fps):
     entry = {"rom": rom.name, "sha256": digest, "frames": frames, "fps": fps}
-    with WIN_RECORD.open("a", encoding="utf-8") as record:
+    with WIN_RECORD.open("a+", encoding="utf-8") as record:
         fcntl.flock(record, fcntl.LOCK_EX)
-        record.write(json.dumps(entry) + "\n")
+        record.seek(0)
+        if digest not in win_digests(record):
+            record.write(json.dumps(entry) + "\n")
 
 
 def interactive_glow():
@@ -130,7 +136,7 @@ def main():
                         help="ROM paths or directories to search recursively for .gba files")
     parser.add_argument("--count", type=int, metavar="N", help="benchmark at most N ROMs")
     parser.add_argument("--random", action="store_true", help="sample ROMs in random order without replacement")
-    parser.add_argument("--record", action="store_true", help="record ROMs where Zaza beats mGBA")
+    parser.add_argument("--record", action="store_true", help="skip recorded wins and record new wins against mGBA")
     parser.add_argument("--rom-list", type=Path, metavar="FILE",
                         help="read one ROM path per line, relative to FILE")
     parser.add_argument("--frames", type=int, default=3000,
@@ -171,23 +177,26 @@ def main():
     if missing:
         parser.error("missing ROMs:\n  " + "\n  ".join(missing))
     if args.random:
-        candidates = list(dict.fromkeys(rom.resolve() for rom in roms))
-        if not args.baseline:
-            try:
-                wins = recorded_wins()
-                if wins or args.record:
-                    unseen = {}
-                    for rom in candidates:
-                        digest = rom_digest(rom)
-                        if digest not in wins:
-                            unseen.setdefault(digest, rom)
-                    candidates = list(unseen.values())
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                parser.error(f"cannot filter recorded wins from {WIN_RECORD}: {error}")
-            if not candidates:
-                print("All selected ROMs already have a recorded win against mGBA.")
-                return
-        roms = random.sample(candidates, min(args.count or len(candidates), len(candidates)))
+        roms = list(dict.fromkeys(rom.resolve() for rom in roms))
+    digests = {}
+    if not args.baseline and (args.record or args.random):
+        try:
+            wins = recorded_wins()
+            if wins or args.record:
+                seen = wins.copy()
+                for rom in dict.fromkeys(roms):
+                    digest = rom_digest(rom)
+                    if digest not in seen:
+                        seen.add(digest)
+                        digests[rom] = digest
+                roms = list(digests)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(f"cannot filter recorded wins from {WIN_RECORD}: {error}")
+        if not roms:
+            print("All selected ROMs already have a recorded win against mGBA.")
+            return
+    if args.random:
+        roms = random.sample(roms, min(args.count or len(roms), len(roms)))
     elif args.count is not None:
         roms = roms[:args.count]
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None
@@ -206,12 +215,11 @@ def main():
     for index, rom in enumerate(roms, 1):
         print(f"[{index}/{len(roms)}] {rom.name} · {frames:,} frames per run", file=sys.stderr, flush=True)
         resolved_rom = rom.resolve(strict=True)
-        digest = rom_digest(resolved_rom) if args.record else None
         fps = benchmark(resolved_rom, frames, bios, binaries)
         if args.record and fps["Zaza"] > fps["mGBA"]:
             try:
-                record_win(rom, digest, frames, fps)
-            except OSError as error:
+                record_win(rom, digests[rom], frames, fps)
+            except (OSError, ValueError, KeyError, TypeError) as error:
                 parser.error(f"cannot write benchmark win to {WIN_RECORD}: {error}")
         title = markdown_label(rom.stem) if glow else " ".join(rom.stem.splitlines()).replace("|", r"\|")
         ratio = fps["Zaza"] / fps[reference]

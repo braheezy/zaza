@@ -109,11 +109,12 @@ Directory inputs include nested files with a case-insensitive `.gba` extension, 
 python3 scripts/bench.py ~/Games/gba --count 10 --random --record
 ```
 
-`--record` appends each completed win to the checkout's local
-`.bench-wins.jsonl` when Zaza's median-based FPS strictly exceeds mGBA's.
-Random mGBA comparisons skip recorded ROMs by SHA-256 before applying
-`--count`, even without `--record`. This also recognizes renamed copies.
-Run without `--random` to remeasure recorded ROMs. The record accumulates
+`--record` skips recorded winners by SHA-256 before applying `--count` or
+random sampling, and benchmarks each remaining ROM image once. It appends a
+win to the checkout's local `.bench-wins.jsonl` when Zaza's median-based FPS
+strictly exceeds mGBA's. SHA-256 also recognizes renamed copies. Random mGBA
+comparisons skip recorded winners even without `--record`. Omit both
+`--record` and `--random` to remeasure recorded winners. The record accumulates
 wins across builds and benchmark settings. Move it aside to start a fresh
 pass under a single configuration. Comparisons using `--baseline` do not use
 the record.

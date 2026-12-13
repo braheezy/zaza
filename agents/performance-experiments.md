@@ -18,6 +18,10 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Medal of Honor – Underground | Recognizing a Thumb RAM flag poll raised opening throughput from 2,499 to 16,693 FPS against mGBA’s 17,659. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
+| Rocky | Batching signed cartridge samples into two accumulators raised opening throughput from 3,382 to 7,238 FPS against mGBA’s 5,194. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
+| Fear Factor – Unleashed | Keeping PC-relative branches in the ARM runner and batching a Thumb timer wait raised opening throughput from 2,036 to 2,594 FPS against mGBA’s 3,089. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
+| Barbie Horse Adventures – Blue Ribbon Race | Batching unrolled ARM quotient steps raised opening throughput from 1,582 to 1,654 FPS against mGBA’s 2,246. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
 | Aggressive Inline | Keeping ARM cartridge bursts in the mapped runner and vectorizing OBJ-only window masks raised opening throughput from 2,736 to 2,866 FPS against mGBA's 3,825. [Profiles and trials](performance-experiments-archive.md#arm-bursts-and-display-composition-in-aggressive-inline) |
 | Rapala Pro Fishing | Batching saturated ARM PCM mixing raised opening throughput from 5,753 to 10,150 FPS against mGBA's 7,976. The scripted Lake Castaic route gained 28.7%. [Profile, timings and replay](performance-experiments-archive.md#saturated-arm-sample-mixing-in-rapala-pro-fishing) |
 | Dragon Ball Z – Buu’s Fury | Batching ARM back-references and bit-buffer reads raised opening throughput from 2,512 to 3,803 FPS against mGBA's 3,624. [Profile and timings](performance-experiments-archive.md#arm-decompression-in-dragon-ball-z--buus-fury) |

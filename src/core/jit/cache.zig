@@ -63,6 +63,13 @@ pub const Cache = struct {
     }
 
     pub noinline fn discover(c: *Cache, bus: anytype, pc: u32, q: [2]u32, slot: usize) void {
+        const voices = @import("../arm_stereo_voices.zig");
+        // Keep the loop entry queued for the mapped voice batch.
+        if (voices.starts(q) and voices.matches(bus, pc)) {
+            c.rejected[slot] = q;
+            c.tags[slot] = rejected_tag;
+            return;
+        }
         if ((trace.mayStart(q[0]) or @import("sample_loop.zig").starts(q)) and c.discoverTrace(bus, pc, q, slot)) return;
         c.discoverOrdinary(bus, pc, q, slot);
     }

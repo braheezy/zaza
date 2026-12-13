@@ -6851,3 +6851,95 @@ scanline setup at `0x030035FC–0x030036B0` for the next CPU profile.
 [Hometown Backyard timing and output checks](../.zig-cache/bench/inline/play-window.log) ·
 [Decoder first half](../.zig-cache/bench/inline/0-03006900-arm.asm) ·
 [Decoder second half](../.zig-cache/bench/inline/range-6a00.asm)
+
+## Interrupt waits, voice mixing, range decoding and division in four openings
+
+The stock Zaza build was `cfda478`. Each opening covered 3,000 frames
+from a fresh save with no keys pressed and the same emibios image.
+
+| ROM | SHA-256 |
+| --- | --- |
+| Medal of Honor – Underground (USA) | `6fe19b51a15fd8dbcaed0e836cf05600a7c35189df153af049adcbf4d945af03` |
+| Rocky (USA) | `d772fa74664726a4fa442b50820887b1409c759aef4beff1c96006731cc269ce` |
+| Fear Factor – Unleashed (USA) | `dc9fed8d1465bc27608e6815f9bf48be4b0dd93a9260dfbdfc49ec8e00fd2276` |
+| Barbie Horse Adventures – Blue Ribbon Race (USA) | `52c26ad39379d79b39a8f8b3cb5e6ef7f4ef74b710d192952d70708d40f68f27` |
+
+**Medal of Honor.** Turning off mGBA’s idle detection reduced its initial
+measurement from 17,113 to 3,394 FPS. The Thumb loop at `0x080035F6`
+reads an interrupt-updated halfword at `0x03000C78` and tests it against
+a mask held in `r10`. The Thumb polling runner now admits high-to-low
+register moves and checks the live high-register operand on cache hits.
+The existing quiet-scanline batching can then carry the wait through
+scanlines on which neither interrupts nor DMA can change the flag.
+
+**Rocky.** The IWRAM loop at `0x03000060–0x03000098` accounted for 1,003
+of 1,374 attributed samples. Each active voice contributes one signed
+cartridge sample to both channels using independent gains. Batching
+checks the live loop and voice records, preserves both multiply timings
+and phase writes, and hands end-of-sample cases back to the interpreter.
+
+**Fear Factor.** Most samples were in an ARM range decoder. The
+conditional `ADD` and `SUB` instructions that write PC relative to the
+instruction address now stay in the mapped runner with the normal
+pipeline refill cost. A separate Thumb Timer 3 threshold wait at
+`0x0800865C–0x08008660` can advance to the next relevant counter or device
+event while charging the original instructions.
+
+**Barbie Horse Adventures.** The unrolled quotient steps around
+`0x03000770–0x030008F0` accounted for about 500 of 4,093 attributed
+samples. Validated `CMP`/`ADC`/`SUBHS` triplets advance as a group,
+preserving the partial quotient, remainder, final comparison flags,
+and the exact number of instructions and cycles.
+
+Probing for both ARM batches on every mapped iteration cost 4.3% of CPU
+throughput in Aggressive Inline and 5.4% in Buu’s Fury. Checking the
+division at taken branches and the mixer in the transfer handler cut the
+losses to 1.2% and 0.3%. Rocky fell back to stock throughput in this trial
+because the JIT consumed the first load. Native discovery now leaves the
+verified stereo loop to the mapped transfer handler.
+
+Six warmed and rotated trials measured median opening wall throughput.
+
+| Opening | Stock Zaza FPS | Updated Zaza FPS | mGBA FPS | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| Medal of Honor | 2,499 | 16,693 | 17,659 | 0.95× |
+| Rocky | 3,382 | 7,238 | 5,194 | 1.39× |
+| Fear Factor | 2,036 | 2,594 | 3,089 | 0.84× |
+| Barbie Horse Adventures | 1,582 | 1,654 | 2,246 | 0.74× |
+
+At GBA color depth, all five sampled opening frames matched mGBA in
+Medal of Honor and Fear Factor. Rocky differed by 11 pixels at frame
+3,000. The first three Barbie checkpoints matched, while the later
+attract sequences differed at frames 1,600 and 3,000. Barbie’s
+cross-emulator ratio covers the full openings with those differences.
+
+Paired process CPU throughput changed by −1.08% in Aggressive Inline
+and −0.16% in Buu’s Fury with the final placement. All four openings
+and both controls matched stock Zaza at 30 framebuffer checkpoints and
+in the final BMP and full WAV. All 435 ReleaseFast tests passed.
+
+Gameplay timing starts after the scripted inputs reach each scene. Each
+window uses six warmed pairs, with the stock and updated builds ordered
+alternately. The end frame is exclusive.
+
+| Scene | Frames | Stock Zaza FPS | Updated Zaza FPS | Paired change |
+| --- | --- | ---: | ---: | ---: |
+| Medal of Honor first mission | 2,910–3,620 | 1,933 | 1,932 | +0.24% |
+| Rocky pad training | 4,200–5,780 | 5,718 | 7,236 | +26.65% |
+| Fear Factor train-track stunt | 7,455–8,020 | 4,094 | 4,068 | −0.70% |
+| Barbie Horse Adventures riding route | 2,500–4,100 | 1,181 | 1,267 | +7.24% |
+
+Each route matched at seven framebuffer checkpoints and in the final
+BMP and full WAV. Profile the riding route around the indexed vertex
+loads and shading at `0x03002F88–0x03002FDC` to see how much of its
+remaining cost is in the renderer.
+
+[Initial opening controls](../.zig-cache/bench/four-openings/baseline.log) ·
+[Guest samples](../.zig-cache/bench/four-openings/guest.log) ·
+[Reference checkpoints](../.zig-cache/bench/four-openings/reference.log) ·
+[Per-iteration probe trial](../.zig-cache/bench/four-openings/bench-combined.log) ·
+[Transfer and branch trial](../.zig-cache/bench/four-openings/bench-ordered.log) ·
+[Final opening trials](../.zig-cache/bench/four-openings/bench-voice-discovery.log) ·
+[Opening output checks](../.zig-cache/bench/four-openings/verify-voice-discovery.log) ·
+[Gameplay inputs](../.zig-cache/bench/four-openings/input) ·
+[Gameplay output checks and trials](../.zig-cache/bench/four-openings/play-voice-discovery.log)

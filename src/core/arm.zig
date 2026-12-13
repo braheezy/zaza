@@ -689,6 +689,8 @@ noinline fn runMappedArmLoop(
     const dual_sample = @import("arm_dual_sample_mix.zig");
     const vertex = @import("arm_vertex_transform.zig");
     const byte_stream = @import("arm_byte_stream.zig");
+    const division = @import("arm_bios_div.zig");
+    const voices = @import("arm_stereo_voices.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
@@ -932,6 +934,16 @@ noinline fn runMappedArmLoop(
                     );
                     run.steps += mixed.steps;
                     run.cycles += mixed.cycles;
+                } else if (region == .iwram and unbanked and division.startsUnrolled(queue)) {
+                    const part = division.unrolled(
+                        self,
+                        bus,
+                        &queue,
+                        limit - run.steps,
+                        budget - run.cycles,
+                    );
+                    run.steps += part.steps;
+                    run.cycles += part.cycles;
                 } else if (region == .ewram and word == interpolation.backedge) {
                     const mixed = interpolation.repeat(
                         self,
@@ -957,6 +969,12 @@ noinline fn runMappedArmLoop(
             }
         } else if (word & 0x0C00_0000 == 0x0400_0000) {
             if (execute) {
+                if (region == .iwram and unbanked and voices.starts(queue)) {
+                    const mixed = voices.mix(self, bus, limit - run.steps, budget - run.cycles);
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
+                    if (mixed.steps != 0) continue;
+                }
                 // A word-indexed jump can refill the local queue and keep the current cycle budget.
                 if (region == .iwram and indexed_jumps and word & 0x0FF0_FFF0 == 0x0790_F100) {
                     if (budget - run.cycles < iwram_load_pc_cycles) break;
@@ -990,9 +1008,16 @@ noinline fn runMappedArmLoop(
         } else if (decodeArmDataProcessing(word) catch break) |decoded| {
             if (execute) {
                 if (decoded.destination == program_counter) {
-                    // An unshifted MOV to PC refills ARM without exchanging instruction sets.
-                    if (word & 0x0fff_fff0 != 0x01a0_f000 or budget - run.cycles < 3 * fetch_cycles) break;
-                    const target = self.readRegister(@truncate(word)) & ~@as(u32, 3);
+                    // These unflagged PC writes refill ARM in the same instruction set.
+                    const raw = if (word & 0x0fff_fff0 == 0x01a0_f000)
+                        self.readRegister(@truncate(word))
+                    else switch (word & 0x0fff_f000) {
+                        0x028f_f000 => (pc +% 8) +% armImmediateValue(@truncate(word)),
+                        0x024f_f000 => (pc +% 8) -% armImmediateValue(@truncate(word)),
+                        else => break,
+                    };
+                    const target = raw & ~@as(u32, 3);
+                    if (budget - run.cycles < 3 * fetch_cycles) break;
                     if (!code.contains(target) or !code.contains(target +% 4)) break;
                     queue = .{ code.read(u32, target), code.read(u32, target + 4) };
                     self.instruction_address = target;
@@ -2462,5 +2487,39 @@ test "IWRAM ARM cartridge register loads match the timed bus burst" {
         bus.advanceWithinDisplayInterval(run.cycles);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
+}
+
+test "Mapped ARM PC-relative addition and subtraction refill at the timed target" {
+    const Bus = @import("bus.zig");
+    const Machine = @import("machine.zig");
+    const Case = struct { word: u32, flags: u32, target: u32 };
+    const cases = [_]Case{
+        .{ .word = 0x228f_f004, .flags = 1 << 29, .target = 0x10c },
+        .{ .word = 0x324f_f00c, .flags = 0, .target = 0x0fc },
+        .{ .word = 0x324f_f00c, .flags = 1 << 29, .target = 0x104 },
+    };
+    for (cases) |case| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        bus.writeData(u32, pc, case.word);
+        bus.writeData(u32, Bus.iwram_base + case.target, 0xe3a0_1001);
+        machine.cpu.cpsr = 0x1f | case.flags;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const mapping = bus.codeMapping(.iwram);
+        const run = machine.cpu.runMappedArm(bus, mapping, 1, budget, false);
+        try std.testing.expectEqual(1, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqual(Bus.iwram_base + case.target, machine.cpu.instruction_address);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
     }
 }

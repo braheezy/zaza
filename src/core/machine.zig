@@ -492,7 +492,7 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
                 else if (queue[1] & 0xffc0 == 0x0400)
                     try self.repeatThumbWideTimerPoll(limit - count, queue)
                 else if (queue[1] & 0xffc0 == 0x4280)
-                    try self.repeatCascadePoll(.thumb, limit - count, queue)
+                    try self.repeatTimerComparePoll(.thumb, limit - count, queue)
                 else
                     0;
                 if (polled != 0) {
@@ -1052,8 +1052,13 @@ noinline fn repeatArmShortPoll(self: *Machine, limit: usize) !usize {
     return @intCast(steps * (1 + repeats));
 }
 
-/// Batch a cascaded timer poll before the next overflow can change its value.
-noinline fn repeatCascadePoll(self: *Machine, comptime mode: InstructionMode, limit: usize, queue: [2]u32) !usize {
+/// Batch comparisons against a cascaded counter or an unsigned clock-driven counter.
+noinline fn repeatTimerComparePoll(
+    self: *Machine,
+    comptime mode: InstructionMode,
+    limit: usize,
+    queue: [2]u32,
+) !usize {
     const std = @import("std");
     const cpu = &self.cpu;
     const bus = &self.bus;
@@ -1085,12 +1090,16 @@ noinline fn repeatCascadePoll(self: *Machine, comptime mode: InstructionMode, li
     const address = cpu.readRegister(base);
     const timer_offset = address -% Timers.base;
     if (timer_offset >= 16 or timer_offset & 3 != 0) return 0;
-    if (bus.timers.channels[timer_offset / 4].control & 0x84 != 0x84) return 0;
+    const timer: u2 = @intCast(timer_offset / 4);
+    const control = bus.timers.channels[timer].control;
     const code = bus.rom[offset..][0 .. steps * size];
+    const branch = std.mem.readInt(Word, code[2 * size .. 3 * size], .little);
+    const cascaded = control & 0x84 == 0x84;
+    const unsigned = mode == .thumb and branch == 0xd8fc; // BHI to LDRH.
+    const signed_branch: Word = if (mode == .arm) 0xcaff_fffc else 0xdcfc;
+    if (control & 0x80 == 0 or (!unsigned and (!cascaded or branch != signed_branch))) return 0;
     if (std.mem.readInt(Word, code[0..size], .little) != load or
-        std.mem.readInt(Word, code[size .. 2 * size], .little) != compare or
-        std.mem.readInt(Word, code[2 * size .. 3 * size], .little) !=
-            (if (mode == .arm) @as(Word, 0xcaff_fffc) else 0xdcfc)) return 0; // BGT to LDRH.
+        std.mem.readInt(Word, code[size .. 2 * size], .little) != compare) return 0;
 
     const started = self.elapsed_cycles;
     const fifo = bus.cartridge_prefetch;
@@ -1103,7 +1112,19 @@ noinline fn repeatCascadePoll(self: *Machine, comptime mode: InstructionMode, li
         !std.meta.eql(fifo, bus.cartridge_prefetch)) return steps;
 
     const period = self.elapsed_cycles - started;
-    const repeats = @min((limit - steps) / steps, (budget - period - 1) / period);
+    var remaining = budget - period;
+    if (!cascaded) {
+        const bound = cpu.readRegister(threshold);
+        const counter = bus.timers.channels[timer].counter;
+        if (bound <= counter) return steps;
+        if (bound <= std.math.maxInt(u16)) {
+            const ticks: u16 = @intCast(bound - counter);
+            const pending = bus.deferred_cycles - bus.timer_elapsed;
+            const until_exit = bus.timers.cyclesUntilTicks(timer, ticks) -| pending;
+            remaining = @min(remaining, until_exit);
+        }
+    }
+    const repeats = @min((limit - steps) / steps, (remaining -| 1) / period);
     return self.finishTimerPoll(mode, steps, 1, .{
         .deadline = deadline,
         .period = period,
@@ -1187,7 +1208,7 @@ fn runArmInterval(self: *Machine, limit: usize, mapping: ?Bus.CodeRegion, compti
                 (load == 0xe1d0_00b0 or load == 0xe590_0000))
                 try self.repeatArmShortPoll(limit - count)
             else if (next[0] & 0xfff0_0fff == 0xe1d0_00b0 and next[1] & 0xfff0_fff0 == 0xe150_0000)
-                try self.repeatCascadePoll(.arm, limit - count, next)
+                try self.repeatTimerComparePoll(.arm, limit - count, next)
             else
                 0;
             if (polled != 0) {
@@ -6508,4 +6529,80 @@ test "2x affine presentation samples tile detail per scanline without changing n
     bus.greenswap = 1;
     m.renderAtHBlank(timing.hblank_start + 2 * timing.cycles_per_line);
     try std.testing.expect(!samples.rows.isSet(2));
+}
+
+test "Thumb RAM polls recheck a high register used as the mask" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x29, 0x88, // LDRH r1, [r5].
+        0x50, 0x46, // MOV r0, r10.
+        0x08, 0x40, // ANDS r0, r1.
+        0x00, 0x28, // CMP r0, #0.
+        0xfa, 0xd0, // BEQ to LDRH.
+        0x2a, 0x24, // MOVS r4, #42.
+        0xfe, 0xe7, // B to self.
+        0xc0, 0x46,
+    };
+    var machine: Machine = undefined;
+    machine.initCartridge(&rom);
+    machine.bus.writeData(u16, Bus.iwram_base, 2);
+    machine.cpu.registers[5] = Bus.iwram_base;
+    machine.cpu.registers[10] = 1;
+    machine.cpu.cpsr |= Cpu.thumb_bit;
+    machine.cpu.pipeline = machine.bus.fetchThumbPair(Bus.rom_base);
+    var reference = machine;
+    var cache: BatchCache(.standard) = .{};
+
+    for (0..2) |_| {
+        const count = try machine.stepBatchCached(25, .standard, &cache);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+    try std.testing.expect(std.mem.indexOfScalar(u32, &cache.thumb.pcs, Bus.rom_base) != null);
+
+    machine.cpu.registers[10] = 2;
+    reference.cpu.registers[10] = 2;
+    const count = try machine.stepBatchCached(6, .standard, &cache);
+    for (0..count) |_| try reference.stepTimed();
+    try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[4]);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+}
+
+test "Unsigned Thumb timer compare polls stop at the threshold bus beat" {
+    const std = @import("std");
+    const words = [_]u16{
+        0x8839, // LDRH r1, [r7].
+        0x4288, // CMP r0, r1.
+        0xd8fc, // BHI to LDRH.
+        0x252a, // MOVS r5, #42.
+        0xe7fe, // B to self.
+        0x46c0,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(std.mem.asBytes(&words));
+        const bus = &machine.bus;
+        const address = Timers.base + 12;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        bus.timers.write(u32, address, 0x0081_bff0);
+        machine.cpu.registers[0] = 0xc000;
+        machine.cpu.registers[7] = address;
+        machine.cpu.cpsr |= Cpu.thumb_bit;
+        machine.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        var reference = machine;
+        var longest: usize = 0;
+        for (0..64) |_| {
+            const count = try machine.stepBatch(99);
+            longest = @max(longest, count);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            if (machine.cpu.registers[5] == 42) break;
+        } else return error.ThresholdNotObserved;
+        try std.testing.expect(longest > words.len);
+    }
 }
