@@ -3209,6 +3209,66 @@ test "EEPROM polling yields to a cartridge minute IRQ" {
     try std.testing.expectEqual(@as(u32, 0x18), batched.cpu.instruction_address);
 }
 
+test "EEPROM ready loops with a RAM abort flag batch only while the write is busy" {
+    const std = @import("std");
+    const rom = [_]u16{
+        0x8808, 0x4018, 0x2800, 0xd108, // LDRH, ANDS, CMP, BNE.
+        0x7810, 0x2800, 0xd0f8, // LDRB, CMP, BEQ.
+        0x242b, 0xe7fe, // Aborted.
+        0x46c0, 0x46c0,
+        0x46c0, 0x46c0,
+        0x242a, 0xe7fe, 0x46c0, // Ready.
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(std.mem.asBytes(&rom));
+        const bus = &machine.bus;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        bus.save.kind = .eeprom512;
+        bus.save.eeprom.busy_cycles = 612;
+        machine.cpu.registers[1] = 0x0d00_0000;
+        machine.cpu.registers[2] = Bus.ewram_base;
+        machine.cpu.registers[3] = 1;
+        machine.cpu.cpsr |= Cpu.thumb_bit;
+        machine.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        for (0..7) |_| try machine.stepTimed();
+        var reference = machine;
+        const run = @import("thumb.zig").runEepromPoll(
+            &machine.cpu,
+            bus,
+            bus.codeMapping(.rom),
+            140,
+            780,
+        );
+        try std.testing.expect(run.steps > 7);
+        machine.elapsed_cycles += run.cycles;
+        bus.advanceWithinDisplayInterval(run.cycles);
+        for (0..run.steps) |_| try reference.stepTimed();
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expect(bus.save.eeprom.busy_cycles > 0);
+
+        var aborted = machine;
+        aborted.bus.writeData(u8, Bus.ewram_base, 1);
+        var abort_reference = aborted;
+        for (0..5) |_| {
+            const count = try aborted.stepBatch(64);
+            for (0..count) |_| try abort_reference.stepTimed();
+            try std.testing.expectEqualDeep(abort_reference.cpu, aborted.cpu);
+            try std.testing.expectEqualDeep(abort_reference.bus, aborted.bus);
+            if (aborted.cpu.registers[4] == 43) break;
+        } else return error.EepromAbortNotObserved;
+        for (0..8) |_| {
+            const count = try machine.stepBatch(64);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            if (machine.cpu.registers[4] == 42) break;
+        } else return error.EepromReadyNotObserved;
+    }
+}
+
 test "cartridge Thumb status loads match timed reads across save completion and a new scanline" {
     const std = @import("std");
     const rom = [_]u8{
@@ -6569,6 +6629,49 @@ test "Thumb RAM polls recheck a high register used as the mask" {
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
     try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+}
+
+test "Called Thumb display polls preserve the link, status and event boundary" {
+    const std = @import("std");
+    const rom = [_]u8{
+        0x02, 0x48, // LDR r0, [pc, #8].
+        0x01, 0x88, // LDRH r1, [r0].
+        0x02, 0x20, // MOVS r0, #2 (HBlank).
+        0x08, 0x40, // ANDS r0, r1.
+        0x70, 0x47, // BX lr.
+        0xc0, 0x46,
+        0x04, 0x00, 0x00, 0x04, // DISPSTAT.
+        0xff, 0xf7, 0xf6, 0xff, // BL to the helper.
+        0x00, 0x28, // CMP r0, #0.
+        0xfb, 0xd0, // BEQ to the call.
+        0x2a, 0x24, // MOVS r4, #42.
+        0xfe, 0xe7, // B to self.
+        0xc0, 0x46,
+        0xc0, 0x46,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const caller = Bus.rom_base + 16;
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        machine.cpu.instruction_address = caller;
+        machine.cpu.cpsr |= Cpu.thumb_bit;
+        machine.cpu.pipeline = bus.fetchThumbPair(caller);
+        var reference = machine;
+        var cache: BatchCache(.standard) = .{};
+        var learned = false;
+        for (0..32) |_| {
+            const count = try machine.stepBatchCached(105, .standard, &cache);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            learned = learned or std.mem.indexOfScalar(u32, &cache.thumb.pcs, caller) != null;
+            if (machine.cpu.registers[4] == 42) break;
+        } else return error.DisplayEdgeNotObserved;
+        try std.testing.expect(learned);
+    }
 }
 
 test "Unsigned Thumb timer compare polls stop at the threshold bus beat" {

@@ -612,7 +612,70 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
 /// Continue past a status load when an EEPROM write has sent guest code into a polling loop.
 pub noinline fn runEepromPoll(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
     if (bus.rtcMinuteIrqEnabled()) return .{};
+    const wait = [_]u8{
+        0x08, 0x88, // LDRH r0,[r1].
+        0x18, 0x40, // ANDS r0,r3.
+        0x00, 0x28, // CMP r0,#0.
+        0x08, 0xd1, // BNE to the ready handler.
+        0x10, 0x78, // LDRB r0,[r2] reads the abort flag.
+        0x00, 0x28, // CMP r0,#0.
+        0xf8, 0xd0, // BEQ to the status read.
+    };
+    const steps = wait.len / 2;
+    const offset = @TypeOf(code).offset(self.instruction_address);
+    if (limit >= 2 * steps and bus.observed_read == null and
+        offset + wait.len + 4 <= code.bytes.len and
+        std.mem.eql(u8, code.bytes[offset..][0..wait.len], &wait))
+    {
+        const status = self.registers[1] & ~@as(u32, 1);
+        const flag_region = self.registers[2] >> 24;
+        if ((flag_region == 2 or flag_region == 3) and bus.save.containsEeprom(bus.rom.len, status))
+            return repeatEepromWait(self, bus, code, limit, deadline, steps);
+    }
     return streamRomThumb(self, bus, code, limit, deadline, false, true);
+}
+
+// The EEPROM flag and the RAM abort flag are stable through the bounded wait.
+noinline fn repeatEepromWait(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    limit: usize,
+    deadline: u64,
+    comptime steps: usize,
+) ThumbRun {
+    const pc = self.instruction_address;
+    const initial_r0 = self.registers[0];
+    const flags = self.cpsr;
+    const fifo = bus.cartridge_prefetch;
+    const nonsequential = bus.next_fetch_nonsequential;
+    const latch = bus.prefetch_word;
+    const rom_data = bus.next_rom_data_address;
+    const before_bus = bus.bus_cycles;
+    const before_internal = self.internal_cycles;
+    const before_rom = bus.rom_fetch_cycles;
+    const before_iwram = bus.iwram_data_cycles;
+    const before_ready = bus.save.eeprom.busy_cycles -| bus.deferred_cycles;
+    var run = streamRomThumb(self, bus, code, steps, deadline, false, true);
+    if (run.steps != steps or run.edge_cycles != 0 or run.cycles >= before_ready or
+        self.instruction_address != pc or
+        self.registers[0] != initial_r0 or self.cpsr != flags or
+        bus.next_fetch_nonsequential != nonsequential or bus.prefetch_word != latch or
+        bus.next_rom_data_address != rom_data or !std.meta.eql(bus.cartridge_prefetch, fifo))
+    {
+        return run;
+    }
+    const remaining = (@min(deadline, before_ready) -| 1) -| run.cycles;
+    const repeats = @min((limit - steps) / steps, remaining / run.cycles);
+    const internal = (self.internal_cycles - before_internal) * repeats;
+    self.internal_cycles += internal;
+    bus.cpu_internal_cycles += internal;
+    bus.bus_cycles += (bus.bus_cycles - before_bus) * repeats;
+    bus.rom_fetch_cycles += (bus.rom_fetch_cycles - before_rom) * repeats;
+    bus.iwram_data_cycles += (bus.iwram_data_cycles - before_iwram) * repeats;
+    run.cycles += run.cycles * repeats;
+    run.steps += steps * repeats;
+    return run;
 }
 
 inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool, comptime save_pending: bool) ThumbRun {
@@ -722,6 +785,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
 const PollOperands = struct {
     addresses: [2]u32 = .{ 0, 0 },
     high_register: ?u4 = null,
+    writes_link: bool = false,
     cacheable: bool = true,
 
     fn observe(self: *PollOperands, address: u32) void {
@@ -844,7 +908,10 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
         }
     }
     const queue = self.pipeline orelse return .{};
-    if (pollOperation(@truncate(queue[0])) == .other) return .{};
+    const op: u16 = @truncate(queue[0]);
+    const operation = pollOperation(op);
+    if (operation == .other) return .{};
+    if (operation == .link and !pollLinkInCartridge(self, code, op)) return .{};
     if (queue[0] & 0xf800 == 0x4800) {
         const tag = &cache.literal_paths[(start_pc >> 1) % cache.literal_paths.len];
         if (tag.* & ~@as(u32, 1) != start_pc) {
@@ -852,7 +919,9 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
             const forward = off < code.bytes.len and onlyForwardPollPaths(code.bytes[off..]);
             tag.* = start_pc | @intFromBool(forward);
         }
-        if (tag.* & 1 != 0) return .{};
+        if (tag.* & 1 != 0 and !pollCallReturnsTo(code, self.readRegister(link_register))) {
+            return .{};
+        }
     }
     return learnThumbPoll(self, bus, code, limit, deadline, cache, slot);
 }
@@ -863,7 +932,8 @@ fn onlyForwardPollPaths(bytes: []const u8) bool {
     var furthest: usize = 0;
     for (0..@min(bytes.len / 2, scan_limit)) |i| {
         const op = std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little);
-        if (pollOperation(op) == .other) {
+        const operation = pollOperation(op);
+        if (operation == .other or operation == .link) {
             // A previous forward branch may skip this store or return.
             if (i >= furthest) return true;
         } else if (op >= 0xd000) {
@@ -889,6 +959,7 @@ noinline fn learnThumbPoll(
     const entry = &cache.entries[slot];
     var watched: PollOperands = .{};
     var registers = self.registers[0..8].*;
+    var link = self.readRegister(link_register);
     var flags = self.cpsr;
     var pipeline = self.pipeline;
     var fifo = bus.cartridge_prefetch;
@@ -925,7 +996,7 @@ noinline fn learnThumbPoll(
             }
         }
         const before = self.internal_cycles;
-        if (!stepReadOnlyThumb(self, bus, op, deadline - cycles, &watched)) break;
+        if (!stepReadOnlyThumb(self, bus, code, op, deadline - cycles, &watched)) break;
         const internal = self.internal_cycles - before;
         if (internal != 0) {
             bus.next_fetch_nonsequential = true;
@@ -940,6 +1011,7 @@ noinline fn learnThumbPoll(
         // repeats exactly until the first device event or instruction budget.
         if (self.instruction_address == start_pc and cycles < deadline and
             self.cpsr == flags and std.mem.eql(u32, self.registers[0..8], &registers) and
+            (!watched.writes_link or link == self.readRegister(link_register)) and
             std.meta.eql(self.pipeline, pipeline) and std.meta.eql(bus.cartridge_prefetch, fifo) and
             bus.next_fetch_nonsequential == nonsequential and bus.prefetch_word == latch and
             bus.next_rom_data_address == next_rom_data_address)
@@ -986,6 +1058,7 @@ noinline fn learnThumbPoll(
             watched = .{};
             // Entry flags and prefetch state may settle during the first iteration.
             registers = self.registers[0..8].*;
+            link = self.readRegister(link_register);
             flags = self.cpsr;
             pipeline = self.pipeline;
             fifo = bus.cartridge_prefetch;
@@ -1007,20 +1080,57 @@ noinline fn learnThumbPoll(
     return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
 }
 
-// A poll may read a high register, while all writable operands stay in the low bank.
-inline fn pollOperation(op: u16) enum { compute, move_high, load, other } {
+// Calls and returns are checked separately before changing the link register or PC.
+inline fn pollOperation(op: u16) enum { compute, move_high, load, link, other } {
     return switch (op) {
         0x0000...0x43FF, 0x46C0, 0xD000...0xDDFF, 0xE000...0xE7FF => .compute,
         0x4640...0x4677 => .move_high, // MOV low register, r8-r14.
+        0x4770, 0xF000...0xFFFF => .link, // BX LR and the halves of BL.
         0x4800...0x4FFF, 0x5600...0x5FFF, 0x6800...0x6FFF, 0x7800...0x7FFF, 0x8800...0x8FFF => .load,
         else => .other,
     };
 }
 
+// A tested subroutine result must branch back to the call on one of the outcomes.
+fn pollCallReturnsTo(code: anytype, address: u32) bool {
+    if (address & 1 == 0) return false;
+    const pc = address & ~@as(u32, 1);
+    if (!code.contains(pc -% 4) or !code.contains(pc +% 4)) return false;
+    const compare = code.read(u16, pc);
+    const branch = code.read(u16, pc + 2);
+    return compare & 0xf800 == 0x2800 and (branch == 0xd0fb or branch == 0xd1fb);
+}
+
+fn pollLinkInCartridge(self: *Cpu, code: anytype, op: u16) bool {
+    const pc = self.instruction_address;
+    return switch (op >> 11) {
+        0b11110 => self.pipeline.?[1] & 0xf800 == 0xf800 and pollCallReturnsTo(code, (pc +% 4) | 1),
+        0b11111 => blk: {
+            const target = thumbLinkTarget(self, op);
+            break :blk pollCallReturnsTo(code, (pc +% 2) | 1) and
+                code.contains(target) and code.contains(target +% 2);
+        },
+        else => pollCallReturnsTo(code, self.readRegister(link_register)),
+    };
+}
+
 // RAM and display status remain stable until the deadline in this read-only run.
 // A rejected instruction is left queued for the normal timed interpreter.
-inline fn stepReadOnlyThumb(self: *Cpu, bus: anytype, op: u16, cycles_left: u64, watched: *PollOperands) bool {
+inline fn stepReadOnlyThumb(
+    self: *Cpu,
+    bus: anytype,
+    code: anytype,
+    op: u16,
+    cycles_left: u64,
+    watched: *PollOperands,
+) bool {
     switch (pollOperation(op)) {
+        .link => {
+            if (!pollLinkInCartridge(self, code, op)) return false;
+            watched.observeHigh(link_register);
+            if (op != 0x4770) watched.writes_link = true;
+            stepThumb(self, bus, op);
+        },
         .move_high => {
             watched.observeHigh(@truncate(op >> 3));
             stepThumb(self, bus, op);

@@ -18,6 +18,10 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| SEGA Smash Pack | Following a Thumb call inside the VBlank wait raised opening throughput from 2,296 to 5,813 FPS against mGBA’s 4,128. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
+| Mario Golf – Advance Tour | Batching the three pitch-dependent PCM variants raised opening throughput from 2,687 to 3,352 FPS against mGBA’s 3,919. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
+| Madden NFL 2004 | Batching the EEPROM ready wait raised opening throughput from 4,888 to 5,675 FPS against mGBA’s 6,166. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
+| Drome Racers | Batching the VRAM spans after computed ARM branches raised opening throughput from 1,566 to 1,701 FPS against mGBA’s 2,291. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |
 | Medal of Honor – Underground | Recognizing a Thumb RAM flag poll raised opening throughput from 2,499 to 16,693 FPS against mGBA’s 17,659. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
 | Rocky | Batching signed cartridge samples into two accumulators raised opening throughput from 3,382 to 7,238 FPS against mGBA’s 5,194. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |
 | Fear Factor – Unleashed | Keeping PC-relative branches in the ARM runner and batching a Thumb timer wait raised opening throughput from 2,036 to 2,594 FPS against mGBA’s 3,089. [Profiles and replays](performance-experiments-archive.md#interrupt-waits-voice-mixing-range-decoding-and-division-in-four-openings) |

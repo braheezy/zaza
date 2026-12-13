@@ -1009,7 +1009,10 @@ noinline fn runMappedArmLoop(
             if (execute) {
                 if (decoded.destination == program_counter) {
                     // These unflagged PC writes refill ARM in the same instruction set.
-                    const raw = if (word & 0x0fff_fff0 == 0x01a0_f000)
+                    const indexed = word & 0x0fff_fff0 == 0x008f_f100;
+                    const raw = if (indexed)
+                        (pc +% 8) +% (self.readRegister(@truncate(word)) << 2)
+                    else if (word & 0x0fff_fff0 == 0x01a0_f000)
                         self.readRegister(@truncate(word))
                     else switch (word & 0x0fff_f000) {
                         0x028f_f000 => (pc +% 8) +% armImmediateValue(@truncate(word)),
@@ -1023,6 +1026,17 @@ noinline fn runMappedArmLoop(
                     self.instruction_address = target;
                     run.cycles += 3 * fetch_cycles;
                     run.steps += 1;
+                    if (region == .iwram and indexed and pack.startsFill(queue)) {
+                        const fill = pack.fill(
+                            self,
+                            bus,
+                            &queue,
+                            limit - run.steps,
+                            budget - run.cycles,
+                        );
+                        run.cycles += fill.cycles;
+                        run.steps += fill.steps;
+                    }
                     continue;
                 }
                 const extra: u64 = @intFromBool(decoded.registerShift());
@@ -1031,6 +1045,19 @@ noinline fn runMappedArmLoop(
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
+            const fractional_pcm = @import("arm_fractional_pcm.zig");
+            if (region == .iwram and unbanked and fractional_pcm.starts(queue)) {
+                const mixed = fractional_pcm.mix(
+                    self,
+                    bus,
+                    &queue,
+                    limit - run.steps,
+                    budget - run.cycles,
+                );
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
             if (region == .iwram and channel_mix.isChannelLoad(word) and (unbanked or self.mode() == .irq)) {
                 const mixed = channel_mix.mix(self, bus, &queue, limit - run.steps, budget - run.cycles);
                 run.steps += mixed.steps;

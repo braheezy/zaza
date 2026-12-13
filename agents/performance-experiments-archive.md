@@ -6943,3 +6943,98 @@ remaining cost is in the renderer.
 [Opening output checks](../.zig-cache/bench/four-openings/verify-voice-discovery.log) ·
 [Gameplay inputs](../.zig-cache/bench/four-openings/input) ·
 [Gameplay output checks and trials](../.zig-cache/bench/four-openings/play-voice-discovery.log)
+
+## Called display waits, ARM spans and cartridge polling in four openings
+
+The stock Zaza build was `89a6720`. Each opening covered 3,000 frames
+from a fresh save with no keys pressed and the same emibios image.
+
+| ROM | SHA-256 |
+| --- | --- |
+| SEGA Smash Pack (USA) | `b86ae6c4df13def0f3c896c8038d61352bb8543703adad163793bcde5c95ac82` |
+| Mario Golf – Advance Tour (USA) | `f58b827e5b1d2ccbd1cb5eab81d38a3dc6716f0ff6c2591475bb06a862bffc0f` |
+| Madden NFL 2004 (USA) | `a5a607535a377b55822a5e1dc7a309c723d7334dc346cdd3d19ff94766e63e31` |
+| Drome Racers (USA) | `0cb044d28fce4f56ae808284b6e37423d55735e3551ef0470efa4867920c9202` |
+
+**SEGA Smash Pack.** The loop at `0x08001F12–0x08001F20` calls the
+five-instruction helper at `0x08001F00` to read the VBlank bit of
+DISPSTAT. It waits first for the bit to clear, then for it to set.
+The two sites and helper accounted for 1,150 of 1,160 attributed
+samples. The Thumb polling runner now follows cartridge calls whose
+results are tested by a backedge to the call. It verifies the live
+Thumb return address and keeps the link register in the repeat check.
+mGBA ran at 4,376 FPS with idle detection and 4,525 FPS with it disabled.
+
+**Mario Golf.** mGBA detected the IRQ-updated work RAM flag wait at
+`0x08014E04`. Disabling its idle detection lowered the initial result
+from 4,043 to 2,423 FPS. The Zaza guest profile also showed substantial
+work in the IWRAM audio mixer around `0x03000A28–0x03000B5C`. Its
+unrolled groups interpolate four signed samples and accumulate them
+into four IWRAM words. The batch validates the instructions and
+buffers, and charges the conditional multiply and accumulate cycles
+for the original operands.
+
+The first trial only matched the indexed phase step and gave a 1.1%
+paired opening gain. Sampling the live IWRAM bytes during the mixer
+found 210 unit-stride samples, 198 fractional-stride samples, and 12
+indexed samples. The mixer rewrites its instructions as pitch changes.
+The final batch checks all three code sequences and charges only the
+sample reads selected by the original ARM conditions.
+
+**Madden NFL 2004.** The EEPROM wait at `0x0800AE58` reads the
+cartridge ready bit and a work RAM abort byte. It accounted for 87 of
+1,067 host samples in the EEPROM polling runner. A known busy
+iteration can repeat with the same fetch state until the write
+completes or the next device event can set the abort byte.
+
+**Drome Racers.** The renderer picks the first store in an unrolled
+VRAM span using an indexed PC addition at `0x03002970`. The jump and
+the stores through `0x03002B50` were among the busiest guest sites.
+The mapped runner now refills directly at the computed address and
+batches following halfword stores, including their VRAM revisions.
+
+Six warmed and rotated trials measured median opening wall throughput.
+
+| Opening | Stock Zaza FPS | Updated Zaza FPS | mGBA FPS | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| SEGA Smash Pack | 2,296 | 5,813 | 4,128 | 1.41× |
+| Mario Golf | 2,687 | 3,352 | 3,919 | 0.86× |
+| Madden NFL 2004 | 4,888 | 5,675 | 6,166 | 0.92× |
+| Drome Racers | 1,566 | 1,701 | 2,291 | 0.74× |
+
+At GBA color depth, SEGA and Mario Golf matched mGBA at four of
+five opening checkpoints and differed at frame 300. Madden matched
+at frame 100, and Drome matched at frames 100 and 300. Their later
+opening checkpoints diverged. The table measures full opening
+throughput from boot.
+
+Golden Sun served as a control because it also patches its mixer
+instructions. Paired process CPU throughput rose 31.83% in that
+control, from 3,038 to 4,004 FPS.
+Rocky and Aggressive Inline changed by −0.51% and −0.58%. All
+seven openings matched stock Zaza at 30 framebuffer checkpoints
+and in the final BMP and full WAV. All 439 ReleaseFast tests passed.
+
+Gameplay timing starts inside the scripted scene and uses six warmed,
+alternated pairs of Zaza builds. The end frame is exclusive.
+
+| Scene | Frames | Stock Zaza FPS | Updated Zaza FPS | Paired change |
+| --- | --- | ---: | ---: | ---: |
+| SEGA Smash Pack, Ecco swimming | 3,410–3,930 | 5,087 | 5,232 | +3.70% |
+| Mario Golf, clubhouse grounds | 5,010–5,590 | 2,705 | 3,697 | +36.70% |
+| Madden NFL 2004, kickoff and return | 4,810–5,810 | 1,287 | 1,276 | −0.78% |
+| Drome Racers, first race | 2,580–4,050 | 1,151 | 1,230 | +6.85% |
+
+Each route matched stock Zaza at seven checkpoints and in the final
+BMP and full WAV. Profile the remaining rasterizer costs in the Drome
+race with a frame-aligned reference replay.
+
+[Opening controls](../.zig-cache/bench/last-four/baseline.log) ·
+[Guest and host samples](../.zig-cache/bench/last-four/guest.log) ·
+[Cross-emulator checkpoints](../.zig-cache/bench/last-four/reference.log) ·
+[Live PCM sampling code](../.zig-cache/bench/last-four/profile-mixer.c) ·
+[Indexed-only PCM trial](../.zig-cache/bench/last-four/bench-combined.log) ·
+[Final opening and control trials](../.zig-cache/bench/last-four/bench-strides.log) ·
+[Opening output checks](../.zig-cache/bench/last-four/verify-strides.log) ·
+[Gameplay inputs](../.zig-cache/bench/last-four/input) ·
+[Gameplay trials and output checks](../.zig-cache/bench/last-four/play-strides.log)
