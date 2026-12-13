@@ -1,4 +1,4 @@
-//! Batch taken iterations of an IWRAM ARM stereo sample accumulation loop.
+//! Batch IWRAM ARM PCM mixing and clipping loops.
 const std = @import("std");
 const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
@@ -91,6 +91,118 @@ const clamp_instructions = [_]u32{
     0xbaff_fff1, // BLT to the first load.
 };
 pub const clamp_backedge = clamp_instructions[clamp_instructions.len - 1];
+
+const saturated_sample = [_]u32{
+    0xe194_60d5, // LDRSB r6, [r4, r5].
+    0xe005_0196, // MUL r5, r6, r1.
+    0xe1d0_60d0, // LDRSB r6, [r0].
+    0xe086_5645, // ADD r5, r6, r5, ASR #12.
+    0xe375_0080, // CMN r5, #128.
+    0xb3e0_507f, // MVNLT r5, #127.
+    0xe355_007f, // CMP r5, #127.
+    0xc3a0_507f, // MOVGT r5, #127.
+    0xe4c0_5001, // STRB r5, [r0], #1.
+    0xe087_7003, // ADD r7, r7, r3.
+};
+const sample_index = 0xe1a0_57a7; // LSR r5, r7, #15.
+const saturated_counted = [_]u32{sample_index} ++ saturated_sample ++ [_]u32{
+    0xe157_0788, // CMP r7, r8, LSL #15.
+    0x8a00_0004, // BHI to sample wrap handling.
+    0xe25b_b001, // SUBS r11, r11, #1.
+    0x1aff_fff0, // BNE to LSR.
+};
+const saturated_bounded = saturated_sample ++ [_]u32{
+    0xe157_0008, // CMP r7, r8.
+    sample_index,
+    0x3aff_fff2, // BLO to LDRSB.
+};
+
+pub inline fn startsSaturated(pair: [2]u32) bool {
+    return (pair[0] == sample_index and pair[1] == saturated_sample[0]) or
+        (pair[0] == saturated_sample[0] and pair[1] == saturated_sample[1]);
+}
+
+/// Mix while the taken backedge stays within the sample and destination spans.
+pub noinline fn saturated(
+    cpu: *Cpu,
+    bus: *Bus,
+    pair: [2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    if (bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const counted = pair[0] == sample_index;
+    const steps = if (counted) saturated_counted.len else saturated_bounded.len;
+    if (limit < steps) return .{};
+    const pc = cpu.instruction_address;
+    const code = if (counted)
+        verifiedCode(&saturated_counted, bus, pc, pair) orelse return .{}
+    else
+        verifiedCode(&saturated_bounded, bus, pc, pair) orelse return .{};
+
+    const destination = cpu.registers[0];
+    const region: u8 = @truncate(destination >> 24);
+    if (region != 2 and region != 3) return .{};
+    const gain = cpu.registers[1];
+    const stride = cpu.registers[3];
+    const source = cpu.registers[4];
+    var phase = cpu.registers[7];
+    const end = if (counted) cpu.registers[8] << 15 else cpu.registers[8];
+    const remaining = cpu.registers[11];
+    if (stride == 0 or phase >= end or source >> 25 != Bus.rom_base >> 25) return .{};
+    if (counted and remaining <= 1) return .{};
+    if (!counted and cpu.registers[5] != phase >> 15) return .{};
+
+    const ram_cycles = 2 * @as(u64, timing.ramAccessCycles(u8, region));
+    const rom_cycles = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const internal = 2 + @as(u64, timing.multiplyCycles(gain, true)); // Two loads and MUL.
+    const cycles = steps + 2 + ram_cycles + rom_cycles + internal;
+    // Keep wrap handling and the terminal iteration on the ordinary runner.
+    const phase_span = (end - phase - @intFromBool(!counted)) / stride;
+    const iterations: u32 = @intCast(@min(
+        limit / steps,
+        budget / cycles,
+        phase_span,
+        if (counted) remaining - 1 else phase_span,
+    ));
+    if (iterations == 0) return .{};
+    const output = bus.ramTransferSpan(u8, destination, iterations) orelse return .{};
+    if (region == 3 and overlaps(output, code)) return .{};
+    const source_offset = source - Bus.rom_base;
+    const first = source_offset + (phase >> 15);
+    const last = source_offset + ((phase + (iterations - 1) * stride) >> 15);
+    // The first 256 bytes include the cartridge GPIO register area.
+    if (first < 0x100 or last >= @min(bus.rom.len, 0x0200_0000)) return .{};
+    const input = bus.rom[source_offset..][0 .. last - source_offset + 1];
+
+    const signed_gain: i32 = @bitCast(gain);
+    var last_byte: i32 = undefined;
+    var mixed: i32 = undefined;
+    for (output) |*byte| {
+        const sample: i8 = @bitCast(input[phase >> 15]);
+        last_byte = @as(i8, @bitCast(byte.*));
+        const weighted = @as(i32, sample) *% signed_gain;
+        mixed = std.math.clamp(last_byte + (weighted >> 12), -128, 127);
+        byte.* = @bitCast(@as(i8, @intCast(mixed)));
+        phase += stride;
+    }
+
+    cpu.registers[0] = destination + iterations;
+    cpu.registers[6] = @bitCast(last_byte);
+    cpu.registers[7] = phase;
+    cpu.internal_cycles += internal * iterations;
+    if (region == 3) bus.iwram_data_cycles += ram_cycles * iterations;
+    if (counted) {
+        const left = remaining - iterations;
+        cpu.registers[5] = @bitCast(mixed);
+        cpu.registers[11] = left;
+        cpu.writeFlags(Cpu.addWithCarry(left + 1, ~@as(u32, 1), true).flags);
+    } else {
+        cpu.registers[5] = phase >> 15;
+        cpu.writeFlags(Cpu.addWithCarry(phase, ~end, true).flags);
+    }
+    return .{ .steps = @as(usize, iterations) * steps, .cycles = cycles * iterations };
+}
 
 fn verifiedCode(comptime words: []const u32, bus: *Bus, pc: u32, pair: [2]u32) ?[]const u8 {
     const lookahead = words.len * 4 + 8;
@@ -597,4 +709,51 @@ test "ARM PCM clipping matches timed stepping with overlapping sound buffers" {
     bus.advanceWithinDisplayInterval(span.cycles);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
+}
+
+test "ARM saturated byte mixing preserves clipping, phase and taken backedges" {
+    const Machine = @import("machine.zig");
+    const Fixture = struct { counted: bool, output: u32, gain: u32 };
+    for ([_]Fixture{
+        .{ .counted = true, .output = Bus.iwram_base, .gain = 0x2800 },
+        .{ .counted = false, .output = Bus.ewram_base, .gain = 0xa05c },
+    }) |fixture| {
+        var rom: [0x110]u8 = @splat(0);
+        @memcpy(rom[0x100..][0..6], &[_]u8{ 127, 128, 12, 251, 48, 192 });
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        const destination = fixture.output + 0x400;
+        const words: []const u32 = if (fixture.counted) &saturated_counted else &saturated_bounded;
+        for (words, 0..) |word, index| {
+            bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), word);
+        }
+        for ([_]u8{ 125, 128, 0, 251 }, 0..) |byte, index| {
+            bus.writeData(u8, destination + @as(u32, @intCast(index)), byte);
+        }
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[0] = destination;
+        machine.cpu.registers[1] = fixture.gain;
+        machine.cpu.registers[3] = 0x9000;
+        machine.cpu.registers[4] = Bus.rom_base + 0x100;
+        machine.cpu.registers[5] = 0;
+        machine.cpu.registers[7] = 0x4000;
+        machine.cpu.registers[8] = if (fixture.counted) 5 else 0x30000;
+        machine.cpu.registers[11] = 5;
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        const count = 4 * words.len;
+        for (0..count) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const code = bus.codeMapping(.iwram);
+        const run = machine.cpu.runMappedArm(bus, code, count, budget, false);
+        try std.testing.expectEqual(count, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
 }

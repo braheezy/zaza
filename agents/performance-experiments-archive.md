@@ -6724,3 +6724,58 @@ follow-up. The result above uses the original opcode check.
 [Snake Way input](../.zig-cache/bench/buus-fury/play.input) ·
 [Snake Way timing and output checks](../.zig-cache/bench/buus-fury/play.log) ·
 [Snake Way samples](../.zig-cache/bench/buus-fury/profile-play.log)
+
+## Saturated ARM sample mixing in Rapala Pro Fishing
+
+At `184fe69`, the USA/Europe cartridge (SHA-256
+`0b60699d658b4510ae19236f3cce6f150559a89c1f237d935259258c94353ea5`)
+measured 6,066 FPS over 3,000 frames against 8,250 in mGBA. The
+reference measured 8,310 FPS with idle detection disabled and
+8,871 with rendering disabled. Four of five reference checkpoints
+matched at GBA color depth. Both emulators reached the scrolling
+credits by frame 3,000, where 695 pixels differed.
+
+The counted cartridge PCM mixer at `0x03001FA8–0x03001FE0`
+accounted for 579 of 1,008 attributed guest samples. The
+related phase-bounded form at `0x03002050–0x03002080`
+accounted for another 54. Both scale signed cartridge samples,
+add them to a RAM byte buffer, and clip to signed 8-bit output.
+The batch verifies live code and retires taken iterations up to
+the sample, buffer, instruction and device deadlines. It preserves
+the ARM7 multiply timing and leaves wrap and exit handling to the
+ordinary runner. The timed-step test covers both loop forms, positive
+and negative clipping, and both work RAM banks.
+
+Checking at loop entry gave a 73.0% paired opening gain. The three
+direct controls ranged from −1.9% to −3.2%. Checking after the existing
+decompression dispatch gave a 75.3% opening gain, with process CPU
+throughput changes of −2.5% in Buu’s Fury, −1.8% in Dave Mirra BMX 3,
+and less than 0.1% in Disney Sports – Soccer. An entry through the
+taken-branch handler gained 1.0% in Rapala's opening. The result
+below uses the check after decompression dispatch.
+
+Six warmed, rotated openings measured 5,753 FPS on stock Zaza,
+10,150 with the mixer batch, and 7,976 in mGBA. Zaza reached 1.27×
+mGBA. A 2,100-frame Quick Fish replay on Lake Castaic measured
+1,945 FPS on stock Zaza, 2,513 with the batch, and 2,273 in mGBA.
+The paired Zaza gain was 28.7%. The cast and lure positions agreed
+at the sampled checkpoints, with preexisting differences in water
+and reflection pixels across the emulators.
+
+The opening and all three controls matched stock Zaza at 30
+framebuffer checkpoints and in the final BMP and full WAV. The
+fishing replay matched at 13 checkpoints and in the full capture.
+All 429 ReleaseFast tests passed. Trace the water and reflection
+pixel differences using the same Lake Castaic route.
+
+[Opening controls](../.zig-cache/bench/rapala/baseline.log) ·
+[Guest samples](../.zig-cache/bench/rapala/guest.log) ·
+[Counted mixer disassembly](../.zig-cache/bench/rapala/0-03001f00-arm.asm) ·
+[Bounded mixer disassembly](../.zig-cache/bench/rapala/0-03002000-arm.asm) ·
+[Reference checkpoints](../.zig-cache/bench/rapala/reference.log) ·
+[First opening timings](../.zig-cache/bench/rapala/bench.log) ·
+[Final opening and controls](../.zig-cache/bench/rapala/bench-ordered.log) ·
+[Taken-branch trial](../.zig-cache/bench/rapala/bench-backedge.log) ·
+[Opening output checks](../.zig-cache/bench/rapala/verify-ordered.log) ·
+[Quick Fish input](../.zig-cache/bench/rapala/play.input) ·
+[Quick Fish output checks and timings](../.zig-cache/bench/rapala/play-ordered.log)

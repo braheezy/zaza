@@ -781,6 +781,17 @@ noinline fn runMappedArmLoop(
                         run.steps += consumed.steps;
                         run.cycles += consumed.cycles;
                         if (consumed.steps != 0) continue;
+                    } else if (stereo.startsSaturated(queue)) {
+                        const mixed = stereo.saturated(
+                            self,
+                            bus,
+                            queue,
+                            limit - run.steps,
+                            budget - run.cycles,
+                        );
+                        run.steps += mixed.steps;
+                        run.cycles += mixed.cycles;
+                        if (mixed.steps != 0) continue;
                     }
                 }
             } else if (dual_sample.starts(queue)) {

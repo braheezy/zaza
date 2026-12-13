@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Rapala Pro Fishing | Batching saturated ARM PCM mixing raised opening throughput from 5,753 to 10,150 FPS against mGBA's 7,976. The scripted Lake Castaic route gained 28.7%. [Profile, timings and replay](performance-experiments-archive.md#saturated-arm-sample-mixing-in-rapala-pro-fishing) |
 | Dragon Ball Z – Buu’s Fury | Batching ARM back-references and bit-buffer reads raised opening throughput from 2,512 to 3,803 FPS against mGBA's 3,624. [Profile and timings](performance-experiments-archive.md#arm-decompression-in-dragon-ball-z--buus-fury) |
 | Classic NES Series – Donkey Kong | Batching indexed ARM byte operations raised opening throughput from 1,259 to 1,613 FPS against mGBA's 1,843. [Profile and timings](performance-experiments-archive.md#indexed-arm-byte-operations-in-classic-nes-donkey-kong) |
 | Dave Mirra Freestyle BMX 3 | Batching fixed-point ARM vertex transforms raised opening throughput from 2,704 to 2,801 FPS against mGBA's 3,774. The scripted freeride gained 7.2% in paired runs. [Profile, timings and replay](performance-experiments-archive.md#fixed-point-arm-vertex-transforms-in-dave-mirra-bmx-3) |
