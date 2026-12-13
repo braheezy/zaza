@@ -691,8 +691,11 @@ noinline fn runMappedArmLoop(
     const byte_stream = @import("arm_byte_stream.zig");
     const division = @import("arm_bios_div.zig");
     const voices = @import("arm_stereo_voices.zig");
+    const scanline_record = @import("arm_scanline_record.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
-    if (region == .ewram and interpolation.starts(queue)) {
+    if (region == .iwram and unbanked) {
+        run = scanline_record.runFromQueue(self, bus, &queue, limit, budget);
+    } else if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
     } else if (region == .ewram and packed_audio.starts(queue)) {
         run = packed_audio.mix(self, bus, &queue, limit, budget);
@@ -806,6 +809,11 @@ noinline fn runMappedArmLoop(
                     },
                     else => {},
                 }
+            } else if (stereo.startsWave(queue) and self.mode() == .irq) {
+                const wave = stereo.generateWave(self, bus, queue, limit - run.steps, budget - run.cycles);
+                run.steps += wave.steps;
+                run.cycles += wave.cycles;
+                if (wave.steps != 0) continue;
             }
         }
         const halfword_copy = @import("arm_halfword_copy.zig");
@@ -899,6 +907,15 @@ noinline fn runMappedArmLoop(
                     );
                     run.steps += mixed.steps;
                     run.cycles += mixed.cycles;
+                } else if (region == .iwram and (word == stereo.double_backedge or word == stereo.word_mix_backedge) and
+                    self.mode() != .fiq)
+                {
+                    const mixed = if (word == stereo.double_backedge)
+                        stereo.doubleAndClip(self, bus, queue, limit - run.steps, budget - run.cycles)
+                    else
+                        stereo.mixWords(self, bus, queue, limit - run.steps, budget - run.cycles);
+                    run.steps += mixed.steps;
+                    run.cycles += mixed.cycles;
                 } else if (region == .iwram and unbanked and word == stereo.clamp_backedge) {
                     const clamped = stereo.clampToBytes(
                         self,
@@ -944,6 +961,10 @@ noinline fn runMappedArmLoop(
                     );
                     run.steps += part.steps;
                     run.cycles += part.cycles;
+                } else if (region == .iwram and unbanked and scanline_record.isEntryBranch(word)) {
+                    const lines = scanline_record.runFromQueue(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += lines.steps;
+                    run.cycles += lines.cycles;
                 } else if (region == .ewram and word == interpolation.backedge) {
                     const mixed = interpolation.repeat(
                         self,

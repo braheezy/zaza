@@ -7085,3 +7085,71 @@ frame-aligned first-level comparison.
 [First-level input](../.zig-cache/bench/back-track/gameplay/input.txt) ·
 [First-level profile](../.zig-cache/bench/back-track/profile-play.log) ·
 [First-level timings and output checks](../.zig-cache/bench/back-track/play.log)
+
+## Scanline records and signed PCM in Famicom Mini Zelda
+
+At `5d58dbe`, Famicom Mini 05 - Zelda no Densetsu 1 - The Hyrule
+Fantasy (Japan), SHA-256
+`998968a26587100d8e72b5b882f4f03c5bab20a324872ce1c8a1c67ed842d37f`,
+ran at 2,039 FPS over 3,000 fresh-boot frames against 2,898 in mGBA.
+The record writer at `0x03005C04–0x03005CA4` accounted for 809 of
+6,372 guest-attributed samples. The table converter at
+`0x03005E58–0x03005ED8` accounted for 396 and the signed-byte doubler
+at `0x03000730–0x03000750` accounted for 277. Samples at BIOS
+`0x000001B4` mainly came from rendering and device advancement
+while the CPU was halted.
+
+The ARM runner verifies the two display sequences against live IWRAM.
+The record span preserves all three VRAM writes, the scroll wraps and
+the conditional line-tag update. Its work RAM is normally the IWRAM
+mirror at `0x03827400`. The converter handles both formats, reads
+the alternate control word from the live literal, and maintains the
+phase-dependent advance through the source table. The audio path
+doubles and clips signed bytes in place and admits the normal buffer
+layout in IRQ mode. Timed single-step tests check CPU and bus state,
+including the two conversion formats, the IWRAM mirror, and audio
+samples that hit both saturation limits.
+
+The record and PCM spans reached 2,179 FPS against 1,991 for stock and
+2,797 for mGBA in the same six warmed rotations. That was 0.78× mGBA,
+so the next trial included the paired output-table conversion. It
+reached 0.79×, with paired CPU throughput losses of 5.2% on Classic
+NES Donkey Kong and 4.0% on Golden Sun. The following trial moved
+the display checks to batch entry and matched branches and the
+audio checks to matching loop backedges. It also batches the
+five-buffer mixer at `0x03000798–0x030007D0`, preserving wrapping
+word arithmetic and reads that can see the previous iteration's store.
+The narrower trial measured 0.78× with paired CPU throughput changes
+of +0.2% on Donkey Kong and +1.5% on Golden Sun.
+
+Two identical waveform generators at `0x03000C3C–0x03000CD0` and
+`0x030011F0–0x03001284` accounted for another 618 attributed samples.
+Each taken iteration reads an IWRAM waveform pointer, moves its table
+selection toward the target, and uses eight register-shifted phase
+indices to write eight bytes. The batch preserves each ordered load
+and store, the register-shift timing, and the last subtraction flags.
+The backedge-only trial still sampled both guest loops 502 times and
+sampled the new host routine zero times. The IRQ interpreter can
+check the live entry before native dispatch.
+
+With the waveform check at IRQ interpreter entry, six warmed,
+rotated 3,000-frame runs measured 1,933 FPS on stock, 2,171 FPS on
+the candidate and 2,689 FPS on mGBA, for 0.81×. The first rotation
+showed CPU contention. A separate six-rotation confirmation
+measured 1,993, 2,344 and 2,823 FPS, for 0.83× mGBA and a median
+paired throughput gain of 16.7%. In the controls the candidate changed
+paired CPU throughput by −2.2% on Classic NES Donkey Kong and
++0.03% on Golden Sun. All 445 tests passed. Each of the three
+cartridges matched 30 stock framebuffer checkpoints and its final
+BMP and full WAV.
+
+[Fresh baseline](../.zig-cache/bench/famicom-zelda/baseline.log) ·
+[Host and guest samples](../.zig-cache/bench/famicom-zelda/profile.log) ·
+[Live registers](../.zig-cache/bench/famicom-zelda/profile-regs.log) ·
+[Record and PCM trial](../.zig-cache/bench/famicom-zelda/bench-mirrored.log) ·
+[Output-table trial](../.zig-cache/bench/famicom-zelda/bench-conversion.log) ·
+[Narrow dispatch trial](../.zig-cache/bench/famicom-zelda/bench-targeted.log) ·
+[Waveform backedge profile](../.zig-cache/bench/famicom-zelda/profile-wave.log) ·
+[IRQ-entry timings](../.zig-cache/bench/famicom-zelda/bench-irq-entry.log) ·
+[Confirmation](../.zig-cache/bench/famicom-zelda/bench-confirm.log) ·
+[Opening and control output checks](../.zig-cache/bench/famicom-zelda/verify-irq-entry.log)

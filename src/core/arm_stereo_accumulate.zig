@@ -92,6 +92,184 @@ const clamp_instructions = [_]u32{
 };
 pub const clamp_backedge = clamp_instructions[clamp_instructions.len - 1];
 
+const double_bytes = [_]u32{
+    0xe1d0_c0d0, // LDRSB r12, [r0].
+    0xe08c_c00c, // ADD r12, r12, r12.
+    0xe15c_0002, 0xa1a0_c002, // Clip values at or above r2.
+    0xe15c_0003, 0xb1a0_c003, // Clip values below r3.
+    0xe4c0_c001, // STRB r12, [r0], #1.
+    0xe251_1001, 0x8aff_fff6, // SUBS r1, r1, #1; BHI.
+};
+
+pub const double_backedge = double_bytes[double_bytes.len - 1];
+
+/// Double signed PCM bytes in place, leaving the terminal branch to the interpreter.
+pub noinline fn doubleAndClip(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: [2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const remaining = cpu.registers[1];
+    const address = cpu.registers[0];
+    const region: u8 = @truncate(address >> 24);
+    if (remaining < 2 or (region != 2 and region != 3) or
+        cpu.registers[2] != 127 or cpu.registers[3] != 0xffff_ff80 or
+        bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
+    const memory_cycles = 2 * @as(u64, timing.ramAccessCycles(u8, region));
+    const period = double_bytes.len + 2 + 1 + memory_cycles;
+    const count: u32 = @intCast(@min(128, limit / double_bytes.len, budget / period, remaining - 1));
+    if (count == 0) return .{};
+    const code = verifiedCode(&double_bytes, bus, cpu.instruction_address, queue) orelse return .{};
+    const samples = bus.ramTransferSpan(u8, address, count) orelse return .{};
+    if (region == 3 and overlaps(samples, code)) return .{};
+    for (samples) |*byte| {
+        const signed: i8 = @bitCast(byte.*);
+        const clipped: i8 = @intCast(std.math.clamp(2 * @as(i16, signed), -128, 127));
+        byte.* = @bitCast(clipped);
+    }
+    cpu.registers[0] = address + count;
+    cpu.registers[1] = remaining - count;
+    cpu.registers[12] = Cpu.signExtendByte(samples[count - 1]);
+    cpu.writeFlags(Cpu.addWithCarry(remaining - count + 1, ~@as(u32, 1), true).flags);
+    cpu.internal_cycles += count;
+    if (region == 3) bus.iwram_data_cycles += memory_cycles * count;
+    return .{ .steps = double_bytes.len * count, .cycles = period * count };
+}
+
+const word_mix = [_]u32{
+    0xe1a0_c008, 0xe492_7004, 0xe08c_c007, // Start from r8 and add the first stream.
+    0xe493_7004, 0xe08c_c007,
+    0xe494_7004, 0xe04c_c007, // Subtract the third and fourth streams.
+    0xe495_7004, 0xe04c_c007,
+    0xe496_7004, 0xe08c_c007,
+    0xe02c_c008, 0xe480_c004, // XOR the bias and write the packed result.
+    0xe251_1004, 0x8aff_fff0,
+};
+pub const word_mix_backedge = word_mix[word_mix.len - 1];
+
+const wave_sample = [_]u32{ 0xe082_2003, 0xe009_7832, 0xe7d4_c007, 0xe4c0_c001 };
+const wave = [_]u32{ 0xe79a_4105, 0xe156_0005, 0x8285_5001, 0xb245_5001 } ++
+    wave_sample ** 8 ++ [_]u32{ 0xe251_1008, 0x8aff_ffd9 };
+
+pub inline fn startsWave(queue: [2]u32) bool {
+    return queue[0] == wave[0] and queue[1] == wave[1];
+}
+
+/// Generate eight indexed waveform samples per taken ARM iteration.
+pub noinline fn generateWave(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: [2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const internal = 17; // The table load, eight register shifts and eight sample loads.
+    const data_cycles = 17; // The table read and eight sample reads and writes.
+    const period = wave.len + 2 + internal + data_cycles;
+    const remaining = cpu.registers[1];
+    const destination = cpu.registers[0];
+    const table = cpu.registers[10];
+    const mask = cpu.registers[9];
+    if (remaining <= 8 or destination >> 24 != 3 or table >> 24 != 3 or table & 3 != 0 or
+        mask >= bus.iwram.len or bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const capacity: u32 = @intCast(@min((remaining - 1) / 8, limit / wave.len, budget / period));
+    if (capacity == 0) return .{};
+    const code = verifiedCode(&wave, bus, cpu.instruction_address, queue) orelse return .{};
+    const output = bus.ramTransferSpan(u8, destination, capacity * 8) orelse return .{};
+    if (overlaps(output, code)) return .{};
+
+    const increment = cpu.registers[3];
+    const target = cpu.registers[6];
+    const shift: u8 = @truncate(cpu.registers[8]);
+    const amount: u5 = @truncate(shift);
+    const sample_mask = if (shift < 32) mask else 0;
+    var phase = cpu.registers[2];
+    var selection = cpu.registers[5];
+    var base: u32 = undefined;
+    var index: u32 = undefined;
+    var value: u8 = undefined;
+    var count: u32 = 0;
+    while (count < capacity) : (count += 1) {
+        const slot = table +% (selection << 2);
+        if (slot >> 24 != 3) break;
+        const next_base = bus.iwramWord(slot);
+        if (next_base >> 24 != 3) break;
+        const source = bus.ramTransferSpan(u8, next_base, mask + 1) orelse break;
+        const below = target > selection;
+        const above = @as(i32, @bitCast(target)) < @as(i32, @bitCast(selection));
+        selection = selection +% @as(u32, @intFromBool(below)) -% @as(u32, @intFromBool(above));
+        base = next_base;
+        for (output[count * 8 ..][0..8]) |*byte| {
+            phase +%= increment;
+            index = (phase >> amount) & sample_mask;
+            value = source[index];
+            byte.* = value;
+        }
+    }
+    if (count == 0) return .{};
+    const produced = count * 8;
+    cpu.registers[0] = destination + produced;
+    cpu.registers[1] = remaining - produced;
+    cpu.registers[2] = phase;
+    cpu.registers[4] = base;
+    cpu.registers[5] = selection;
+    cpu.registers[7] = index;
+    cpu.registers[12] = value;
+    cpu.writeFlags(Cpu.addWithCarry(remaining - produced + 8, ~@as(u32, 8), true).flags);
+    cpu.internal_cycles += internal * count;
+    bus.iwram_data_cycles += data_cycles * count;
+    return .{ .steps = wave.len * count, .cycles = period * count };
+}
+
+/// Mix five IWRAM streams with the original wrapping word arithmetic.
+pub noinline fn mixWords(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: [2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const period = word_mix.len + 2 + 6 + 5;
+    const remaining = cpu.registers[1];
+    if (remaining <= 4 or bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const count: u32 = @intCast(@min(128, (remaining - 1) / 4, limit / word_mix.len, budget / period));
+    if (count == 0) return .{};
+    const code = verifiedCode(&word_mix, bus, cpu.instruction_address, queue) orelse return .{};
+    const destination = cpu.registers[0];
+    if (destination >> 24 != 3 or destination & 3 != 0) return .{};
+    const output = bus.ramWordSpan(destination, count) orelse return .{};
+    if (overlaps(output, code)) return .{};
+    var inputs: [5][]const u8 = undefined;
+    for (&inputs, cpu.registers[2..7]) |*input, address| {
+        if (address >> 24 != 3 or address & 3 != 0) return .{};
+        input.* = bus.ramWordSpan(address, count) orelse return .{};
+    }
+    const bias = cpu.registers[8];
+    var last_sample: u32 = undefined;
+    var mixed: u32 = undefined;
+    for (0..count) |index| {
+        const offset = index * 4;
+        const first = std.mem.readInt(u32, inputs[0][offset..][0..4], .little);
+        const second = std.mem.readInt(u32, inputs[1][offset..][0..4], .little);
+        const third = std.mem.readInt(u32, inputs[2][offset..][0..4], .little);
+        const fourth = std.mem.readInt(u32, inputs[3][offset..][0..4], .little);
+        last_sample = std.mem.readInt(u32, inputs[4][offset..][0..4], .little);
+        mixed = (bias +% first +% second -% third -% fourth +% last_sample) ^ bias;
+        std.mem.writeInt(u32, output[offset..][0..4], mixed, .little);
+    }
+    cpu.registers[0] = destination + 4 * count;
+    cpu.registers[1] = remaining - 4 * count;
+    for (cpu.registers[2..7]) |*address| address.* += 4 * count;
+    cpu.registers[7] = last_sample;
+    cpu.registers[12] = mixed;
+    cpu.writeFlags(Cpu.addWithCarry(remaining - 4 * count + 4, ~@as(u32, 4), true).flags);
+    cpu.internal_cycles += 5 * count;
+    bus.iwram_data_cycles += 6 * count;
+    return .{ .steps = word_mix.len * count, .cycles = period * count };
+}
+
 const saturated_sample = [_]u32{
     0xe194_60d5, // LDRSB r6, [r4, r5].
     0xe005_0196, // MUL r5, r6, r1.
@@ -709,6 +887,108 @@ test "ARM PCM clipping matches timed stepping with overlapping sound buffers" {
     bus.advanceWithinDisplayInterval(span.cycles);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
+}
+
+test "signed PCM doubling and clipping matches timed stepping in IRQ mode" {
+    const Machine = @import("machine.zig");
+    const input = [_]u8{ 0xc0, 0xc1, 0xbf, 0x80, 0x7f, 0x3f, 0xff, 0, 0x40 };
+    for ([_]u32{ Bus.iwram_base + 0x200, Bus.ewram_base }) |address| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        for (double_bytes, 0..) |word, index| {
+            std.mem.writeInt(u32, bus.iwram[0x100 + index * 4 ..][0..4], word, .little);
+        }
+        @memcpy(bus.ramTransferSpan(u8, address, input.len).?, &input);
+        machine.cpu.cpsr = 0x92;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[0..4].* = .{ address, input.len, 127, 0xffff_ff80 };
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        const limit = 8 * double_bytes.len;
+        for (0..limit) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+        try std.testing.expectEqual(limit, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+}
+
+test "packed PCM word accumulation preserves aliasing and wrapping carry in IRQ mode" {
+    const Machine = @import("machine.zig");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    const pc = Bus.iwram_base + 0x100;
+    for (word_mix, 0..) |word, index| {
+        std.mem.writeInt(u32, bus.iwram[0x100 + index * 4 ..][0..4], word, .little);
+    }
+    const sources = [_]u32{ 0x300, 0x400, 0x500, 0x600, 0x700 };
+    for (sources, 0..) |source, lane| {
+        const seed: u32 = @intCast(lane + 1);
+        for (0..5) |index| {
+            const data = bus.iwram[source + index * 4 ..][0..4];
+            std.mem.writeInt(u32, data, 0xf09a_c78b *% (seed + @as(u32, @intCast(index))), .little);
+        }
+    }
+    machine.cpu.cpsr = 0x92;
+    machine.cpu.instruction_address = pc;
+    machine.cpu.registers[0] = Bus.iwram_base + sources[2] + 4;
+    machine.cpu.registers[1] = 20;
+    for (machine.cpu.registers[2..7], sources) |*reg, offset| reg.* = Bus.iwram_base + offset;
+    machine.cpu.registers[8] = 0x8080_8080;
+    machine.cpu.refillArmPipeline(bus);
+    var reference = machine;
+    const steps = word_mix.len * 4;
+    for (0..steps) |_| try reference.stepTimed();
+    const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+    const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
+    try std.testing.expectEqual(steps, span.steps);
+    try std.testing.expectEqual(budget, span.cycles);
+    bus.advanceWithinDisplayInterval(span.cycles);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+}
+
+test "ARM waveform generation preserves table selection and register shift timing" {
+    const Machine = @import("machine.zig");
+    for ([_]u32{ 0, 16, 32, 0x100 }) |shift| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        const table = Bus.iwram_base + 0x500;
+        const destination = Bus.iwram_base + 0x600;
+        for (wave, 0..) |word, index| {
+            std.mem.writeInt(u32, bus.iwram[0x100 + index * 4 ..][0..4], word, .little);
+        }
+        for (0..4) |index| {
+            const entry: u32 = @intCast(index * 4);
+            bus.writeData(u32, table + entry, Bus.iwram_base + 0x300 + entry);
+            bus.writeData(u32, Bus.iwram_base + 0x300 + entry, 0xff2a_0c09 +% (12381 * entry));
+        }
+        machine.cpu.cpsr = 0x92;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[0..4].* = .{ destination, 32, 0xffff_fff0, 0x13125 };
+        machine.cpu.registers[5] = 0;
+        machine.cpu.registers[6] = 2;
+        machine.cpu.registers[8..11].* = .{ shift, 3, table };
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        const steps = wave.len * 3;
+        for (0..steps) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
+        try std.testing.expectEqual(steps, span.steps);
+        try std.testing.expectEqual(budget, span.cycles);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
 }
 
 test "ARM saturated byte mixing preserves clipping, phase and taken backedges" {
