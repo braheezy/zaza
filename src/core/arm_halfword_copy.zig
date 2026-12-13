@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{load};
+
 const load = 0xe0d1_30b2; // LDRH r3, [r1], #2.
 const store = 0xe0c0_30b2; // STRH r3, [r0], #2.
 const max_pairs = 8;

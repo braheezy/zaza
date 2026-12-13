@@ -51,6 +51,46 @@ test "compiled IWRAM respects prefetched words, mirrored DMA and restored memory
     try std.testing.expect(Native.execute(cache, &c, bus, &q, 4, 4) == null);
 }
 
+test "native ARM branches enter unrolled quotient steps within the cycle budget" {
+    if (!@import("target.zig").supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const cache = try alloc.create(Native.Cache);
+    defer alloc.destroy(cache);
+    cache.* = Native.Cache.init() orelse return error.CannotMapNativeCode;
+    defer cache.deinit();
+
+    const Machine = @import("../machine.zig");
+    var initial: Machine = undefined;
+    initial.initCartridge(&.{});
+    const words = [_]u32{
+        0xe3a0_2000, 0xeaff_ffff, // MOV r2,#0 and B to the next instruction.
+        0xe150_0081, 0xe0a2_2002, 0x2040_0081, // Quotient bit for r1 LSL #1.
+        0xe150_0001, 0xe0a2_2002, 0x2040_0001, // Quotient bit for r1.
+    };
+    for (words, 0..) |word, i| initial.bus.writeData(u32, base + @as(u32, @intCast(i * 4)), word);
+    initial.cpu.cpsr = 0x1f;
+    initial.cpu.instruction_address = base;
+    initial.cpu.registers[0] = 31;
+    initial.cpu.registers[1] = 8;
+    initial.cpu.refillArmPipeline(&initial.bus);
+    cache.discover(&initial.bus, base, initial.cpu.pipeline.?, (base & 0x7fff) >> 2);
+
+    for (0..3) |triplets| {
+        var reference = initial;
+        var cpu = initial.cpu;
+        var queue = cpu.pipeline.?;
+        const steps = 2 + 3 * triplets;
+        const cycles = steps + 2;
+        const run = Native.execute(cache, &cpu, &initial.bus, &queue, words.len, cycles) orelse return error.ExpectedHit;
+        cpu.pipeline = queue;
+        try std.testing.expectEqual(steps, run.steps);
+        try std.testing.expectEqual(cycles, run.cycles);
+        for (0..steps) |_| try reference.stepTimed();
+        try std.testing.expectEqual(cycles, reference.elapsed_cycles);
+        try std.testing.expectEqualDeep(reference.cpu, cpu);
+    }
+}
+
 test "native register blocks match interpreter arithmetic and multiply cycles" {
     if (!@import("target.zig").supported) return error.SkipZigTest;
     const alloc = std.testing.allocator;

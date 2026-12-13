@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{ fractional_mono[0], fractional_stereo[0], wave[0], saturated_sample[0], sample_index, planar_sample[0] };
+
 const instructions = [_]u32{
     0xe1a0_a722, // LSR r10, r2, #14.
     0xe191_90da, // LDRSB r9, [r1, r10].

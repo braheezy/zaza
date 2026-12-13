@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{instructions[0]};
+
 const instructions = [_]u32{
     // Load the packed header and the signed XYZ coordinates.
     0xe0d0_60b2, 0xe0d0_50b2, 0xe186_6805, 0xe0d0_30f2, 0xe0d0_40f2, 0xe0d0_50f2,

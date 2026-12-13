@@ -4,6 +4,7 @@ const arm = @import("../arm.zig");
 const Emitter = @import("aarch64.zig").Emitter;
 const trace = @import("memory_trace.zig");
 const phase_mix = @import("../arm_phase_mix.zig");
+const division = @import("../arm_bios_div.zig");
 const capacity = 512 * 1024;
 pub const max_words = 20;
 // Generated arithmetic sees R0–R14 of the active bank. Its low return word
@@ -187,6 +188,21 @@ const Entry = struct {
     branch: u32,
     flag_mask: u32,
     call: ?Function,
+
+    inline fn matches(e: *const Entry, queue: [2]u32, following: []const u8) bool {
+        if (@as(u64, @bitCast(queue)) != @as(u64, @bitCast(e.words[0..2].*))) return false;
+        const expected = std.mem.asBytes(&e.words);
+        switch (e.length) {
+            2 => return true,
+            inline 3...6 => |length| {
+                const bytes = (length - 2) * 4;
+                const Word = std.meta.Int(.unsigned, bytes * 8);
+                return std.mem.readInt(Word, following[0..bytes], .little) ==
+                    std.mem.readInt(Word, expected[8..][0..bytes], .little);
+            },
+            else => return std.mem.eql(u8, following[0 .. 4 * (e.length - 2)], expected[8..][0 .. 4 * (e.length - 2)]),
+        }
+    }
 };
 
 pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: usize, budget: u64) ?trace.Run {
@@ -211,9 +227,7 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
     const n = e.length;
     if (limit < n or budget < e.max_cycles) return null;
     // The first two instructions may already be stale in the guest pipeline.
-    if (q[0] != e.words[0] or q[1] != e.words[1] or
-        !std.mem.eql(u8, bus.iwram[off + 8 ..][0 .. 4 * (n - 2)], std.mem.sliceAsBytes(e.words[2..n])))
-    {
+    if (!e.matches(q.*, bus.iwram[off + 8 ..])) {
         c.tags[slot] = 0;
         return null;
     }
@@ -244,6 +258,14 @@ pub inline fn execute(c: *Cache, cpu: anytype, bus: anytype, q: *[2]u32, limit: 
             const cycles = @as(u64, n) + internal + extra;
             const mixed = phase_mix.repeat(cpu, bus, dest, q.*, limit - n, budget - cycles);
             return .{ .steps = n + mixed.steps, .cycles = cycles + mixed.cycles };
+        }
+        const target = [2]u32{ bus.iwramWord(dest), bus.iwramWord(dest + 4) };
+        if (division.startsUnrolled(target) and cpu.mode() != .irq) {
+            cpu.instruction_address = dest;
+            q.* = target;
+            const cycles = @as(u64, n) + internal + extra;
+            const part = division.unrolled(cpu, bus, q, limit - n, budget - cycles);
+            return .{ .steps = n + part.steps, .cycles = cycles + part.cycles };
         }
     }
     cpu.instruction_address = dest;

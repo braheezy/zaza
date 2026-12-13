@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{ back_reference[0], one_bit[0], bit_field[0] };
+
 const back_reference = [_]u32{
     0xe750_800c, // LDRB r8, [r0, -r12].
     0xe4c0_8001, // STRB r8, [r0], #1.

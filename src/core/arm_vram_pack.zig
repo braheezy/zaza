@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{ first_byte, raster_entry };
+
 const first_byte = 0xe4d0_8001; // LDRB r8, [r0], #1.
 const next_byte = 0xe4d0_3001; // LDRB r3, [r0], #1.
 const store = 0xe481_8004; // STR r8, [r1], #4.

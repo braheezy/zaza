@@ -658,6 +658,30 @@ pub fn runIwramOpcodeHandlers(self: *Cpu, bus: anytype, code: anytype, limit: us
     return runMappedArmLoop(self, bus, code, limit, budget, true, false, true, null);
 }
 
+// Reject unmatched mapped batches with one lookup before checking live pairs.
+const iwram_batch_keys: u64 = blk: {
+    const channel_mix = @import("arm_channel_mix.zig");
+    const entries = [_]u32{ @import("arm_bitmap_blit.zig").entry, @import("arm_adpcm_pair.zig").entry } ++
+        @import("arm_stereo_accumulate.zig").mapped_entries ++
+        @import("arm_vertex_transform.zig").mapped_entries ++
+        @import("arm_dual_sample_mix.zig").mapped_entries ++
+        @import("arm_byte_stream.zig").mapped_entries ++
+        @import("arm_halfword_copy.zig").mapped_entries ++
+        @import("arm_vram_pack.zig").mapped_entries ++ channel_mix.mapped_entries;
+    var keys: u64 = 0;
+    for (entries) |entry| keys |= @as(u64, 1) << iwramBatchKey(entry);
+    for (0..64) |index| {
+        const key: u6 = @intCast(index);
+        if (key & iwramBatchKey(channel_mix.mixer_load_mask) == iwramBatchKey(channel_mix.mixer_load))
+            keys |= @as(u64, 1) << key;
+    }
+    break :blk keys;
+};
+
+inline fn iwramBatchKey(word: u32) u6 {
+    return @truncate(word >> 13);
+}
+
 noinline fn runMappedArmLoop(
     self: *Cpu,
     bus: anytype,
@@ -747,8 +771,15 @@ noinline fn runMappedArmLoop(
                 continue;
             }
         }
-        if (region == .iwram) {
+        if (region == .iwram and (iwram_batch_keys >> iwramBatchKey(queue[0])) & 1 != 0) {
             if (unbanked) {
+                const adpcm = @import("arm_adpcm_pair.zig");
+                if (adpcm.starts(queue)) {
+                    const decoded = adpcm.decode(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += decoded.steps;
+                    run.cycles += decoded.cycles;
+                    if (decoded.steps != 0) continue;
+                }
                 // Reject both bitmap sequences with one check on the common path.
                 if (queue[0] & bitmap_entry_mask == bitmap_blit.entry & bitmap_entry_mask) {
                     const drawn = if (pack.startsRaster(queue))
@@ -826,29 +857,29 @@ noinline fn runMappedArmLoop(
                 run.cycles += wave.cycles;
                 if (wave.steps != 0) continue;
             }
-        }
-        if (region == .iwram and (halfword_copy.starts(queue) or pack.starts(queue))) {
-            const copied = if (halfword_copy.starts(queue))
-                halfword_copy.copy(self, bus, &queue, limit - run.steps, budget - run.cycles)
-            else
-                pack.copy(self, bus, &queue, limit - run.steps, budget - run.cycles);
-            run.steps += copied.steps;
-            run.cycles += copied.cycles;
-            if (copied.steps != 0) continue;
-        }
-        if (region == .iwram and (stereo.startsPlanar(queue) or channel_mix.startsBytes(queue) or
-            channel_mix.mayStartMixerLoop(queue[0])) and
-            (unbanked or self.mode() == .irq))
-        {
-            const mixed = if (stereo.startsPlanar(queue))
-                stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles)
-            else if (channel_mix.startsBytes(queue))
-                channel_mix.repeatBytes(self, bus, queue, limit - run.steps, budget - run.cycles)
-            else
-                channel_mix.mixLoop(self, bus, &queue, limit - run.steps, budget - run.cycles);
-            run.steps += mixed.steps;
-            run.cycles += mixed.cycles;
-            if (mixed.steps != 0) continue;
+            if (halfword_copy.starts(queue) or pack.starts(queue)) {
+                const copied = if (halfword_copy.starts(queue))
+                    halfword_copy.copy(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                else
+                    pack.copy(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += copied.steps;
+                run.cycles += copied.cycles;
+                if (copied.steps != 0) continue;
+            }
+            if ((stereo.startsPlanar(queue) or channel_mix.startsBytes(queue) or
+                channel_mix.mayStartMixerLoop(queue[0])) and
+                (unbanked or self.mode() == .irq))
+            {
+                const mixed = if (stereo.startsPlanar(queue))
+                    stereo.planar(self, bus, queue, limit - run.steps, budget - run.cycles)
+                else if (channel_mix.startsBytes(queue))
+                    channel_mix.repeatBytes(self, bus, queue, limit - run.steps, budget - run.cycles)
+                else
+                    channel_mix.mixLoop(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
         }
         if (cache) |native| {
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {

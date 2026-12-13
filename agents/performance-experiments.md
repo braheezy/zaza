@@ -18,6 +18,8 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Barbie Horse Adventures – Blue Ribbon Race | Filtering IWRAM batch checks and entering the quotient batch from native branches raised opening throughput from 1,434 to 1,732 FPS against mGBA's 2,112. [Profiles and checks](performance-experiments-archive.md#iwram-dispatch-unrolled-division-and-adpcm-pairs) |
+| Aggressive Inline | Filtering IWRAM batch checks and decoding ADPCM samples in pairs raised opening throughput from 2,603 to 2,942 FPS against mGBA's 3,664. [Profiles and checks](performance-experiments-archive.md#iwram-dispatch-unrolled-division-and-adpcm-pairs) |
 | Drome Racers | Batching whole solid rows, halfword spans and indexed texture pairs raised opening throughput from 1,695 to 1,836 FPS against mGBA's 2,245. [Profiles, timings, and checks](performance-experiments-archive.md#solid-raster-rows-in-drome-racers-and-shell-insertion-in-catwoman) |
 | Catwoman | Batching Shell insertion and keeping Thumb OAM stores in the mapped runner raised opening throughput from 3,708 to 3,783 FPS against mGBA's 4,652. [Profiles, timings, and checks](performance-experiments-archive.md#solid-raster-rows-in-drome-racers-and-shell-insertion-in-catwoman) |
 | Famicom Mini Zelda | Batching scanline records and ARM audio raised opening throughput from 1,993 to 2,344 FPS against mGBA's 2,823. [Profiles, trials, and verification](performance-experiments-archive.md#scanline-records-and-signed-pcm-in-famicom-mini-zelda) |

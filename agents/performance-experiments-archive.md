@@ -7231,3 +7231,51 @@ byte-identical final BMP and full WAV captures.
 [Shared bitmap probe timings](../.zig-cache/bench/last-under-80/bench-bitmap-gate.log) ·
 [Catwoman repeat](../.zig-cache/bench/last-under-80/bench-bitmap-cat-repeat.log) ·
 [Opening and control output checks](../.zig-cache/bench/last-under-80/verify-bitmap-gate.log)
+
+## IWRAM dispatch, unrolled division and ADPCM pairs
+
+On stock Zaza at `508bbef`, the mapped IWRAM ARM runner accounted for
+1,788 of 3,426 host samples in Barbie Horse Adventures – Blue Ribbon Race
+and 728 of 1,871 in Aggressive Inline. Both profiles frequently hit the
+code that checks for instruction pairs before native dispatch. A 64-bit
+lookup now rejects impossible batch entries using six bits of the first
+opcode. Surviving entries still check their full instruction patterns.
+Cached native ARM blocks also compare their short instruction tails with
+fixed-width loads while checking the two prefetched words separately.
+
+Barbie also spent time in the quotient selection tree and unrolled
+`CMP`/`ADC`/`SUBHS` instructions around `0x03000628–0x030008F0`.
+A taken native branch can now enter the same quotient batch the mapped
+interpreter uses. It budgets the quotient steps after the branch refill
+and leaves unretired steps in the pipeline.
+
+Aggressive Inline's ADPCM code at `0x03006974–0x03006A28` remained hot
+after the earlier ARM burst and compositor work. The same pair decoder
+also appears in Dave Mirra Freestyle BMX 3. The dispatch lookup enables
+the earlier two-sample trial with less common-path overhead. The batch
+checks the instruction bytes, table bounds, live cursor, output aliases
+and cycle budget, then preserves the predictor clipping, PCM stores and
+guest flags. The gate and native-cache changes alone reached 2,824 FPS
+on Aggressive Inline in the four-way trial. Adding the decoder raised
+it to 3,027 FPS in the same rotation.
+
+Six warmed, rotated 3,000-frame openings used the same BIOS and no input.
+
+| ROM | Stock Zaza FPS | Updated Zaza FPS | mGBA FPS | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| Barbie Horse Adventures – Blue Ribbon Race | 1,434.2 | 1,732.4 | 2,111.7 | 82.0% |
+| Aggressive Inline | 2,603.3 | 2,942.0 | 3,663.6 | 80.3% |
+
+Paired process CPU throughput rose 13.8% on Dave Mirra BMX 3, 10.7% on
+Buu's Fury and 9.5% on Drome Racers. Both targets and all three controls
+matched stock at 30 framebuffer checkpoints and produced byte-identical
+final BMPs and full WAVs. All 452 ReleaseFast tests passed, including
+native branches into partial quotient spans and ADPCM clipping in both
+work RAM banks.
+
+[Barbie host and guest samples](../.zig-cache/bench/horse-inline/profile-horse.log) ·
+[Aggressive Inline host and guest samples](../.zig-cache/bench/horse-inline/profile-inline.log) ·
+[Dispatch trial](../.zig-cache/bench/horse-inline/bench-gated.log) ·
+[Decoder trial](../.zig-cache/bench/horse-inline/bench-adpcm.log) ·
+[Final timings](../.zig-cache/bench/horse-inline/bench-final.log) ·
+[Output comparison](../.zig-cache/bench/horse-inline/verify-final.log)

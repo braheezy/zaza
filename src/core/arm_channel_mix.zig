@@ -4,6 +4,10 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{byte_steps[0]};
+pub const mixer_load_mask = 0xfe50_f000;
+pub const mixer_load = 0xe410_3000;
+
 const instructions = [_]u32{
     0xe911_1f00, // LDMDB r1, {r8-r12}.
     0xe08a_a00b, // ADD r10, r10, r11.
@@ -66,7 +70,7 @@ const feedback = [_]u32{
 
 pub inline fn mayStartMixerLoop(word: u32) bool {
     // Both loops start with an unconditional immediate word load into r3.
-    return word & 0xfe50_f000 == 0xe410_3000;
+    return word & mixer_load_mask == mixer_load;
 }
 
 pub noinline fn mixLoop(

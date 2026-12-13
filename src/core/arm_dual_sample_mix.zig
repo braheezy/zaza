@@ -4,6 +4,8 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
+pub const mapped_entries = [_]u32{words[0]};
+
 const words = [_]u32{
     0xe1a0_c824, // LSR r12,r4,#16
     0xe192_c0dc, // LDRSB r12,[r2,r12]
