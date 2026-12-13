@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Drake & Josh and Paws & Claws – Best Friends – Dogs & Cats | Batching BIOS halfword fills and ARM waits that spill to the stack brought the openings to 85.6% and 120.7% of mGBA. [Profiles and checks](performance-experiments-archive.md#ram-waits-and-bios-halfword-fills-in-drake--josh-and-paws--claws) |
 | WarioWare, Knights' Kingdom, Super Breakout + Millipede + Lunar Lander, Top Gear Rally, Spyro Orange | Batching RNG waits, signed PCM, ARM pixel transfers, texture spans, and ring-buffer copies brought all five openings above 80% of mGBA. [Profiles, timings and checks](performance-experiments-archive.md#rng-waits-signed-pcm-and-byte-streams-in-five-openings) |
 | Lara Croft Tomb Raider – The Prophecy | Batching the four-voice IRQ mixer, mapped EWRAM, and RAM waits raised opening throughput from 7,054 to 8,046 FPS against mGBA's 9,526. [Profiles and checks](performance-experiments-archive.md#arm-interrupt-audio-and-ram-waits-in-tomb-raider) |
 | Minority Report – Everybody Runs | Recognizing gain shifts and a second counted layout in the ARM byte mixer raised opening throughput from 5,230 to 6,930 FPS against mGBA's 6,778. [Profiles and checks](performance-experiments-archive.md#saturating-arm-audio-in-minority-report) |

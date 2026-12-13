@@ -2257,6 +2257,28 @@ test "BIOS halfword copies respect the end of mapped VRAM in tile and bitmap mod
     }
 }
 
+test "BIOS CpuSet halfword fills match timed execution through a display edge" {
+    const std = @import("std");
+    const rom = [_]u8{ 0, 0, 0x0b, 0xef, 0xfe, 0xff, 0xff, 0xea };
+    for ([_]u32{ Bus.ewram_base, Bus.iwram_base + 0x104, Bus.vram_base + 0xffc0 }) |dest| {
+        var machine: Machine = undefined;
+        machine.initCartridgeWithBios(&rom, @embedFile("emibios"));
+        machine.cpu.registers[0..3].* = .{ Bus.iwram_base, dest, (1 << 24) | 256 };
+        machine.bus.writeData(u16, Bus.iwram_base, 0x9275);
+        machine.advanceClock(timing.hblank_start - 190);
+        var reference = machine;
+        for (0..256) |i| {
+            const limits = [_]usize{ 71, 8, 119 };
+            const count = try machine.stepBatch(limits[i % limits.len]);
+            for (0..count) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+            if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
+        } else return error.BiosDidNotReturn;
+    }
+}
+
 test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
     const std = @import("std");
     const bios = @embedFile("emibios");
@@ -4758,6 +4780,48 @@ test "ROM ARM block transfers preserve fetch timing and VRAM effects within a tr
             const limit = 6;
             for (0..limit) |_| try reference.stepTimed();
             const budget = bus.timers.cyclesUntilOverflow();
+            const span = @import("arm.zig").runRomTransfers(&machine.cpu, bus, limit, budget);
+            try std.testing.expectEqual(limit, span.steps);
+            try std.testing.expectEqual(reference.elapsed_cycles, span.cycles);
+            bus.advanceWithinDisplayInterval(span.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
+}
+
+test "ROM ARM RAM polls preserve a spilled word on both branch outcomes" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe590_5000, // LDR r5, [r0].
+        0xe50b_5024, // STR r5, [r11, #-36].
+        0xe51b_2024, // LDR r2, [r11, #-36].
+        0xe152_0001, // CMP r2, r1.
+        0x0aff_fffa, // BEQ to the first load.
+        0,
+        0,
+        0,
+    };
+    for ([_]u16{ 0, 0x4314 }) |waitcnt| {
+        for ([_]bool{ false, true }) |equal| {
+            var machine: Machine = undefined;
+            machine.initCartridge(std.mem.asBytes(&words));
+            const bus = &machine.bus;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            const value = 0x9786_4567;
+            const src = Bus.iwram_base + 0x100;
+            const scratch = Bus.ewram_base + 0x300;
+            bus.writeData(u32, src, value);
+            bus.writeData(u32, scratch, 0xdead_beef);
+            machine.cpu.registers[0] = src;
+            machine.cpu.registers[1] = if (equal) value else value + 1;
+            machine.cpu.registers[11] = scratch + 36;
+            machine.cpu.refillArmPipeline(bus);
+
+            var reference = machine;
+            const limit: usize = if (equal) 40 else 5;
+            for (0..limit) |_| try reference.stepTimed();
+            const budget = if (equal) reference.elapsed_cycles else 400;
             const span = @import("arm.zig").runRomTransfers(&machine.cpu, bus, limit, budget);
             try std.testing.expectEqual(limit, span.steps);
             try std.testing.expectEqual(reference.elapsed_cycles, span.cycles);

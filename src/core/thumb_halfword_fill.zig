@@ -1,9 +1,10 @@
-//! Batch a Thumb repeat run into consecutive EWRAM halfwords.
+//! Batch Thumb fills of consecutive halfwords.
 const std = @import("std");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
 pub const back_edge = 0xd1f5;
+pub const bios_back_edge = 0xd1fa;
 // Reserve a loop candidate value below the shortest native loop.
 pub const cartridge_candidate = 2;
 
@@ -78,4 +79,45 @@ pub noinline fn repeatCartridge(
     cpu.registers[7] = address + count * 2;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[0], ~@as(u32, 1), true).flags);
     return .{ .steps = count * words.len, .cycles = count * cycles, .fetch = count * fetch };
+}
+
+/// Retire the taken iterations of an indexed firmware fill.
+pub fn repeatBios(cpu: *Cpu, bus: anytype, bios: anytype, pc: u32, pair: [2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    // ADDS index,#2; CMP index,end; STRH tmp,[dst,index]; NOP; BNE.
+    const steps = 5;
+    const index: u3 = @truncate(pair[0] >> 8);
+    if (limit < steps or !bios.contains(pc + 10) or pair[0] & 0xf8ff != 0x3002 or
+        pair[1] & 0xff87 != 0x4500 | @as(u32, index) or
+        bios.read(u16, pc + 6) != 0x46c0 or bios.read(u16, pc + 8) != bios_back_edge) return .{};
+    const store = bios.read(u16, pc + 4);
+    if (store & 0xffc0 != 0x5200 | (@as(u16, index) << 6)) return .{};
+    const dst: u3 = @truncate(store >> 3);
+    const tmp: u3 = @truncate(store);
+    const end: u4 = @truncate(pair[1] >> 3);
+    if (index == dst or index == tmp or index == end or end == Cpu.program_counter) return .{};
+
+    const offset = cpu.registers[index];
+    const last = cpu.readRegister(end);
+    if (last <= offset or (last - offset) & 1 != 0) return .{};
+    const to = cpu.registers[dst] +% offset +% 2;
+    const region: u8 = @truncate(to >> 24);
+    if (to & 1 != 0 or (region != 2 and region != 3 and region != 6)) return .{};
+    const write = timing.ramAccessCycles(u16, region);
+    const cycles = steps + 2 + @as(u64, write);
+    const count: u32 = @intCast(@min(limit / steps, budget / cycles, (last - offset) / 2 - 1));
+    if (count == 0) return .{};
+    const target = bus.ramTransferSpan(u16, to, count) orelse return .{};
+    const value: u16 = @truncate(cpu.registers[tmp]);
+    if (region == 6) {
+        for (0..count) |i| {
+            const byte: u32 = @intCast(i * 2);
+            bus.storeMappedVram(u16, to + byte, target[byte..][0..2], value);
+        }
+    } else {
+        @memset(std.mem.bytesAsSlice(u16, target), std.mem.nativeToLittle(u16, value));
+    }
+    cpu.registers[index] = offset + 2 * count;
+    cpu.writeFlags(Cpu.addWithCarry(cpu.registers[index], ~last, true).flags);
+    if (region == 3) bus.iwram_data_cycles += @as(u64, count) * write;
+    return .{ .steps = count * steps, .cycles = count * cycles };
 }

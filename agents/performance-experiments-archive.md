@@ -7457,3 +7457,55 @@ and full WAV.
 [Final timings](../.zig-cache/bench/under80-dec13/combined-bench.log) ·
 [Output comparison](../.zig-cache/bench/under80-dec13/verify-combined.log) ·
 [Tests](../.zig-cache/bench/under80-dec13/tests.log)
+
+## RAM waits and BIOS halfword fills in Drake & Josh and Paws & Claws
+
+Profiled fresh 3,000-frame openings on `f119732`. Drake & Josh
+spent 906 of 3,359 attributed samples at a four-instruction Thumb
+wait at `0x0802CC10`. It loads an EWRAM word, masks two bits, and
+waits for the result to equal one. Disabling idle detection reduced
+mGBA from 6,653 to 2,267 FPS. Zaza already repeats the wait through
+its Thumb polling cache. A direct cartridge wait specialization
+showed no consistent throughput gain and was dropped. A further
+235 samples landed on the emibios CpuSet halfword fill. The Thumb
+BIOS runner now batches its taken iterations in work RAM and
+mapped VRAM.
+
+Paws & Claws spent 5,508 of 5,986 attributed samples in the
+five-instruction ARM wait at `0x08041F38`. It reads a word in IWRAM,
+spills it to the stack, reloads it and compares it with the
+previous value. Disabling idle detection changed mGBA from 4,724
+to 4,684 FPS. A batch performs the stack store and repeats the
+cycle cost of the work RAM accesses, compare and taken branch.
+It checks the instruction pattern, the work RAM operands and
+the cartridge prefetch state before batching.
+
+Six warmed, rotated 3,000-frame runs used the same emibios image
+and started from boot with no input.
+
+| Opening | Stock Zaza FPS | Candidate FPS | mGBA FPS | Candidate / mGBA | Paired CPU throughput gain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Drake & Josh | 5,765.1 | 6,084.8 | 7,109.6 | 85.6% | +7.7% |
+| Paws & Claws – Best Friends – Dogs & Cats | 3,067.3 | 5,366.9 | 4,445.3 | 120.7% | +71.4% |
+
+Wall-clock ratios ranged from 80.7% to 87.9% for Drake & Josh
+and from 112.9% to 141.2% for Paws & Claws.
+Paired CPU throughput changed by +1.27% in WarioWare, +0.25%
+in Top Gear Rally and +0.36% in Tomb Raider.
+
+Across three runs with macOS process instruction counters, Drake
+& Josh went from 9.36 to 8.63 billion retired host instructions
+(−7.8%). The dropped Thumb poll trial used 9.38 billion. Paws &
+Claws went from 19.08 to 10.35 billion (−45.7%).
+
+All 461 ReleaseFast tests passed. The new tests compare the ARM
+wait and CpuSet fill with timed single steps, including cartridge
+prefetch, both wait outcomes and fills crossing display edges.
+Both targets, WarioWare and Top Gear Rally matched stock Zaza at
+30 framebuffer checkpoints and in the final BMP and full WAV.
+
+[Initial timings and idle controls](../.zig-cache/bench/drake-paws/baseline.log) ·
+[Staged timings](../.zig-cache/bench/drake-paws/final-bench.log) ·
+[Final timings](../.zig-cache/bench/drake-paws/bench-kept.log) ·
+[Retired instructions](../.zig-cache/bench/drake-paws/retired.log) ·
+[Output comparison](../.zig-cache/bench/drake-paws/verify-final.log)

@@ -1958,6 +1958,12 @@ fn runRomTransferSpan(
                     run.cycles += extra.cycles;
                     fetch_total += extra.fetch;
                 },
+                0x0aff_fffa => {
+                    const extra = repeatSpilledRamPoll(cpu, bus, queue, limit - run.steps, budget - run.cycles, first, sequential, fifo);
+                    run.steps += extra.steps;
+                    run.cycles += extra.cycles;
+                    fetch_total += extra.fetch;
+                },
                 0x0aff_fffc, 0x1aff_fffc, 0x0aff_fff8, 0x1aff_fff8 => if (display_transfers) {
                     const extra = @import("arm_vcount_poll.zig").repeatCartridge(
                         cpu,
@@ -1998,6 +2004,55 @@ fn runRomTransferSpan(
         cpu.pipeline = queue;
     }
     return run;
+}
+
+// Repeat a word poll whose load is stored and reloaded through a work RAM slot.
+noinline fn repeatSpilledRamPoll(cpu: *Cpu, bus: anytype, queue: [2]u32, limit: usize, budget: u64, first: u8, sequential: u8, fifo: timing.CartridgePrefetch) @import("arm_word_copy.zig").Run {
+    const pc = cpu.instruction_address;
+    const offset = pc & 0x01ff_ffff;
+    const steps = 5;
+    const load = queue[0];
+    const spill = queue[1];
+    if (limit < steps or budget < steps or offset + 28 > bus.rom.len or
+        bus.rtcMinuteIrqEnabled() or load & 0xff70_0000 != 0xe510_0000 or
+        spill & 0xff70_0000 != 0xe500_0000 or (load ^ spill) & 0xf000 != 0) return .{};
+    const reload = std.mem.readInt(u32, bus.rom[offset + 8 ..][0..4], .little);
+    const compare = std.mem.readInt(u32, bus.rom[offset + 12 ..][0..4], .little);
+    const loaded: u4 = @truncate(load >> 12);
+    const restored: u4 = @truncate(reload >> 12);
+    const source_base: u4 = @truncate(load >> 16);
+    const scratch_base: u4 = @truncate(spill >> 16);
+    const expected: u4 = @truncate(compare);
+    if ((reload ^ spill) & 0xffff_0fff != 0x0010_0000 or
+        std.mem.readInt(u32, bus.rom[offset + 16 ..][0..4], .little) != 0x0aff_fffa or
+        compare & 0xfff0_fff0 != 0xe150_0000 or (compare >> 16) & 15 != restored or
+        loaded == program_counter or restored == program_counter) return .{};
+    for ([_]u4{ source_base, scratch_base, expected }) |reg| {
+        if (reg == loaded or reg == restored or reg == program_counter) return .{};
+    }
+    const source = (decodeArmTransfer(cpu, load, false) catch unreachable).address;
+    const scratch = (decodeArmTransfer(cpu, spill, false) catch unreachable).address;
+    if ((source | scratch) & 3 != 0) return .{};
+    const from = bus.workRamBytes(u32, source) orelse return .{};
+    const to = bus.workRamBytes(u32, scratch) orelse return .{};
+    const value = std.mem.readInt(u32, from, .little);
+    if (value != cpu.readRegister(expected)) return .{};
+    const sr: u8 = @truncate(source >> 24);
+    const dr: u8 = @truncate(scratch >> 24);
+    const read = timing.ramAccessCycles(u32, sr);
+    const write = timing.ramAccessCycles(u32, dr);
+    const fetch = timing.armCartridgeBackedgeFetchCycles(pc, first, sequential, bus.prefetchEnabled(), fifo, steps, .{ read + 1, write, write + 1, 0, 0 }) orelse return .{};
+    const cycles = fetch + read + 2 * write + 2;
+    const count: usize = @intCast(@min(limit / steps, budget / cycles));
+    if (count == 0) return .{};
+
+    std.mem.writeInt(u32, to, value, .little);
+    cpu.writeGeneralRegister(loaded, value);
+    cpu.writeGeneralRegister(restored, value);
+    cpu.writeFlags(.{ .negative = false, .zero = true, .carry = true, .overflow = false });
+    cpu.internal_cycles += 2 * @as(u64, count);
+    bus.iwram_data_cycles += (@as(u64, @intFromBool(sr == 3)) + 2 * @as(u64, @intFromBool(dr == 3))) * count;
+    return .{ .steps = count * steps, .cycles = count * cycles, .fetch = count * fetch };
 }
 
 /// Each BIOS fetch costs one cycle. Work from the live queue, publishing the

@@ -30,20 +30,7 @@ pub fn repeat(cpu: *Cpu, bus: anytype, pc: u32, pair: [2]u32, limit: usize, budg
     if ((sr != 2 and sr != 3) or (dr != 2 and dr != 3 and dr != 7)) return .{};
     const read = timing.ramAccessCycles(u32, @intCast(sr));
     const write = timing.ramAccessCycles(u32, @intCast(dr));
-    var fifo = initial;
-    var fetch: u64 = 0;
-    const prefetch = bus.prefetchEnabled();
-    for ([_]u8{ read + 1, write, 0, 0 }, 0..) |other, i| {
-        const miss = if (i == 1 or i == 2) first else seq;
-        fetch += if (prefetch) fifo.fetch(u32, pc + 8 + @as(u32, @intCast(i * 4)), .sequential, miss, seq / 2) else miss;
-        if (i == 3) {
-            fetch += if (prefetch) fifo.fetch(u32, pc, .nonsequential, first, seq / 2) else first;
-            fetch += seq;
-            if (prefetch) fifo.next_address = pc + 8;
-        }
-        fifo.advance(other);
-    }
-    if (!std.meta.eql(initial, fifo)) return .{};
+    const fetch = timing.armCartridgeBackedgeFetchCycles(pc, first, seq, bus.prefetchEnabled(), initial, 4, .{ read + 1, write, 0, 0 }) orelse return .{};
     const cycles = fetch + read + write + 1;
     const words: u32 = @intCast(@min(limit / 4, budget / cycles, (remaining - 4) / 4));
     if (words < 2) return .{};

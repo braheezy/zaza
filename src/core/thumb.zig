@@ -131,7 +131,10 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                     const cycles = available - extra;
                     const copies: InstructionRun = switch (op) {
                         halfword_copy.back_edge => halfword_copy.repeat(self, bus, code, next_pc, next_queue, steps, cycles),
-                        word_copy.copy_branch, word_copy.fill_branch => word_copy.repeat(self, bus, code, next_pc, next_queue, op, steps, cycles),
+                        word_copy.copy_branch, word_copy.fill_branch => if (op == halfword_fill.bios_back_edge and next_queue[0] & 0xf8ff == 0x3002)
+                            halfword_fill.repeatBios(self, bus, code, next_pc, next_queue, steps, cycles)
+                        else
+                            word_copy.repeat(self, bus, code, next_pc, next_queue, op, steps, cycles),
                         else => .{},
                     };
                     run.steps += copies.steps;

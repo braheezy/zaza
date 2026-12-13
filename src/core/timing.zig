@@ -96,6 +96,34 @@ pub const CartridgePrefetch = struct {
     }
 };
 
+/// Count fetches for a taken backedge whose opcode queue has already been refilled.
+/// Each stall follows its opcode fetch and breaks the cartridge fetch sequence.
+pub fn armCartridgeBackedgeFetchCycles(
+    pc: u32,
+    first: u8,
+    sequential: u8,
+    prefetch: bool,
+    initial: CartridgePrefetch,
+    comptime steps: usize,
+    stalls: [steps]u8,
+) ?u64 {
+    const width = @sizeOf(u32);
+    if (pc & 0x1ffff > 0x1ffff - (steps + 1) * width) return null;
+    const halfword = sequential / (width / 2);
+    var fifo = initial;
+    var miss = sequential;
+    var cycles: u64 = 0;
+    for (stalls, 0..) |stall, i| {
+        const fetch = pc + @as(u32, @intCast((i + 2) * width));
+        cycles += if (prefetch) fifo.fetch(u32, fetch, .sequential, miss, halfword) else miss;
+        fifo.advance(stall);
+        miss = if (stall == 0) sequential else first;
+    }
+    cycles += sequential + if (prefetch) fifo.fetch(u32, pc, .nonsequential, first, halfword) else first;
+    if (prefetch) fifo.next_address = pc + 2 * width;
+    return if (std.meta.eql(initial, fifo)) cycles else null;
+}
+
 pub fn ramAccessCycles(comptime T: type, region: u8) u8 {
     // EWRAM uses the default two waits per halfword. 32-bit palette and VRAM
     // accesses likewise use two bus beats, with zero waits absent PPU contention.
