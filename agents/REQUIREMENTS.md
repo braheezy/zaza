@@ -229,11 +229,11 @@ Audio shall remain synchronized with gameplay across normal speed, fast-forward,
 
 The desktop player scales the audio playback rate at ½×, 1× and 2×, silences live audio at 4×, and discards queued samples when the playback rate changes. Pausing lets buffered audio drain. [Player loop](../src/desktop/desktop.zig) · [Playback buffer](../src/desktop/playback_buffer.zig)
 
-- [ ] **REQ-043 — Audio enhancements**
+- [x] **REQ-043 — Audio enhancements**
 
 The application shall support configurable audio filtering, channel muting, and per-channel level meters without modifying the underlying emulation state.
 
-The desktop player supports independent muting and live peak meters for all six hardware channels. Configurable audio filtering remains open.
+The desktop player supports independent muting and live peak meters for all six hardware channels. Settings → Audio offers a playback-only low-pass filter with Off, Light and Strong options, globally or per game.
 
 - [x] **REQ-044 — Audio capture**
 

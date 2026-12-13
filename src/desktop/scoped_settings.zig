@@ -4,7 +4,7 @@ const AudioSettings = @import("audio_settings.zig");
 const Settings = @This();
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, affine_2x, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, run_ahead };
+pub const Field = enum { profile, affine_2x, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, run_ahead };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
@@ -16,6 +16,7 @@ const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .sharpness = .{ .max = 2 },
     .volume = .{ .max = 100, .initial = 30 },
     .muted = .{ .max = 1 },
+    .audio_filter = .{ .max = @intFromEnum(AudioSettings.Filter.strong) },
     .muted_channels = .{ .max = 63 },
     .run_ahead = .{ .max = 1 },
 };
@@ -80,7 +81,12 @@ pub const Launch = struct {
 };
 
 pub fn playback(self: Settings, launch: Launch) AudioSettings {
-    return .{ .volume = launch.volume orelse self.effective(.volume), .muted = launch.muted orelse (self.effective(.muted) != 0), .muted_channels = @intCast(self.effective(.muted_channels)) };
+    return .{
+        .filter = @enumFromInt(self.effective(.audio_filter)),
+        .volume = launch.volume orelse self.effective(.volume),
+        .muted = launch.muted orelse (self.effective(.muted) != 0),
+        .muted_channels = @intCast(self.effective(.muted_channels)),
+    };
 }
 
 fn read(comptime field: Field, rom: ?[32]u8) ?u8 {
@@ -120,7 +126,7 @@ pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem
     }
 }
 
-test "scoped settings preserve run-ahead and VSync defaults and overrides" {
+test "desktop audio filter, run-ahead and VSync defaults and overrides" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -134,10 +140,16 @@ test "scoped settings preserve run-ahead and VSync defaults and overrides" {
     const game = [_]u8{1} ** 32;
     try std.testing.expectEqual(0, load(game).effective(.run_ahead));
     try std.testing.expectEqual(1, load(game).effective(.vsync));
+    try std.testing.expectEqual(AudioSettings.Filter.off, load(game).playback(.{}).filter);
+    try store(.audio_filter, null, 1);
+    try store(.audio_filter, game, 2);
     try store(.vsync, game, 0);
     try store(.run_ahead, null, 1);
     try store(.run_ahead, game, 0);
     try Prefs.user.reload();
+    try std.testing.expectEqual(AudioSettings.Filter.strong, load(game).playback(.{}).filter);
+    try store(.audio_filter, game, null);
+    try std.testing.expectEqual(AudioSettings.Filter.light, load(game).playback(.{}).filter);
     try std.testing.expectEqual(0, load(game).effective(.vsync));
     try store(.vsync, game, null);
     try std.testing.expectEqual(1, load(game).effective(.vsync));

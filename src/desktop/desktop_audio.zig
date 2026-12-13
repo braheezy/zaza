@@ -54,6 +54,7 @@ pub fn open(self: *Playback, allocator: std.mem.Allocator, settings: @import("au
         .buffer = .{
             .rate = player.sampleRate(),
             .channels = player.channels().len,
+            .filter = .init(settings.filter),
             .volume = .init(settings.volume),
             .muted = .init(settings.muted),
         },

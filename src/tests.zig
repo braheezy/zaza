@@ -28,6 +28,7 @@ test {
     _ = @import("desktop/idle.zig");
     _ = @import("desktop/macos_audio_outputs.zig");
     _ = @import("desktop/preferences.zig");
+    _ = @import("desktop/playback_buffer.zig");
     _ = @import("desktop/scoped_settings.zig");
     _ = @import("desktop/save_hardware.zig");
     _ = @import("desktop/bios_settings.zig");
