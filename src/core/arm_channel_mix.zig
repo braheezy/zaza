@@ -8,6 +8,157 @@ pub const mapped_entries = [_]u32{byte_steps[0]};
 pub const mixer_load_mask = 0xfe50_f000;
 pub const mixer_load = 0xe410_3000;
 
+const byte_voice_head = [_]u32{
+    // Read a signed byte and its left gain. The sign selects the multiply path.
+    0xe5d0_6002, 0xe5d8_1000, 0xe311_0080, 0x1a00_0003,
+    0xe004_0691, 0xe5d0_6003, 0xe005_0691, 0xea00_0007,
+    0xe3a0_2c01, 0xe042_1001, 0xe004_0691, 0xe5d0_6003,
+    0xe005_0691, 0xe3a0_2000, 0xe042_4004, 0xe042_5005,
+};
+
+fn addByteVoice(comptime displacement: u32) [20]u32 {
+    return .{
+        0xe5d0_6002 | displacement, 0xe5d8_1000 | displacement, 0xe311_0080,                0x1a00_0005,
+        0xe002_0691,                0xe084_4002,                0xe5d0_6003 | displacement, 0xe002_0691,
+        0xe085_5002,                0xea00_0009,                0xe3a0_2c01,                0xe042_1001,
+        0xe002_0691,                0xe5d0_6003 | displacement, 0xe003_0691,                0xe3a0_1000,
+        0xe041_2002,                0xe041_3003,                0xe084_4002,                0xe085_5003,
+    };
+}
+
+const byte_voice_loop = byte_voice_head ++ addByteVoice(16) ++ addByteVoice(32) ++ addByteVoice(48) ++ addByteVoice(64) ++ [_]u32{
+    // Round and write to two byte streams sixteen bytes apart.
+    0xe284_4080, 0xe285_5080, 0xe1a0_4424, 0xe1a0_5425, 0xe5c7_5010,
+    0xe4c7_4001, 0xe288_8001, 0xe59f_1034, 0xe151_0007, 0x1aff_ff95,
+};
+const byte_voice_size: u32 = byte_voice_loop.len * 4;
+const byte_voice_end_literal: u32 = 0x1d8;
+pub const byte_voices_entry = byte_voice_head[0];
+
+pub inline fn startsByteVoices(queue: [2]u32) bool {
+    return queue[0] == byte_voices_entry and queue[1] == byte_voice_head[1];
+}
+
+/// Mix five signed byte streams into stereo, preserving the per-voice sign branches.
+pub noinline fn mixByteVoices(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const pc = cpu.instruction_address;
+    const code_start = pc % bus.iwram.len;
+    const literal_end = code_start + byte_voice_end_literal + 4;
+    const max_steps = 78; // A negative sample adds four instructions to each voice.
+    const internal_cycles = 26; // Sixteen loads and ten short multiplies.
+    const data_cycles = 18; // The loads and the two output stores.
+    const max_cycles = max_steps + internal_cycles + data_cycles + 12; // Six taken branches.
+    if (limit < max_steps or budget < max_cycles or literal_end > bus.iwram.len or
+        (pc + byte_voice_end_literal) >> 24 != 3) return .{};
+    _ = mixerLoopCode(&byte_voice_loop, bus, pc) orelse return .{};
+
+    const end = bus.iwramWord(pc + byte_voice_end_literal);
+    const output = cpu.registers[7];
+    const source = cpu.registers[8];
+    const gains = cpu.registers[0];
+    if (end <= output or output >> 24 != 3 or source >> 24 != 3 or gains >> 24 != 3) return .{};
+    const count: u32 = @intCast(@min(end - output, limit / max_steps, budget / max_cycles));
+    const destination = bus.ramTransferSpan(u8, output, count + 16) orelse return .{};
+    const samples = bus.ramTransferSpan(u8, source, count + 64) orelse return .{};
+    const levels = bus.ramTransferSpan(u8, gains, 68) orelse return .{};
+    const dst = output % bus.iwram.len;
+    for ([_][]const u8{ samples, levels, bus.iwram[code_start..literal_end] }) |input| {
+        const offset = @intFromPtr(input.ptr) - @intFromPtr(&bus.iwram);
+        if (dst < offset + input.len and offset < dst + destination.len) return .{};
+    }
+
+    var steps: usize = 0;
+    var left: u32 = 0;
+    var right: u32 = 0;
+    var product: u32 = undefined;
+    var negative_right = cpu.registers[3];
+    for (0..count) |index| {
+        left = 0;
+        right = 0;
+        steps += 58; // Five positive voices followed by the output and backedge.
+        inline for (0..5) |voice| {
+            const offset = voice * 16;
+            const byte = samples[index + offset];
+            const signed = Cpu.signExtendByte(byte);
+            const left_product = signed *% levels[offset + 2];
+            const right_product = signed *% levels[offset + 3];
+            left +%= left_product;
+            right +%= right_product;
+            if (byte & 0x80 != 0) {
+                steps += 4;
+                if (voice != 0) {
+                    product = left_product;
+                    negative_right = right_product;
+                }
+            } else if (voice != 0) {
+                product = right_product;
+            }
+        }
+        left = (left +% 128) >> 8;
+        right = (right +% 128) >> 8;
+        destination[index + 16] = @truncate(right);
+        destination[index] = @truncate(left);
+    }
+    const next = output + count;
+    cpu.registers[1..9].* = .{ end, product, negative_right, left, right, levels[67], next, source + count };
+    cpu.writeFlags(Cpu.addWithCarry(end, ~next, true).flags);
+    const taken = next != end;
+    if (!taken) {
+        cpu.instruction_address = pc + byte_voice_size;
+        queue.* = .{ bus.iwramWord(cpu.instruction_address), bus.iwramWord(cpu.instruction_address + 4) };
+    }
+    cpu.internal_cycles += @as(u64, count) * internal_cycles;
+    bus.iwram_data_cycles += @as(u64, count) * data_cycles;
+    return .{ .steps = steps, .cycles = steps + @as(u64, count) * (internal_cycles + data_cycles + 12) - @as(u64, if (taken) 0 else 2) };
+}
+
+test "ARM stereo byte voices preserve sign branches and interleaved output" {
+    const Machine = @import("machine.zig");
+    const pc = Bus.iwram_base + 0x100;
+    const source = Bus.iwram_base + 0x700;
+    const gains = Bus.iwram_base + 0x800;
+    const output = Bus.iwram_base + 0x900;
+    for ([_]u32{ 2, 3 }) |samples| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        for (byte_voice_loop, 0..) |word, index| {
+            bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), word);
+        }
+        bus.writeData(u32, pc + byte_voice_end_literal, output + 3);
+        for (0..5) |voice| {
+            const offset: u32 = @intCast(16 * voice);
+            bus.writeData(u8, gains + offset + 2, @intCast(voice * 31 + 7));
+            bus.writeData(u8, gains + offset + 3, @intCast(voice * 29 + 9));
+            for (0..3) |index| {
+                bus.writeData(u8, source + offset + @as(u32, @intCast(index)), @truncate(voice * 37 + index * 89));
+            }
+        }
+        machine.cpu.instruction_address = pc;
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.registers[0] = gains;
+        machine.cpu.registers[3] = 0xfeed_babe;
+        machine.cpu.registers[7..9].* = .{ output, source };
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        const next = if (samples == 3) pc + byte_voice_size else pc;
+        var steps: usize = 0;
+        for (0..samples * 78) |_| {
+            try reference.stepTimed();
+            steps += 1;
+            if (reference.cpu.registers[7] == output + samples and reference.cpu.instruction_address == next) break;
+        } else return error.IncompleteMix;
+        const elapsed = reference.elapsed_cycles;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, elapsed + 80, false);
+        try std.testing.expectEqual(steps, span.steps);
+        try std.testing.expectEqual(elapsed, span.cycles);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
+}
+
 const instructions = [_]u32{
     0xe911_1f00, // LDMDB r1, {r8-r12}.
     0xe08a_a00b, // ADD r10, r10, r11.

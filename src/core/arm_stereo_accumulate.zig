@@ -6,6 +6,125 @@ const timing = @import("timing.zig");
 
 pub const mapped_entries = [_]u32{ fractional_mono[0], fractional_stereo[0], wave[0], saturated_sample[0], sample_index, planar_sample[0] };
 
+const interpolated_words = [_]u32{
+    // Read consecutive signed samples, then interpolate using the phase fraction.
+    0xe1a0_572c, 0xe1b5_30d9, 0xe1d5_40d1, 0xe044_4003,
+    0xe00c_5007, 0xe004_0495, 0xe083_3724,
+    // Accumulate one word per channel and advance the output and phase.
+    0xe891_0030,
+    0xe024_4b93, 0xe025_5a93, 0xe8a1_0030, 0xe08c_c006,
+};
+pub const interpolated_entry = interpolated_words[0];
+const interpolated_code = encodedCode(&interpolated_words);
+
+pub inline fn startsInterpolatedWords(queue: [2]u32) bool {
+    return queue[0] == interpolated_entry and queue[1] == interpolated_words[1];
+}
+
+pub noinline fn mixInterpolatedWords(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const steps = interpolated_words.len;
+    const size = interpolated_code.len;
+    const pc = cpu.instruction_address;
+    if (limit < steps or bus.matrix != null or bus.observed_read != null or bus.dma_active or
+        bus.immediate_dma_at != null) return .{};
+    const code_offset = pc % bus.iwram.len;
+    const code = bus.iwram[code_offset..];
+    const capacity = @min(limit / steps, (code.len -| 8) / size, (0x0400_0000 - pc -| 8) / size);
+    const source = cpu.registers[9];
+    const step = cpu.registers[6];
+    const mask = cpu.registers[7];
+    const left_gain = cpu.registers[11];
+    const right_gain = cpu.registers[10];
+    const read = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const block_beats = 4 * timing.ramAccessCycles(u32, 3);
+    const base_internal = 5 + @as(u64, timing.multiplyCycles(left_gain, true)) + timing.multiplyCycles(right_gain, true);
+    const base_cycles = steps + 2 * @as(u64, read) + block_beats + base_internal;
+    var output = cpu.registers[1];
+    var phase = cpu.registers[12];
+    if (source >> 25 != Bus.rom_base >> 25 or output & 3 != 0) return .{};
+
+    var sample: u32 = undefined;
+    var left: u32 = undefined;
+    var right: u32 = undefined;
+    var cycles: u64 = 0;
+    var internal: u64 = 0;
+    var count: usize = 0;
+    while (count < capacity and budget - cycles > base_cycles) {
+        const entry = code[count * size ..][0 .. size + 8];
+        if (!std.mem.eql(u8, entry[0..size], &interpolated_code)) break;
+        const address = source + (phase >> 14);
+        const offset = address & 0x01ff_ffff;
+        if (address >> 25 != Bus.rom_base >> 25 or offset + 2 > @min(bus.rom.len, 0x0200_0000) or
+            bus.gpioRegister(address) or bus.gpioRegister(address + 1)) break;
+        if (output >> 24 != 3) break;
+        const accumulators = bus.ramWordSpan(output, 2) orelse break;
+        if (overlaps(entry, accumulators)) break;
+        const first = Cpu.signExtendByte(bus.rom[offset]);
+        const difference = Cpu.signExtendByte(bus.rom[offset + 1]) -% first;
+        const multiply = timing.multiplyCycles(difference, true);
+        const cost = base_cycles + multiply;
+        if (cost > budget - cycles) break;
+        sample = first +% (((phase & mask) *% difference) >> 14);
+        left = std.mem.readInt(u32, accumulators[0..4], .little) +% sample *% left_gain;
+        right = std.mem.readInt(u32, accumulators[4..8], .little) +% sample *% right_gain;
+        std.mem.writeInt(u32, accumulators[0..4], left, .little);
+        std.mem.writeInt(u32, accumulators[4..8], right, .little);
+        output += 8;
+        phase +%= step;
+        cycles += cost;
+        internal += base_internal + multiply;
+        count += 1;
+    }
+    if (count == 0) return .{};
+    cpu.registers[1] = output;
+    cpu.registers[3..6].* = .{ sample, left, right };
+    cpu.registers[12] = phase;
+    cpu.instruction_address = pc + @as(u32, @intCast(count * size));
+    queue.* = .{ bus.iwramWord(cpu.instruction_address), bus.iwramWord(cpu.instruction_address + 4) };
+    cpu.internal_cycles += internal;
+    bus.iwram_data_cycles += count * @as(u64, block_beats);
+    return .{ .steps = count * steps, .cycles = cycles };
+}
+
+test "ARM stereo interpolated words preserve the fractional mix and timed fetches" {
+    const Machine = @import("machine.zig");
+    const pc = Bus.iwram_base + 0x100;
+    const output = Bus.iwram_base + 0x500;
+    const source = Bus.rom_base;
+    const samples = [_]u8{ 0x02, 0x80, 0xf4, 0x40, 0x18, 0xce, 0xdd, 0x7e };
+    for ([_]u16{ 0, 0x4314 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&samples);
+        const bus = &machine.bus;
+        for (0..4) |index| {
+            @memcpy(bus.iwram[0x100 + index * interpolated_code.len ..][0..interpolated_code.len], &interpolated_code);
+        }
+        for (0..8) |index| {
+            const offset: u32 = @intCast(index * 4);
+            bus.writeData(u32, output + offset, 0x1234_5678 - offset * 11);
+        }
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        machine.cpu.instruction_address = pc;
+        machine.cpu.cpsr = 0xa000_001f;
+        machine.cpu.registers[1] = output;
+        machine.cpu.registers[6] = 0x5400;
+        machine.cpu.registers[7] = 0x3fff;
+        machine.cpu.registers[9..13].* = .{ source, 0xfe34, 0x2b, 0x3000 };
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        const steps = 4 * interpolated_words.len;
+        for (0..steps) |_| try reference.stepTimed();
+        const elapsed = reference.elapsed_cycles;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, elapsed, false);
+        try std.testing.expectEqual(steps, span.steps);
+        try std.testing.expectEqual(elapsed, span.cycles);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
+}
+
 const instructions = [_]u32{
     0xe1a0_a722, // LSR r10, r2, #14.
     0xe191_90da, // LDRSB r9, [r1, r10].

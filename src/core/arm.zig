@@ -664,7 +664,7 @@ const IwramBatchChecks = packed struct(u8) {
     packed_audio: bool = false,
     masked_texture: bool = false,
     unrolled_voices: bool = false,
-    signed_pcm: bool = false,
+    pcm: bool = false,
     padding: u3 = 0,
 };
 
@@ -687,7 +687,9 @@ const iwram_batch_checks = blk: {
     checks[iwramBatchKey(@import("arm_packed_audio.zig").entry)].packed_audio = true;
     for (pack.masked_texture_entries) |entry| checks[iwramBatchKey(entry)].masked_texture = true;
     checks[iwramBatchKey(channel_mix.unrolled_voices_entry)].unrolled_voices = true;
-    checks[iwramBatchKey(@import("arm_fractional_pcm.zig").signed_pcm_entry)].signed_pcm = true;
+    checks[iwramBatchKey(@import("arm_fractional_pcm.zig").signed_pcm_entry)].pcm = true;
+    checks[iwramBatchKey(@import("arm_stereo_accumulate.zig").interpolated_entry)].pcm = true;
+    checks[iwramBatchKey(channel_mix.byte_voices_entry)].pcm = true;
     break :blk checks;
 };
 
@@ -807,8 +809,15 @@ noinline fn runMappedArmLoop(
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
             }
-            if (unbanked and checks.signed_pcm and fractional_pcm.startsSignedPcm(queue)) {
-                const mixed = fractional_pcm.mixSignedPcm(self, bus, &queue, limit - run.steps, budget - run.cycles);
+            if (unbanked and checks.pcm) {
+                const mixed = if (fractional_pcm.startsSignedPcm(queue))
+                    fractional_pcm.mixSignedPcm(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                else if (stereo.startsInterpolatedWords(queue))
+                    stereo.mixInterpolatedWords(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                else if (channel_mix.startsByteVoices(queue))
+                    channel_mix.mixByteVoices(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                else
+                    InstructionRun{};
                 run.steps += mixed.steps;
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;

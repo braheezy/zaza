@@ -107,15 +107,16 @@ Directory inputs include nested files with a case-insensitive `.gba` extension, 
 
 ```bash
 python3 scripts/bench.py ~/Games/gba --slowest 10 --record
+python3 scripts/bench.py ~/Games/gba --fastest 10 --record
 ```
 
-`--slowest N` matches ROM filenames without the `.gba` extension against
-[`scripts/bench-slow-roms.csv`](../scripts/bench-slow-roms.csv). It runs up to
-N available ROMs that lost in the snapshot, starting with the lowest ratio
-computed from the saved FPS values. It skips recorded winners before applying
-the limit for mGBA comparisons. Add `--record` to log new wins so subsequent
-runs advance through the list. The CSV is a historical snapshot and stays
-fixed between runs. `--slowest` replaces `--count` and `--random`.
+`--slowest N` and `--fastest N` match ROM filenames without the `.gba` extension
+against [the saved snapshot](../scripts/bench-slow-roms.csv). Both run up to N
+available ROMs where Zaza lost to mGBA. `--fastest` starts with the Zaza/mGBA
+FPS ratio closest to 1 from below. `--slowest` starts with the lowest ratio.
+For mGBA comparisons, both skip recorded wins before applying the limit.
+Add `--record` to log new wins so subsequent runs advance through the list.
+The CSV stays fixed. Choose one ranking option and omit `--count` and `--random`.
 
 ```bash
 python3 scripts/bench.py ~/Games/gba --count 10 --random --record
@@ -126,7 +127,7 @@ random sampling, and benchmarks each remaining ROM image once. It appends a
 win to the checkout's local `.bench-wins.jsonl` when Zaza's median-based FPS
 strictly exceeds mGBA's. SHA-256 also recognizes renamed copies. Random mGBA
 comparisons skip recorded winners even without `--record`. Use explicit ROM
-paths without `--record`, `--random` or `--slowest` to remeasure recorded
+paths without `--record`, `--random`, `--slowest` or `--fastest` to remeasure recorded
 winners. The record accumulates
 wins across builds and benchmark settings. Move it aside to start a fresh
 pass under a single configuration. Comparisons using `--baseline` do not use

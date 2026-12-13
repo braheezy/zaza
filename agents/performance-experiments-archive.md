@@ -7547,3 +7547,62 @@ final BMP and full WAV.
 [Retired instructions](../.zig-cache/bench/monster-truck/retired.log) ·
 [Output comparison](../.zig-cache/bench/monster-truck/verify.log) ·
 [Focused tests](../.zig-cache/bench/monster-truck/tests.log)
+
+## ARM stereo mixing in Metroid Zero Mission and Sword of Mana
+
+The stock headless build was `ed0a57e`. In the initial 3,000-frame
+openings, Metroid reached 4,356.5 FPS against mGBA's 5,374.6, and
+Sword of Mana reached 3,165.8 FPS against 3,987.6. Disabling mGBA
+idle detection had little effect in either opening.
+
+In Metroid, 766 of 1,417 attributed guest samples pointed into
+the unrolled mixer at `0x03003DFC–0x03003EBC`. The IWRAM batch
+interpolates two signed cartridge samples and accumulates the
+result into a word per stereo channel. It charges both ROM reads,
+the block load and store, and the original multiply timings.
+
+In Sword of Mana, 623 of 2,229 attributed guest samples pointed
+into the byte mixer and its exit at `0x03003A6C–0x03003C20`.
+The IWRAM batch preserves the sign-dependent instruction counts
+for all five voices, rounds both channel sums and writes the two
+byte streams sixteen bytes apart.
+
+The first build checked the two mixers independently and lost
+1.0–1.7% CPU throughput across three controls. The retained build
+checks both under the existing PCM dispatch bit.
+
+Six warmed, rotated runs of the 3,000-frame openings used the
+same emibios image and no input.
+
+| Opening | Stock Zaza FPS | Candidate FPS | mGBA FPS | Candidate / mGBA | Paired CPU throughput gain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metroid – Zero Mission | 2,727.9 | 4,233.5 | 3,645.6 | 116.1% | +56.5% |
+| Sword of Mana | 2,000.6 | 2,452.1 | 2,635.0 | 93.1% | +17.5% |
+
+The first dispatch build ran during a faster timing window. It
+reached 123.4% of mGBA in Metroid and 92.8% in Sword of Mana,
+with paired CPU gains of 58.0% and 18.1%. The measured gains
+persisted in the second window at lower overall host throughput.
+One Metroid elapsed-time pair came in at 75.6% of mGBA. All six
+of its process CPU-time pairs cleared 100%.
+
+The final build retired 9.48 billion host instructions in Metroid
+against 14.63 billion stock (−35.2%), and 17.84 billion in Sword of
+Mana against 20.86 billion stock (−14.5%). Paired CPU throughput
+changed by +0.89% in Legacy of Goku, +2.82% in Knights' Kingdom
+and −1.88% in Monster Truck Madness. An instruction-count
+check on Monster Truck Madness measured −0.28%.
+
+All 11 focused ReleaseFast tests passed, including timed
+comparisons of both new batches. Both targets and all three
+controls matched stock at 30 framebuffer checkpoints and in the
+final BMP and full WAV.
+
+[Initial timings](../.zig-cache/bench/metroid-sword/baseline.log) ·
+[Metroid profile](../.zig-cache/bench/metroid-sword/profile-metroid.log) ·
+[Sword of Mana profile](../.zig-cache/bench/metroid-sword/profile-sword.log) ·
+[Initial dispatch comparison](../.zig-cache/bench/metroid-sword/final-bench.log) ·
+[Final timings](../.zig-cache/bench/metroid-sword/bench-kept.log) ·
+[Retired instructions](../.zig-cache/bench/metroid-sword/retired-final.log) ·
+[Output comparison](../.zig-cache/bench/metroid-sword/verify-final.log) ·
+[Focused tests](../.zig-cache/bench/metroid-sword/tests-final.log)

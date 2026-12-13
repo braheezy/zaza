@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Metroid – Zero Mission and Sword of Mana | Batching ARM stereo interpolation and five-voice mixing brought the openings to 116.1% and 93.1% of mGBA in the final comparison. [Profiles and validation](performance-experiments-archive.md#arm-stereo-mixing-in-metroid-zero-mission-and-sword-of-mana) |
 | Monster Truck Madness | Batching transparent byte textures raised opening throughput from 1,559 to 1,730 FPS against 2,005 in mGBA. [Profile and validation](performance-experiments-archive.md#transparent-byte-textures-in-monster-truck-madness) |
 | Drake & Josh and Paws & Claws – Best Friends – Dogs & Cats | Batching BIOS halfword fills and ARM waits that spill to the stack brought the openings to 85.6% and 120.7% of mGBA. [Profiles and checks](performance-experiments-archive.md#ram-waits-and-bios-halfword-fills-in-drake--josh-and-paws--claws) |
 | WarioWare, Knights' Kingdom, Super Breakout + Millipede + Lunar Lander, Top Gear Rally, Spyro Orange | Batching RNG waits, signed PCM, ARM pixel transfers, texture spans, and ring-buffer copies brought all five openings above 80% of mGBA. [Profiles, timings and checks](performance-experiments-archive.md#rng-waits-signed-pcm-and-byte-streams-in-five-openings) |
