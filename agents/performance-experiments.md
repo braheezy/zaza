@@ -2,9 +2,11 @@
 
 Use the [profiling guide](profiling.md) for commands. Search the [experiment archive](performance-experiments-archive.md) by ROM, guest PC or subsystem before revisiting a hotspot. Its opening table records rejected experiments and the evidence needed to reconsider them.
 
-The last 85 commits repeatedly extended the same interpreter path by one instruction width or code bank. Five small bootable workloads now measure those combinations directly. The signed ARM poll ran 5.20× faster, mixed ARM transfers 1.70× and the EWRAM Thumb loop 2.22×. Across the previous random ten commercial openings, aggregate throughput moved from 5,518 to 5,512 FPS. [Fixtures, tradeoffs and game results](performance-experiments-archive.md#interpreter-coverage-across-instruction-widths-and-work-ram-banks)
+The last 85 commits repeatedly extended the same interpreter path by one instruction width or code bank. The first five bootable workloads measure those combinations directly. The signed ARM poll ran 5.20× faster, mixed ARM transfers 1.70× and the EWRAM Thumb loop 2.22×. Across the previous random ten commercial openings, aggregate throughput moved from 5,518 to 5,512 FPS. [Fixtures, tradeoffs and game results](performance-experiments-archive.md#interpreter-coverage-across-instruction-widths-and-work-ram-banks)
 
 ## Where to profile next
+
+Measure hot IWRAM loops that the ARM JIT declines across a fixed ROM panel. Use their execution counts to choose which address modes and conditions to lower next. Register-indexed RAM reads and conditional stores recur in the audio and texture batches. [Mixed-width native loop experiment](performance-experiments-archive.md#general-mixed-width-ram-loops-in-the-arm64-jit)
 
 On Jurassic Park III, move the first briefing A press from input frame 4,600 to 4,603. Both emulators then enter the jungle on frame 4,789. Across the aligned frames 4,801–6,000, Zaza took 471.72 ms of process CPU time and mGBA took 437.69 ms. Profile those 1,200 jungle updates by subsystem. The [record-scan fixture](performance-experiments-archive.md#jurassic-park-iii-record-scan-at-0x0801ee4a) accounted for about 3.6 ms in the earlier matched window. [Mission-entry trace and input controls](performance-experiments-archive.md#jurassic-park-iii-briefing-input-and-mission-entry)
 
@@ -18,6 +20,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Mixed-width ARM RAM loops | The two-pointer fixture ran 5.53× as fast with native loops. Paws & Claws gained 5.0%, and the eight-ROM panel gained 0.43% on geometric mean. The six-ROM holdout was flat. [Timings and coverage](performance-experiments-archive.md#general-mixed-width-ram-loops-in-the-arm64-jit) |
 | Metroid – Zero Mission and Sword of Mana | Batching ARM stereo interpolation and five-voice mixing brought the openings to 116.1% and 93.1% of mGBA in the final comparison. [Profiles and validation](performance-experiments-archive.md#arm-stereo-mixing-in-metroid-zero-mission-and-sword-of-mana) |
 | Monster Truck Madness | Batching transparent byte textures raised opening throughput from 1,559 to 1,730 FPS against 2,005 in mGBA. [Profile and validation](performance-experiments-archive.md#transparent-byte-textures-in-monster-truck-madness) |
 | Drake & Josh and Paws & Claws – Best Friends – Dogs & Cats | Batching BIOS halfword fills and ARM waits that spill to the stack brought the openings to 85.6% and 120.7% of mGBA. [Profiles and checks](performance-experiments-archive.md#ram-waits-and-bios-halfword-fills-in-drake--josh-and-paws--claws) |

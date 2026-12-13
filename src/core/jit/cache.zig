@@ -84,6 +84,7 @@ pub const Cache = struct {
         var tail: u32 = 0;
         var branch: u32 = 0;
         var flag_mask: u32 = 0;
+        var accumulates: u32 = 0;
         // A load can reject its address or budget, so it must precede all
         // register writes. A scalar ALU tail can only be followed by a branch.
         while (n < max_words and off + 4 * n + 8 < 0x8000) : (n += 1) {
@@ -101,6 +102,8 @@ pub const Cache = struct {
                     (w & 0x0e000090 == 0x90 and w & 0x60 != 0)))
             {
                 head = w;
+            } else if (emitter.lowerAccumulate(w)) {
+                accumulates += 1;
             } else if (!emitter.lowerOrdinary(w, &flag_mask)) {
                 if (!arm.nativeAluTail(w)) break;
                 tail = w;
@@ -114,13 +117,13 @@ pub const Cache = struct {
         }
         const body = emitter.len != 0;
         const function = if (body) function: {
-            emitter.finish();
+            emitter.finishWithInternalCycles(accumulates);
             break :function @as(Function, @ptrCast(c.publish(emitter.code[0..emitter.len]) orelse return));
         } else null;
         c.entries[slot] = .{
             .words = words,
             .length = n,
-            .max_cycles = n + 4 * emitter.multiplies + @as(u32, @intFromBool(branch != 0)) * 2,
+            .max_cycles = n + 4 * emitter.multiplies + accumulates + @as(u32, @intFromBool(branch != 0)) * 2,
             .flag_mask = flag_mask,
             .head = head,
             .tail = tail,

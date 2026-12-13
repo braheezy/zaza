@@ -185,11 +185,20 @@ fn Builder(comptime max_words: usize) type {
         }
 
         pub fn finish(e: *Self) void {
+            e.finishWithInternalCycles(0);
+        }
+
+        pub fn finishWithInternalCycles(e: *Self, cycles: u32) void {
             for (0..15) |i| {
                 const g: u32 = @intCast(i);
                 if (e.dirty & (@as(u16, 1) << @intCast(i)) != 0) e.emit(0xb9000000 | (g << 10) | (g + 1));
             }
-            if (e.multiplies != 0) e.emit(0x11000231 | ((4 * e.multiplies) << 10)) else e.emit(0x2a1f03f1);
+            if (e.multiplies != 0) {
+                e.emit(0x11000231 | ((4 * e.multiplies + cycles) << 10));
+            } else {
+                std.debug.assert(cycles == 0);
+                e.emit(0x2a1f03f1);
+            }
             if (e.flags) {
                 e.emit(0xd53b4210); // mrs x16,nzcv
                 e.emit(0xaa108220); // orr x0,x17,x16,lsl #32

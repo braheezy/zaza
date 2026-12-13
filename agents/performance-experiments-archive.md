@@ -7606,3 +7606,66 @@ final BMP and full WAV.
 [Retired instructions](../.zig-cache/bench/metroid-sword/retired-final.log) ·
 [Output comparison](../.zig-cache/bench/metroid-sword/verify-final.log) ·
 [Focused tests](../.zig-cache/bench/metroid-sword/tests-final.log)
+
+## General mixed-width RAM loops in the ARM64 JIT
+
+Recent batches repeatedly remove dispatch between work RAM
+transfers and arithmetic while preserving the original bus
+cycles. The native compiler now recognizes complete IWRAM ARM
+loops with byte, halfword and word transfers through up to two
+RAM pointers. It validates both spans before each iteration
+and supports ordered reads and writes through mirrored aliases.
+The trace retires complete iterations up to the device deadline.
+Ordinary native blocks also lower non-flag-setting MLA and
+charge its accumulation cycle alongside the variable multiply
+latency.
+
+The first trial also compiled short mixed-width spans and
+replaced the halfword trace. Its synthetic loop ran 5.3×
+as fast, while Monster Truck Madness lost 5.1% in paired
+CPU throughput. The retained compiler leaves short halfword
+traces on the existing path and requires a complete backedge
+of at least eight instructions for the new RAM loop.
+
+The fixed `ARM_IWRAM_MIXED_SPANS` workload copies its mixer to
+IWRAM at boot. The loop reads byte and signed halfword samples
+from EWRAM, performs MLA into word accumulators, and writes word
+and halfword results to IWRAM. This supplies a cartridge-independent
+comparison for subsequent JIT changes.
+
+Compared with stock Zaza at `832d1f1`, the fixture rose from 1,292
+to 7,140 FPS and retired 79.3% fewer host instructions. Each opening
+ran for 3,000 frames with fresh saves and a warm-up per build. The
+table reports the median paired host CPU throughput change.
+
+| Workload | Paired change |
+| --- | ---: |
+| Mixed-width loop fixture | +453.29% |
+| Paws & Claws – Best Friends – Dogs & Cats | +5.03% |
+| Metroid – Zero Mission | +0.57% |
+| Sword of Mana | +0.46% |
+| Mario Golf – Advance Tour | +0.26% |
+| WarioWare – Twisted! | −0.13% |
+| Golden Sun | −0.39% |
+| Top Gear Rally | −1.05% |
+| Monster Truck Madness | −1.18% |
+| Eight commercial openings, geometric mean over six pairs per ROM | +0.43% |
+| Six separate saved losses, geometric mean over four pairs per ROM | −0.09% |
+
+Paws & Claws retired 4.0% fewer host instructions, and Monster
+Truck Madness retired 1.2% more. The second panel sampled every
+third entry among the first 18 remaining saved losses after
+excluding the main panel and recorded wins. The fixture isolates
+the payoff for an eligible loop. The commercial panels show the
+effect on whole openings.
+
+All 24 focused native tests passed. Every 100-frame framebuffer
+checkpoint, the final BMP and the full WAV were byte-identical
+across both builds on the fixture and the eight-ROM panel.
+
+[Paired timings](../.zig-cache/bench/native-ram-spans/final-panel.log) ·
+[Saved loss timings](../.zig-cache/bench/native-ram-spans/holdout.log) ·
+[Retired instructions](../.zig-cache/bench/native-ram-spans/retired.log) ·
+[Output checks, first group](../.zig-cache/bench/native-ram-spans/verify-a.log) ·
+[Output checks, second group](../.zig-cache/bench/native-ram-spans/verify-b.log) ·
+[Focused tests](../.zig-cache/bench/native-ram-spans/tests-loops.log)

@@ -3,6 +3,7 @@ const std = @import("std");
 const timing = @import("../timing.zig");
 const Emitter = @import("aarch64.zig").TraceEmitter;
 const halfwords = @import("ram_halfwords.zig");
+const ram_spans = @import("ram_spans.zig");
 const field_trace = @import("field_trace.zig");
 const max_words = @import("aarch64.zig").max_trace_words;
 
@@ -20,6 +21,7 @@ pub const Trace = struct {
     lookup: ?@import("lookup_loop.zig").Loop = null,
     sample: ?@import("sample_loop.zig").Loop = null,
     halfwords: ?halfwords.Block = null,
+    ram_spans: ?ram_spans.Block = null,
     fields: ?field_trace.Fields = null,
     function: Function = undefined,
 
@@ -32,6 +34,7 @@ pub const Trace = struct {
 
     pub fn run(self: *const Trace, cpu: anytype, bus: anytype, queue: *[2]u32, limit: usize, budget: u64) ?Run {
         if (self.halfwords) |block| return block.run(self, cpu, bus, queue, limit, budget);
+        if (self.ram_spans) |block| return block.run(self, cpu, bus, queue, limit, budget);
         if (self.lookup) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.sample) |loop| return loop.run(self, cpu, bus, queue, limit, budget);
         if (self.fields) |fields| return fields.run(self, cpu, bus, queue, limit, budget);
@@ -218,7 +221,7 @@ fn extendLoop(e: *Emitter, trace: *Trace, bus: anytype, pc: u32, queue: [2]u32) 
 }
 
 pub fn mayStart(word: u32) bool {
-    return halfwords.starts(word) or field_trace.listLoad(word) or byteRead(word) or signedByteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
+    return ram_spans.starts(word) or field_trace.listLoad(word) or byteRead(word) or signedByteRead(word) or (word & 0xffd0_0000 == 0xe890_0000 and Transfer.decode(word) != null);
 }
 
 /// Compile a fallthrough path with all conditional exits ahead of its first guest write.
@@ -229,12 +232,18 @@ pub fn compile(e: *Emitter, bus: anytype, pc: u32, queue: [2]u32) ?Trace {
         if (@import("lookup_loop.zig").compile(e, bus, pc, queue)) |t| return t;
         e.* = .{};
     }
-    if (halfwords.starts(queue[0])) return halfwords.compile(e, bus, pc, queue);
-    if (halfwords.startsWithByte(queue[0])) {
+    if (field_trace.listLoad(queue[0])) {
+        if (field_trace.compileList(e, bus, pc, queue)) |t| return t;
+        e.* = .{};
+    }
+    if (halfwords.starts(queue[0]) or halfwords.startsWithByte(queue[0])) {
         if (halfwords.compile(e, bus, pc, queue)) |t| return t;
         e.* = .{};
     }
-    if (field_trace.listLoad(queue[0])) return field_trace.compileList(e, bus, pc, queue);
+    if (ram_spans.starts(queue[0])) {
+        if (ram_spans.compile(e, bus, pc, queue)) |t| return t;
+        e.* = .{};
+    }
     if (field_trace.starts(queue)) return field_trace.compile(e, bus, pc, queue);
     var trace: Trace = .{};
     var guards: [max_words]usize = undefined;
