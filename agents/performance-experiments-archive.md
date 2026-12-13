@@ -7279,3 +7279,55 @@ work RAM banks.
 [Decoder trial](../.zig-cache/bench/horse-inline/bench-adpcm.log) ·
 [Final timings](../.zig-cache/bench/horse-inline/bench-final.log) ·
 [Output comparison](../.zig-cache/bench/horse-inline/verify-final.log)
+
+## Packed audio in Ace Combat Advance and masked texture pairs in Ozzy & Drix
+
+Stock Zaza at `3012c38` measured 0.79× mGBA on each 3,000-frame
+opening. Both ran with the bundled emibios and no input. Seven sampling
+intervals put 539 of 2,194 attributed Ace Combat samples in the packed
+interpolation loop at `0x03000B78–0x03000BC8`. The loop matches the
+existing EWRAM mixer. The mapped runner now recognizes it in IWRAM
+and charges single-cycle instruction fetches. Sample exhaustion and
+device boundaries still return to the ordinary instruction path.
+
+In Ozzy & Drix, 1,927 of 5,080 attributed samples occurred in the
+texture loop at `0x03000BBC–0x03000BFC`. It looks up two palette
+indices in cartridge ROM and packs them into a VRAM halfword. The
+batch recognizes the loop backedge and the entry after the first
+address advance. An opaque pair writes a halfword, one transparent
+texel preserves its byte, and two transparent texels skip the write.
+Both the register results and the costs of the taken branches depend
+on the actual texels.
+
+Adding both checks to the existing six-bit dispatch filter improved
+the targets and reduced paired CPU throughput by 2.5–5.7% on Drome
+Racers, Aggressive Inline and Barbie Horse Adventures. Restricting
+the checks to batch entries and interpreted branches recovered
+the controls and missed much of the targets' work. The retained
+version uses an eight-bit opcode lookup that selects which checks
+can match. Each selected batch still validates the live instructions
+and operands before retiring anything.
+
+Six warmed, rotated runs measured the following median opening speeds.
+
+| ROM | Stock Zaza FPS | Updated Zaza FPS | mGBA FPS | Updated / mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| Ace Combat Advance | 5,293.1 | 6,054.1 | 6,191.8 | 97.8% |
+| Ozzy & Drix | 1,809.5 | 2,701.8 | 2,202.8 | 122.7% |
+
+The paired wall-clock gains were 14.5% and 49.4%. Paired CPU throughput
+rose 5.0% in Barbie Horse Adventures, 3.7% in Drome Racers and 5.0%
+in Aggressive Inline. All 453 ReleaseFast tests passed, including
+timed single-step comparisons for the mixer in both RAM banks and
+for all texture transparency cases across the loop backedge and
+final pair. Both targets and the three controls matched stock at
+30 framebuffer checkpoints and in their final BMP and full WAV.
+
+[Ace Combat host and guest samples](../.zig-cache/bench/ace-ozzy/profile-ace.log) ·
+[Ozzy & Drix host and guest samples](../.zig-cache/bench/ace-ozzy/profile-ozzy.log) ·
+[Initial benchmark](../.zig-cache/bench/ace-ozzy/baseline.log) ·
+[Six-bit dispatch trial](../.zig-cache/bench/ace-ozzy/bench-entry-checks.log) ·
+[Branch-triggered trial](../.zig-cache/bench/ace-ozzy/bench-edges.log) ·
+[Eight-bit dispatch trial](../.zig-cache/bench/ace-ozzy/bench-lookup.log) ·
+[Rotated timings](../.zig-cache/bench/ace-ozzy/bench-final.log) ·
+[Output comparison](../.zig-cache/bench/ace-ozzy/verify-final.log)

@@ -166,6 +166,144 @@ pub noinline fn texture(
     return .{ .steps = count * texture_words.len, .cycles = count * period };
 }
 
+const masked_texture = [_]u32{
+    0xe28a_a002, 0xe080_0001, // Advance the destination and phase on the backedge.
+    0xe008_5120, 0xe185_5c20, 0xe7db_5005, // Read the first indexed texel.
+    0xe080_0001,
+    0xe008_6120, 0xe186_6c20, 0xe7db_6006, // Read the second indexed texel.
+    0xe355_0000, 0x0a00_0029, 0xe356_0000,
+    0x0a00_0012, 0xe185_5406, 0xe1ca_50b0,
+    0xe25c_c002, 0xcaff_ffee,
+};
+const texture_low = [_]u32{
+    0xe1da_60b0, 0xe206_6cff, 0xe185_5006, 0xe1ca_50b0, 0xe25c_c002, 0xcaff_ffd9,
+};
+const texture_high = [_]u32{
+    0xe356_0000, 0x0aff_ffd7, 0xe1da_50b0, 0xe205_50ff, 0xe185_5406, 0xe1ca_50b0,
+    0xe25c_c002, 0xcaff_ffc2,
+};
+const texture_low_offset = 0x80;
+const texture_high_offset = 0xd4;
+const masked_texture_bytes = encodeWords(&masked_texture);
+const texture_low_bytes = encodeWords(&texture_low);
+const texture_high_bytes = encodeWords(&texture_high);
+
+fn encodeWords(comptime words: []const u32) [words.len * 4]u8 {
+    var bytes: [words.len * 4]u8 = undefined;
+    for (words, 0..) |word, index| std.mem.writeInt(u32, bytes[4 * index ..][0..4], word, .little);
+    return bytes;
+}
+
+pub const masked_texture_entries = [_]u32{ masked_texture[0], masked_texture[2] };
+
+pub inline fn startsMaskedTexture(queue: [2]u32) bool {
+    return (queue[0] == masked_texture[0] and queue[1] == masked_texture[1]) or
+        (queue[0] == masked_texture[2] and queue[1] == masked_texture[3]);
+}
+
+/// Retire fixed-point texture pairs with transparent texels preserving VRAM.
+pub noinline fn drawMaskedTexture(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    if (bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active or bus.observed_read != null) return .{};
+    var has_prefix = queue[0] == masked_texture[0];
+    const start = cpu.instruction_address -% @as(u32, if (has_prefix) 0 else 8);
+    const code = bus.iwram[start % bus.iwram.len ..];
+    if (start >> 24 != 3 or code.len < texture_high_offset + texture_high_bytes.len + 8) return .{};
+    if (!std.mem.eql(u8, code[0..masked_texture_bytes.len], &masked_texture_bytes) or
+        !std.mem.eql(u8, code[texture_low_offset..][0..texture_low_bytes.len], &texture_low_bytes) or
+        !std.mem.eql(u8, code[texture_high_offset..][0..texture_high_bytes.len], &texture_high_bytes)) return .{};
+
+    const base = cpu.registers[11];
+    const rom_end = @min(bus.rom.len, 0x0200_0000);
+    const offset = base -% Bus.rom_base;
+    if (offset < 0x100 or offset >= rom_end) return .{};
+    const source = bus.rom[offset..rom_end];
+    const destination = cpu.registers[10] +% @as(u32, if (has_prefix) 2 else 0);
+    const remaining: i32 = @bitCast(cpu.registers[12]);
+    if (destination >> 24 != 6 or destination & 1 != 0 or remaining <= 0) return .{};
+    const count = @min(64, (@as(u32, @intCast(remaining)) + 1) / 2);
+    if ((destination +% (count - 1) * 2) >> 24 != 6) return .{};
+    const output = bus.ramTransferSpan(u16, destination, count) orelse return .{};
+
+    const read: u64 = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const stride = cpu.registers[1];
+    const mask = cpu.registers[8];
+    var phase = cpu.registers[0];
+    var pixels_left = remaining;
+    var result: Cpu.InstructionRun = .{};
+    var internal: u64 = 0;
+    var result_color: u16 = undefined;
+    var second_color: u16 = undefined;
+    var last_address = destination;
+    var exit = start;
+    for (0..count) |pair| {
+        const first_phase = phase +% (if (has_prefix) stride else 0);
+        const second_phase = first_phase +% stride;
+        const first_index = (mask & (first_phase >> 2)) | (first_phase >> 24);
+        const second_index = (mask & (second_phase >> 2)) | (second_phase >> 24);
+        if (first_index >= source.len or second_index >= source.len) break;
+        const first = source[first_index];
+        const second = source[second_index];
+        const skip_store = first == 0 and second == 0;
+        const masked_store = (first == 0) != (second == 0);
+        const branch_taken = pixels_left > 2;
+        const steps = @as(usize, if (masked_store) 19 else if (skip_store) 15 else 17) -
+            @as(usize, if (has_prefix) 0 else 2);
+        const refills = @as(u64, if (skip_store) 4 else if (masked_store) 2 else 0) +
+            @as(u64, if (branch_taken) 2 else 0);
+        const loads = @as(u64, if (masked_store) 3 else 2);
+        const cycles = steps + refills + 2 * read + loads +
+            @as(u64, if (masked_store) 2 else if (skip_store) 0 else 1);
+        if (steps > limit - result.steps or cycles > budget - result.cycles) break;
+
+        const bytes = output[2 * pair ..][0..2];
+        last_address = destination + @as(u32, @intCast(pair)) * 2;
+        result_color = @as(u16, first) | (@as(u16, second) << 8);
+        second_color = second;
+        if (masked_store) {
+            if (first == 0) {
+                result_color |= bytes[0];
+            } else {
+                second_color = @as(u16, bytes[1]) << 8;
+                result_color |= second_color;
+            }
+        }
+        if (!skip_store) bus.storeMappedVram(u16, last_address, bytes, result_color);
+        phase = second_phase;
+        pixels_left -= 2;
+        result.steps += steps;
+        result.cycles += cycles;
+        internal += loads;
+
+        if (!branch_taken) {
+            const low_exit: u32 = texture_low_offset + texture_low_bytes.len;
+            const high_exit: u32 = texture_high_offset + texture_high_bytes.len;
+            exit = start + if (masked_store)
+                (if (first == 0) high_exit else low_exit)
+            else
+                @as(u32, masked_texture_bytes.len);
+            break;
+        }
+        has_prefix = true;
+    }
+    if (result.steps == 0) return result;
+    cpu.registers[0] = phase;
+    cpu.registers[5] = result_color;
+    cpu.registers[6] = second_color;
+    cpu.registers[10] = last_address;
+    cpu.registers[12] = @bitCast(pixels_left);
+    cpu.writeFlags(Cpu.addWithCarry(@as(u32, @intCast(pixels_left + 2)), ~@as(u32, 2), true).flags);
+    cpu.internal_cycles += internal;
+    cpu.instruction_address = exit;
+    queue.* = .{ bus.iwramWord(exit), bus.iwramWord(exit + 4) };
+    return result;
+}
+
 /// Retire whole rows of a fixed-point, solid-color VRAM span loop.
 pub noinline fn rasterRows(
     cpu: *Cpu,
@@ -402,6 +540,56 @@ test "fixed-point texture pairs match timed cartridge and work RAM reads" {
         const budget = reference.elapsed_cycles - machine.elapsed_cycles;
         const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
         try std.testing.expectEqual(steps, span.steps);
+        try std.testing.expectEqual(budget, span.cycles);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+}
+
+test "masked texture pairs preserve transparent bytes and both branch exits" {
+    const Machine = @import("machine.zig");
+    const Fixture = struct {
+        texels: [4]u8,
+        pixels: u32,
+        skip_prefix: bool = false,
+        steps: usize,
+    };
+    for ([_]Fixture{
+        .{ .texels = .{ 12, 34, 56, 78 }, .pixels = 4, .skip_prefix = true, .steps = 32 },
+        .{ .texels = .{ 12, 0, 56, 78 }, .pixels = 2, .steps = 19 },
+        .{ .texels = .{ 0, 34, 0, 0 }, .pixels = 3, .steps = 34 },
+        .{ .texels = .{ 0, 0, 56, 78 }, .pixels = 2, .steps = 15 },
+        .{ .texels = .{ 12, 34, 56, 78 }, .pixels = 4, .steps = 17 },
+    }) |fixture| {
+        var rom: [0x200]u8 = @splat(0);
+        rom[0x140..0x144].* = fixture.texels;
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const start_offset = 0x100;
+        const pc = Bus.iwram_base + start_offset;
+        const code = bus.iwram[start_offset..];
+        @memcpy(code[0..masked_texture_bytes.len], &masked_texture_bytes);
+        @memcpy(code[texture_low_offset..][0..texture_low_bytes.len], &texture_low_bytes);
+        @memcpy(code[texture_high_offset..][0..texture_high_bytes.len], &texture_high_bytes);
+        const destination = Bus.vram_base + 0x100;
+        bus.writeData(u32, destination, 0x7030_6020);
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc + @as(u32, if (fixture.skip_prefix) 8 else 0);
+        machine.cpu.registers[0] = if (fixture.skip_prefix) 0x100 else 0xff00_0100;
+        machine.cpu.registers[1] = 0x0100_0000;
+        machine.cpu.registers[8] = 0x0fc0;
+        machine.cpu.registers[10] = if (fixture.skip_prefix) destination else destination - 2;
+        machine.cpu.registers[11] = Bus.rom_base + 0x100;
+        machine.cpu.registers[12] = fixture.pixels;
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        for (0..fixture.steps) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), fixture.steps, budget, false);
+        try std.testing.expectEqual(fixture.steps, span.steps);
         try std.testing.expectEqual(budget, span.cycles);
         bus.advanceWithinDisplayInterval(span.cycles);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);

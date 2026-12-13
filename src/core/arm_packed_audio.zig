@@ -24,6 +24,7 @@ const words = [_]u32{
     0xe295_5101, // ADDS r5, r5, #0x40000000.
     0x3aff_ffed, // BLO to the first multiply.
 };
+pub const entry = words[0];
 pub const backedge = words[words.len - 1];
 const encoded = blk: {
     var bytes: [words.len * 4]u8 = undefined;
@@ -36,6 +37,7 @@ pub inline fn starts(queue: [2]u32) bool {
 }
 
 pub noinline fn mix(
+    comptime region: Bus.CodeRegion,
     cpu: *Cpu,
     bus: *Bus,
     queue: *[2]u32,
@@ -45,14 +47,14 @@ pub noinline fn mix(
     if (!starts(queue.*) or cpu.mode() == .fiq or bus.hasCartridgeGpio() or
         bus.matrix != null or bus.observed_read != null or bus.dma_active or
         bus.immediate_dma_at != null or limit < 10) return .{};
-    const offset = cpu.instruction_address % bus.ewram.len;
-    if (offset + encoded.len + 8 > bus.ewram.len) return .{};
-    const code = bus.ewram[offset..];
+    const mapping = bus.codeMapping(region);
+    const code = mapping.bytes[@TypeOf(mapping).offset(cpu.instruction_address)..];
+    if (code.len < encoded.len + 8) return .{};
     if (!std.mem.eql(u8, code[0..encoded.len], &encoded)) return .{};
 
     const rom = bus.rom[0..@min(bus.rom.len, 0x0200_0000)];
     const rom_access: u64 = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
-    const fetch = timing.ramAccessCycles(u32, 2);
+    const fetch = @TypeOf(mapping).fetchCycles(u32);
     var phase = cpu.readRegister(Cpu.link_register);
     var packed_address = cpu.registers[5];
     var sample = cpu.registers[0];
@@ -125,34 +127,38 @@ pub noinline fn mix(
 test "packed ARM mixing matches timed sample advances and the word exit" {
     const Machine = @import("machine.zig");
     const rom = [_]u8{ 1, 0xf0, 4, 5, 0x88, 7, 18, 39, 0xab, 4, 90, 20, 5, 6, 8, 9 };
-    for ([_]u32{ 0x0040_0000, 0x0140_0000 }) |stride| {
-        var machine: Machine = undefined;
-        machine.initCartridge(&rom);
-        const bus = &machine.bus;
-        @memcpy(bus.ewram[0..encoded.len], &encoded);
-        bus.writeData(u16, Bus.waitcnt_address, 0x4317);
-        const pc = Bus.ewram_base;
-        machine.cpu.instruction_address = pc;
-        machine.cpu.registers[0..7].* = .{
-            1, 0xffff_ffef, 32, Bus.rom_base + 1, stride, pc + 0x400, 0x2730_4551,
-        };
-        machine.cpu.registers[10] = 0x676;
-        machine.cpu.writeGeneralRegister(Cpu.link_register, 0x0060_0000);
-        machine.cpu.refillArmPipeline(bus);
-        var reference = machine;
-        var limit: usize = 0;
-        for (0..4 * words.len) |_| {
-            try reference.stepTimed();
-            limit += 1;
-            if (reference.cpu.instruction_address == pc + encoded.len) break;
+    inline for ([_]Bus.CodeRegion{ .ewram, .iwram }) |region| {
+        for ([_]u32{ 0x0040_0000, 0x0140_0000 }) |stride| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&rom);
+            const bus = &machine.bus;
+            const memory: []u8 = if (region == .ewram) &bus.ewram else &bus.iwram;
+            @memcpy(memory[0..encoded.len], &encoded);
+            bus.writeData(u16, Bus.waitcnt_address, 0x4317);
+            const pc = @as(u32, @intFromEnum(region)) << 24;
+            machine.cpu.cpsr = 0x1f;
+            machine.cpu.instruction_address = pc;
+            machine.cpu.registers[0..7].* = .{
+                1, 0xffff_ffef, 32, Bus.rom_base + 1, stride, pc + 0x400, 0x2730_4551,
+            };
+            machine.cpu.registers[10] = 0x676;
+            machine.cpu.writeGeneralRegister(Cpu.link_register, 0x0060_0000);
+            machine.cpu.refillArmPipeline(bus);
+            var reference = machine;
+            var limit: usize = 0;
+            for (0..4 * words.len) |_| {
+                try reference.stepTimed();
+                limit += 1;
+                if (reference.cpu.instruction_address == pc + encoded.len) break;
+            }
+            try std.testing.expectEqual(pc + encoded.len, reference.cpu.instruction_address);
+            const budget = reference.elapsed_cycles;
+            const run = machine.cpu.runMappedArm(bus, bus.codeMapping(region), limit, budget, false);
+            try std.testing.expectEqual(limit, run.steps);
+            try std.testing.expectEqual(budget, run.cycles);
+            bus.advanceWithinDisplayInterval(run.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
         }
-        try std.testing.expectEqual(pc + encoded.len, reference.cpu.instruction_address);
-        const budget = reference.elapsed_cycles;
-        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.ewram), limit, budget, false);
-        try std.testing.expectEqual(limit, run.steps);
-        try std.testing.expectEqual(budget, run.cycles);
-        bus.advanceWithinDisplayInterval(run.cycles);
-        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
-        try std.testing.expectEqualDeep(reference.bus, bus.*);
     }
 }

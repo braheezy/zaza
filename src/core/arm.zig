@@ -658,27 +658,36 @@ pub fn runIwramOpcodeHandlers(self: *Cpu, bus: anytype, code: anytype, limit: us
     return runMappedArmLoop(self, bus, code, limit, budget, true, false, true, null);
 }
 
-// Reject unmatched mapped batches with one lookup before checking live pairs.
-const iwram_batch_keys: u64 = blk: {
+// Filter the first opcode before fetching more instructions or checking operands.
+const IwramBatchChecks = packed struct(u8) {
+    standard: bool = false,
+    packed_audio: bool = false,
+    masked_texture: bool = false,
+    padding: u5 = 0,
+};
+
+const iwram_batch_checks = blk: {
     const channel_mix = @import("arm_channel_mix.zig");
+    const pack = @import("arm_vram_pack.zig");
     const entries = [_]u32{ @import("arm_bitmap_blit.zig").entry, @import("arm_adpcm_pair.zig").entry } ++
         @import("arm_stereo_accumulate.zig").mapped_entries ++
         @import("arm_vertex_transform.zig").mapped_entries ++
         @import("arm_dual_sample_mix.zig").mapped_entries ++
         @import("arm_byte_stream.zig").mapped_entries ++
-        @import("arm_halfword_copy.zig").mapped_entries ++
-        @import("arm_vram_pack.zig").mapped_entries ++ channel_mix.mapped_entries;
-    var keys: u64 = 0;
-    for (entries) |entry| keys |= @as(u64, 1) << iwramBatchKey(entry);
-    for (0..64) |index| {
-        const key: u6 = @intCast(index);
+        @import("arm_halfword_copy.zig").mapped_entries ++ pack.mapped_entries ++ channel_mix.mapped_entries;
+    var checks: [256]IwramBatchChecks = @splat(.{});
+    for (entries) |entry| checks[iwramBatchKey(entry)].standard = true;
+    for (&checks, 0..) |*check, index| {
+        const key: u8 = @intCast(index);
         if (key & iwramBatchKey(channel_mix.mixer_load_mask) == iwramBatchKey(channel_mix.mixer_load))
-            keys |= @as(u64, 1) << key;
+            check.standard = true;
     }
-    break :blk keys;
+    checks[iwramBatchKey(@import("arm_packed_audio.zig").entry)].packed_audio = true;
+    for (pack.masked_texture_entries) |entry| checks[iwramBatchKey(entry)].masked_texture = true;
+    break :blk checks;
 };
 
-inline fn iwramBatchKey(word: u32) u6 {
+inline fn iwramBatchKey(word: u32) u8 {
     return @truncate(word >> 13);
 }
 
@@ -733,7 +742,7 @@ noinline fn runMappedArmLoop(
     } else if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
     } else if (region == .ewram and packed_audio.starts(queue)) {
-        run = packed_audio.mix(self, bus, &queue, limit, budget);
+        run = packed_audio.mix(.ewram, self, bus, &queue, limit, budget);
     }
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
         const byte_ops = @import("arm_indexed_byte_ops.zig");
@@ -771,7 +780,23 @@ noinline fn runMappedArmLoop(
                 continue;
             }
         }
-        if (region == .iwram and (iwram_batch_keys >> iwramBatchKey(queue[0])) & 1 != 0) {
+        iwram_batch: {
+            if (region != .iwram) break :iwram_batch;
+            const checks = iwram_batch_checks[iwramBatchKey(queue[0])];
+            if (@as(u8, @bitCast(checks)) == 0) break :iwram_batch;
+            if (unbanked and checks.packed_audio and packed_audio.starts(queue)) {
+                const mixed = packed_audio.mix(.iwram, self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
+            if (unbanked and checks.masked_texture and pack.startsMaskedTexture(queue)) {
+                const drawn = pack.drawMaskedTexture(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += drawn.steps;
+                run.cycles += drawn.cycles;
+                if (drawn.steps != 0) continue;
+            }
+            if (!checks.standard) break :iwram_batch;
             if (unbanked) {
                 const adpcm = @import("arm_adpcm_pair.zig");
                 if (adpcm.starts(queue)) {
@@ -1036,6 +1061,7 @@ noinline fn runMappedArmLoop(
                     run.cycles += mixed.cycles;
                 } else if (region == .ewram and word == packed_audio.backedge) {
                     const mixed = packed_audio.mix(
+                        .ewram,
                         self,
                         bus,
                         &queue,
