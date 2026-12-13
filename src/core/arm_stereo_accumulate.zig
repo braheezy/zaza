@@ -291,6 +291,13 @@ const saturated_counted = [_]u32{sample_index} ++ saturated_sample ++ [_]u32{
     0xe25b_b001, // SUBS r11, r11, #1.
     0x1aff_fff0, // BNE to LSR.
 };
+const saturated_indexed = [_]u32{sample_index} ++ saturated_sample ++ [_]u32{
+    sample_index, // Keep the next sample index available to the wrap handler.
+    0xe157_0788,
+    0x8a00_0002,
+    0xe25b_b001,
+    0x1aff_ffef,
+};
 const saturated_bounded = saturated_sample ++ [_]u32{
     0xe157_0008, // CMP r7, r8.
     sample_index,
@@ -302,6 +309,60 @@ pub inline fn startsSaturated(pair: [2]u32) bool {
         (pair[0] == saturated_sample[0] and pair[1] == saturated_sample[1]);
 }
 
+const SaturatedLoop = struct {
+    code: []const u8,
+    gain_shift: u5,
+    steps: usize,
+    counted: bool,
+    keeps_index: bool,
+
+    fn init(bus: *Bus, pc: u32, pair: [2]u32) ?SaturatedLoop {
+        if (!startsSaturated(pair) or bus.observed_read != null) return null;
+        const code = bus.iwram[pc % bus.iwram.len ..];
+        if (code.len < saturated_bounded.len * 4 + 8) return null;
+        if (pair[0] != sample_index) return match(code, &saturated_bounded, false, true);
+        if (readCodeWord(code, 1 + saturated_sample.len) == sample_index)
+            return match(code, &saturated_indexed, true, true);
+        return match(code, &saturated_counted, true, false);
+    }
+
+    fn match(
+        code: []const u8,
+        comptime words: []const u32,
+        comptime counted: bool,
+        comptime keeps_index: bool,
+    ) ?SaturatedLoop {
+        const expected = comptime encodedCode(words);
+        const span = expected.len + 8;
+        if (code.len < span) return null;
+        const gain_index = 3 + @as(usize, @intFromBool(counted));
+        const gain_offset = 4 * gain_index;
+        const gain = readCodeWord(code, gain_index);
+        if (gain & ~@as(u32, 0x0f80) != words[gain_index] & ~@as(u32, 0x0f80)) return null;
+        if (!std.mem.eql(u8, code[0..gain_offset], expected[0..gain_offset])) return null;
+        if (counted) {
+            const wrap_index = words.len - 3;
+            const wrap = 4 * wrap_index;
+            // This batch ends before the wrap branch is taken, regardless of its displacement.
+            if (readCodeWord(code, wrap_index) >> 24 != 0x8a or
+                !std.mem.eql(u8, code[gain_offset + 4 .. wrap], expected[gain_offset + 4 .. wrap]) or
+                !std.mem.eql(u8, code[wrap + 4 .. expected.len], expected[wrap + 4 ..])) return null;
+        } else if (!std.mem.eql(u8, code[gain_offset + 4 .. expected.len], expected[gain_offset + 4 ..])) return null;
+        const shift: u5 = @truncate(gain >> 7);
+        return .{
+            .code = code[0..span],
+            .gain_shift = if (shift == 0) 31 else shift, // ASR #32 sign-extends the product.
+            .steps = words.len,
+            .counted = counted,
+            .keeps_index = keeps_index,
+        };
+    }
+
+    fn readCodeWord(code: []const u8, index: usize) u32 {
+        return std.mem.readInt(u32, code[index * 4 ..][0..4], .little);
+    }
+};
+
 /// Mix while the taken backedge stays within the sample and destination spans.
 pub noinline fn saturated(
     cpu: *Cpu,
@@ -311,14 +372,10 @@ pub noinline fn saturated(
     budget: u64,
 ) Cpu.InstructionRun {
     if (bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
-    const counted = pair[0] == sample_index;
-    const steps = if (counted) saturated_counted.len else saturated_bounded.len;
+    const loop = SaturatedLoop.init(bus, cpu.instruction_address, pair) orelse return .{};
+    const counted = loop.counted;
+    const steps = loop.steps;
     if (limit < steps) return .{};
-    const pc = cpu.instruction_address;
-    const code = if (counted)
-        verifiedCode(&saturated_counted, bus, pc, pair) orelse return .{}
-    else
-        verifiedCode(&saturated_bounded, bus, pc, pair) orelse return .{};
 
     const destination = cpu.registers[0];
     const region: u8 = @truncate(destination >> 24);
@@ -347,7 +404,7 @@ pub noinline fn saturated(
     ));
     if (iterations == 0) return .{};
     const output = bus.ramTransferSpan(u8, destination, iterations) orelse return .{};
-    if (region == 3 and overlaps(output, code)) return .{};
+    if (region == 3 and overlaps(output, loop.code)) return .{};
     const source_offset = source - Bus.rom_base;
     const first = source_offset + (phase >> 15);
     const last = source_offset + ((phase + (iterations - 1) * stride) >> 15);
@@ -362,26 +419,31 @@ pub noinline fn saturated(
         const sample: i8 = @bitCast(input[phase >> 15]);
         last_byte = @as(i8, @bitCast(byte.*));
         const weighted = @as(i32, sample) *% signed_gain;
-        mixed = std.math.clamp(last_byte + (weighted >> 12), -128, 127);
+        mixed = std.math.clamp(last_byte + (weighted >> loop.gain_shift), -128, 127);
         byte.* = @bitCast(@as(i8, @intCast(mixed)));
         phase += stride;
     }
 
     cpu.registers[0] = destination + iterations;
+    cpu.registers[5] = if (loop.keeps_index) phase >> 15 else @bitCast(mixed);
     cpu.registers[6] = @bitCast(last_byte);
     cpu.registers[7] = phase;
     cpu.internal_cycles += internal * iterations;
     if (region == 3) bus.iwram_data_cycles += ram_cycles * iterations;
     if (counted) {
         const left = remaining - iterations;
-        cpu.registers[5] = @bitCast(mixed);
         cpu.registers[11] = left;
         cpu.writeFlags(Cpu.addWithCarry(left + 1, ~@as(u32, 1), true).flags);
     } else {
-        cpu.registers[5] = phase >> 15;
         cpu.writeFlags(Cpu.addWithCarry(phase, ~end, true).flags);
     }
     return .{ .steps = @as(usize, iterations) * steps, .cycles = cycles * iterations };
+}
+
+fn encodedCode(comptime words: []const u32) [words.len * 4]u8 {
+    var bytes: [words.len * 4]u8 = undefined;
+    for (words, 0..) |word, index| std.mem.writeInt(u32, bytes[index * 4 ..][0..4], word, .little);
+    return bytes;
 }
 
 fn verifiedCode(comptime words: []const u32, bus: *Bus, pc: u32, pair: [2]u32) ?[]const u8 {
@@ -390,13 +452,7 @@ fn verifiedCode(comptime words: []const u32, bus: *Bus, pc: u32, pair: [2]u32) ?
     if (pair[0] != words[0] or pair[1] != words[1] or offset + lookahead > bus.iwram.len or
         bus.observed_read != null) return null;
     const code = bus.iwram[offset..][0..lookahead];
-    const encoded = comptime blk: {
-        var bytes: [words.len * 4]u8 = undefined;
-        for (words, 0..) |word, index| {
-            std.mem.writeInt(u32, bytes[index * 4 ..][0..4], word, .little);
-        }
-        break :blk bytes;
-    };
+    const encoded = comptime encodedCode(words);
     // The backedge refills the queue from live RAM, which can differ from the entry queue.
     if (!std.mem.eql(u8, code[0..encoded.len], &encoded)) return null;
     return code;
@@ -995,10 +1051,14 @@ test "ARM waveform generation preserves table selection and register shift timin
 
 test "ARM saturated byte mixing preserves clipping, phase and taken backedges" {
     const Machine = @import("machine.zig");
-    const Fixture = struct { counted: bool, output: u32, gain: u32 };
+    const Form = enum { counted, indexed, bounded };
+    const Fixture = struct { form: Form, output: u32, gain: u32, shift: u5 = 12 };
     for ([_]Fixture{
-        .{ .counted = true, .output = Bus.iwram_base, .gain = 0x2800 },
-        .{ .counted = false, .output = Bus.ewram_base, .gain = 0xa05c },
+        .{ .form = .counted, .output = Bus.iwram_base, .gain = 0x2800 },
+        .{ .form = .bounded, .output = Bus.ewram_base, .gain = 0xa05c },
+        .{ .form = .counted, .output = Bus.iwram_base, .gain = 0xffff_8500, .shift = 13 },
+        .{ .form = .indexed, .output = Bus.ewram_base, .gain = 0x3a00, .shift = 13 },
+        .{ .form = .bounded, .output = Bus.ewram_base, .gain = 0xffff_9850, .shift = 0 },
     }) |fixture| {
         var rom: [0x110]u8 = @splat(0);
         @memcpy(rom[0x100..][0..6], &[_]u8{ 127, 128, 12, 251, 48, 192 });
@@ -1007,9 +1067,20 @@ test "ARM saturated byte mixing preserves clipping, phase and taken backedges" {
         const bus = &machine.bus;
         const pc = Bus.iwram_base + 0x100;
         const destination = fixture.output + 0x400;
-        const words: []const u32 = if (fixture.counted) &saturated_counted else &saturated_bounded;
+        const counted = fixture.form != .bounded;
+        const words: []const u32 = switch (fixture.form) {
+            .counted => &saturated_counted,
+            .indexed => &saturated_indexed,
+            .bounded => &saturated_bounded,
+        };
         for (words, 0..) |word, index| {
-            bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), word);
+            const opcode = if (index == 3 + @as(usize, @intFromBool(counted)))
+                (word & ~@as(u32, 0x0f80)) | (@as(u32, fixture.shift) << 7)
+            else if (counted and index == words.len - 3)
+                0x8a00_0013
+            else
+                word;
+            bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), opcode);
         }
         for ([_]u8{ 125, 128, 0, 251 }, 0..) |byte, index| {
             bus.writeData(u8, destination + @as(u32, @intCast(index)), byte);
@@ -1022,10 +1093,13 @@ test "ARM saturated byte mixing preserves clipping, phase and taken backedges" {
         machine.cpu.registers[4] = Bus.rom_base + 0x100;
         machine.cpu.registers[5] = 0;
         machine.cpu.registers[7] = 0x4000;
-        machine.cpu.registers[8] = if (fixture.counted) 5 else 0x30000;
+        machine.cpu.registers[8] = if (counted) 5 else 0x30000;
         machine.cpu.registers[11] = 5;
         machine.cpu.refillArmPipeline(bus);
 
+        const verified = SaturatedLoop.init(bus, pc, machine.cpu.pipeline.?) orelse return error.ExpectedSaturatedLoop;
+        try std.testing.expectEqual(words.len, verified.steps);
+        try std.testing.expectEqual(if (fixture.shift == 0) @as(u5, 31) else fixture.shift, verified.gain_shift);
         var reference = machine;
         const count = 4 * words.len;
         for (0..count) |_| try reference.stepTimed();

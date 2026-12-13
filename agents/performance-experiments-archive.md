@@ -7331,3 +7331,36 @@ final pair. Both targets and the three controls matched stock at
 [Eight-bit dispatch trial](../.zig-cache/bench/ace-ozzy/bench-lookup.log) ·
 [Rotated timings](../.zig-cache/bench/ace-ozzy/bench-final.log) ·
 [Output comparison](../.zig-cache/bench/ace-ozzy/verify-final.log)
+
+## Saturating ARM audio in Minority Report
+
+On `eb29a63`, the standard three-trial opening comparison measured
+5,002 FPS in Zaza and 6,548 in mGBA. Of 2,268 attributed guest samples,
+649 fell in the counted saturating byte mixer at
+`0x0300323C–0x03003274`. Another 98 fell in its phase-bounded variant
+at `0x03003328–0x03003358`.
+
+The existing mixer batch now decodes the gain shift from the live ADD
+instruction. It accepts a counted layout that leaves the next sample
+index in r5 before checking for wrap, as well as the existing counted
+and bounded layouts. The main loop verifies the wrap branch opcode and
+hands the terminal and wrap iterations to the instruction runner,
+which uses the original branch destination.
+
+Six warmed, rotated 3,000-frame openings with the same BIOS and no
+input measured 5,229.5 FPS on stock Zaza, 6,930.1 on the candidate,
+and 6,778.0 in mGBA. The paired wall-clock gain was 31.9% and
+the updated build reached 102.2% of mGBA. Paired CPU throughput changed
+by +0.12% in Rapala Pro Fishing, +0.55% in Drome Racers and +0.04%
+in Aggressive Inline.
+
+All 453 ReleaseFast tests passed. The mixer tests cover negative
+gain, alternate shifts, alternate wrap branch offsets and the
+register state left at the backedge. The target and all three controls
+matched stock at 30 framebuffer checkpoints and in their final BMP
+and full WAV.
+
+[Stock opening](../.zig-cache/bench/minority-report/stock-timing.log) ·
+[Host and guest samples](../.zig-cache/bench/minority-report/profile.log) ·
+[Rotated timings](../.zig-cache/bench/minority-report/bench.log) ·
+[Output comparison](../.zig-cache/bench/minority-report/verify.log)
