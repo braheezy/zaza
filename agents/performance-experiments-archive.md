@@ -7407,3 +7407,53 @@ stock at 30 framebuffer checkpoints and in the final BMP and full WAV.
 [Newly learned waits trial](../.zig-cache/bench/tomb-raider/bench-poll.log) ·
 [Final timings](../.zig-cache/bench/tomb-raider/bench-mixer.log) ·
 [Output comparison](../.zig-cache/bench/tomb-raider/verify.log)
+
+## RNG waits, signed PCM, and byte streams in five openings
+
+Profiled 3,000 frames from boot on `93b0a45`. WarioWare spent
+3,708 of 5,729 attributed samples around a Thumb wait that advances
+a 16-bit random generator, reads a cartridge word and writes it on
+the stack. The batch times one iteration and verifies that the
+pipeline and cartridge timing state repeat. It advances the seed
+and stack store up to the next device deadline. GPIO reads use the
+ordinary path.
+
+Knights' Kingdom spent 783 of 3,217 attributed samples at the
+16-sample ARM mixer. The mixer batch preserves conditional multiply
+cycles, packed accumulators and carry between the sample cursors.
+Spyro Orange spent 937 of 3,688 attributed samples at the ARM
+ring-buffer back-reference path. The byte copy preserves overlap
+and index wrap.
+
+The three-game cartridge spent 1,530 of 3,066 attributed samples in
+its ARM transparent pixel path. The ROM ARM transfer runner can
+now keep cartridge byte reads and VRAM transfers in a single
+timed span. Top Gear Rally spent 227 of 5,210 attributed samples
+in the fixed-point texture loop that reads and writes indexed
+pixels in EWRAM. Its batch preserves the signed span comparison
+and branch timing.
+
+Six warmed, rotated 3,000-frame runs used the same emibios image
+and started from boot with no input.
+
+| Opening | Stock Zaza FPS | Candidate FPS | mGBA FPS | Candidate / mGBA | Paired FPS gain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WarioWare – Twisted! | 2,216.5 | 2,768.4 | 2,906.3 | 95.3% | +25.0% |
+| Knights' Kingdom | 4,159.3 | 4,568.2 | 5,363.4 | 85.2% | +9.7% |
+| Super Breakout + Millipede + Lunar Lander | 2,476.6 | 3,070.0 | 3,213.7 | 95.5% | +23.7% |
+| Top Gear Rally | 2,131.7 | 2,162.9 | 2,691.5 | 80.4% | +1.5% |
+| Spyro Orange – The Cortex Conspiracy | 2,254.9 | 2,834.5 | 2,845.2 | 99.6% | +25.8% |
+
+Top Gear Rally cleared 80% in all six pairs. Paired process CPU
+throughput changed by −1.46% in Famicom Mini Zelda, −0.14% in Drome
+Racers, +0.09% in Tomb Raider, +0.39% in Minority Report and +0.72%
+in Ace Combat Advance.
+
+All 459 ReleaseFast
+tests passed. All five targets, Tomb Raider and Minority Report
+matched stock at 30 framebuffer checkpoints and in the final BMP
+and full WAV.
+
+[Final timings](../.zig-cache/bench/under80-dec13/combined-bench.log) ·
+[Output comparison](../.zig-cache/bench/under80-dec13/verify-combined.log) ·
+[Tests](../.zig-cache/bench/under80-dec13/tests.log)

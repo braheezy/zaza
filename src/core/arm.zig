@@ -664,7 +664,8 @@ const IwramBatchChecks = packed struct(u8) {
     packed_audio: bool = false,
     masked_texture: bool = false,
     unrolled_voices: bool = false,
-    padding: u4 = 0,
+    signed_pcm: bool = false,
+    padding: u3 = 0,
 };
 
 const iwram_batch_checks = blk: {
@@ -686,6 +687,7 @@ const iwram_batch_checks = blk: {
     checks[iwramBatchKey(@import("arm_packed_audio.zig").entry)].packed_audio = true;
     for (pack.masked_texture_entries) |entry| checks[iwramBatchKey(entry)].masked_texture = true;
     checks[iwramBatchKey(channel_mix.unrolled_voices_entry)].unrolled_voices = true;
+    checks[iwramBatchKey(@import("arm_fractional_pcm.zig").signed_pcm_entry)].signed_pcm = true;
     break :blk checks;
 };
 
@@ -724,6 +726,7 @@ noinline fn runMappedArmLoop(
     const dual_sample = @import("arm_dual_sample_mix.zig");
     const vertex = @import("arm_vertex_transform.zig");
     const byte_stream = @import("arm_byte_stream.zig");
+    const fractional_pcm = @import("arm_fractional_pcm.zig");
     const division = @import("arm_bios_div.zig");
     const voices = @import("arm_stereo_voices.zig");
     const scanline_record = @import("arm_scanline_record.zig");
@@ -804,8 +807,20 @@ noinline fn runMappedArmLoop(
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
             }
+            if (unbanked and checks.signed_pcm and fractional_pcm.startsSignedPcm(queue)) {
+                const mixed = fractional_pcm.mixSignedPcm(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
             if (!checks.standard) break :iwram_batch;
             if (unbanked) {
+                if (pack.startsByteTexture(queue)) {
+                    const drawn = pack.drawByteTexture(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += drawn.steps;
+                    run.cycles += drawn.cycles;
+                    if (drawn.steps != 0) continue;
+                }
                 const adpcm = @import("arm_adpcm_pair.zig");
                 if (adpcm.starts(queue)) {
                     const decoded = adpcm.decode(self, bus, &queue, limit - run.steps, budget - run.cycles);
@@ -1160,7 +1175,6 @@ noinline fn runMappedArmLoop(
                 run.cycles += extra;
             }
         } else if (word & 0x0E00_0000 == 0x0800_0000) {
-            const fractional_pcm = @import("arm_fractional_pcm.zig");
             if (region == .iwram and unbanked and fractional_pcm.starts(queue)) {
                 const mixed = fractional_pcm.mix(
                     self,
@@ -1767,9 +1781,13 @@ fn transferFromRom(
             return 1;
         }
     }
-    if (region != 2 and region != 3 and (region != 7 or transfer.load)) return null;
+    if (region != 2 and region != 3 and region != 6 and (region != 7 or transfer.load)) return null;
     const width = if (immediate_word) .word else transfer.operation;
     const cycles = switch (width) {
+        .byte => if (transfer.load)
+            cpu.accessRam(bus, .video_byte_load, .byte, transfer.address, transfer.data_register, true, 63) orelse return null
+        else
+            cpu.accessRam(bus, .work_and_video, .byte, transfer.address, transfer.data_register, false, 63) orelse return null,
         inline else => |op| cpu.accessRam(bus, .work_and_video, op, transfer.address, transfer.data_register, transfer.load, 63) orelse return null,
     };
     if (transfer.writeback and (!transfer.load or transfer.data_register != transfer.base_register))
@@ -1804,7 +1822,7 @@ fn runRomTransferSpan(
     comptime display_transfers: bool,
 ) InstructionRun {
     var queue = cpu.pipeline orelse return .{};
-    if (bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
+    if (bus.matrix != null or bus.observed_read != null or bus.immediate_dma_at != null or bus.dma_active) return .{};
     const alu = ArmAlu.init(cpu, cpu.mode() == .system or cpu.mode() == .user);
     var run: InstructionRun = .{};
     const window: u2 = @truncate(cpu.instruction_address >> 25);
@@ -1831,6 +1849,7 @@ fn runRomTransferSpan(
         var data_cycles: u8 = 0;
         var internal: u8 = 0;
         var literal: ?u32 = null;
+        var cartridge_byte: ?u32 = null;
         if (display_transfers and word & 0x0f7f_0000 == 0x051f_0000) {
             if (execute) {
                 const address = if (word & (1 << 23) != 0)
@@ -1863,11 +1882,24 @@ fn runRomTransferSpan(
             }
         } else if (isSingleTransfer(word)) {
             if (execute) {
-                const cycles = @call(.never_inline, transferFromRom, .{
-                    cpu, bus, word, false, display_transfers,
-                }) orelse break;
-                internal = @intFromBool(word & (1 << 20) != 0);
-                data_cycles = cycles - internal;
+                // A backed cartridge byte can be read after the queued instruction fetch.
+                if (word & 0x0ff0_0000 == 0x05d0_0000) {
+                    const base: u4 = @truncate(word >> 16);
+                    const dest: u4 = @truncate(word >> 12);
+                    if (base == program_counter or dest == program_counter) break;
+                    const address = cpu.readRegister(base) +% (word & 0xfff);
+                    if ((address ^ pc) >> 25 == 0 and address < 0x0d00_0000) {
+                        if (address & 0x01ff_ffff >= bus.rom.len or bus.gpioRegister(address)) break;
+                        cartridge_byte = address;
+                    }
+                }
+                if (cartridge_byte == null) {
+                    const cycles = @call(.never_inline, transferFromRom, .{
+                        cpu, bus, word, false, display_transfers,
+                    }) orelse break;
+                    internal = @intFromBool(word & (1 << 20) != 0);
+                    data_cycles = cycles - internal;
+                }
             }
         } else if (word & 0x0e00_0000 == 0x0800_0000) {
             if (execute) {
@@ -1904,6 +1936,12 @@ fn runRomTransferSpan(
             cpu.internal_cycles += 1;
             data_cycles = first + fifo.stop();
             next_rom_data = address + 4;
+        } else if (cartridge_byte) |address| {
+            cpu.writeGeneralRegister(@truncate(word >> 12), bus.rom[address & 0x01ff_ffff]);
+            cpu.internal_cycles += 1;
+            internal = 1;
+            data_cycles = first - half + fifo.stop();
+            next_rom_data = (address & ~@as(u32, 1)) + 2;
         }
         nonsequential = data_cycles != 0;
         fifo.advance(data_cycles + internal);

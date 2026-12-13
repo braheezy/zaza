@@ -4,7 +4,7 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
-pub const mapped_entries = [_]u32{ back_reference[0], one_bit[0], bit_field[0] };
+pub const mapped_entries = [_]u32{ back_reference[0], ring_reference[0], one_bit[0], bit_field[0] };
 
 const back_reference = [_]u32{
     0xe750_800c, // LDRB r8, [r0, -r12].
@@ -12,6 +12,18 @@ const back_reference = [_]u32{
     0xe259_9001, // SUBS r9, r9, #1.
     0x1aff_fffb, // BNE to the load.
 };
+const ring_reference = [_]u32{
+    // Load the back-reference length and read a byte at the ring's source index.
+    0xe59c_3014, 0xe353_0000, 0x0a00_000f, 0xe59c_1010, 0xe59c_300c, 0xe7d6_2001,
+    // Write the byte into the ring and to the output, then wrap both indices.
+    0xe7c6_2003, 0xe283_3001, 0xe4c7_2001, 0xe003_3004, 0xe58c_300c, 0xe281_1001,
+    // Update the two lengths and branch to the loop condition.
+    0xe59c_3014, 0xe001_1004, 0xe58c_1010, 0xe243_3001, 0xe58c_3014, 0xe24e_e001,
+    0xea00_002e,
+};
+const ring_check_offset: u32 = (ring_reference.len + 1 + 0x2e) * 4;
+const ring_check = [_]u32{ 0xe35e_0000, 0x1aff_ffbb }; // CMP lr, #0; BNE to the load.
+const ring_size = 4096;
 const one_bit = [_]u32{
     0xe25a_a001, // SUBS r10, r10, #1.
     0x4491_6004, // LDRMI r6, [r1], #4.
@@ -27,11 +39,12 @@ const bit_field = [_]u32{
 };
 const bit_field_prefix = 12; // Through BXEQ.
 
-pub const Operation = enum { copy, bit, bits };
+pub const Operation = enum { copy, ring, bit, bits };
 
 pub inline fn match(queue: [2]u32) ?Operation {
     return switch (queue[0]) {
         back_reference[0] => if (queue[1] == back_reference[1]) .copy else null,
+        ring_reference[0] => if (queue[1] == ring_reference[1]) .ring else null,
         one_bit[0] => if (queue[1] == one_bit[1]) .bit else null,
         bit_field[0] => if (queue[1] == bit_field[1]) .bits else null,
         else => null,
@@ -49,9 +62,56 @@ pub noinline fn run(
     if (bus.observed_read != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
     return switch (operation) {
         .copy => copy(cpu, bus, queue, limit, budget),
+        .ring => copyRing(cpu, bus, limit, budget),
         .bit => consumeBit(cpu, bus, queue, limit, budget),
         .bits => extractBits(cpu, bus, queue, limit, budget),
     };
+}
+
+fn copyRing(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.InstructionRun {
+    const steps = ring_reference.len + ring_check.len;
+    const iwram_cycles = 9 * timing.ramAccessCycles(u8, 3);
+    const taken_cycles = steps + 4 + iwram_cycles + timing.ramAccessCycles(u8, 2) + 5;
+    const output = cpu.registers[7];
+    const state = cpu.registers[12];
+    const remaining = cpu.registers[14];
+    const pc = cpu.instruction_address;
+    if (limit < steps or budget < taken_cycles or remaining <= 1 or
+        cpu.registers[4] != ring_size - 1 or cpu.registers[6] != state +% 26 or
+        state >> 24 != 3 or state & 3 != 0 or output >> 24 != 2) return .{};
+    const offset = state % bus.iwram.len;
+    const len = 26 + ring_size;
+    const dest = output % bus.ewram.len;
+    const code_offset = pc % bus.iwram.len;
+    if (offset + len > bus.iwram.len or
+        (offset < code_offset + ring_check_offset + 16 and code_offset < offset + len) or
+        !liveCode(bus, pc, &ring_reference) or !liveCode(bus, pc + ring_check_offset, &ring_check)) return .{};
+    const bytes = bus.iwram[offset..][0..len];
+    var write = std.mem.readInt(u32, bytes[12..16], .little);
+    var read = std.mem.readInt(u32, bytes[16..20], .little);
+    const pending = std.mem.readInt(u32, bytes[20..24], .little);
+    const count: u32 = @intCast(@min(pending, remaining - 1, limit / steps, budget / taken_cycles, bus.ewram.len - dest));
+    if (count == 0 or write >= ring_size or read >= ring_size) return .{};
+    const ring = bytes[26..];
+    const out = bus.ewram[dest..][0..count];
+    for (out) |*byte| {
+        byte.* = ring[read];
+        ring[write] = byte.*;
+        read = (read + 1) & (ring_size - 1);
+        write = (write + 1) & (ring_size - 1);
+    }
+    std.mem.writeInt(u32, bytes[12..16], write, .little);
+    std.mem.writeInt(u32, bytes[16..20], read, .little);
+    std.mem.writeInt(u32, bytes[20..24], pending - count, .little);
+    cpu.registers[1] = read;
+    cpu.registers[2] = out[count - 1];
+    cpu.registers[3] = pending - count;
+    cpu.registers[7] = output + count;
+    cpu.registers[14] = remaining - count;
+    cpu.writeFlags(Cpu.addWithCarry(remaining - count, ~@as(u32, 0), true).flags);
+    cpu.internal_cycles += 5 * @as(u64, count);
+    bus.iwram_data_cycles += iwram_cycles * @as(u64, count);
+    return .{ .steps = steps * @as(usize, count), .cycles = taken_cycles * @as(u64, count) };
 }
 
 fn copy(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
@@ -229,6 +289,32 @@ test "ARM byte copies preserve overlapped reads and taken or untaken branches" {
 
         try compareTimed(&machine, fixture.count * back_reference.len);
     }
+}
+
+test "ARM ring copies preserve overlapping references across the wrap" {
+    const Machine = @import("machine.zig");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    const pc = Bus.iwram_base + 0x100;
+    const state = Bus.iwram_base + 0x500;
+    writeCode(bus, pc, &ring_reference);
+    writeCode(bus, pc + ring_check_offset, &ring_check);
+    bus.writeData(u32, state + 12, ring_size - 1);
+    bus.writeData(u32, state + 16, ring_size - 3);
+    bus.writeData(u32, state + 20, 6);
+    bus.writeData(u8, state + 26 + ring_size - 3, 0xe5);
+    bus.writeData(u8, state + 26 + ring_size - 2, 0x42);
+    machine.cpu.instruction_address = pc;
+    machine.cpu.cpsr = 0x1f;
+    machine.cpu.registers[4] = ring_size - 1;
+    machine.cpu.registers[6] = state + 26;
+    machine.cpu.registers[7] = Bus.ewram_base + 0x600;
+    machine.cpu.registers[12] = state;
+    machine.cpu.registers[14] = 8;
+    machine.cpu.refillArmPipeline(bus);
+
+    try compareTimed(&machine, 6 * (ring_reference.len + ring_check.len));
 }
 
 test "ARM bit-buffer reads preserve word-boundary refills and ARM return state" {

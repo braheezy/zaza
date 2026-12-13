@@ -1,4 +1,4 @@
-//! Batch four interpolated PCM samples accumulated into separate IWRAM words.
+//! Batch interpolated and packed signed PCM accumulators.
 const std = @import("std");
 const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
@@ -10,6 +10,107 @@ const multiply_al = 0xe009_0c97;
 const sample_count = 4;
 const word_count = 1 + sample_count * 9 + 1;
 const Stride = enum { indexed, unit, fractional };
+
+const packed_samples = 16;
+const packed_words = packed_samples * 9 / 2;
+const packed_code = blk: {
+    var words: [packed_words]u32 = undefined;
+    var i = 0;
+    for (0..packed_samples) |sample_index| {
+        const lane: u32 = @intCast(6 + 2 * (sample_index / 4) + sample_index % 2);
+        words[i] = 0xe1d3_e0d0; // LDRSB lr, [r3].
+        words[i + 1] = if (sample_index % 4 < 2)
+            0x1020_049e | lane << 16 | lane << 12 // MLANE lane, lr, r4, lane.
+        else
+            0xe00e_049e; // MUL lr, lr, r4.
+        i += 2;
+        if (sample_index % 4 >= 2) {
+            words[i] = 0xe080_080e | lane << 16 | lane << 12 |
+                (if (sample_index == 6) @as(u32, 1 << 20) else 0);
+            i += 1;
+        }
+        words[i] = if (sample_index == 12 or sample_index == 14) 0xe091_1005 else 0xe0b1_1005;
+        words[i + 1] = 0xe0b3_3002;
+        i += 2;
+    }
+    break :blk words;
+};
+const packed_body = blk: {
+    var bytes: [(packed_words - 2) * 4]u8 = undefined;
+    for (packed_code[2..], 0..) |word, index| {
+        std.mem.writeInt(u32, bytes[index * 4 ..][0..4], word, .little);
+    }
+    break :blk bytes;
+};
+
+pub const signed_pcm_entry = packed_code[0];
+
+pub inline fn startsSignedPcm(queue: [2]u32) bool {
+    return queue[0] == signed_pcm_entry and queue[1] == packed_code[1];
+}
+
+pub noinline fn mixSignedPcm(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    if (limit < packed_words or budget < packed_words + packed_samples * 4 or
+        bus.matrix != null or bus.observed_read != null or bus.dma_active or
+        bus.immediate_dma_at != null) return .{};
+    const pc = cpu.instruction_address;
+    const code_offset = pc % bus.iwram.len;
+    const code_bytes = packed_words * 4;
+    if (code_offset + code_bytes + 8 > bus.iwram.len or
+        (pc + code_bytes + 4) >> 24 != 3 or
+        !std.mem.eql(u8, bus.iwram[code_offset + 8 ..][0..packed_body.len], &packed_body)) return .{};
+
+    var accumulators: [8]u32 = undefined;
+    for (&accumulators, 6..) |*value, register| value.* = cpu.readRegister(@intCast(register));
+    const gain = cpu.registers[4];
+    const whole = cpu.registers[2];
+    const fraction = cpu.registers[5];
+    var phase = cpu.registers[1];
+    var source = cpu.registers[3];
+    var flags = cpu.readFlags();
+    var lr: u32 = undefined;
+    const multiply_cycles = timing.multiplyCycles(gain, true);
+    var internal: u64 = packed_samples;
+    var data_cycles: u64 = 0;
+    // Each signed sample load follows a work RAM instruction fetch.
+    for (0..packed_samples) |index| {
+        const offset = source & 0x01ff_ffff;
+        if (source < Bus.rom_base or source >= 0x0d00_0000 or
+            offset >= bus.rom.len or bus.gpioRegister(source)) return .{};
+        data_cycles += timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(source >> 25));
+        lr = Cpu.signExtendByte(bus.rom[offset]);
+        const lane = 2 * (index / 4) + index % 2;
+        if (index % 4 < 2) {
+            if (!flags.zero) {
+                accumulators[lane] +%= lr *% gain;
+                internal += @as(u64, multiply_cycles) + 1;
+            }
+        } else {
+            lr *%= gain;
+            internal += multiply_cycles;
+            const sum = Cpu.addWithCarry(accumulators[lane], lr << 16, false);
+            accumulators[lane] = sum.value;
+            if (index == 6) flags = sum.flags;
+        }
+        const phase_step = Cpu.addWithCarry(phase, fraction, flags.carry and index != 12 and index != 14);
+        phase = phase_step.value;
+        const next = Cpu.addWithCarry(source, whole, phase_step.flags.carry);
+        source = next.value;
+        flags = next.flags;
+    }
+    const cycles = packed_words + data_cycles + internal;
+    if (cycles > budget) return .{};
+
+    for (accumulators, 6..) |value, register| cpu.writeGeneralRegister(@intCast(register), value);
+    cpu.registers[1] = phase;
+    cpu.registers[3] = source;
+    cpu.writeGeneralRegister(14, lr);
+    cpu.writeFlags(flags);
+    cpu.instruction_address = pc + code_bytes;
+    queue.* = .{ bus.iwramWord(pc + code_bytes), bus.iwramWord(pc + code_bytes + 4) };
+    cpu.internal_cycles += internal;
+    return .{ .steps = packed_words, .cycles = cycles };
+}
 
 fn instructions(comptime stride: Stride) [word_count]u32 {
     var code: [word_count]u32 = @splat(0);
@@ -185,6 +286,37 @@ test "ARM packed PCM preserves flags and timing across the patched stride varian
     inline for ([_]Stride{ .indexed, .unit, .fractional }) |stride| {
         try testStride(instructions(stride), multiply_al, 0x90_0000);
         try testStride(instructions(stride), multiply, 0xffd0_0000);
+    }
+}
+
+test "ARM signed PCM carries across all packed accumulator lanes" {
+    const Machine = @import("machine.zig");
+    const pc = Bus.iwram_base + 0x100;
+    const source = Bus.rom_base + 0x100;
+    var rom: [0x140]u8 = @splat(0);
+    for (rom[0x100..], 0..) |*sample, index| sample.* = @truncate(0x91 + index * 13);
+    for ([_]u32{ 0, 1 }) |whole_pitch| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        for (packed_code, 0..) |word, index| {
+            bus.writeData(u32, pc + @as(u32, @intCast(index * 4)), word);
+        }
+        machine.cpu.cpsr = 0x6000_001f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[1..6].* = .{ 0x8000_0000, whole_pitch, source, 0xff00, 0x5800_0000 };
+        @memset(machine.cpu.registers[6..14], 0xf800_2f23);
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        for (0..packed_words) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), packed_words, budget, false);
+        try std.testing.expectEqual(packed_words, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
     }
 }
 

@@ -4,7 +4,7 @@ const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
 const timing = @import("timing.zig");
 
-pub const mapped_entries = [_]u32{ first_byte, raster_entry };
+pub const mapped_entries = [_]u32{ first_byte, raster_entry, byte_texture[0] };
 
 const first_byte = 0xe4d0_8001; // LDRB r8, [r0], #1.
 const next_byte = 0xe4d0_3001; // LDRB r3, [r0], #1.
@@ -32,6 +32,71 @@ pub inline fn starts(queue: [2]u32) bool {
 
 pub inline fn startsFill(queue: [2]u32) bool {
     return queue[0] == queue[1] and queue[0] & 0xfff0_0fff == 0xe0c0_00b2;
+}
+
+const byte_texture = [_]u32{
+    0xe08c_c002, 0xe1a0_664c, 0xe1a0_6416, 0xe08e_e005, 0xe186_664e,
+    0xe7d3_6006, 0xe281_1001, 0xe151_0007, 0xe7c0_6001, 0xbaff_fff5,
+};
+const byte_texture_code = encodeWords(&byte_texture);
+
+pub inline fn startsByteTexture(queue: [2]u32) bool {
+    return queue[0] == byte_texture[0] and queue[1] == byte_texture[1];
+}
+
+/// Sample fixed-point coordinates while drawing an indexed span in work RAM.
+pub noinline fn drawByteTexture(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const pc = cpu.instruction_address;
+    const code = bus.iwram[pc % bus.iwram.len ..];
+    const data_cycles = 2 * timing.ramAccessCycles(u8, 2);
+    const internal_cycles = 2; // Register shift and load completion.
+    const period = byte_texture.len + data_cycles + internal_cycles + 2;
+    const capacity = @min(limit / byte_texture.len, budget / period);
+    if (capacity == 0 or bus.observed_read != null or bus.dma_active or bus.immediate_dma_at != null or
+        code.len < byte_texture_code.len + 8 or (pc + byte_texture_code.len + 4) >> 24 != 3 or
+        !std.mem.eql(u8, code[0..byte_texture_code.len], &byte_texture_code)) return .{};
+
+    const output = cpu.registers[0];
+    const source = cpu.registers[3];
+    const bound = cpu.registers[7];
+    const shift: u8 = @truncate(cpu.registers[4]);
+    var index = cpu.registers[1];
+    var u = cpu.registers[12];
+    var v = cpu.registers[14];
+    var texel: u8 = undefined;
+    var count: usize = 0;
+    var taken = true;
+    while (count < capacity and taken) {
+        const next_u = u +% cpu.registers[2];
+        const next_v = v +% cpu.registers[5];
+        const column: u32 = @bitCast(@as(i32, @bitCast(next_u)) >> 12);
+        const row: u32 = @bitCast(@as(i32, @bitCast(next_v)) >> 12);
+        const offset = (if (shift < 32) column << @as(u5, @intCast(shift)) else 0) | row;
+        const address = source +% offset;
+        const next_index = index +% 1;
+        const dest = output +% next_index;
+        if (address >> 24 != 2 or dest >> 24 != 2) break;
+        texel = bus.ewram[address % bus.ewram.len];
+        bus.ewram[dest % bus.ewram.len] = texel;
+        u = next_u;
+        v = next_v;
+        index = next_index;
+        taken = @as(i32, @bitCast(index)) < @as(i32, @bitCast(bound));
+        count += 1;
+    }
+    if (count == 0) return .{};
+    cpu.registers[1] = index;
+    cpu.registers[6] = texel;
+    cpu.registers[12] = u;
+    cpu.registers[14] = v;
+    cpu.writeFlags(Cpu.addWithCarry(index, ~bound, true).flags);
+    cpu.internal_cycles += internal_cycles * count;
+    if (!taken) {
+        const next = pc + @as(u32, byte_texture_code.len);
+        queue.* = .{ bus.iwramWord(next), bus.iwramWord(next + 4) };
+        cpu.instruction_address = next;
+    }
+    return .{ .steps = byte_texture.len * count, .cycles = period * count - @as(u64, if (taken) 0 else 2) };
 }
 
 pub const raster_backedge = 0x1aff_ff70;
@@ -509,6 +574,34 @@ test "solid raster spans preserve odd edges and retire empty and terminal rows" 
         bus.advanceWithinDisplayInterval(run.cycles);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+}
+
+test "ARM byte texture spans match scalar reads, writes and branch timing" {
+    const Machine = @import("machine.zig");
+    for ([_]usize{ 3, 5 }) |count| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        @memcpy(bus.iwram[0x100..][0..byte_texture_code.len], &byte_texture_code);
+        for (bus.ewram[0x300..0x400], 0..) |*byte, i| byte.* = @truncate(i * 23);
+        machine.cpu.instruction_address = pc;
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.registers[0..6].* = .{ Bus.ewram_base + 0x500, 0xffff_fffe, 4096, Bus.ewram_base + 0x300, 4, 4096 };
+        machine.cpu.registers[7] = 3;
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        const steps = count * byte_texture.len;
+        for (0..steps) |_| try reference.stepTimed();
+        const elapsed = reference.elapsed_cycles;
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, elapsed + 2, false);
+        try std.testing.expectEqual(steps, run.steps);
+        try std.testing.expectEqual(elapsed, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
     }
 }
 

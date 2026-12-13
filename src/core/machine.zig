@@ -4768,6 +4768,44 @@ test "ROM ARM block transfers preserve fetch timing and VRAM effects within a tr
     }
 }
 
+test "ROM ARM transfer spans preserve cartridge byte and VRAM pixel timing" {
+    const std = @import("std");
+    const words = [_]u32{
+        0xe5d2_1001, // LDRB r1, [r2, #1].
+        0xe351_0000, // CMP r1, #0.
+        0x1550_3001, // LDRBNE r3, [r0, #-1].
+        0x1183_3401, // ORRNE r3, r3, r1, LSL #8.
+        0x1140_30b1, // STRHNE r3, [r0, #-1].
+        0xe1d0_40f1, // LDRSH r4, [r0, #1].
+        0,
+        0,
+        0x0088_eb27,
+    };
+    for ([_]u16{ 0, 0x4314 }) |waitcnt| {
+        for ([_]u32{ 1, 3 }) |texel| {
+            var machine: Machine = undefined;
+            machine.initCartridge(std.mem.asBytes(&words));
+            const bus = &machine.bus;
+            bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+            bus.writeData(u16, Bus.dispcnt_address, 4);
+            bus.writeData(u16, Bus.vram_base + 0xfffe, 0xc781);
+            machine.cpu.registers[0] = Bus.vram_base + 0xffff;
+            machine.cpu.registers[2] = Bus.rom_base + 0x1f + texel;
+            machine.cpu.refillArmPipeline(bus);
+
+            var reference = machine;
+            const limit = 6;
+            for (0..limit) |_| try reference.stepTimed();
+            const span = @import("arm.zig").runRomTransfers(&machine.cpu, bus, limit, 400);
+            try std.testing.expectEqual(limit, span.steps);
+            try std.testing.expectEqual(reference.elapsed_cycles, span.cycles);
+            bus.advanceWithinDisplayInterval(span.cycles);
+            try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+        }
+    }
+}
+
 test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries and VRAM holes" {
     const std = @import("std");
     const words = [_]u32{
