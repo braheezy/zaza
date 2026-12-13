@@ -663,7 +663,8 @@ const IwramBatchChecks = packed struct(u8) {
     standard: bool = false,
     packed_audio: bool = false,
     masked_texture: bool = false,
-    padding: u5 = 0,
+    unrolled_voices: bool = false,
+    padding: u4 = 0,
 };
 
 const iwram_batch_checks = blk: {
@@ -684,6 +685,7 @@ const iwram_batch_checks = blk: {
     }
     checks[iwramBatchKey(@import("arm_packed_audio.zig").entry)].packed_audio = true;
     for (pack.masked_texture_entries) |entry| checks[iwramBatchKey(entry)].masked_texture = true;
+    checks[iwramBatchKey(channel_mix.unrolled_voices_entry)].unrolled_voices = true;
     break :blk checks;
 };
 
@@ -795,6 +797,12 @@ noinline fn runMappedArmLoop(
                 run.steps += drawn.steps;
                 run.cycles += drawn.cycles;
                 if (drawn.steps != 0) continue;
+            }
+            if (checks.unrolled_voices and channel_mix.startsUnrolledVoices(queue)) {
+                const mixed = channel_mix.mixUnrolledVoices(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
             }
             if (!checks.standard) break :iwram_batch;
             if (unbanked) {

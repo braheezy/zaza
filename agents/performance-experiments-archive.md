@@ -7364,3 +7364,46 @@ and full WAV.
 [Host and guest samples](../.zig-cache/bench/minority-report/profile.log) ·
 [Rotated timings](../.zig-cache/bench/minority-report/bench.log) ·
 [Output comparison](../.zig-cache/bench/minority-report/verify.log)
+
+## ARM interrupt audio and RAM waits in Tomb Raider
+
+On `f1d146b`, the 3,000-frame opening measured 7,319 FPS in Zaza
+and 9,728 in mGBA. Keeping mGBA's other settings fixed, disabling
+idle detection reduced mGBA from 9,690 to 2,901 FPS. Disabling
+drawing moved it to 9,972 FPS. The sampled Thumb wait at
+`0x0800F2D6` polls a word in EWRAM, while most remaining execution
+samples were in masked ARM interrupt code. The four-voice mixer
+at `0x03000D10–0x03000DD4` accounted for 361 of 1,990 attributed
+guest samples.
+
+Mapped EWRAM execution can now continue during a masked pending IRQ
+and yield at the same status-changing instructions as the IWRAM
+runner. A newly learned Thumb RAM wait can use the scanline extension
+as soon as it has a repeatable state. Mapped EWRAM alone gained 2.4%
+in paired opening timings. The two changes together gained 3.6%.
+
+The IWRAM mixer evaluates up to four active voices per sample and
+stores one channel to an interleaved word buffer. Its batch validates
+live code, operand spans, and the instruction and cycle budgets.
+It leaves the same cursor, completion flags, and banked IRQ link
+register. Overlapping output and input spans use the ordinary runner.
+
+Six warmed, rotated 3,000-frame openings measured 7,054.3 FPS on
+stock Zaza, 8,046.2 FPS on the candidate, and 9,525.9 FPS in mGBA,
+for 84.5% of mGBA and a paired wall-clock gain of 14.0%. Paired CPU
+throughput changed by −0.81% in Minority Report, +0.02% in Ace
+Combat Advance, and −0.77% in Drome Racers.
+
+All 454 ReleaseFast tests passed. The new mixer test covers inactive
+and active channels, partial batches and the loop exit. The masked
+IRQ test covers both work RAM banks, HBlank DMA and IRQ delivery
+after exception return. The target and all three controls matched
+stock at 30 framebuffer checkpoints and in the final BMP and full WAV.
+
+[Initial timing](../.zig-cache/bench/tomb-raider/baseline.log) ·
+[Idle and drawing controls](../.zig-cache/bench/tomb-raider/controls.log) ·
+[Host and guest samples](../.zig-cache/bench/tomb-raider/profile.log) ·
+[Mapped EWRAM trial](../.zig-cache/bench/tomb-raider/bench-ewram.log) ·
+[Newly learned waits trial](../.zig-cache/bench/tomb-raider/bench-poll.log) ·
+[Final timings](../.zig-cache/bench/tomb-raider/bench-mixer.log) ·
+[Output comparison](../.zig-cache/bench/tomb-raider/verify.log)

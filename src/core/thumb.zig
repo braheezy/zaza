@@ -987,6 +987,7 @@ noinline fn learnThumbPoll(
     var loop_internal = start_internal;
     var loop_rom = start_rom;
     var loop_iwram = start_iwram;
+    var ram_slot: ?PollCache.Slot = null;
     while (count < limit and cycles < deadline) {
         const pc = self.instruction_address;
         if (pc < 0x0800_0000 or pc >= 0x0DFF_F7FC) break;
@@ -1053,6 +1054,7 @@ noinline fn learnThumbPoll(
                     .rom = bus.rom_fetch_cycles - loop_rom,
                     .iwram = bus.iwram_data_cycles - loop_iwram,
                 };
+                if (cache.frame_end != 0 and entry.watchesOnlyRam()) ram_slot = @intCast(slot);
             }
             bus.bus_cycles += (bus.bus_cycles - loop_bus) * repeats;
             bus.rom_fetch_cycles += (bus.rom_fetch_cycles - loop_rom) * repeats;
@@ -1060,6 +1062,7 @@ noinline fn learnThumbPoll(
             self.internal_cycles += (self.internal_cycles - loop_internal) * repeats;
             count += iteration_steps * repeats;
             cycles += iteration_cycles * repeats;
+            if (ram_slot != null) break;
         }
         if (self.instruction_address == start_pc) {
             // Only the next complete iteration contributes operands to a new entry.
@@ -1085,7 +1088,12 @@ noinline fn learnThumbPoll(
         bus.cpu_internal_cycles += self.internal_cycles - start_internal;
         bus.dma_bus_word = null;
     }
-    return .{ .instructions = count, .cycles = cycles, .edge_cycles = if (cycles >= deadline) last else 0 };
+    return .{
+        .instructions = count,
+        .cycles = cycles,
+        .edge_cycles = if (cycles >= deadline) last else 0,
+        .ram_slot = ram_slot,
+    };
 }
 
 // Calls and returns are checked separately before changing the link register or PC.

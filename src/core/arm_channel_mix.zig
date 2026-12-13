@@ -53,6 +53,201 @@ const indexed_voices = [_]u32{
     0xdaff_fff4, // BLE to the first load.
 };
 
+const unrolled_voices = [_]u32{
+    0xe3a0_0000, 0xe1a0_e000, // Reset the sum and first voice index.
+    0xe597_301c, 0xe153_0000, 0x1a00_0004, // Check voice 0.
+    0xe796_3000, 0xe59f_02dc, 0xe193_10dc,
+    0xe590_2010, 0xe000_0192, 0xe1a0_400e,
+    0xe28e_e001, 0xe597_3044, 0xe1a0_510e,
+    0xe353_0000, 0x1a00_0004,
+    0xe796_3005, 0xe193_10dc, 0xe59f_32ac, 0xe593_2038, 0xe020_0192, // Voice 1.
+    0xe284_e002, 0xe597_306c, 0xe1a0_a10e, 0xe353_0000, 0x1a00_0004,
+    0xe796_300a, 0xe193_10dc, 0xe59f_3284, 0xe593_2060, 0xe020_0192, // Voice 2.
+    0xe284_e003, 0xe597_3094, 0xe1a0_810e, 0xe353_0000, 0x1a00_0004,
+    0xe796_3008, 0xe193_10dc, 0xe59f_325c, 0xe593_2088, 0xe020_0192, // Voice 3.
+    0xe1a0_e005, 0xe51b_102c, 0xe59f_2240, 0xe782_0101, // Store an interleaved sum.
+    0xe281_1002, 0xe28c_c001, 0xe50b_102c, 0xe35c_0007,
+    0xdaff_ffcd,
+};
+pub const unrolled_voices_entry = unrolled_voices[0];
+const voice_output_literal = 0x2f4;
+const voice_gain_literal = 0x2fc;
+const voice_record_bytes = 40;
+
+pub inline fn startsUnrolledVoices(queue: [2]u32) bool {
+    return queue[0] == unrolled_voices_entry and queue[1] == unrolled_voices[1];
+}
+
+/// Mix four checked IWRAM voice records into one channel of a word buffer.
+pub noinline fn mixUnrolledVoices(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const index = cpu.registers[12];
+    if (index >= 8 or cpu.mode() == .fiq) return .{};
+    const pc = cpu.instruction_address;
+    const code = mixerLoopCode(&unrolled_voices, bus, pc) orelse return .{};
+    const code_offset = pc % bus.iwram.len;
+    const literal_size = voice_gain_literal + 4;
+    if (code_offset + literal_size > bus.iwram.len) return .{};
+    const instructions_and_literals = bus.iwram[code_offset..][0..literal_size];
+    const output_base = readWord(instructions_and_literals, voice_output_literal);
+    const gain_base = readWord(instructions_and_literals, voice_gain_literal);
+
+    const cursor_address = cpu.registers[11] -% 44;
+    const state_address = cpu.registers[7] +% 28;
+    const table_address = cpu.registers[6];
+    const gains_address = gain_base +% 16;
+    if (!isIwramWord(cursor_address) or !isIwramWord(state_address) or !isIwramWord(table_address) or
+        !isIwramWord(gains_address) or !isIwramWord(output_base)) return .{};
+    const record_words = (3 * voice_record_bytes + 4) / 4;
+    const states = bus.ramWordSpan(state_address, record_words) orelse return .{};
+    const gains = bus.ramWordSpan(gains_address, record_words) orelse return .{};
+    const table = bus.ramWordSpan(table_address, 4) orelse return .{};
+    const cursor_word = (bus.ramWordSpan(cursor_address, 1) orelse return .{})[0..4];
+
+    var active: u32 = 0;
+    var steps: u32 = unrolled_voices.len;
+    var internal: u64 = 6; // Four state loads, the cursor and the output pointer.
+    var refills: u64 = 0;
+    for (0..4) |voice| {
+        if (readWord(states, voice * voice_record_bytes) == 0) {
+            active |= @as(u32, 1) << @intCast(voice);
+            internal += if (voice == 0) 5 else 6; // Four reads and signed-byte MUL or MLA.
+        } else {
+            steps -= 5;
+            refills += 2;
+        }
+    }
+    const beats = 8 + 4 * @as(u64, @popCount(active));
+    const repeat_cycles = steps + internal + beats + refills + 2;
+    const remaining = 8 - index;
+    const capacity: u32 = @intCast(@min(remaining, limit / steps));
+    const count: u32 = @intCast(if (capacity == remaining and capacity * repeat_cycles - 2 <= budget)
+        capacity
+    else
+        @min(capacity, budget / repeat_cycles));
+    if (count == 0) return .{};
+    const cursor = readWord(cursor_word, 0);
+    if (cursor >= bus.iwram.len / 4) return .{};
+    const output_address = output_base + cursor * 4;
+    if (!isIwramWord(output_address)) return .{};
+    const output = bus.ramWordSpan(output_address, 2 * count - 1) orelse return .{};
+    if (spansOverlap(cursor_word, output)) return .{};
+    for ([_][]const u8{ instructions_and_literals, states, gains, table }) |read| {
+        if (spansOverlap(read, output) or spansOverlap(read, cursor_word)) return .{};
+    }
+
+    var tracks: [4][]const u8 = @splat(&.{});
+    var volumes: [4]u32 = @splat(0);
+    for (&tracks, &volumes, 0..) |*track, *volume, voice| {
+        if (active & (@as(u32, 1) << @intCast(voice)) == 0) continue;
+        const address = readWord(table, voice * 4) +% index;
+        if (address >> 24 != 3) return .{};
+        track.* = bus.ramTransferSpan(u8, address, count) orelse return .{};
+        if (spansOverlap(track.*, output) or spansOverlap(track.*, cursor_word)) return .{};
+        volume.* = readWord(gains, voice * voice_record_bytes);
+    }
+
+    var sum: u32 = undefined;
+    var last_sample = cpu.registers[1];
+    for (0..count) |sample| {
+        sum = 0;
+        for (tracks, volumes) |track, volume| {
+            if (track.len == 0) continue;
+            last_sample = Cpu.signExtendByte(track[sample]);
+            sum +%= last_sample *% volume;
+        }
+        std.mem.writeInt(u32, output[sample * 8 ..][0..4], sum, .little);
+    }
+    const next_cursor = cursor + 2 * count;
+    std.mem.writeInt(u32, cursor_word, next_cursor, .little);
+    cpu.registers[0] = sum;
+    cpu.registers[1] = next_cursor;
+    cpu.registers[2] = output_base;
+    cpu.registers[3] = if (active & 8 != 0) gain_base else readWord(states, 3 * voice_record_bytes);
+    cpu.registers[4] = 0;
+    cpu.registers[5] = 4;
+    cpu.registers[8] = 12;
+    cpu.registers[10] = 8;
+    cpu.registers[12] = index + count;
+    cpu.writeGeneralRegister(Cpu.link_register, 4);
+    cpu.writeFlags(Cpu.addWithCarry(index + count, ~@as(u32, 7), true).flags);
+    cpu.internal_cycles += internal * count;
+    bus.iwram_data_cycles += beats * count;
+    const finished = index + count == 8;
+    if (finished) finishMixerLoop(cpu, queue, unrolled_voices.len, code);
+    return .{ .steps = steps * count, .cycles = repeat_cycles * count - 2 * @as(u64, @intFromBool(finished)) };
+}
+
+fn readWord(bytes: []const u8, offset: usize) u32 {
+    return std.mem.readInt(u32, bytes[offset..][0..4], .little);
+}
+
+fn spansOverlap(a: []const u8, b: []const u8) bool {
+    const a_start = @intFromPtr(a.ptr);
+    const b_start = @intFromPtr(b.ptr);
+    return a_start < b_start + b.len and b_start < a_start + a.len;
+}
+
+test "unrolled voices preserve the IRQ bank and finish before the next device edge" {
+    const Machine = @import("machine.zig");
+    const pc = Bus.iwram_base + 0x100;
+    const output = Bus.iwram_base + 0x1000;
+    const states = Bus.iwram_base + 0x2000;
+    const gains = Bus.iwram_base + 0x2400;
+    const table = Bus.iwram_base + 0x2800;
+    const cursor = Bus.iwram_base + 0x2c00;
+    const input = Bus.iwram_base + 0x3000;
+    const Fixture = struct { active: u4, iterations: u8 };
+    for ([_]Fixture{
+        .{ .active = 0, .iterations = 3 },
+        .{ .active = 5, .iterations = 4 },
+        .{ .active = 15, .iterations = 5 },
+    }) |fixture| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        for (unrolled_voices, 0..) |word, i| bus.writeData(u32, pc + @as(u32, @intCast(i * 4)), word);
+        bus.writeData(u32, pc + voice_output_literal, output);
+        bus.writeData(u32, pc + voice_gain_literal, gains);
+        bus.writeData(u32, cursor, 1);
+        for (0..4) |voice_index| {
+            const voice: u32 = @intCast(voice_index);
+            const state: u32 = @intFromBool(fixture.active & (@as(u4, 1) << @intCast(voice)) == 0);
+            bus.writeData(u32, states + voice_record_bytes * voice + 28, state);
+            bus.writeData(u32, gains + voice_record_bytes * voice + 16, 71 -% voice * 53);
+            bus.writeData(u32, table + voice * 4, input + voice * 8);
+            bus.writeData(u32, input + voice * 8, 0xfa12_7860 + voice);
+            bus.writeData(u32, input + voice * 8 + 4, 0x9876_34fe + voice);
+        }
+        machine.cpu.cpsr = 0x92;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[6] = table;
+        machine.cpu.registers[7] = states;
+        machine.cpu.registers[11] = cursor + 44;
+        machine.cpu.registers[12] = 3;
+        machine.cpu.writeGeneralRegister(Cpu.link_register, 0x0200_4321);
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        const steps = (unrolled_voices.len - 5 * (4 - @as(usize, @popCount(fixture.active)))) * fixture.iterations;
+        for (0..steps) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        var queue = machine.cpu.pipeline.?;
+        try std.testing.expectEqual(0, mixUnrolledVoices(&machine.cpu, bus, &queue, steps, 1).steps);
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, true);
+        try std.testing.expectEqual(steps, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
+}
+
 const feedback = [_]u32{
     0xe59c_3000, // LDR r3,[r12].
     0xe1a0_110e, // LSL r1,lr,#2.

@@ -18,6 +18,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Lara Croft Tomb Raider – The Prophecy | Batching the four-voice IRQ mixer, mapped EWRAM, and RAM waits raised opening throughput from 7,054 to 8,046 FPS against mGBA's 9,526. [Profiles and checks](performance-experiments-archive.md#arm-interrupt-audio-and-ram-waits-in-tomb-raider) |
 | Minority Report – Everybody Runs | Recognizing gain shifts and a second counted layout in the ARM byte mixer raised opening throughput from 5,230 to 6,930 FPS against mGBA's 6,778. [Profiles and checks](performance-experiments-archive.md#saturating-arm-audio-in-minority-report) |
 | Ace Combat Advance | Running the packed interpolation batch in IWRAM raised opening throughput from 5,293 to 6,054 FPS against mGBA's 6,192. [Profiles and checks](performance-experiments-archive.md#packed-audio-in-ace-combat-advance-and-masked-texture-pairs-in-ozzy--drix) |
 | Ozzy & Drix | Batching masked texture pairs raised opening throughput from 1,810 to 2,702 FPS against mGBA's 2,203. [Profiles and checks](performance-experiments-archive.md#packed-audio-in-ace-combat-advance-and-masked-texture-pairs-in-ozzy--drix) |
