@@ -6779,3 +6779,75 @@ pixel differences using the same Lake Castaic route.
 [Opening output checks](../.zig-cache/bench/rapala/verify-ordered.log) ·
 [Quick Fish input](../.zig-cache/bench/rapala/play.input) ·
 [Quick Fish output checks and timings](../.zig-cache/bench/rapala/play-ordered.log)
+
+## ARM bursts and display composition in Aggressive Inline
+
+At `18f71a8`, the USA cartridge (SHA-256
+`a75c9d5f1508dd114749c4418900a745fd075e276da09e2f6778069755510f08`)
+measured 2,644 FPS over 3,000 frames against 3,730 in mGBA. The
+reference also measured 3,730 with idle detection disabled, and
+4,902 with rendering disabled. The first four framebuffer
+checkpoints matched at GBA color depth. By frame 3,000, the
+attract demos showed different positions.
+
+The word-packed vertex transform at `0x03003868–0x03003938`
+accounted for 232 of 3,029 attributed opening samples. Extending the
+existing transform batch to handle word bursts and its fixed-point
+shift gave a paired change of −0.5% in Aggressive Inline and −4.1%
+in the Dave Mirra BMX 3 control. Both matched stock video and audio.
+The vertex trial stays in the benchmark cache.
+
+The two-sample decoder at `0x03006974–0x03006A28` accounted for
+210 opening samples and 133 of 1,895 during the scripted skate.
+Dave Mirra has the same instructions at `0x03006DB4–0x03006E68`.
+The trial batch checked the live tables and cursor and passed the
+timed-step test for predictor clipping, table indexes, flags and PCM
+stores. It gained 1.2% in Aggressive Inline's opening and 1.5% in
+Dave Mirra. The skate replay changed by −0.5% and Buu’s Fury's
+process CPU throughput fell 4.0%. The ADPCM trial stays in the
+benchmark cache.
+
+The mapped IWRAM ARM runner can keep ordinary cartridge LDMs
+inside its device budget. A verified burst charges the first
+word nonsequentially, follows it with sequential beats, and
+preserves writeback and the open data sequence at span exit.
+This change alone gained 0.9% in the opening and 1.4% in the
+scripted skate. Process CPU changes across the three controls
+were between −0.75% and −0.46%.
+
+From frame 1,800, the reference uses Mode 0 with OBJ windows
+and OBJ alpha during the demo (`DISPCNT=0x9740`, `BLDCNT=0x3F50`).
+The indexed compositor now selects the WINOUT mask for eight OBJ
+window flags at a time when rectangular windows and per-pixel BG
+masks are absent. Mixed window modes use the existing per-pixel path.
+
+With both changes, six warmed, rotated opening runs measured 2,736
+FPS on stock Zaza, 2,866 with the update, and 3,825 in mGBA.
+The paired gain was 5.0%. Process CPU throughput changed by
++3.5% in Dave Mirra BMX 3, −0.8% in Buu’s Fury and −0.5% in Rapala.
+All four openings matched stock at 30 checkpoints and in the final
+BMP and full WAV. All 430 ReleaseFast tests passed.
+
+The 1,520-frame Hometown Backyard skate ran at 1,370 FPS on
+stock Zaza and 1,448 with the update, a 5.7% paired gain. All
+11 checkpoints and the final BMP and full WAV matched between
+the Zaza builds. The reference skater and camera followed a
+different path later in the route, so the skate timing compares
+the two Zaza builds. Align the reference route and isolate the
+scanline setup at `0x030035FC–0x030036B0` for the next CPU profile.
+
+[Opening controls](../.zig-cache/bench/inline/baseline.log) ·
+[Opening profile](../.zig-cache/bench/inline/guest.log) ·
+[Active-play profile](../.zig-cache/bench/inline/profile-play.log) ·
+[Vertex trial](../.zig-cache/bench/inline/bench-vertex.log) ·
+[ADPCM trial](../.zig-cache/bench/inline/bench-adpcm.log) ·
+[ADPCM skate trial](../.zig-cache/bench/inline/play-adpcm.log) ·
+[ARM burst timings](../.zig-cache/bench/inline/bench-burst.log) ·
+[ARM burst skate replay](../.zig-cache/bench/inline/play-burst.log) ·
+[Display registers](../.zig-cache/bench/inline/display-0/reference.log) ·
+[Final opening and control timings](../.zig-cache/bench/inline/bench-window.log) ·
+[Final opening output checks](../.zig-cache/bench/inline/verify-window.log) ·
+[Hometown Backyard input](../.zig-cache/bench/inline/play.input) ·
+[Hometown Backyard timing and output checks](../.zig-cache/bench/inline/play-window.log) ·
+[Decoder first half](../.zig-cache/bench/inline/0-03006900-arm.asm) ·
+[Decoder second half](../.zig-cache/bench/inline/range-6a00.asm)

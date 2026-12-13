@@ -558,9 +558,23 @@ pub const Display = struct {
             }
         }
         var masks: [video.width]u8 = undefined;
-        for (&masks, objects, 0..) |*mask, obj, x| {
-            mask.* = self.windowMask(x, obj.window);
-            if (self.bg_pixel_mask) |pixels| mask.* &= 0xF0 | pixels[x];
+        if (self.control & 0xE000 == 0x8000 and self.bg_pixel_mask == null) {
+            // With only OBJ windows, each pixel selects one byte from WINOUT.
+            const outside = self.registers.stored(0x0400_004A);
+            const ordinary: @Vector(8, u8) = @splat(@truncate(outside));
+            const object: @Vector(8, u8) = @splat(@truncate(outside >> 8));
+            const window: @Vector(8, u16) = @splat(0x8000);
+            for (0..video.width / 8) |group| {
+                const x = group * 8;
+                const pixels: @Vector(8, u16) = @bitCast(objects[x..][0..8].*);
+                const inside = pixels & window != @as(@Vector(8, u16), @splat(0));
+                masks[x..][0..8].* = @select(u8, inside, object, ordinary);
+            }
+        } else {
+            for (&masks, objects, 0..) |*mask, obj, x| {
+                mask.* = self.windowMask(x, obj.window);
+                if (self.bg_pixel_mask) |pixels| mask.* &= 0xF0 | pixels[x];
+            }
         }
 
         if (self.effects_row) |lookup| {

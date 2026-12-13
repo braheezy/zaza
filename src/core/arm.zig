@@ -1012,7 +1012,17 @@ noinline fn runMappedArmLoop(
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
             }
-            if (execute) run.cycles += runArmRamBlock(self, bus, word, budget - run.cycles - fetch_cycles) orelse break;
+            if (execute) {
+                const remaining = budget - run.cycles - fetch_cycles;
+                if (runArmRamBlock(self, bus, word, remaining)) |cycles| {
+                    run.cycles += cycles;
+                } else if (region == .iwram) {
+                    const burst = runArmCartridgeBlock(self, bus, word, remaining) orelse break;
+                    run.cycles += burst.cycles;
+                    rom_step = run.steps + 1;
+                    next_rom_address = burst.next_address;
+                } else break;
+            }
         } else if (isArmMultiply(word)) {
             if (execute) {
                 // The multiplier samples PC after the fetch. Leave redirects and device
@@ -1422,6 +1432,44 @@ noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u6
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);
     return cycles;
+}
+
+// An IWRAM fetch breaks the previous Game Pak sequence. Each remaining load
+// in the register list can continue it within the same cartridge page.
+noinline fn runArmCartridgeBlock(
+    self: *Cpu,
+    bus: anytype,
+    word: u32,
+    budget: u64,
+) ?struct { cycles: u64, next_address: u32 } {
+    const base: u4 = @truncate(word >> 16);
+    var registers: u16 = @truncate(word);
+    if (word & 0x0050_0000 != 0x0010_0000 or base == program_counter or registers == 0 or
+        registers & ((@as(u16, 1) << base) | (1 << program_counter)) != 0 or
+        bus.matrix != null or bus.observed_read != null or bus.immediate_dma_at != null or
+        bus.dma_active) return null;
+    const count: u32 = @popCount(registers);
+    const range = blockTransferRange(word, self.readRegister(base), count);
+    const address = range.address & ~@as(u32, 3);
+    if (address < 0x0800_0000 or address >= 0x0d00_0000) return null;
+    const offset = address & 0x01ff_ffff;
+    const size = count * 4;
+    if (offset + size > bus.rom.len or (address & 0x1_ffff) + size > 0x2_0000 or
+        (bus.hasCartridgeGpio() and offset < 0xca and offset + size > 0xc4)) return null;
+    const window: u2 = @truncate(address >> 25);
+    const first = timing.gamePakAccessCycles(u32, .nonsequential, bus.waitcnt, window);
+    const rest = timing.gamePakAccessCycles(u32, .sequential, bus.waitcnt, window);
+    const cycles = @as(u64, first) + (count - 1) * rest + 1;
+    if (cycles > budget) return null;
+    for (0..count) |i| {
+        const register: u4 = @intCast(@ctz(registers));
+        registers &= registers - 1;
+        const bytes = bus.rom[offset + i * 4 ..][0..4];
+        self.writeGeneralRegister(register, std.mem.readInt(u32, bytes, .little));
+    }
+    if (word & (1 << 21) != 0) self.writeGeneralRegister(base, range.updated_base);
+    self.internal_cycles += 1;
+    return .{ .cycles = cycles, .next_address = address + size };
 }
 
 fn runArmRamTransfer(
@@ -2379,4 +2427,40 @@ pub fn nativeLoad(cpu: *Cpu, bus: anytype, word: u32, budget: u64) ?u8 {
         return runArmRamTransfer(cpu, bus, word, false, budget);
     }
     return runArmRamTransfer(cpu, bus, word, true, budget);
+}
+
+test "IWRAM ARM cartridge register loads match the timed bus burst" {
+    const Bus = @import("bus.zig");
+    const Machine = @import("machine.zig");
+    const Fixture = struct { opcode: u32, address: u32, steps: usize };
+    const fixtures = [_]Fixture{
+        .{ .opcode = 0xe8b0_0078, .address = Bus.rom_base + 0x100, .steps = 1 },
+        .{ .opcode = 0xe8b0_0048, .address = Bus.rom_base + 0x103, .steps = 2 },
+    };
+    for (fixtures) |fixture| {
+        var rom: [0x120]u8 = @splat(0);
+        for (rom[0x100..], 0..) |*byte, index| byte.* = @truncate(index * 31);
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        bus.waitcnt = 0x401c;
+        bus.writeData(u32, pc, fixture.opcode);
+        bus.writeData(u32, pc + 4, 0xe3a0_2067); // MOV r2, #103.
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[0] = fixture.address;
+        machine.cpu.refillArmPipeline(bus);
+
+        var reference = machine;
+        for (0..fixture.steps) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const code = bus.codeMapping(.iwram);
+        const run = machine.cpu.runMappedArm(bus, code, fixture.steps, budget, false);
+        try std.testing.expectEqual(fixture.steps, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
 }
