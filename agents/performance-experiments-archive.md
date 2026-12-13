@@ -7509,3 +7509,41 @@ Both targets, WarioWare and Top Gear Rally matched stock Zaza at
 [Final timings](../.zig-cache/bench/drake-paws/bench-kept.log) ·
 [Retired instructions](../.zig-cache/bench/drake-paws/retired.log) ·
 [Output comparison](../.zig-cache/bench/drake-paws/verify-final.log)
+
+## Transparent byte textures in Monster Truck Madness
+
+With the headless core at `2ebdbdf`, the first 3,000 frames from boot
+measured 1,680.5 FPS in Zaza and 2,164.1 in mGBA. Turning off idle
+detection in mGBA gave 1,763.9 FPS. With idle detection enabled and
+drawing disabled, mGBA reached 2,735.1 FPS.
+
+The mapped ARM runner accounted for 2,565 of 6,740 host samples.
+The fixed-point texture loop at `0x03007364–0x0300738C` accounted
+for 677 of 6,676 guest-PC samples. It reads indexed pixels from
+EWRAM, skips writes for transparent pixels and uses a signed
+comparison to end each span. The existing byte texture batch
+now handles this loop. It charges a write only for an opaque
+pixel and preserves the final coordinates, comparison flags and
+branch refill.
+
+Six warmed, rotated runs of the 3,000-frame opening measured
+1,558.9 FPS on stock Zaza, 1,729.8 FPS with the batch and 2,005.1 FPS
+in mGBA. Zaza reached 86.3% of mGBA. Paired throughput rose 9.7%
+by elapsed time and 10.1% by process CPU time. The first pair was
+71.6% of mGBA. The remaining pairs ranged from 83.0% to 89.8%.
+Paired CPU throughput changed by −0.48% in Top Gear Rally, −0.56%
+in Drome Racers and −0.55% in Spyro Orange.
+
+The median of three process instruction counts fell from 30.82
+to 28.21 billion (−8.5%). All five tests in the focused ReleaseFast
+run passed, including timed comparisons of opaque and transparent
+spans with taken and terminal branches. The target and all three
+controls matched stock at 30 framebuffer checkpoints and in the
+final BMP and full WAV.
+
+[Initial timings](../.zig-cache/bench/monster-truck/baseline.log) ·
+[Host and guest samples](../.zig-cache/bench/monster-truck/profile-truck.log) ·
+[Final timings](../.zig-cache/bench/monster-truck/final-bench.log) ·
+[Retired instructions](../.zig-cache/bench/monster-truck/retired.log) ·
+[Output comparison](../.zig-cache/bench/monster-truck/verify.log) ·
+[Focused tests](../.zig-cache/bench/monster-truck/tests.log)
