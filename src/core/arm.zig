@@ -692,9 +692,20 @@ noinline fn runMappedArmLoop(
     const division = @import("arm_bios_div.zig");
     const voices = @import("arm_stereo_voices.zig");
     const scanline_record = @import("arm_scanline_record.zig");
+    const pack = @import("arm_vram_pack.zig");
+    const bitmap_entry_mask = ~(bitmap_blit.entry ^ pack.raster_entry);
+    const shell_pass = @import("arm_shell_pass.zig");
+    const halfword_copy = @import("arm_halfword_copy.zig");
     const cache = if (@import("jit/target.zig").supported and region == .iwram and (unbanked or self.mode() == .irq)) jit.current() else null;
     if (region == .iwram and unbanked) {
-        run = scanline_record.runFromQueue(self, bus, &queue, limit, budget);
+        run = if (pack.startsRaster(queue))
+            pack.rasterRows(self, bus, &queue, limit, budget)
+        else if (pack.startsRasterCall(queue))
+            pack.rasterCall(self, bus, &queue, limit, budget)
+        else if (shell_pass.starts(queue))
+            shell_pass.run(self, bus, &queue, limit, budget)
+        else
+            scanline_record.runFromQueue(self, bus, &queue, limit, budget);
     } else if (region == .ewram and interpolation.starts(queue)) {
         run = interpolation.repeat(self, bus, queue, limit, budget);
     } else if (region == .ewram and packed_audio.starts(queue)) {
@@ -738,19 +749,19 @@ noinline fn runMappedArmLoop(
         }
         if (region == .iwram) {
             if (unbanked) {
-                if (bitmap_blit.starts(queue)) {
-                    const drawn = bitmap_blit.repeat(
-                        self,
-                        bus,
-                        self.instruction_address,
-                        queue,
-                        limit - run.steps,
-                        budget - run.cycles,
-                    );
+                // Reject both bitmap sequences with one check on the common path.
+                if (queue[0] & bitmap_entry_mask == bitmap_blit.entry & bitmap_entry_mask) {
+                    const drawn = if (pack.startsRaster(queue))
+                        pack.rasterRows(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                    else if (bitmap_blit.starts(queue))
+                        bitmap_blit.repeat(self, bus, self.instruction_address, queue, limit - run.steps, budget - run.cycles)
+                    else
+                        InstructionRun{};
                     run.steps += drawn.steps;
                     run.cycles += drawn.cycles;
                     if (drawn.steps != 0) continue;
-                } else if (stereo.startsFractional(queue)) {
+                }
+                if (stereo.startsFractional(queue)) {
                     const mixed = stereo.fractional(
                         self,
                         bus,
@@ -816,8 +827,6 @@ noinline fn runMappedArmLoop(
                 if (wave.steps != 0) continue;
             }
         }
-        const halfword_copy = @import("arm_halfword_copy.zig");
-        const pack = @import("arm_vram_pack.zig");
         if (region == .iwram and (halfword_copy.starts(queue) or pack.starts(queue))) {
             const copied = if (halfword_copy.starts(queue))
                 halfword_copy.copy(self, bus, &queue, limit - run.steps, budget - run.cycles)
@@ -965,6 +974,25 @@ noinline fn runMappedArmLoop(
                     const lines = scanline_record.runFromQueue(self, bus, &queue, limit - run.steps, budget - run.cycles);
                     run.steps += lines.steps;
                     run.cycles += lines.cycles;
+                } else if (region == .iwram and unbanked and
+                    (word == pack.raster_backedge or pack.startsRasterCall(queue)))
+                {
+                    const lines = if (word == pack.raster_backedge)
+                        pack.rasterRows(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                    else
+                        pack.rasterCall(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += lines.steps;
+                    run.cycles += lines.cycles;
+                } else if (region == .iwram and unbanked and word == pack.texture_backedge and pack.startsTexture(queue)) {
+                    const drawn = pack.texture(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += drawn.steps;
+                    run.cycles += drawn.cycles;
+                } else if (region == .iwram and unbanked and
+                    (word == shell_pass.inner_backedge or word == shell_pass.outer_backedge))
+                {
+                    const sorted = shell_pass.run(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    run.steps += sorted.steps;
+                    run.cycles += sorted.cycles;
                 } else if (region == .ewram and word == interpolation.backedge) {
                     const mixed = interpolation.repeat(
                         self,
@@ -1030,9 +1058,9 @@ noinline fn runMappedArmLoop(
             if (execute) {
                 if (decoded.destination == program_counter) {
                     // These unflagged PC writes refill ARM in the same instruction set.
-                    const indexed = word & 0x0fff_fff0 == 0x008f_f100;
+                    const indexed = word & 0x0fff_ff70 == 0x008f_f100;
                     const raw = if (indexed)
-                        (pc +% 8) +% (self.readRegister(@truncate(word)) << 2)
+                        (pc +% 8) +% (self.readRegister(@truncate(word)) << @as(u5, @truncate(word >> 7)))
                     else if (word & 0x0fff_fff0 == 0x01a0_f000)
                         self.readRegister(@truncate(word))
                     else switch (word & 0x0fff_f000) {
@@ -1047,16 +1075,17 @@ noinline fn runMappedArmLoop(
                     self.instruction_address = target;
                     run.cycles += 3 * fetch_cycles;
                     run.steps += 1;
-                    if (region == .iwram and indexed and pack.startsFill(queue)) {
-                        const fill = pack.fill(
-                            self,
-                            bus,
-                            &queue,
-                            limit - run.steps,
-                            budget - run.cycles,
-                        );
-                        run.cycles += fill.cycles;
-                        run.steps += fill.steps;
+                    if (region == .iwram and indexed) {
+                        const span = if (pack.startsFill(queue))
+                            pack.fill(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                        else if (halfword_copy.startsAny(queue))
+                            halfword_copy.copy(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                        else if (unbanked and pack.startsTexture(queue))
+                            pack.texture(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                        else
+                            Cpu.InstructionRun{};
+                        run.cycles += span.cycles;
+                        run.steps += span.steps;
                     }
                     continue;
                 }

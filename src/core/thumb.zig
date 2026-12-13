@@ -455,7 +455,7 @@ inline fn branchRomThumb(self: *Cpu, bus: anytype, target: u32) ThumbStep {
     return .{ .flow = .branch };
 }
 
-/// Transfer a complete register list within one RAM mapping or to VRAM.
+/// Transfer a complete register list within one RAM bank, or store it to video memory.
 fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: bool, comptime load: bool, budget: u64) ?u8 {
     var list: u8 = @truncate(op);
     const link = stack and op & 0x100 != 0;
@@ -467,12 +467,19 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
     const start = if (push) base -% (count * 4) else base;
     const region: u8 = @truncate(start >> 24);
     const vram = !stack and !load and region == 6;
-    if (region != 2 and region != 3 and !vram) return null;
+    const oam = !stack and !load and region == 7;
+    if (region != 2 and region != 3 and !vram and !oam) return null;
     const data_cycles = count * timing.ramAccessCycles(u32, region);
     const cycles = data_cycles + @intFromBool(load);
     if (cycles > budget) return null;
-    const bytes = bus.ramWordSpan(start, count) orelse return null;
     const writeback = if (push) start else base +% (count * 4);
+    if (oam and count == 1) {
+        const reg: u3 = @intCast(@ctz(list));
+        if (!bus.tryWriteOam(u32, start, self.registers[reg])) return null;
+        self.writeGeneralRegister(base_reg, writeback);
+        return @intCast(cycles);
+    }
+    const bytes = (if (oam) bus.mappedWordSpan(start & ~@as(u32, 3), count) else bus.ramWordSpan(start, count)) orelse return null;
     const update_base = !load or stack or list & (@as(u8, 1) << @as(u3, @truncate(base_reg))) == 0;
     var offset: usize = 0;
     while (list != 0) : (list &= list - 1) {
@@ -491,6 +498,7 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
         offset += 4;
     }
     if (link) std.mem.writeInt(u32, bytes[offset..][0..4], self.readRegister(link_register), .little);
+    if (oam) bus.noteWordWrites(start);
     if (update_base) self.writeGeneralRegister(base_reg, writeback);
     if (region == 3) bus.iwram_data_cycles += data_cycles;
     self.internal_cycles += @intFromBool(load);

@@ -5684,6 +5684,45 @@ test "Thumb OAM stores across HBlank match timed execution" {
     }
 }
 
+test "Thumb cartridge register stores update OAM across mirrors and HBlank" {
+    const std = @import("std");
+    const words = [_]u16{
+        0xc808, // LDMIA r0!, {r3}.
+        0xc108, // STMIA r1!, {r3}.
+        0xc10b, // STMIA r1!, {r0,r1,r3}, storing the updated base.
+        0x2000,
+        0x2000,
+    };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        for ([_]u32{ 0x724, 0x725, 0x7f8 }) |offset| {
+            for ([_]u64{ 1, 9, 30 }) |before_edge| {
+                var batched: Machine = undefined;
+                batched.initCartridge(std.mem.asBytes(&words));
+                const bus = &batched.bus;
+                bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+                bus.writeData(u32, Bus.iwram_base, 0x1234_5678);
+                bus.oam_latch = .clean;
+                batched.cpu.cpsr |= Cpu.thumb_bit;
+                batched.cpu.registers[0] = Bus.iwram_base;
+                batched.cpu.registers[1] = Bus.oam_base + offset;
+                batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+                batched.advanceClock(timing.hblank_start - before_edge);
+                var reference = batched;
+                var remaining: usize = 3;
+                while (remaining != 0) {
+                    const steps = try batched.stepBatch(remaining);
+                    for (0..steps) |_| try reference.stepTimed();
+                    try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+                    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+                    remaining -= steps;
+                }
+                try std.testing.expectEqualSlices(u8, &.{ 0x78, 0x56, 0x34, 0x12 }, bus.oam[(offset & 0x3fc)..][0..4]);
+            }
+        }
+    }
+}
+
 test "Thumb cartridge halfword palette accesses preserve timing and mirrored colors" {
     const std = @import("std");
     const words = [_]u16{

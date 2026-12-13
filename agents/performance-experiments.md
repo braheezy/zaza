@@ -18,6 +18,8 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Drome Racers | Batching whole solid rows, halfword spans and indexed texture pairs raised opening throughput from 1,695 to 1,836 FPS against mGBA's 2,245. [Profiles, timings, and checks](performance-experiments-archive.md#solid-raster-rows-in-drome-racers-and-shell-insertion-in-catwoman) |
+| Catwoman | Batching Shell insertion and keeping Thumb OAM stores in the mapped runner raised opening throughput from 3,708 to 3,783 FPS against mGBA's 4,652. [Profiles, timings, and checks](performance-experiments-archive.md#solid-raster-rows-in-drome-racers-and-shell-insertion-in-catwoman) |
 | Famicom Mini Zelda | Batching scanline records and ARM audio raised opening throughput from 1,993 to 2,344 FPS against mGBA's 2,823. [Profiles, trials, and verification](performance-experiments-archive.md#scanline-records-and-signed-pcm-in-famicom-mini-zelda) |
 | Back Track | Batching opaque and transparent ARM halfword copies raised opening throughput from 1,791 to 4,743 FPS against mGBA's 2,541. [Profile, timings, and first-level replay](performance-experiments-archive.md#counted-arm-halfword-copies-in-back-track) |
 | SEGA Smash Pack | Following a Thumb call inside the VBlank wait raised opening throughput from 2,296 to 5,813 FPS against mGBA’s 4,128. [Profiles and replays](performance-experiments-archive.md#called-display-waits-arm-spans-and-cartridge-polling-in-four-openings) |

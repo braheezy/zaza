@@ -2,6 +2,7 @@
 const std = @import("std");
 const Bus = @import("bus.zig");
 const Cpu = @import("cpu.zig");
+const timing = @import("timing.zig");
 
 const first_byte = 0xe4d0_8001; // LDRB r8, [r0], #1.
 const next_byte = 0xe4d0_3001; // LDRB r3, [r0], #1.
@@ -29,6 +30,231 @@ pub inline fn starts(queue: [2]u32) bool {
 
 pub inline fn startsFill(queue: [2]u32) bool {
     return queue[0] == queue[1] and queue[0] & 0xfff0_0fff == 0xe0c0_00b2;
+}
+
+pub const raster_backedge = 0x1aff_ff70;
+const raster = [_]u32{
+    0xe1a0_5841, 0xe075_6843, 0xda00_0086, // Compute left edge and width, skipping empty rows.
+    0xe08b_5005, 0xe315_0001, 0x0a00_0003,
+    0xe575_9001, 0xe189_9407, 0xe0c5_90b2, 0xe246_6001, // Preserve the first pixel of an odd halfword.
+    0xe1b0_60a6, 0xe266_6077, 0xe08f_f106, // Jump into the unrolled halfword stores.
+} ++ [_]u32{0xe0c5_70b2} ** 120 ++ [_]u32{
+    0x3a00_0003, 0xe1d5_60b0, 0xe206_6cff, 0xe186_6427, 0xe1c5_60b0, // Preserve the last pixel when needed.
+    0xe081_1002, 0xe083_3004, 0xe28b_b0f0, 0xe250_0001, raster_backedge,
+};
+const raster_bytes = blk: {
+    var bytes: [raster.len * 4]u8 = undefined;
+    for (raster, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+    break :blk bytes;
+};
+pub const raster_entry = raster[0];
+
+pub inline fn startsRaster(queue: [2]u32) bool {
+    return queue[0] == raster[0] and queue[1] == raster[1];
+}
+
+pub inline fn startsRasterCall(queue: [2]u32) bool {
+    return queue[0] == 0xe58d_e048 and queue[1] == raster[0];
+}
+
+/// Retire the return-address save before entering the row batch from a call.
+pub noinline fn rasterCall(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const address = cpu.registers[Cpu.stack_pointer] +% 72;
+    const region: u8 = @truncate(address >> 24);
+    if (limit == 0 or (region != 2 and region != 3) or address & 3 != 0 or
+        bus.matrix != null or bus.dma_active or bus.immediate_dma_at != null) return .{};
+    const data_cycles = timing.ramAccessCycles(u32, region);
+    const cost = data_cycles + 1;
+    if (cost > budget) return .{};
+    const pc = cpu.instruction_address;
+    if ((pc +% 8) >> 24 != 3) return .{};
+    const slot = bus.ramWordSpan(address, 1) orelse return .{};
+    // Fetch the second lookahead before the store can replace it.
+    const lookahead = bus.iwramWord(pc + 8);
+    std.mem.writeInt(u32, slot[0..4], cpu.registers[Cpu.link_register], .little);
+    if (region == 3) bus.iwram_data_cycles += data_cycles;
+    cpu.instruction_address = pc + 4;
+    queue.* = .{ queue[1], lookahead };
+    var span = rasterRows(cpu, bus, queue, limit - 1, budget - cost);
+    span.steps += 1;
+    span.cycles += cost;
+    return span;
+}
+
+const texture_words = [_]u32{
+    0xe208_acff, 0xe18a_ac28, 0xe7de_a00a, 0xe088_8009, // Index the first byte and advance the phase.
+    0xe208_7cff, 0xe187_7c28, 0xe7de_7007, 0xe088_8009, // Index the second byte.
+    0xe18a_a407, 0xe0c5_a0b2, // Pack both pixels into one VRAM halfword.
+};
+pub const texture_backedge = 0x5aff_ffad;
+const texture_bytes = blk: {
+    var bytes: [texture_words.len * 4]u8 = undefined;
+    for (texture_words, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+    break :blk bytes;
+};
+
+pub inline fn startsTexture(queue: [2]u32) bool {
+    return queue[0] == texture_words[0] and queue[1] == texture_words[1];
+}
+
+/// Retire complete pairs from a fixed-point indexed texture span.
+pub noinline fn texture(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const base = cpu.registers[Cpu.link_register];
+    const destination = cpu.registers[5];
+    if (destination >> 24 != 6 or destination & 1 != 0 or
+        bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active or bus.observed_read != null) return .{};
+    const region: u8 = @truncate(base >> 24);
+    const rom = base >= Bus.rom_base and base < 0x0d00_0000;
+    const source = switch (region) {
+        2 => bus.ewram[base % bus.ewram.len ..],
+        3 => bus.iwram[base % bus.iwram.len ..],
+        else => blk: {
+            const offset = base & 0x01ff_ffff;
+            if (!rom or offset >= bus.rom.len or (offset < 0xca and bus.hasCartridgeGpio())) return .{};
+            break :blk bus.rom[offset..@min(bus.rom.len, 0x0200_0000)];
+        },
+    };
+    const read = if (rom)
+        timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(base >> 25))
+    else
+        timing.ramAccessCycles(u8, region);
+    const period = texture_words.len + 3 + 2 * @as(u64, read);
+    const pc = cpu.instruction_address;
+    const code = bus.iwram[pc % bus.iwram.len ..];
+    const capacity: u32 = @intCast(@min(8, limit / texture_words.len, budget / period, (code.len -| 8) / texture_bytes.len));
+    if (capacity == 0) return .{};
+    const output = bus.ramTransferSpan(u16, destination, capacity) orelse return .{};
+    var phase = cpu.registers[8];
+    const stride = cpu.registers[9];
+    var count: u32 = 0;
+    var packed_color: u16 = undefined;
+    var second: u8 = undefined;
+    while (count < capacity) : (count += 1) {
+        if (!std.mem.eql(u8, code[count * texture_bytes.len ..][0..texture_bytes.len], &texture_bytes)) break;
+        const next = phase +% stride;
+        const first_index = (phase & 0xff00) | (phase >> 24);
+        const next_index = (next & 0xff00) | (next >> 24);
+        if (first_index >= source.len or next_index >= source.len) break;
+        second = source[next_index];
+        packed_color = @as(u16, source[first_index]) | (@as(u16, second) << 8);
+        bus.storeMappedVram(u16, destination + count * 2, output[count * 2 ..][0..2], packed_color);
+        phase = next +% stride;
+    }
+    if (count == 0) return .{};
+    cpu.registers[5] = destination + count * 2;
+    cpu.registers[7] = second;
+    cpu.registers[8] = phase;
+    cpu.registers[10] = packed_color;
+    cpu.internal_cycles += count * 2;
+    if (region == 3) bus.iwram_data_cycles += count * 2;
+    cpu.instruction_address = pc + count * @as(u32, texture_bytes.len);
+    queue.* = .{ bus.iwramWord(cpu.instruction_address), bus.iwramWord(cpu.instruction_address + 4) };
+    return .{ .steps = count * texture_words.len, .cycles = count * period };
+}
+
+/// Retire whole rows of a fixed-point, solid-color VRAM span loop.
+pub noinline fn rasterRows(
+    cpu: *Cpu,
+    bus: *Bus,
+    queue: *[2]u32,
+    limit: usize,
+    budget: u64,
+) Cpu.InstructionRun {
+    const pc = cpu.instruction_address;
+    const code = bus.iwram[pc % bus.iwram.len ..];
+    if (!startsRaster(queue.*) or code.len < raster_bytes.len + 8 or
+        bus.matrix != null or bus.immediate_dma_at != null or bus.dma_active or bus.observed_read != null or
+        !std.mem.eql(u8, code[0..raster_bytes.len], &raster_bytes)) return .{};
+
+    const color = cpu.registers[7];
+    var rows = cpu.registers[0];
+    var left = cpu.registers[1];
+    var right = cpu.registers[3];
+    var row = cpu.registers[11];
+    var address = cpu.registers[5];
+    var scratch = cpu.registers[6];
+    var first = cpu.registers[9];
+    var internal: u64 = 0;
+    var result: Cpu.InstructionRun = .{};
+    for (0..@min(128, rows)) |_| {
+        const start: i32 = @as(i32, @bitCast(left)) >> 16;
+        const width = (@as(i32, @bitCast(right)) >> 16) - start;
+        const loop_cycles: u64 = if (rows == 1) 0 else 2;
+        if (width <= 0) {
+            const steps = 8;
+            const cycles = steps + 2 + loop_cycles;
+            if (steps > limit - result.steps or cycles > budget - result.cycles) break;
+            address = @bitCast(start);
+            scratch = @bitCast(width);
+            result.steps += steps;
+            result.cycles += cycles;
+        } else {
+            const pixel = row +% @as(u32, @bitCast(start));
+            if (pixel >> 24 != 6) break;
+            const leading = pixel & 1;
+            const rest: u32 = @as(u32, @intCast(width)) - leading;
+            const pairs = rest / 2;
+            const trailing = rest & 1;
+            if (pairs > 120) break;
+            const edges = leading + trailing;
+            const steps = 15 + pairs + 4 * edges;
+            const cycles: u64 = steps + pairs + 3 * edges + (2 - 2 * leading) + 2 +
+                (2 - 2 * trailing) + loop_cycles;
+            if (steps > limit - result.steps or cycles > budget - result.cycles) break;
+            const aligned = pixel - leading;
+            const output = bus.ramTransferSpan(u16, aligned, pairs + edges) orelse break;
+            if (leading != 0) {
+                first = @as(u32, output[0]) | (color << 8);
+                bus.storeMappedVram(u16, aligned, output[0..2], @truncate(first));
+            }
+            const fill_begin = leading * 2;
+            const end = (leading + pairs) * 2;
+            for (0..pairs) |i| {
+                const byte = fill_begin + i * 2;
+                bus.storeMappedVram(u16, aligned + @as(u32, @intCast(byte)), output[byte..][0..2], @truncate(color));
+            }
+            address = aligned + end;
+            scratch = @as(u32, 119) -% pairs;
+            if (trailing != 0) {
+                scratch = (@as(u32, output[end + 1]) << 8) | (color >> 8);
+                bus.storeMappedVram(u16, address, output[end..][0..2], @truncate(scratch));
+            }
+            internal += edges;
+            result.steps += steps;
+            result.cycles += cycles;
+        }
+        left +%= cpu.registers[2];
+        right +%= cpu.registers[4];
+        row +%= 240;
+        rows -= 1;
+    }
+    if (result.steps == 0) return .{};
+    cpu.registers[0] = rows;
+    cpu.registers[1] = left;
+    cpu.registers[3] = right;
+    cpu.registers[5] = address;
+    cpu.registers[6] = scratch;
+    cpu.registers[9] = first;
+    cpu.registers[11] = row;
+    cpu.writeFlags(Cpu.addWithCarry(rows + 1, ~@as(u32, 1), true).flags);
+    cpu.internal_cycles += internal;
+    if (rows == 0) {
+        cpu.instruction_address = pc + @as(u32, raster_bytes.len);
+        queue.* = .{ bus.iwramWord(cpu.instruction_address), bus.iwramWord(cpu.instruction_address + 4) };
+    }
+    return result;
 }
 
 /// Retire consecutive, unconditional STRH instructions with post-increment by two.
@@ -99,6 +325,86 @@ test "An indexed ARM jump batches VRAM stores across the background boundary" {
     bus.advanceWithinDisplayInterval(run.cycles);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     try std.testing.expectEqualDeep(reference.bus, machine.bus);
+}
+
+test "solid raster spans preserve odd edges and retire empty and terminal rows" {
+    const Machine = @import("machine.zig");
+    const cases = [_]struct { row: u32, stack: ?u32, bitmap: bool = false }{
+        .{ .row = Bus.vram_base + 0xffee, .stack = null, .bitmap = true },
+        .{ .row = Bus.vram_base + 0xffef, .stack = Bus.ewram_base + 0x100 },
+        .{ .row = Bus.vram_base + 0xffee, .stack = Bus.iwram_base + 0x800 },
+    };
+    for (cases) |case| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{});
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x200;
+        const start = if (case.stack != null) pc + 16 else pc + 4;
+        if (case.stack) |stack| {
+            bus.writeData(u32, pc, 0xeb00_0001); // BL to the stack save before the raster loop.
+            bus.writeData(u32, pc + 12, 0xe58d_e048);
+            machine.cpu.registers[Cpu.stack_pointer] = stack;
+        } else {
+            bus.writeData(u32, pc, 0xeaff_ffff); // Branch to the next instruction, entering the raster loop mid-batch.
+        }
+        if (case.bitmap) bus.writeData(u16, Bus.dispcnt_address, 4);
+        @memcpy(bus.iwram[start % bus.iwram.len ..][0..raster_bytes.len], &raster_bytes);
+        @memset(bus.vram[0xffe0..0x10300], 0x2e);
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[0..5].* = .{ 4, 1 << 16, 2 << 16, 7 << 16, 0 };
+        machine.cpu.registers[7] = 0x0012_ab89;
+        machine.cpu.registers[11] = case.row;
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        const end = start + @as(u32, raster_bytes.len);
+        var steps: usize = 0;
+        while (reference.cpu.instruction_address != end and steps < 128) : (steps += 1)
+            try reference.stepTimed();
+        try std.testing.expectEqual(end, reference.cpu.instruction_address);
+        const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
+        try std.testing.expectEqual(steps, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+}
+
+test "fixed-point texture pairs match timed cartridge and work RAM reads" {
+    const Machine = @import("machine.zig");
+    var rom: [512]u8 = undefined;
+    for (&rom, 0..) |*byte, index| byte.* = @truncate(index * 3 + 19);
+    for ([_]u32{ Bus.rom_base, Bus.ewram_base }) |source| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const pc = Bus.iwram_base + 0x100;
+        @memcpy(bus.ewram[0..rom.len], &rom);
+        bus.writeData(u32, pc, 0xe08f_f106); // Branch into the first texture pair.
+        for (0..3) |index| {
+            @memcpy(bus.iwram[0x108 + index * texture_bytes.len ..][0..texture_bytes.len], &texture_bytes);
+        }
+        bus.writeData(u16, Bus.waitcnt_address, 0x4317);
+        machine.cpu.cpsr = 0x1f;
+        machine.cpu.instruction_address = pc;
+        machine.cpu.registers[5] = Bus.vram_base + 0xfffc;
+        machine.cpu.registers[8] = 0x0300_0100;
+        machine.cpu.registers[9] = 0x0100_0000;
+        machine.cpu.registers[Cpu.link_register] = source;
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        const steps = 1 + texture_words.len * 3;
+        for (0..steps) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+        const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
+        try std.testing.expectEqual(steps, span.steps);
+        try std.testing.expectEqual(budget, span.cycles);
+        bus.advanceWithinDisplayInterval(span.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
 }
 
 pub noinline fn copy(

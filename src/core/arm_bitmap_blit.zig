@@ -35,6 +35,7 @@ const instructions = [_]u32{
 const internal_cycles = 5; // Four byte loads and one word load.
 const cycles_per_word: u64 = instructions.len + 2 + internal_cycles +
     4 * timing.ramAccessCycles(u8, 2) + 2 * timing.ramAccessCycles(u32, 6);
+pub const entry = instructions[0];
 
 pub inline fn starts(pair: [2]u32) bool {
     return pair[0] == instructions[0] and pair[1] == instructions[1];

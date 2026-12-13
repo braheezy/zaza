@@ -7153,3 +7153,81 @@ BMP and full WAV.
 [IRQ-entry timings](../.zig-cache/bench/famicom-zelda/bench-irq-entry.log) ·
 [Confirmation](../.zig-cache/bench/famicom-zelda/bench-confirm.log) ·
 [Opening and control output checks](../.zig-cache/bench/famicom-zelda/verify-irq-entry.log)
+
+## Solid raster rows in Drome Racers and Shell insertion in Catwoman
+
+On `14c345a`, the first 3,000 frames of Drome Racers (USA) attributed
+1,626 of 8,403 guest samples to the solid span loop at
+`0x03002940–0x03002B78`. The existing store batch starts after the
+computed jump. The new row batch includes the fixed-point edge
+setup, the two halfwords that can contain an untouched pixel, and
+the row advance. Empty and terminal rows use their original branch
+timing. The ROM SHA-256 is
+`0cb044d28fce4f56ae808284b6e37423d55735e3551ef0470efa4867920c9202`.
+
+Catwoman (USA, Europe) (En,Fr,De,Es,It,Nl) attributed 133 of 2,359
+guest samples to the Shell insertion pass at `0x03003A98–0x03003ADC`.
+It compares the high halfwords of packed words and swaps the full
+words when the keys are out of order. The batch preserves the live
+record order, the gap and comparison flags, and the inner and outer
+branch paths. The ROM SHA-256 is
+`55860b55712b7fd3a78cf029c6a6bf81f2ddd014a0654d094f6c842278c3ea56`.
+
+The first trial reached 0.81× mGBA on Catwoman and 0.76× on Drome.
+Drome improved by 1.7% in the paired runs. The follow-up profile
+found nine host samples in the solid-row helper and 765 samples
+with its full instruction sequence live, prompting a check for
+the row before native dispatch. The textured spans also use a
+computed PC addition scaled by eight to enter post-indexed
+halfword copies, and a separate unrolled sequence packs two
+fixed-point texture samples at a time. The mapped ARM runner
+handles both forms, charging each texture read and VRAM write.
+
+Checking texture pairs at every IWRAM instruction raised Drome to 0.81×
+but took Catwoman back to 0.78×. Moving texture detection to the
+computed jump and matching loop backedge raised Drome to 0.84× and
+left Catwoman at 0.79×. The Catwoman profile also attributed 47 samples
+to the short Thumb word-copy loop at `0x080038FC–0x08003902`. Its stores
+copy IWRAM words to OAM. The mapped Thumb transfer now keeps those stores
+in the current interval and uses the shared OAM invalidation. The
+differential test covers aligned and unaligned mirrored OAM, a transfer
+crossing the physical end, HBlank timing, and a register list containing
+the writeback base.
+
+OAM support brought Catwoman to 79.9%. The retained version keeps
+single-word stores in the existing OAM writer and enters the solid
+raster batch from the matching draw call, its loop backedge, or batch
+entry. Recognizing the draw call covers the return-address store that
+precedes the row loop. Removing early raster detection entirely recovered
+Catwoman to 0.81× but dropped Drome to 0.77×. Both games use Mode 4.
+In the stock sample, r11 pointed into VRAM in 1,640 of 1,690 Drome
+samples from the row's code region and none of 711 Catwoman IWRAM
+samples. Selecting a separate dispatch variant by that mapping still
+regressed Catwoman. The next trial combines the initial probe for the
+solid-span loop with the existing indexed bitmap blit probe using the
+bits their entry opcodes share.
+
+With the shared probe, six warmed, rotated 3,000-frame runs
+measured 1,695 FPS for stock Drome, 1,836 FPS for the candidate and
+2,245 FPS for mGBA, for 0.82×. Catwoman's initial runs showed timing
+contention. A separate six-run confirmation with the same binaries
+measured 3,708, 3,783 and 4,652 FPS, respectively, for 0.81×. The
+paired process CPU throughput changes for the two controls were
+−0.75% on Back Track and −1.64% on Golden Sun.
+
+All 450 ReleaseFast tests passed. Both targets and both controls
+matched stock at 30 framebuffer checkpoints each and produced
+byte-identical final BMP and full WAV captures.
+
+[Drome profile](../.zig-cache/bench/last-under-80/profile-drome.log) ·
+[Catwoman profile](../.zig-cache/bench/last-under-80/profile-cat.log) ·
+[Initial timings](../.zig-cache/bench/last-under-80/bench.log) ·
+[Drome follow-up profile](../.zig-cache/bench/last-under-80/profile-drome-candidate.log) ·
+[Texture checks at instruction entry](../.zig-cache/bench/last-under-80/bench-texture.log) ·
+[Texture checks at branches](../.zig-cache/bench/last-under-80/bench-redirects.log) ·
+[Thumb OAM trial](../.zig-cache/bench/last-under-80/bench-oam.log) ·
+[Draw-call-only trial](../.zig-cache/bench/last-under-80/bench-raster-call.log) ·
+[Row-register trial](../.zig-cache/bench/last-under-80/bench-raster-gate.log) ·
+[Shared bitmap probe timings](../.zig-cache/bench/last-under-80/bench-bitmap-gate.log) ·
+[Catwoman repeat](../.zig-cache/bench/last-under-80/bench-bitmap-cat-repeat.log) ·
+[Opening and control output checks](../.zig-cache/bench/last-under-80/verify-bitmap-gate.log)

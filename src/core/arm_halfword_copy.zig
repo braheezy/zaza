@@ -12,6 +12,11 @@ pub inline fn starts(queue: [2]u32) bool {
     return queue[0] == load and queue[1] == store;
 }
 
+pub inline fn startsAny(queue: [2]u32) bool {
+    return queue[0] & postindexed_load_mask == postindexed_load and
+        queue[1] & 0xfff0_0fff == 0xe0c0_00b2 and (queue[0] ^ queue[1]) & 0xf000 == 0;
+}
+
 pub const postindexed_load_mask = 0xfff0_0fff;
 pub const postindexed_load = 0xe0d0_00b2; // LDRH Rt, [Rn], #2.
 
@@ -116,8 +121,13 @@ pub noinline fn copy(
     limit: usize,
     budget: u64,
 ) Cpu.InstructionRun {
-    const from = cpu.registers[1];
-    const to = cpu.registers[0];
+    const input: u4 = @truncate(queue[0] >> 16);
+    const output: u4 = @truncate(queue[1] >> 16);
+    const temporary: u4 = @truncate(queue[0] >> 12);
+    if (input == Cpu.program_counter or output == Cpu.program_counter or temporary == Cpu.program_counter or
+        input == output or input == temporary or output == temporary) return .{};
+    const from = cpu.readRegister(input);
+    const to = cpu.readRegister(output);
     const region: u8 = @truncate(from >> 24);
     if ((from | to) & 1 != 0 or to >> 24 != 6 or bus.immediate_dma_at != null or
         bus.matrix != null or bus.dma_active or bus.observed_read != null) return .{};
@@ -137,7 +147,7 @@ pub noinline fn copy(
     var count: u32 = 1;
     while (count < @min(capacity, available)) : (count += 1) {
         const next = pc + count * 8;
-        if (bus.iwramWord(next) != load or bus.iwramWord(next + 4) != store) break;
+        if (bus.iwramWord(next) != queue[0] or bus.iwramWord(next + 4) != queue[1]) break;
     }
     if (count < 2) return .{};
 
@@ -151,9 +161,9 @@ pub noinline fn copy(
     const target = bus.ramTransferSpan(u16, to, count) orelse return .{};
     bus.copyMappedVram(u16, to, target, source);
 
-    cpu.registers[0] += size;
-    cpu.registers[1] += size;
-    cpu.registers[3] = std.mem.readInt(u16, source[size - 2 ..][0..2], .little);
+    cpu.writeGeneralRegister(output, to + size);
+    cpu.writeGeneralRegister(input, from + size);
+    cpu.writeGeneralRegister(temporary, std.mem.readInt(u16, source[size - 2 ..][0..2], .little));
     cpu.instruction_address = pc + count * 8;
     queue.* = .{
         bus.iwramWord(cpu.instruction_address),
@@ -240,4 +250,35 @@ test "counted ARM halfword copies match timed opaque and transparent VRAM writes
             try std.testing.expectEqualDeep(reference.bus, initial.bus);
         }
     }
+}
+
+test "scaled ARM computed branch enters copies with different registers" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    var machine: Machine = undefined;
+    machine.initCartridge(&rom);
+    const bus = &machine.bus;
+    const pc = Bus.iwram_base + 0x100;
+    bus.writeData(u32, pc, 0xe08f_f186); // ADD pc, pc, r6, LSL #3.
+    for (0..4) |index| {
+        const p = pc + 16 + @as(u32, @intCast(index * 8));
+        bus.writeData(u32, p, 0xe0da_70b2);
+        bus.writeData(u32, p + 4, 0xe0c5_70b2);
+    }
+    machine.cpu.cpsr = 0x1f;
+    machine.cpu.instruction_address = pc;
+    machine.cpu.registers[5] = Bus.vram_base + 0xfffc;
+    machine.cpu.registers[6] = 1;
+    machine.cpu.registers[10] = Bus.rom_base;
+    machine.cpu.refillArmPipeline(bus);
+    var reference = machine;
+    const steps = 9;
+    for (0..steps) |_| try reference.stepTimed();
+    const budget = reference.elapsed_cycles - machine.elapsed_cycles;
+    const span = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), steps, budget, false);
+    try std.testing.expectEqual(steps, span.steps);
+    try std.testing.expectEqual(budget, span.cycles);
+    bus.advanceWithinDisplayInterval(span.cycles);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
 }
