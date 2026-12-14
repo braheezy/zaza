@@ -75,9 +75,6 @@ pub fn build(b: *Build) void {
     cli.root_module.addImport("z7z", archive);
     cli.root_module.addImport("rarz", bindings);
     cli_step.dependOn(&b.addInstallFile(rar.path("LICENSE"), "share/licenses/rarz/LICENSE").step);
-    inline for (.{ "z7z", "bzip2z" }) |name| {
-        cli_step.dependOn(&b.addInstallFile(b.path("vendor/" ++ name ++ "/LICENSE"), "share/licenses/" ++ name ++ "/LICENSE").step);
-    }
     addTests(b, target, optimize, bios, parser.module("ini"), archive, bindings, block_jit, build_info);
     addCpuTests(b, optimize);
 
@@ -107,9 +104,7 @@ fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) v
     const package = b.addWriteFiles();
     _ = package.addCopyFile(wasm.getEmittedBin(), "zaza.wasm");
     _ = package.addCopyFile(b.path("src/web/zaza.mjs"), "zaza.mjs");
-    inline for (.{ "LICENSE", "NOTICE" }) |name| {
-        _ = package.addCopyFile(b.path("vendor/emibios/" ++ name), "emibios/" ++ name);
-    }
+    _ = package.addCopyFile(b.path("THIRD_PARTY_NOTICES"), "THIRD_PARTY_NOTICES");
     const files = package.getDirectory();
     b.addNamedLazyPath("web", files);
     const player = b.addWriteFiles();
@@ -126,8 +121,7 @@ fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) v
 
 fn installNotices(b: *Build, parser: *Build.Dependency) *Build.Step {
     const notices = b.step("notices", "Install dependency license notices");
-    notices.dependOn(&b.addInstallFile(b.path("vendor/emibios/LICENSE"), "share/licenses/emibios/LICENSE").step);
-    notices.dependOn(&b.addInstallFile(b.path("vendor/emibios/NOTICE"), "share/licenses/emibios/NOTICE").step);
+    notices.dependOn(&b.addInstallFile(b.path("THIRD_PARTY_NOTICES"), "share/licenses/THIRD_PARTY_NOTICES").step);
     const licence = b.addInstallFile(parser.path("LICENCE"), "share/licenses/ini/LICENCE");
     notices.dependOn(&licence.step);
     return notices;
@@ -155,10 +149,10 @@ fn archiveReader(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.
         const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
         const patched = patch.addOutputFileArg(name);
         patch.addFileArg(dep.path("src/" ++ name));
-        patch.addFileArg(b.path("vendor/z7z/" ++ name ++ ".patch"));
+        patch.addFileArg(b.path("patches/z7z/" ++ name ++ ".patch"));
         _ = files.addCopyFile(patched, name);
     }
-    const root = files.addCopyFile(b.path("vendor/z7z/reader_module.zig"), "reader_module.zig");
+    const root = files.addCopyFile(b.path("patches/z7z/reader_module.zig"), "reader_module.zig");
     const bz = dep.module("z7z").import_table.get("bzip2z").?;
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "bzip2z", .module = bz }} });
 }
@@ -189,7 +183,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
         const patched = patch.addOutputFileArg(name);
         patch.addFileArg(dep.path("src/" ++ path));
-        patch.addFileArg(b.path(b.fmt("vendor/mach/{s}.patch", .{name})));
+        patch.addFileArg(b.path(b.fmt("patches/mach/{s}.patch", .{name})));
         _ = files.addCopyFile(patched, path);
     }
     mach.root_source_file = files.getDirectory().path(b, "main.zig");
@@ -224,20 +218,10 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     inline for (.{ "Info.plist", "Resources/Zaza.icns" }, .{ "Info.plist", "Zaza.icns" }) |dest, source| {
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/" ++ source), bundle ++ dest).step);
     }
-    desktop.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("vendor/emibios"), .install_dir = .prefix, .install_subdir = bundle ++ "Resources/licenses/emibios", .include_extensions = &.{ "LICENSE", "NOTICE" } }).step);
-    inline for (.{ "NOTICE", "LICENSE" }) |name| {
-        const notice = b.path("vendor/mgba-chip-names/" ++ name);
-        desktop.dependOn(&b.addInstallFile(notice, bundle ++ "Resources/licenses/mgba-chip-names/" ++ name).step);
-        desktop.dependOn(&b.addInstallFile(notice, "share/licenses/mgba-chip-names/" ++ name).step);
-    }
+    desktop.dependOn(&b.addInstallFile(b.path("THIRD_PARTY_NOTICES"), bundle ++ "Resources/licenses/THIRD_PARTY_NOTICES").step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
-    inline for (.{ "mmpx", "z7z", "bzip2z" }) |name| {
-        const license = b.path("vendor/" ++ name ++ "/LICENSE");
-        desktop.dependOn(&b.addInstallFile(license, bundle ++ "Resources/licenses/" ++ name ++ "/LICENSE").step);
-        desktop.dependOn(&b.addInstallFile(license, "share/licenses/" ++ name ++ "/LICENSE").step);
-    }
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 

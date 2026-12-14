@@ -1,4 +1,4 @@
-// MMPX by Morgan McGuire and Mara Gagiu. See vendor/mmpx/LICENSE.
+// MMPX by Morgan McGuire and Mara Gagiu. See THIRD_PARTY_NOTICES.
 // Reference neighborhood and output quadrants (samples clamp at the frame edge):
 //       P
 //     A B C       J K

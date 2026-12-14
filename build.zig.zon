@@ -52,7 +52,8 @@
         "test/bench_branches.zig",
         "test/direct_sound_rom.zig",
         "test/desktop_gpu.zig",
-        "vendor",
+        "patches",
+        "THIRD_PARTY_NOTICES",
     },
     .fingerprint = 0x83b6fe416857f87a,
 }

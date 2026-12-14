@@ -2,7 +2,7 @@
 
 Run `zig build web -Doptimize=ReleaseFast` with the repository's Zig toolchain.
 The output at `zig-out/web/` contains a stock player, `zaza.wasm`,
-`zaza.mjs`, and the bundled emibios license and notice. The WASM build targets
+`zaza.mjs`, and `THIRD_PARTY_NOTICES` (including emibios). The WASM build targets
 `wasm32-freestanding` and links the same libzaza core used by the desktop and CLI.
 The package runs without Emscripten, WASI, a JS bundler, or an emulator CDN.
 
@@ -40,7 +40,7 @@ web.dependOn(&b.addInstallDirectory(.{
 ```
 
 Zig builds the WASM when the consumer runs its web step. The directory
-contains the WASM, JavaScript module, and BIOS notices.
+contains the WASM, JavaScript module, and `THIRD_PARTY_NOTICES`.
 
 To ship the stock player, use `zaza.namedLazyPath("web_player")` as the
 source directory instead. Install your ROM to `website/web/game.gba` beside
