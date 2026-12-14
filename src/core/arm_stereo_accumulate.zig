@@ -142,6 +142,85 @@ const instructions = [_]u32{
 };
 pub const backedge = instructions[instructions.len - 1];
 
+const phased_stereo = [_]u32{
+    0xe1d2_30d0, 0xe006_0493, // Signed sample and left gain.
+    0xe1d1_70f0, 0xe1d1_c0f2, 0xe087_7446, // Load both channels and mix left.
+    0xe006_0593, 0xe08c_c446, 0xe0c1_70b2, 0xe0c1_c0b2, // Mix right and store.
+    0xe08b_b00e, 0xe35b_0a01, 0x3a00_0003, // Skip source advance below one sample.
+    0xe082_262b, 0xe00b_b008, 0xe152_000a, 0x2a00_0006, // Advance, wrap phase, check end.
+    0xe259_9001, 0x1aff_ffed,
+};
+pub const phased_entry = phased_stereo[0];
+
+pub inline fn startsPhasedStereo(pair: [2]u32) bool {
+    return pair[0] == phased_entry and pair[1] == phased_stereo[1];
+}
+
+/// Repeat fractional stereo pairs while both the sample and output counters keep running.
+pub noinline fn repeatPhasedStereo(cpu: *Cpu, bus: *Bus, pc: u32, pair: [2]u32, limit: usize, budget: u64) Cpu.InstructionRun {
+    const short_steps = phased_stereo.len - 4;
+    if (limit < short_steps or budget < short_steps or bus.dma_active or
+        bus.immediate_dma_at != null or bus.matrix != null) return .{};
+    const code = verifiedCode(&phased_stereo, bus, pc, pair) orelse return .{};
+    const out_region: u8 = @truncate(cpu.registers[1] >> 24);
+    if (cpu.registers[1] & 1 != 0 or (out_region != 2 and out_region != 3)) return .{};
+    const left_gain = cpu.registers[4];
+    const right_gain = cpu.registers[5];
+    const internal = 3 + @as(u64, timing.multiplyCycles(left_gain, true)) + timing.multiplyCycles(right_gain, true);
+    const writes_and_reads = 4 * @as(u64, timing.ramAccessCycles(u16, out_region));
+    const read = timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, 0);
+    const phase_step = cpu.readRegister(14);
+    var output = cpu.registers[1];
+    var source = cpu.registers[2];
+    var phase = cpu.registers[11];
+    var remaining = cpu.registers[9];
+    var internal_total: u64 = 0;
+    var data_total: u64 = 0;
+    var run: Cpu.InstructionRun = .{};
+    while (remaining > 1 and limit - run.steps >= short_steps) {
+        const sum = phase +% phase_step;
+        const advance = sum >= 0x1000;
+        const next_source = source +% (sum >> 12);
+        const steps = if (advance) phased_stereo.len else short_steps;
+        const refills: u64 = if (advance) 2 else 4;
+        const cycles = steps + refills + internal + writes_and_reads + read;
+        if (steps > limit - run.steps or cycles > budget - run.cycles) break;
+        if (advance and next_source >= cpu.registers[10]) break;
+        const index = source -% Bus.rom_base;
+        if (index >= @min(bus.rom.len, 0x0200_0000) or bus.gpioRegister(source) or output >> 24 != out_region) break;
+        const channels = bus.ramTransferSpan(u16, output, 2) orelse break;
+        if (out_region == 3 and overlaps(code, channels)) break;
+
+        const sample = Cpu.signExtendByte(bus.rom[index]);
+        const left = accumulateShifted(channels[0..2], sample *% left_gain, 8);
+        const product = sample *% right_gain;
+        const right = accumulateShifted(channels[2..4], product, 8);
+        std.mem.writeInt(u16, channels[0..2], @truncate(left), .little);
+        std.mem.writeInt(u16, channels[2..4], @truncate(right), .little);
+        cpu.registers[3] = sample;
+        cpu.registers[6] = product;
+        cpu.registers[7] = left;
+        cpu.registers[12] = right;
+        output +%= 4;
+        source = if (advance) next_source else source;
+        phase = if (advance) sum & cpu.registers[8] else sum;
+        remaining -= 1;
+        internal_total += internal;
+        data_total += writes_and_reads;
+        run.steps += steps;
+        run.cycles += cycles;
+    }
+    if (run.steps == 0) return run;
+    cpu.registers[1] = output;
+    cpu.registers[2] = source;
+    cpu.registers[9] = remaining;
+    cpu.registers[11] = phase;
+    cpu.writeFlags(Cpu.addWithCarry(remaining + 1, ~@as(u32, 1), true).flags);
+    cpu.internal_cycles += internal_total;
+    if (out_region == 3) bus.iwram_data_cycles += data_total;
+    return run;
+}
+
 const planar_sample = [_]u32{
     0xe080_c424, // ADD r12, r0, r4, LSR #8.
     0xe1dc_80d0, // LDRSB r8, [r12].
@@ -890,9 +969,58 @@ pub noinline fn clampToBytes(
 }
 
 inline fn accumulate(bytes: *const [2]u8, product: u32) u32 {
+    return accumulateShifted(bytes, product, 6);
+}
+
+inline fn accumulateShifted(bytes: *const [2]u8, product: u32, comptime shift: u5) u32 {
     const old: i32 = std.mem.readInt(i16, bytes, .little);
-    const scaled = @as(i32, @bitCast(product)) >> 6;
+    const scaled = @as(i32, @bitCast(product)) >> shift;
     return @bitCast(old +% scaled);
+}
+
+test "ARM phased stereo matches timed steps through both phase paths" {
+    const Machine = @import("machine.zig");
+    const rom = [_]u8{ 0x80, 0x7f, 0x10, 0xe0, 0xff, 0xfe, 0x01, 0x20 } ** 2;
+    const start = Bus.iwram_base + 0x100;
+    const limit = 1 + 18 + 14 + 18;
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        const encoded = comptime encodedCode(&phased_stereo);
+        @memcpy(bus.iwram[0x100..][0..encoded.len], &encoded);
+        const output = if (waitcnt == 0) Bus.iwram_base + 0x1002 else Bus.ewram_base + 0x1002;
+        @memset(bus.ramTransferSpan(u16, output, 6).?, 0x82);
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        machine.cpu.cpsr = 0xd2;
+        machine.cpu.instruction_address = start + (phased_stereo.len - 1) * 4;
+        machine.cpu.registers[1] = output;
+        machine.cpu.registers[2] = Bus.rom_base;
+        machine.cpu.registers[4] = 0x12345;
+        machine.cpu.registers[5] = 0xffff_ffbc;
+        machine.cpu.registers[8] = 0xfff;
+        machine.cpu.registers[9] = 8;
+        machine.cpu.registers[10] = Bus.rom_base + rom.len;
+        machine.cpu.registers[11] = 0x800;
+        machine.cpu.writeGeneralRegister(14, 0x800);
+        machine.cpu.refillArmPipeline(bus);
+        var reference = machine;
+        for (0..limit) |_| try reference.stepTimed();
+        const budget = reference.elapsed_cycles;
+        const pair = [2]u32{ phased_stereo[0], phased_stereo[1] };
+        try std.testing.expectEqual(0, repeatPhasedStereo(&machine.cpu, bus, start, pair, limit, 1).steps);
+        var at_loop = machine;
+        try at_loop.stepTimed();
+        const batch = repeatPhasedStereo(&at_loop.cpu, &at_loop.bus, start, pair, limit - 1, budget - at_loop.elapsed_cycles);
+        try std.testing.expectEqual(limit - 1, batch.steps);
+        try std.testing.expectEqual(budget - at_loop.elapsed_cycles, batch.cycles);
+        const run = machine.cpu.runMappedArm(bus, bus.codeMapping(.iwram), limit, budget, false);
+        try std.testing.expectEqual(limit, run.steps);
+        try std.testing.expectEqual(budget, run.cycles);
+        bus.advanceWithinDisplayInterval(run.cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+    }
 }
 
 test "ARM planar stereo preserves IRQ registers and timing through taken backedges" {

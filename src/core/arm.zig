@@ -689,6 +689,7 @@ const iwram_batch_checks = blk: {
     checks[iwramBatchKey(channel_mix.unrolled_voices_entry)].unrolled_voices = true;
     checks[iwramBatchKey(@import("arm_fractional_pcm.zig").signed_pcm_entry)].pcm = true;
     checks[iwramBatchKey(@import("arm_stereo_accumulate.zig").interpolated_entry)].pcm = true;
+    checks[iwramBatchKey(@import("arm_stereo_accumulate.zig").phased_entry)].pcm = true;
     checks[iwramBatchKey(channel_mix.byte_voices_entry)].pcm = true;
     break :blk checks;
 };
@@ -814,6 +815,8 @@ noinline fn runMappedArmLoop(
                     fractional_pcm.mixSignedPcm(self, bus, &queue, limit - run.steps, budget - run.cycles)
                 else if (stereo.startsInterpolatedWords(queue))
                     stereo.mixInterpolatedWords(self, bus, &queue, limit - run.steps, budget - run.cycles)
+                else if (stereo.startsPhasedStereo(queue))
+                    stereo.repeatPhasedStereo(self, bus, self.instruction_address, queue, limit - run.steps, budget - run.cycles)
                 else if (channel_mix.startsByteVoices(queue))
                     channel_mix.mixByteVoices(self, bus, &queue, limit - run.steps, budget - run.cycles)
                 else

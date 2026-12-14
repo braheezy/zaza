@@ -4699,6 +4699,75 @@ Six fresh runs per configuration on ARM64 macOS gave the following median proces
 
 Median wall throughput over six 3,000-frame boots rose from 2,168 to 2,969 FPS, against 4,104 on mGBA. All six pairs improved. Across four pairs per control, Van Helsing went from 6,731 to 6,690 FPS, Island Xtreme from 9,092 to 9,102, F1 2002 from 8,672 to 8,670, and Animal Snap from 14,839 to 14,860. Seven framebuffer captures per game and each complete stereo recording matched the previous release. The machine timing test covers HBlank DMA partway through masked IWRAM execution and IRQ entry immediately after exception return. The native execution test compares register state, memory and cycle counts against timed steps and checks that failed ROM, RAM, live-code and deadline guards leave the block untouched.
 
+### Rechecking the Jurassic Park III opening after mixed-width ARM JIT loops
+
+The reported 2,149 FPS against 3,649 FPS did not reproduce with a fresh
+`ReleaseFast` build at `36b55b1`. The standard 3,000-frame comparison with
+the shared emibios gave 3,287 FPS against 4,087 FPS. Both local copies of
+the USA ROM were byte-identical.
+
+Five rotating runs timed separate sections of the same 3,000-frame
+opening. The most pronounced slowdown against the original BIOS copy
+optimization was before frame 1,100. The copy-heavy window improved.
+
+| Build | Frames 101–1,100 | Frames 2,501–2,700 | Whole run |
+| --- | ---: | ---: | ---: |
+| BIOS copy optimization (`08234a8`) | 237.83 ms | 67.52 ms | 3,340 FPS |
+| Before the mixed-width ARM JIT (`832d1f1`) | 251.94 ms | 60.51 ms | 3,292 FPS |
+| Mixed-width ARM JIT (`36b55b1`) | 250.66 ms | 60.64 ms | 3,285 FPS |
+
+In the first 1,100 frames the two recent revisions each retired 6.34
+billion host instructions, up from 6.10 billion on the older build. The
+current early profile shows time in the mapped ARM and cartridge Thumb
+runners, including the IRQ path and the Thumb wait at `0x08000468`.
+The remaining early slowdown predates the mixed-width JIT. The profile
+alone does not identify its introducing commit.
+
+[Window timings](../.zig-cache/bench/dna-regression/windows.log) ·
+[mGBA comparison](../.zig-cache/bench/dna-regression/clean-mgba.log) ·
+[Retired instructions](../.zig-cache/bench/dna-regression/retired.log) ·
+[Current profile](../.zig-cache/bench/dna-regression/profile-current.log)
+
+### Batching the fractional stereo mixer in Jurassic Park III
+
+The IWRAM mixer at `0x03000880` reads a signed cartridge sample and
+adds two gain-scaled values to adjacent halfword accumulators. It
+advances the sample pointer only when the phase crosses a whole sample.
+The mapped runner checks the live loop and batches complete iterations
+before native block dispatch. Each iteration charges the actual
+multiplier, memory and taken-branch cycles. The usual runner handles
+sample-end and count exits, aliases into the live loop instructions,
+and partial iterations.
+
+Checking only at a mapped backedge measured flat. Checking at loop
+entry reduced retired host instructions from 20.18 to 18.96 billion
+over the 3,000-frame boot. The first 1,100 frames still used 6.34
+billion. Five rotated runs per build put the change at 3,523 FPS
+against 3,321 FPS for stock, a 6.1% gain. In the separate standard
+mGBA comparison it ran at 3,444 FPS against 4,029 FPS. The optional
+linked cartridge and BIOS JIT with the mixer batch reached 3,411 FPS
+in the rotating set, so the default configuration stays faster for
+this opening. In three paired control runs, Metroid – Zero Mission
+lost 0.4% and Sword of Mana lost 0.7%.
+
+Over the first 1,100 frames mGBA went from 6,212 to 3,837 FPS when
+idle detection was disabled. Zaza ran between 3,598 and 3,904 FPS in
+those same sets. The remaining measurement target is the cost of
+resuming the verified Thumb wait and servicing HBlank between
+polls with idle detection enabled.
+
+The focused test matched timed steps on both phase paths, in IWRAM
+and EWRAM, and with two cartridge wait-state settings. All 30
+framebuffer checkpoints, final BMP and full WAV matched stock Zaza
+on Jurassic Park III, Metroid – Zero Mission and Sword of Mana.
+
+[Before-and-after windows](../.zig-cache/bench/dna-regression/phased-entry-windows.log) ·
+[Three Zaza configurations](../.zig-cache/bench/dna-regression/final-windows.log) ·
+[Retired instructions](../.zig-cache/bench/dna-regression/phased-entry-instructions.log) ·
+[mGBA comparison](../.zig-cache/bench/dna-regression/phased-entry-mgba.log) ·
+[mGBA idle detection control](../.zig-cache/bench/dna-regression/mgba-idle-control.log) ·
+[Output checks](../.zig-cache/bench/dna-regression/phased-entry-verify.log)
+
 ### Bypassing idle-loop discovery in the Jurassic Park III HBlank callback
 
 In frames 101–1,100 at `bf01e6f`, Zaza already skipped 7,165,648 iterations (193,472,496 guest cycles) of the foreground wait at `0x08000468–0x08000470`. The VBlank callback writes 1 to the watched halfword at `0x03000000`. HBlank also interrupts the wait every scanline to run a separate callback at `0x080002C0`. A trial that extended the foreground wait up to the next HBlank increased median CPU time from 272.08 to 275.72 ms across six runs. Dropped it.
