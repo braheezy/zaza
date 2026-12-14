@@ -6,6 +6,7 @@ const timing = @import("timing.zig");
 const arm = @import("arm.zig");
 const halfword_copy = @import("thumb_halfword_copy.zig");
 const halfword_fill = @import("thumb_halfword_fill.zig");
+const counter_wait = @import("thumb_counter_wait.zig");
 const byte_scan = @import("thumb_byte_scan.zig");
 const word_copy = @import("thumb_word_copy.zig");
 const native_loop = @import("jit/thumb_loop.zig");
@@ -23,6 +24,11 @@ comptime {
     std.debug.assert(rng_wait_candidate != remainder_loop.cartridge_candidate);
     std.debug.assert(rng_wait_candidate != halfword_fill.cartridge_candidate);
     std.debug.assert(rng_wait_candidate != word_copy.cartridge_bytes);
+    std.debug.assert(counter_wait.cartridge_candidate < 2 * native_loop.min_ops);
+    std.debug.assert(counter_wait.cartridge_candidate != rng_wait_candidate);
+    std.debug.assert(counter_wait.cartridge_candidate != remainder_loop.cartridge_candidate);
+    std.debug.assert(counter_wait.cartridge_candidate != halfword_fill.cartridge_candidate);
+    std.debug.assert(counter_wait.cartridge_candidate != word_copy.cartridge_bytes);
 }
 const stack_pointer = Cpu.stack_pointer;
 const link_register = Cpu.link_register;
@@ -335,6 +341,8 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
             branch.cost = remainder_loop.cartridge_candidate;
         } else if (opcode == 0xd000 and op == rng_wait_branch and startsRngWait(bus.rom, target)) {
             branch.cost = rng_wait_candidate;
+        } else if (opcode == 0xd000 and op == counter_wait.back_edge and counter_wait.startsCartridge(bus.rom, target)) {
+            branch.cost = counter_wait.cartridge_candidate;
         } else if (@import("jit/target.zig").supported and counted) {
             branch.cost = nativeLoopBytes(bus.rom, target, op, opcode == 0xd100);
         }
@@ -606,6 +614,9 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
             } else if (part.loop_candidate == halfword_fill.cartridge_candidate) fill: {
                 const filled = halfword_fill.repeatCartridge(self, bus, pc, left, room - 1, first, sequential);
                 break :fill native_loop.Run{ .steps = filled.steps, .cycles = filled.cycles, .fetch = filled.fetch };
+            } else if (part.loop_candidate == counter_wait.cartridge_candidate) wait: {
+                const repeated = counter_wait.repeatCartridge(self, bus, pc, left, room - 1, first, sequential);
+                break :wait native_loop.Run{ .steps = repeated.steps, .cycles = repeated.cycles, .fetch = repeated.fetch };
             } else if (part.loop_candidate == remainder_loop.cartridge_candidate) remainder: {
                 const reduced = remainder_loop.run(self, bus.rom, left, room - 1, .{
                     .first = first,

@@ -3965,18 +3965,26 @@ test "cartridge Thumb VRAM copy batches match timed execution across HBlank" {
 
 test "cartridge Thumb halfword fills match timed execution across HBlank and EWRAM mirrors" {
     const std = @import("std");
-    const words = [_]u16{
+    const original = [_]u16{
         0x803a, 0x3702, 0x0608, 0x2180, 0x0449, 0x1840, 0x0e01, 0x1600, 0x2801, 0xd1f5,
         0x252a, // MOVS r5,#42.
         0xe7fe, // B to self.
         0,
         0,
     };
-    const cases = [_]struct { counter: u32, destination: u32 }{
-        .{ .counter = 0x7c, .destination = Bus.ewram_base },
-        .{ .counter = 0xf0, .destination = Bus.ewram_base + 0x3fff8 },
+    const cases = [_]struct { counter: u32, destination: u32, alternate: bool }{
+        .{ .counter = 0x7c, .destination = Bus.ewram_base, .alternate = false },
+        .{ .counter = 0xf0, .destination = Bus.ewram_base + 0x3fff8, .alternate = false },
+        .{ .counter = 0x7c, .destination = Bus.ewram_base, .alternate = true },
     };
     for (cases) |case| {
+        var words = original;
+        const destination: u3 = if (case.alternate) 2 else 7;
+        const value: u3 = if (case.alternate) 5 else 2;
+        if (case.alternate) {
+            words[0..2].* = .{ 0x8015, 0x3202 };
+            words[3..6].* = .{ 0x2780, 0x047f, 0x19c0 };
+        }
         for ([_]u16{ 0, 0x4317 }) |waitcnt| {
             var batched: Machine = undefined;
             batched.initCartridge(std.mem.asBytes(&words));
@@ -3987,8 +3995,8 @@ test "cartridge Thumb halfword fills match timed execution across HBlank and EWR
             bus.writeData(u32, 0x0400_00D8, Bus.iwram_base);
             bus.writeData(u32, 0x0400_00DC, 0xA400_0001); // HBlank DMA.
             batched.cpu.registers[1] = case.counter;
-            batched.cpu.registers[2] = 0x1234_abcd;
-            batched.cpu.registers[7] = case.destination;
+            batched.cpu.registers[value] = 0x1234_abcd;
+            batched.cpu.registers[destination] = case.destination;
             batched.cpu.cpsr |= Cpu.thumb_bit;
             batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
             var reference = batched;
@@ -4002,10 +4010,45 @@ test "cartridge Thumb halfword fills match timed execution across HBlank and EWR
                 if (batched.cpu.registers[5] == 42) break;
             } else return error.ExpectedThumbFillExit;
             const count: u8 = 1 -% @as(u8, @truncate(case.counter));
-            try std.testing.expectEqual(case.destination + 2 * @as(u32, count), batched.cpu.registers[7]);
+            try std.testing.expectEqual(case.destination + 2 * @as(u32, count), batched.cpu.registers[destination]);
             try std.testing.expectEqual(@as(u32, 1), batched.cpu.registers[1]);
             try std.testing.expectEqual(@as(u32, 0xabcd_abcd), bus.readData(u32, Bus.iwram_base));
         }
+    }
+}
+
+test "cartridge Thumb counter waits preserve wraparound and observe HBlank DMA" {
+    const std = @import("std");
+    const words = [_]u16{ 0x8838, 0x3001, 0x8038, 0x8831, 0x2001, 0x4008, 0x2800, 0xd0f7, 0x252a, 0xe7fe, 0, 0 };
+    for ([_]u16{ 0, 0x4317 }) |waitcnt| {
+        var batched: Machine = undefined;
+        batched.initCartridge(std.mem.asBytes(&words));
+        const bus = &batched.bus;
+        const flag = Bus.iwram_base + 0x40;
+        const counter = Bus.iwram_base + 0x80;
+        batched.advanceClock(timing.hblank_start - 900);
+        bus.writeData(u16, Bus.waitcnt_address, waitcnt);
+        bus.writeData(u16, counter, 0xfffc);
+        bus.writeData(u16, Bus.ewram_base, 0x80ff);
+        bus.writeData(u32, 0x0400_00D4, Bus.ewram_base);
+        bus.writeData(u32, 0x0400_00D8, flag);
+        bus.writeData(u32, 0x0400_00DC, 0xa000_0001);
+        batched.cpu.registers[6] = flag;
+        batched.cpu.registers[7] = counter + @as(u32, @intCast(bus.iwram.len));
+        batched.cpu.cpsr |= Cpu.thumb_bit;
+        batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        var reference = batched;
+        for (0..32) |_| {
+            const steps = try batched.stepBatch(63);
+            for (0..steps) |_| try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, batched.bus);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expectEqual(reference.dma_cycles_pending, batched.dma_cycles_pending);
+            if (batched.cpu.registers[5] == 42) break;
+        } else return error.ExpectedCounterWaitExit;
+        try std.testing.expectEqual(@as(u32, 0x80ff), batched.cpu.registers[1]);
+        try std.testing.expect(bus.readData(u16, counter) < 0xfffc);
     }
 }
 

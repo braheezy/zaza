@@ -7723,6 +7723,61 @@ final BMP and full WAV.
 [Output comparison](../.zig-cache/bench/metroid-sword/verify-final.log) ·
 [Focused tests](../.zig-cache/bench/metroid-sword/tests-final.log)
 
+## Thumb counter waits and halfword fills in Bomberman Max 2 and FIFA Soccer 2005
+
+In the 3,000-frame opening at `9fa6488`, Bomberman Max 2 sampled
+3,800 times at `0x0800029E–0x080002AC` out of 5,530 guest-attributed
+samples. Each iteration increments a halfword counter in IWRAM
+before checking a separate flag. The Thumb runner now folds whole
+taken iterations before the first device event. It checks that
+the RAM operands resolve to separate halfwords, commits the
+wrapped counter and accounts for the original loads, store,
+fetches and branch refills. The timed runner handles the iteration
+that sees a change to the flag.
+
+FIFA Soccer 2005 sampled 1,068 times at `0x08042D0A–0x08042D1C`
+out of 2,201 attributed samples. This EWRAM fill uses the same
+byte counter and halfword stride as the fill already batched in
+FIFA Soccer 2004. The matcher now decodes the live source,
+destination and scratch registers and verifies the instruction
+sequence and its register dependencies.
+
+| Opening | Stock Zaza FPS | Updated Zaza FPS | Gain vs. stock | Updated Zaza vs. mGBA |
+| --- | ---: | ---: | ---: | ---: |
+| Bomberman Max 2 – Red Advance | 1,799 | 3,537 | +96.6% | 1.60× |
+| FIFA Soccer 2005 | 3,458 | 5,096 | +47.4% | 1.18× |
+
+The stock and updated FPS use the alternating stock comparison.
+In a separate three-pair comparison with mGBA,
+Bomberman ran at 3,733 vs. 2,336 FPS and FIFA ran at 5,092 vs.
+4,329 FPS. The benchmark used the shared emibios, fresh saves
+and 3,000 frames from boot with no input.
+After adding the RTC interrupt guard to the counter wait, the
+final build confirmed 3,879 vs. 2,395 FPS on Bomberman and 5,242
+vs. 4,524 FPS on FIFA. Both opened with byte-identical video and
+audio against stock Zaza in the repeated output check.
+
+All 12 focused cartridge Thumb tests passed. The counter wait
+test covers wraparound, mirrored IWRAM and an HBlank DMA write
+that releases the poll. The fill test covers both register
+layouts, prefetch settings and an EWRAM mirror boundary.
+
+Five warmed pairs per ROM measured +100.3% on Red Advance,
++46.3% on FIFA Soccer 2005, +99.1% on Blue Advance, +0.4% on
+FIFA Soccer 2004 and +1.2% on WarioWare – Twisted!.
+All five matched stock across 30 framebuffer checkpoints, the
+final BMP and the complete WAV.
+
+[Stock comparison](../.zig-cache/bench/max2-fifa05/baseline.log) ·
+[Bomberman profile](../.zig-cache/bench/max2-fifa05/profile-bomberman-live.log) ·
+[FIFA profile](../.zig-cache/bench/max2-fifa05/profile-fifa-live.log) ·
+[Paired results](../.zig-cache/bench/max2-fifa05/paired.log) ·
+[Warmed results and controls](../.zig-cache/bench/max2-fifa05/warmed.log) ·
+[mGBA comparison](../.zig-cache/bench/max2-fifa05/final.log) ·
+[Final mGBA confirmation](../.zig-cache/bench/max2-fifa05/confirmed.log) ·
+[Output checks](../.zig-cache/bench/max2-fifa05/verify.log) ·
+[Tests](../.zig-cache/bench/max2-fifa05/final-tests.log)
+
 ## General mixed-width RAM loops in the ARM64 JIT
 
 Recent batches repeatedly remove dispatch between work RAM

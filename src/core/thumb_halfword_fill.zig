@@ -29,8 +29,9 @@ const code = blk: {
 /// The branch already verified that both refill halfwords are backed by ROM.
 pub inline fn startsCartridge(rom: []const u8, pc: u32) bool {
     const offset = pc & 0x01ff_ffff;
-    return std.mem.readInt(u32, rom[offset..][0..4], .little) ==
-        std.mem.readInt(u32, code[0..4], .little);
+    const pair = std.mem.readInt(u32, rom[offset..][0..4], .little);
+    // STRH with zero offset followed by ADDS #2 to the same base.
+    return pair & 0xf8ff_ffc0 == 0x3002_8000 and (pair >> 24) & 7 == (pair >> 3) & 7;
 }
 
 pub noinline fn repeatCartridge(
@@ -45,8 +46,19 @@ pub noinline fn repeatCartridge(
     const offset = pc & 0x01ff_ffff;
     const fetch_span = code.len + 4;
     if (offset + fetch_span > bus.rom.len or (pc & 0x1_ffff) + fetch_span > 0x2_0000) return .{};
-    if (bus.hasCartridgeGpio() or !std.mem.eql(u8, bus.rom[offset..][0..code.len], &code)) return .{};
-    const address = cpu.registers[7];
+    if (bus.hasCartridgeGpio() or !startsCartridge(bus.rom, pc)) return .{};
+    const body = bus.rom[offset..][0..code.len];
+    const destination: u3 = @truncate(body[0] >> 3);
+    const source: u3 = @truncate(body[0]);
+    // The value and pointer must survive each iteration. r0 and r1 track the count.
+    if (source < 2 or destination < 2 or source == destination) return .{};
+    const temp: u3 = @truncate(body[7]);
+    if (temp == 0 or temp == destination or temp == source or
+        !std.mem.eql(u8, body[4..6], code[4..6]) or body[6] != 0x80 or body[7] != 0x20 | @as(u8, temp) or
+        std.mem.readInt(u16, body[8..10], .little) != 0x0440 | (@as(u16, temp) << 3) | temp or
+        std.mem.readInt(u16, body[10..12], .little) != 0x1800 | (@as(u16, temp) << 6) or
+        !std.mem.eql(u8, body[12..], code[12..])) return .{};
+    const address = cpu.registers[destination];
     const region = address >> 24;
     if (region != 2 or address & 1 != 0) return .{};
 
@@ -69,14 +81,15 @@ pub noinline fn repeatCartridge(
     const count: u32 = @intCast(@min(limit / words.len, budget / cycles, taken));
     if (count < 2) return .{};
     const target = bus.ramTransferSpan(u16, address, count) orelse return .{};
-    const value: u16 = @truncate(cpu.registers[2]);
+    const value: u16 = @truncate(cpu.registers[source]);
     @memset(std.mem.bytesAsSlice(u16, target), std.mem.nativeToLittle(u16, value));
 
     const next = counter +% @as(u8, @intCast(count));
     const signed: i8 = @bitCast(next);
     cpu.registers[0] = @bitCast(@as(i32, signed));
+    cpu.registers[temp] = 1 << 24;
     cpu.registers[1] = next;
-    cpu.registers[7] = address + count * 2;
+    cpu.registers[destination] = address + count * 2;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[0], ~@as(u32, 1), true).flags);
     return .{ .steps = count * words.len, .cycles = count * cycles, .fetch = count * fetch };
 }
