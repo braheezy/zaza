@@ -41,6 +41,7 @@ pub const Entry = struct {
     favorite: bool = false,
     last_played: i64 = 0,
     playtime_ms: u64 = 0,
+    can_continue: bool = false,
     rhdn_id: u32 = 0,
     screenshot: ?[]const u8 = null,
     format: Format = .gba,

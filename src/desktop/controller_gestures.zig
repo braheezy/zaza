@@ -6,11 +6,12 @@ const Gestures = @This();
 
 mode: enum { play, rewind, wait_for_release } = .play,
 save_hold: union(enum) { idle, waiting_until_ns: i96, fired } = .idle,
+library_since: ?i96 = null,
 load_down: bool = false,
 direction: ?Action = null,
 next_repeat_ns: i96 = 0,
 
-pub const Action = enum { none, save, load, begin, older, newer, finish };
+pub const Action = enum { none, library, quick_menu, save, load, begin, older, newer, finish };
 pub const Output = struct {
     action: Action = .none,
     fast: bool = false,
@@ -25,6 +26,7 @@ pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
         return .{ .capture_input = true };
     }
     if (state.fast and state.save) {
+        self.library_since = null;
         self.save_hold = .idle;
         if (self.mode != .rewind) {
             self.mode = .rewind;
@@ -47,6 +49,20 @@ pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
     if (self.mode == .rewind) {
         self.mode = .wait_for_release;
         return .{ .action = .finish, .capture_input = true };
+    }
+    if (state.library) {
+        self.save_hold = .idle;
+        const since = self.library_since orelse now_ns;
+        self.library_since = since;
+        if (now_ns - since >= 500 * std.time.ns_per_ms) {
+            self.mode = .wait_for_release;
+            return .{ .action = .quick_menu, .capture_input = true };
+        }
+        return .{ .capture_input = true };
+    }
+    if (self.library_since != null) {
+        self.library_since = null;
+        return .{ .action = .library, .capture_input = true };
     }
     if (state.save) {
         switch (self.save_hold) {
@@ -105,4 +121,17 @@ test "controller rewind chord owns both triggers and navigation until released" 
         try std.testing.expectEqual(Action.none, gestures.sample(.{}, 2400 * ms).action);
         try std.testing.expect(gestures.sample(layout.map(Layout.face(7)), 2500 * ms).fast);
     }
+}
+
+test "controller library tap and quick menu hold trigger once and consume gameplay input" {
+    var gestures: Gestures = .{};
+    const ms = std.time.ns_per_ms;
+    const held: Layout.State = .{ .library = true };
+    try std.testing.expect(gestures.sample(held, 0).capture_input);
+    try std.testing.expectEqual(Action.library, gestures.sample(.{}, 200 * ms).action);
+    _ = gestures.sample(held, 300 * ms);
+    try std.testing.expectEqual(Action.none, gestures.sample(held, 799 * ms).action);
+    try std.testing.expectEqual(Action.quick_menu, gestures.sample(held, 800 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(held, 1500 * ms).action);
+    try std.testing.expectEqual(Action.none, gestures.sample(.{}, 1600 * ms).action);
 }

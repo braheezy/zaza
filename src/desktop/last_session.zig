@@ -79,6 +79,7 @@ pub fn applyPatch(allocator: std.mem.Allocator, base: []const u8, patch: []const
 pub const Metadata = struct {
     cartridge: Cartridge,
     paused: bool,
+    stopped: bool = false,
     speed: @import("desktop_config.zig").Speed,
     battery_digest: ?[32]u8,
 };
@@ -93,7 +94,41 @@ pub fn batteryDigest(machine: *Emulator, exists: bool) ?[32]u8 {
     return digest;
 }
 
-pub fn write(gpa: std.mem.Allocator, io: std.Io, root: []const u8, meta: Metadata, store: Store, machine: *Emulator) !void {
+pub fn gamePath(a: std.mem.Allocator, root: []const u8, hash: []const u8, ext: enum { zaza, png }) ![]const u8 {
+    if (hash.len != 40) return error.InvalidGameHash;
+    for (hash) |c| if (!std.ascii.isHex(c)) return error.InvalidGameHash;
+    return std.fmt.allocPrint(a, "{s}/Sessions/{s}.{s}", .{ root, hash, @tagName(ext) });
+}
+
+pub fn games(a: std.mem.Allocator, io: std.Io, root: []const u8) !std.StringHashMapUnmanaged(void) {
+    var result: std.StringHashMapUnmanaged(void) = .empty;
+    const path = try std.fs.path.join(a, &.{ root, "Sessions" });
+    const dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return result,
+        else => return err,
+    };
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind == .file and entry.name.len == 45 and std.mem.endsWith(u8, entry.name, ".zaza"))
+            try result.put(a, try a.dupe(u8, entry.name[0..40]), {});
+    }
+    return result;
+}
+
+pub fn writeGame(gpa: std.mem.Allocator, io: std.Io, root: []const u8, hash: []const u8, meta: Metadata, store: Store, machine: *Emulator, update_last: bool) !void {
+    const path = try gamePath(gpa, root, hash, .zaza);
+    defer gpa.free(path);
+    try writeFiles(gpa, io, root, meta, store, machine, path, update_last);
+    const preview = try gamePath(gpa, root, hash, .png);
+    defer gpa.free(preview);
+    var pixels: @import("libzaza").video.Frame = undefined;
+    machine.snapshotFrame(&pixels) catch return;
+    @import("../media/screenshot.zig").write(io, gpa, preview, &pixels, .replace) catch |err|
+        std.log.warn("Saving session preview: {s}", .{@errorName(err)});
+}
+
+fn writeFiles(gpa: std.mem.Allocator, io: std.Io, root: []const u8, meta: Metadata, store: Store, machine: *Emulator, path: []const u8, update_last: bool) !void {
     const header = try std.json.Stringify.valueAlloc(gpa, meta, .{});
     defer gpa.free(header);
     if (header.len > max_header) return error.SessionTooLarge;
@@ -103,19 +138,27 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, root: []const u8, meta: Metadat
     if (data.written().len > max_state) return error.SessionTooLarge;
     var digest: [32]u8 = undefined;
     Hash.hash(header, &digest, .{});
+    const parts = [_][]const u8{ magic, &digest, header, "\n", data.written() };
+    try commit(io, std.fs.path.dirname(path).?, std.fs.path.basename(path), &parts);
+    if (update_last) try commit(io, root, filename, &parts);
+}
+
+fn commit(io: std.Io, root: []const u8, name: []const u8, parts: []const []const u8) !void {
     const dir = try std.Io.Dir.cwd().createDirPathOpen(io, root, .{});
     defer dir.close(io);
-    var file = try dir.createFileAtomic(io, filename, .{ .replace = true });
+    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
-    for ([_][]const u8{ magic, &digest, header, "\n", data.written() }) |part| try file.file.writeStreamingAll(io, part);
+    for (parts) |part| try file.file.writeStreamingAll(io, part);
     try file.file.sync(io);
     try file.replace(io);
 }
 
 pub fn read(arena: std.mem.Allocator, io: std.Io, root: []const u8) !Last {
-    const dir = try std.Io.Dir.cwd().openDir(io, root, .{});
-    defer dir.close(io);
-    const bytes = try dir.readFileAlloc(io, filename, arena, .limited(magic.len + 33 + max_header + max_state));
+    return readPath(arena, io, try std.fs.path.join(arena, &.{ root, filename }));
+}
+
+pub fn readPath(arena: std.mem.Allocator, io: std.Io, path: []const u8) !Last {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(magic.len + 33 + max_header + max_state));
     if (!std.mem.startsWith(u8, bytes, magic) or bytes.len <= magic.len + 32) return error.InvalidLastSession;
     const payload = bytes[magic.len + 32 ..];
     const end = std.mem.indexOfScalar(u8, payload[0..@min(payload.len, max_header + 1)], '\n') orelse return error.InvalidLastSession;
@@ -149,8 +192,19 @@ test "last session restores the same frame and next frame, with the original pla
     const store = try Store.init(allocator, io, directory, machine, .sram);
     try machine.runFrame(1);
     const cartridge = try Cartridge.capture(allocator, io, &.{}, .{ .path = "pack.zip", .member = "Games/Sound.gba" }, .{ .rtc_start = 1234, .save = .{ .path = "save.sav", .kind = .sram } });
-    try write(gpa, io, directory, .{ .cartridge = cartridge, .speed = .half, .paused = true, .battery_digest = batteryDigest(machine, true) }, store, machine);
+    try writeGame(gpa, io, directory, "b" ** 40, .{ .cartridge = cartridge, .speed = .half, .paused = true, .battery_digest = batteryDigest(machine, true) }, store, machine, true);
     const session = try read(allocator, io, directory);
+    const hash = "a" ** 40;
+    var stopped = session.meta;
+    stopped.stopped = true;
+    try writeGame(gpa, io, directory, hash, stopped, store, machine, false);
+    const available = try games(allocator, io, directory);
+    try std.testing.expect(available.contains(hash));
+    try std.testing.expect(available.contains("b" ** 40));
+    try std.Io.Dir.cwd().access(io, try gamePath(allocator, directory, hash, .png), .{});
+    try std.testing.expect((try readPath(allocator, io, try gamePath(allocator, directory, hash, .zaza))).meta.stopped);
+    try std.testing.expect(!(try read(allocator, io, directory)).meta.stopped);
+    try std.testing.expectError(error.InvalidGameHash, gamePath(allocator, directory, "/" ** 40, .png));
     try std.testing.expect(session.meta.paused);
     try std.testing.expectEqual(.half, session.meta.speed);
     const saved = session.meta.cartridge;

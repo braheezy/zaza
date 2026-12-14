@@ -31,6 +31,8 @@ pub const Action = enum(isize) {
     new_player,
     export_backup,
     restore_backup,
+    stop_game,
+    restart_game,
     resume_last,
     toggle_auto_resume,
     link_session,
@@ -38,17 +40,14 @@ pub const Action = enum(isize) {
     settings,
     configure_keyboard,
     dock_icon,
-    display_profile,
     interface_size,
-    remember_game_profile,
-    use_global_profile,
-    scaling,
-    affine_2x,
-    vsync,
-    filtering,
     graphics_preset,
-    pixel_grid,
-    sharpness,
+    toggle_input,
+    toggle_fps,
+    pause_unfocused,
+    always_on_top,
+    quick_menu,
+    player_guide,
     default_rom_app,
     open_recent,
     apply_patch,
@@ -82,22 +81,20 @@ fn class(comptime name: []const u8) *Class {
 
 const slots = @import("../state/state_file.zig").slots;
 const SlotItems = struct { save: *Id, load: *Id, delete: ?*Id = null };
-affine_items: [2]*Id,
-vsync_items: [2]*Id,
-scaling_items: [2]*Id,
-filtering_items: [3]*Id,
 preset_items: [Settings.presets.len]*Id,
-profile_items: [3]*Id,
-pixel_grid_items: [3]*Id,
-sharpness_items: [3]*Id,
+input_item: *Id,
+fps_item: *Id,
+focus_item: *Id,
+top_item: *Id,
+quick_item: *Id,
 interface_size_items: [InterfaceSize.percentages.len]*Id,
-remember_profile_item: *Id,
-use_global_profile_item: *Id,
 icon_items: [3]*Id,
 gate_item: *Id,
 progress_gate_item: *Id,
 beast_gate_item: *Id,
 cheats_item: *Id,
+stop_item: *Id,
+restart_item: *Id,
 pause_item: *Id,
 fast_forward_item: *Id,
 half_speed_item: *Id,
@@ -160,8 +157,9 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const bar = send(class("NSMenu"), "new", *Id, .{});
     defer bar.release();
     const application_menu = addSubmenu(bar, "Zaza");
+    _ = send(application_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{ string("About Zaza"), sel_registerName("orderFrontStandardAboutPanel:"), string("") });
+    separator(application_menu);
     _ = addCommand(application_menu, target, action, .settings, "Settings…", ",");
-    _ = addCommand(application_menu, target, action, .configure_keyboard, "Configure Keyboard…", "");
     const bundle = send(class("NSBundle"), "mainBundle", *Id, .{});
     if (send(bundle, "objectForInfoDictionaryKey:", ?*Id, .{string("CFBundleDocumentTypes")}) != null) {
         _ = addCommand(application_menu, target, action, .default_rom_app, "Set as Default for GBA ROMs…", "");
@@ -172,16 +170,16 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         item.* = addCommand(icons, target, action, .dock_icon, title, "");
         send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
     }
+    separator(application_menu);
     _ = addCommand(application_menu, target, action, .quit, "Quit Zaza", "q");
     const file_menu = addSubmenu(bar, "File");
+    const library = addCommand(file_menu, target, action, .library, "Game Library…", "l");
+    const command_shift = objc.app_kit.EventModifierFlagCommand | objc.app_kit.EventModifierFlagShift;
+    send(library, "setKeyEquivalentModifierMask:", void, .{command_shift});
     _ = addCommand(file_menu, target, action, .new_player, "New Player Window", "n");
     _ = addCommand(file_menu, target, action, .open_rom, "Open ROM…", "o");
     _ = addCommand(file_menu, target, action, .open_replay, "Open Replay…", "");
     send(file_menu, "setAutoenablesItems:", void, .{false});
-    const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
-    const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
-    send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
-    _ = addCommand(file_menu, target, action, .quit, "Close Player Window", "w");
     const recent = addSubmenu(file_menu, "Open Recent");
     const recent_menu_item = send(file_menu, "itemAtIndex:", *Id, .{send(file_menu, "indexOfItemWithSubmenu:", isize, .{recent})});
     send(recent, "setAutoenablesItems:", void, .{false});
@@ -191,32 +189,24 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         const index = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i});
         send(item.*, "setRepresentedObject:", void, .{index});
     }
+    separator(file_menu);
+    const resume_item = addCommand(file_menu, target, action, .resume_last, "Resume Last Session", "");
+    const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
+    send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
+    separator(file_menu);
     _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
-    const library = addCommand(file_menu, target, action, .library, "Game Library…", "l");
-    const command_shift = objc.app_kit.EventModifierFlagCommand | objc.app_kit.EventModifierFlagShift;
-    send(library, "setKeyEquivalentModifierMask:", void, .{command_shift});
     const backup_menu = addSubmenu(file_menu, "Backup");
     _ = addCommand(backup_menu, target, action, .export_backup, "Export Backup…", "");
     _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
-    const screenshot_item = addCommand(
-        file_menu,
-        target,
-        action,
-        .save_screenshot,
-        "Save Screenshot…",
-        "",
-    );
-    const diagnostic_item = addCommand(file_menu, target, action, .save_diagnostic, "Save Last 30 Seconds for Bug Report…", "");
-    const processed_screenshot_item = addCommand(file_menu, target, action, .save_processed_screenshot, "Save Processed Screenshot…", "");
+    separator(file_menu);
+    _ = addCommand(file_menu, target, action, .quit, "Close Player Window", "w");
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
-    const sunlight = PercentControl.add(emulation, target, action, "Sunlight", .preview_sunlight);
-    send(emulation, "setDelegate:", void, .{audio_delegate});
-    const rumble_item = addCommand(emulation, target, action, .test_rumble, "Test Rumble", "");
-    send(rumble_item, "setEnabled:", void, .{false});
-    const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
+    const restart_item = addCommand(emulation, target, action, .restart_game, "Restart Game", "r");
+    const stop_item = addCommand(emulation, target, action, .stop_game, "Stop Game", ".");
+    separator(emulation);
     const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
     const half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
     const advance_frame_item = addCommand(
@@ -227,61 +217,19 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         "Advance One Frame",
         "]",
     );
-    const accessories = addSubmenu(bar, "Accessories");
+    separator(emulation);
+    const focus_item = addCommand(emulation, target, action, .pause_unfocused, "Pause When Unfocused", "");
+    const quick_item = addCommand(emulation, target, action, .quick_menu, "Quick Menu…", "");
+    const accessories = addSubmenu(emulation, "Accessories");
+    const sunlight = PercentControl.add(accessories, target, action, "Sunlight", .preview_sunlight);
+    send(accessories, "setDelegate:", void, .{audio_delegate});
+    const rumble_item = addCommand(accessories, target, action, .test_rumble, "Test Rumble", "");
+    send(rumble_item, "setEnabled:", void, .{false});
+    const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     send(accessories, "setAutoenablesItems:", void, .{false});
     const gate_item = addCommand(accessories, target, action, .battle_chip_gate, "BattleChip Gate…", "");
     const progress_gate_item = addCommand(accessories, target, action, .progress_chip_gate, "Progress Chip Gate…", "");
     const beast_gate_item = addCommand(accessories, target, action, .beast_link_gate, "Beast Link Gate…", "");
-    const display_menu = addSubmenu(bar, "Display");
-    const full_screen = send(display_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
-        string("Enter Full Screen"), sel_registerName("toggleFullScreen:"), string("f"),
-    });
-    send(full_screen, "setTarget:", void, .{window});
-    send(full_screen, "setKeyEquivalentModifierMask:", void, .{objc.app_kit.EventModifierFlagControl | objc.app_kit.EventModifierFlagCommand});
-    const sizes = addSubmenu(display_menu, "Interface Size");
-    var interface_size_items: [InterfaceSize.percentages.len]*Id = undefined;
-    inline for (InterfaceSize.percentages, 0..) |percent, i| {
-        const title = std.fmt.comptimePrint("{d}%", .{percent});
-        const item = addCommand(sizes, target, action, .interface_size, title, "");
-        const number = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{@as(usize, percent)});
-        send(item, "setRepresentedObject:", void, .{number});
-        interface_size_items[i] = item;
-    }
-    var preset_labels: [Settings.presets.len][:0]const u8 = undefined;
-    for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
-    const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
-    const affine_items = addChoices(display_menu, target, action, .affine_2x, "Internal Resolution", [_][:0]const u8{ "Native", "2× Affine Backgrounds" });
-    const vsync_items = addChoices(display_menu, target, action, .vsync, "Vertical Sync (VSync)", [_][:0]const u8{ "Off", "On" });
-    const scaling_items = addChoices(display_menu, target, action, .scaling, "Scaling", [_][:0]const u8{ "Integer", "Fractional" });
-    const filtering_items = addChoices(display_menu, target, action, .filtering, "Filtering", [_][:0]const u8{ "Nearest neighbor", "Bicubic", "MMPX (2×)" });
-    const strengths = [_][:0]const u8{ "Off", "Light", "Strong" };
-    const pixel_grid_items = addChoices(display_menu, target, action, .pixel_grid, "LCD Pixel Grid", strengths);
-    const sharpness_items = addChoices(display_menu, target, action, .sharpness, "Sharpness", strengths);
-    const profiles = addSubmenu(display_menu, "Display Profile");
-    send(profiles, "setAutoenablesItems:", void, .{false});
-    var profile_items: [3]*Id = undefined;
-    for (&profile_items, [_][:0]const u8{ "Raw", "Original GBA", "GBA SP (AGS-101)" }, 0..) |*item, title, i| {
-        item.* = addCommand(profiles, target, action, .display_profile, title, "");
-        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
-    }
-    send(profiles, "addItem:", void, .{send(class("NSMenuItem"), "separatorItem", *Id, .{})});
-    const remember_profile_item = addCommand(profiles, target, action, .remember_game_profile, "Remember for This Game", "");
-    const use_global_profile_item = addCommand(profiles, target, action, .use_global_profile, "Use Global Default", "");
-    const audio = addSubmenu(bar, "Audio");
-    send(audio, "setAutoenablesItems:", void, .{false});
-    send(audio, "setDelegate:", void, .{audio_delegate});
-    const volume = PercentControl.add(audio, target, action, "Volume", .preview_volume);
-    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
-    _ = addCommand(audio, target, action, .retry_audio, "Retry Audio Output", "");
-    const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
-    const meters_item = addCommand(audio, target, action, .toggle_meters, "Show Channel Meters", "");
-    const channels = addSubmenu(audio, "Mute Channels");
-    send(channels, "setAutoenablesItems:", void, .{false});
-    var channel_items: [6]*Id = undefined;
-    for (&channel_items, [_][:0]const u8{ "Square 1", "Square 2", "Wave", "Noise", "Direct Sound A", "Direct Sound B" }, 0..) |*item, label, i| {
-        item.* = addCommand(channels, target, action, .toggle_channel, label, "");
-        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
-    }
     const states = addSubmenu(bar, "States");
     const manage_states_item = addCommand(states, target, action, .manage_states, "Manage Save States…", "");
     send(states, "setAutoenablesItems:", void, .{false});
@@ -302,12 +250,69 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         for ([_]*Id{ items[i].save, items[i].load, items[i].delete.? }) |item|
             send(item, "setRepresentedObject:", void, .{number});
     }
+    const display_menu = addSubmenu(bar, "View");
+    const full_screen = send(display_menu, "addItemWithTitle:action:keyEquivalent:", *Id, .{
+        string("Enter Full Screen"), sel_registerName("toggleFullScreen:"), string("f"),
+    });
+    send(full_screen, "setTarget:", void, .{window});
+    send(full_screen, "setKeyEquivalentModifierMask:", void, .{objc.app_kit.EventModifierFlagControl | objc.app_kit.EventModifierFlagCommand});
+    const top_item = addCommand(display_menu, target, action, .always_on_top, "Always on Top", "");
+    separator(display_menu);
+    const sizes = addSubmenu(display_menu, "Interface Size");
+    var interface_size_items: [InterfaceSize.percentages.len]*Id = undefined;
+    inline for (InterfaceSize.percentages, 0..) |percent, i| {
+        const title = std.fmt.comptimePrint("{d}%", .{percent});
+        const item = addCommand(sizes, target, action, .interface_size, title, "");
+        const number = send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{@as(usize, percent)});
+        send(item, "setRepresentedObject:", void, .{number});
+        interface_size_items[i] = item;
+    }
+    var preset_labels: [Settings.presets.len][:0]const u8 = undefined;
+    for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
+    const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
+    const fps_item = addCommand(display_menu, target, action, .toggle_fps, "Show FPS", "");
+    separator(display_menu);
+    const audio = addSubmenu(display_menu, "Audio");
+    send(audio, "setAutoenablesItems:", void, .{false});
+    send(audio, "setDelegate:", void, .{audio_delegate});
+    const volume = PercentControl.add(audio, target, action, "Volume", .preview_volume);
+    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
+    _ = addCommand(audio, target, action, .retry_audio, "Retry Audio Output", "");
+    const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
+    const meters_item = addCommand(display_menu, target, action, .toggle_meters, "Show Channel Meters", "");
+    const channels = addSubmenu(audio, "Mute Channels");
+    send(channels, "setAutoenablesItems:", void, .{false});
+    var channel_items: [6]*Id = undefined;
+    for (&channel_items, [_][:0]const u8{ "Square 1", "Square 2", "Wave", "Noise", "Direct Sound A", "Direct Sound B" }, 0..) |*item, label, i| {
+        item.* = addCommand(channels, target, action, .toggle_channel, label, "");
+        send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
+    }
+    const capture = addSubmenu(bar, "Capture");
+    send(capture, "setAutoenablesItems:", void, .{false});
+    const screenshot_item = addCommand(
+        capture,
+        target,
+        action,
+        .save_screenshot,
+        "Save Screenshot…",
+        "",
+    );
+    const processed_screenshot_item = addCommand(capture, target, action, .save_processed_screenshot, "Save Processed Screenshot…", "");
+    separator(capture);
+    const input_item = addCommand(capture, target, action, .toggle_input, "Record Input", "");
+    const movie_item = addCommand(capture, target, action, .toggle_movie, "Record Video…", "");
     try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
+    const help = addSubmenu(bar, "Help");
+    send(help, "setAutoenablesItems:", void, .{false});
+    _ = addCommand(help, target, action, .configure_keyboard, "Keyboard Controls…", "");
+    _ = addCommand(help, target, action, .player_guide, "Player Guide Online…", "");
+    separator(help);
+    const diagnostic_item = addCommand(help, target, action, .save_diagnostic, "Save Last 30 Seconds for Bug Report…", "");
     if (viewer) {
         // Keep the normal menu objects alive for audio and display synchronization.
         const count = send(bar, "numberOfItems", usize, .{});
-        for (1..count - 1) |i|
-            send(send(bar, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
+        for (1..count) |i|
+            if (i != count - 2) send(send(bar, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
         const app_items = send(application_menu, "numberOfItems", usize, .{});
         for (0..app_items - 1) |i|
             send(send(application_menu, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
@@ -318,17 +323,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     }
     send(objc.app_kit.Application.sharedApplication(), "setMainMenu:", void, .{bar});
     const menu: @This() = .{
-        .affine_items = affine_items,
-        .vsync_items = vsync_items,
-        .scaling_items = scaling_items,
-        .filtering_items = filtering_items,
         .preset_items = preset_items,
-        .pixel_grid_items = pixel_grid_items,
-        .sharpness_items = sharpness_items,
-        .profile_items = profile_items,
+        .fps_item = fps_item,
+        .focus_item = focus_item,
+        .top_item = top_item,
+        .quick_item = quick_item,
+        .input_item = input_item,
         .interface_size_items = interface_size_items,
-        .remember_profile_item = remember_profile_item,
-        .use_global_profile_item = use_global_profile_item,
         .icon_items = icon_items,
         .recent_items = recent_items,
         .recent_menu_item = recent_menu_item,
@@ -338,12 +339,14 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .progress_gate_item = progress_gate_item,
         .beast_gate_item = beast_gate_item,
         .cheats_item = cheats_item,
+        .stop_item = stop_item,
+        .restart_item = restart_item,
         .pause_item = pause_item,
         .fast_forward_item = fast_forward_item,
         .half_speed_item = half_speed_item,
         .advance_frame_item = advance_frame_item,
         .patch_item = patch_item,
-        .movie_item = addCommand(file_menu, target, action, .toggle_movie, "Record Video…", ""),
+        .movie_item = movie_item,
         .diagnostic_item = diagnostic_item,
         .processed_screenshot_item = processed_screenshot_item,
         .screenshot_item = screenshot_item,
@@ -352,8 +355,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .state_items = items,
         .volume = volume,
         .rumble_item = rumble_item,
-        .gyro_item = addCommand(emulation, target, action, .toggle_gyro_motion, "Use Controller Gyroscope", ""),
-        .tilt_item = addCommand(emulation, target, action, .toggle_tilt_pad, "Tilt Pad", ""),
+        .gyro_item = addCommand(accessories, target, action, .toggle_gyro_motion, "Use Controller Gyroscope", ""),
+        .tilt_item = addCommand(accessories, target, action, .toggle_tilt_pad, "Tilt Pad", ""),
         .sunlight = sunlight,
         .mute_item = mute_item,
         .meters_item = meters_item,
@@ -373,21 +376,7 @@ pub fn checkInterfaceSize(menu: @This()) void {
     }
 }
 
-pub fn checkDisplay(menu: @This(), settings: @import("scoped_settings.zig"), loaded: bool) void {
-    const profile = settings.effective(.profile);
-    const grid = settings.effective(.pixel_grid);
-    for (menu.pixel_grid_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == grid))});
-    const sharpness = settings.effective(.sharpness);
-    for (menu.sharpness_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == sharpness))});
-    const local = settings.overrides.profile != null;
-    for (menu.profile_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == profile))});
-    send(menu.remember_profile_item, "setEnabled:", void, .{loaded and !local});
-    send(menu.remember_profile_item, "setState:", void, .{@as(isize, @intFromBool(local))});
-    send(menu.use_global_profile_item, "setEnabled:", void, .{local});
-    for (menu.affine_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.affine_2x)))});
-    for (menu.vsync_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.vsync)))});
-    for (menu.scaling_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.scaling)))});
-    for (menu.filtering_items, 0..) |item, i| send(item, "setState:", void, .{@as(isize, @intFromBool(i == settings.effective(.filtering)))});
+pub fn checkDisplay(menu: @This(), settings: Settings) void {
     for (menu.preset_items, Settings.presets) |item, preset| send(item, "setState:", void, .{@as(isize, @intFromBool(preset.matches(settings)))});
 }
 
@@ -597,14 +586,27 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
     send(menu.fast_forward_item, "setEnabled:", void, .{loaded});
     send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .double or speed == .fast))});
+    send(menu.quick_item, "setEnabled:", void, .{loaded});
+    send(menu.stop_item, "setEnabled:", void, .{loaded});
+    send(menu.restart_item, "setEnabled:", void, .{loaded});
     send(menu.pause_item, "setEnabled:", void, .{loaded});
     send(menu.pause_item, "setTitle:", void, .{string(if (paused) "Resume" else "Pause")});
     send(menu.advance_frame_item, "setEnabled:", void, .{loaded and paused});
     send(menu.patch_item, "setEnabled:", void, .{loaded});
+    send(menu.input_item, "setEnabled:", void, .{loaded});
     send(menu.movie_item, "setEnabled:", void, .{loaded});
     send(menu.diagnostic_item, "setEnabled:", void, .{loaded});
     send(menu.processed_screenshot_item, "setEnabled:", void, .{loaded});
     send(menu.screenshot_item, "setEnabled:", void, .{loaded});
+}
+
+pub fn openGuide() void {
+    const url = send(class("NSURL"), "URLWithString:", *Id, .{string("https://github.com/braheezy/zaza/blob/main/agents/input.md")});
+    _ = send(send(class("NSWorkspace"), "sharedWorkspace", *Id, .{}), "openURL:", bool, .{url});
+}
+
+fn separator(menu: *Id) void {
+    send(menu, "addItem:", void, .{send(class("NSMenuItem"), "separatorItem", *Id, .{})});
 }
 
 fn addSubmenu(bar: *Id, title: [:0]const u8) *Id {
@@ -683,6 +685,16 @@ pub fn chooseExistingCapture(kind: @import("../library/game_files.zig").Capture)
     if (send(panel, "runModal", isize, .{}) != 1) return null;
     const url = send(panel, "URL", *objc.foundation.URL, .{});
     return std.mem.span(url.fileSystemRepresentation());
+}
+
+pub fn checkWindowOptions(menu: @This(), pause: bool, top: bool) void {
+    send(menu.focus_item, "setState:", void, .{@as(isize, @intFromBool(pause))});
+    send(menu.top_item, "setState:", void, .{@as(isize, @intFromBool(top))});
+}
+
+pub fn updateIndicators(menu: @This(), fps: bool, recording: bool) void {
+    send(menu.fps_item, "setState:", void, .{@as(isize, @intFromBool(fps))});
+    send(menu.input_item, "setTitle:", void, .{string(if (recording) "Stop Input Recording" else "Record Input")});
 }
 
 pub fn movieActive(menu: @This(), active: bool) void {

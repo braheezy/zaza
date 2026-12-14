@@ -35,6 +35,7 @@ pub fn newConfiguration() *Id {
 const PanelSize = struct {
     width: f64,
     height: f64,
+    pad: ?*const Gamepad = null,
     beside: ?*objc.app_kit.Window = null,
 };
 
@@ -54,7 +55,7 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
     var theme_view: Appearance.View = undefined;
     theme_view.attach(web);
     defer theme_view.detach();
-    const document = if (host != null) try std.fmt.allocPrintSentinel(allocator, "{s}<script>{s}</script>", .{ std.mem.span(html), @embedFile("dialog_gamepad.js") }, 0) else null;
+    const document = if (host != null or size.pad != null) try std.fmt.allocPrintSentinel(allocator, "{s}<script>{s}</script>", .{ std.mem.span(html), @embedFile("dialog_gamepad.js") }, 0) else null;
     defer if (document) |owned| allocator.free(owned);
     try Appearance.load(web, if (document) |owned| owned.ptr else html, null);
     if (host) |h| {
@@ -89,7 +90,7 @@ pub fn runWithAction(host: ?*Host, allocator: std.mem.Allocator, title: [:0]cons
         send(app, "endModalSession:", void, .{session});
         send(panel, "orderOut:", void, .{@as(?*Id, null)});
     }
-    var standalone: Host = .{ .panel = panel, .web = web, .session = session };
+    var standalone: Host = .{ .pad = size.pad, .panel = panel, .web = web, .session = session };
     return poll(&standalone, allocator, prefix, context, on_action, on_live);
 }
 

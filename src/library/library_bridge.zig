@@ -31,6 +31,7 @@ pub fn sendBatch(self: *Bridge, web: *Id, html: []const u8, finished: bool) !voi
 }
 
 io: std.Io,
+profile_root: []const u8,
 catalog: @import("catalog.zig"),
 pending: ?Action = null,
 batch_ready: bool = false,
@@ -182,7 +183,15 @@ fn deliverArt(handler: *Id, task: *Id) !void {
     const cover = @import("library_cover.zig");
     var bytes: *Id = undefined;
     var mime: *objc.foundation.String = undefined;
-    if (std.mem.startsWith(u8, key, "cover-")) {
+    if (entry.can_continue and std.mem.eql(u8, key, "session")) {
+        const a = std.heap.page_allocator;
+        const path = try @import("../desktop/last_session.zig").gamePath(a, self.profile_root, entry.content_hash, .png);
+        defer a.free(path);
+        const data = try std.Io.Dir.cwd().readFileAlloc(self.io, path, a, .limited(256 * 1024));
+        defer a.free(data);
+        bytes = send(class("NSData"), "dataWithBytes:length:", *Id, .{ data.ptr, data.len });
+        mime = string("image/png");
+    } else if (std.mem.startsWith(u8, key, "cover-")) {
         const i = try std.fmt.parseInt(usize, key[6..], 10);
         if (i >= entry.cover_images.len) return error.MissingArt;
         const src = entry.cover_images[i];

@@ -53,6 +53,7 @@ fn sourceFor(arena: std.mem.Allocator, folder: []const u8, entry: index.Entry) !
 
 pub const Launch = struct {
     sources: []const Source,
+    resume_hash: ?[]const u8 = null,
     pair_key: ?[:0]const u8 = null,
     pair_value: [:0]const u8,
 
@@ -90,6 +91,7 @@ const Scan = struct {
     folder: []const u8,
     cache_root: ?[]const u8,
     profile_root: []const u8,
+    sessions: std.StringHashMapUnmanaged(void) = .empty,
     playtimes: @import("playtime.zig").Totals = .empty,
     cancel: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
@@ -102,6 +104,7 @@ const Scan = struct {
             std.log.warn("loading library playtime: {s}", .{@errorName(err)});
             break :missing .empty;
         };
+        scan.sessions = @import("../desktop/last_session.zig").games(scan.arena, scan.io, scan.profile_root) catch .empty;
         scan.result = index.scanProgressively(scan.arena, scan.io, scan.folder, &scan.cancel, if (cache) |*c| c else null, &scan.discoveries);
         scan.done.store(true, .release);
     }
@@ -122,7 +125,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
     send(panel, "setReleasedWhenClosed:", void, .{false});
     send(panel, "setTitle:", void, .{string("Game Library")});
     const content = send(panel, "contentView", *Id, .{});
-    var bridge: Bridge = .{ .io = io, .catalog = try @import("catalog.zig").open(io) };
+    var bridge: Bridge = .{ .io = io, .profile_root = context.storage.root, .catalog = try @import("catalog.zig").open(io) };
     defer bridge.catalog.close();
     const config = @import("../desktop/windows/web_dialog.zig").newConfiguration();
     defer config.release();
@@ -250,12 +253,18 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
                 }
                 continue;
             },
-            .extract_patch, .game_details, .choose_patch_base, .launch_game => |i| if (selecting == null) i else continue,
+            .extract_patch, .game_details, .choose_patch_base, .launch_game, .continue_game => |i| if (selecting == null) i else continue,
             .select_base => |i| if (selecting != null) i else continue,
         };
         if (entries == null or row >= entries.?.len) continue;
         const selected = entries.?[row];
         if (!finished and selected.kind == .patch) continue;
+        if (action == .continue_game) {
+            if (!selected.can_continue) continue;
+            const sources = try result.alloc(Source, 1);
+            sources[0] = try sourceFor(result, folder, selected);
+            return .{ .launch = .{ .sources = sources, .resume_hash = try result.dupe(u8, selected.content_hash), .pair_value = "" } };
+        }
         if (action == .extract_patch) {
             if (selected.kind != .patch or selected.member == null) continue;
             var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -352,6 +361,7 @@ const ShelfStream = struct {
             bridge.entries = self.rows.items;
             for (self.rows.items[first..], first..) |*entry, i| {
                 // The worker finishes the immutable totals before publishing its first row.
+                entry.can_continue = job.sessions.contains(entry.content_hash);
                 entry.playtime_ms = job.playtimes.get(entry.content_hash) orelse 0;
                 @import("library_preferences.zig").load(entry);
                 try page.article(&html.writer, self.rows.items, i, false);

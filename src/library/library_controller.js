@@ -157,6 +157,10 @@ if (location.origin === 'https://library.zaza.invalid') {
             return;
         }
         const shelf = document.querySelector('#carousel:not([hidden])');
+        if (command === 'start' && shelf?.querySelector('#continue:not([hidden])')) {
+            shelf.querySelector('#play').click();
+            return;
+        }
         const selector = { previous: '#prev', next: '#next', play: '.details .controls .game:not([hidden])', start: '.details .controls .game:not([hidden])', favorite: '#favorite:not([hidden])' }[command];
         if (selector) shelf?.querySelector(selector)?.click();
     };

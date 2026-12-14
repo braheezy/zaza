@@ -201,7 +201,7 @@ The application shall support selectable display profiles approximating original
 
 The renderer shall support borderless fullscreen and high-DPI displays.
 
-The macOS player supports native borderless fullscreen through the Display menu or Control–Command–F and sizes the game viewport in backing pixels on Retina displays.
+The macOS player supports native borderless fullscreen through the View menu or Control–Command–F and sizes the game viewport in backing pixels on Retina displays.
 
 - [x] **REQ-038 — Built-in graphics presets**
 
@@ -433,13 +433,13 @@ The macOS library’s **Game Details…** view shows metadata, opens per-game se
 
 Users shall be able to resume sessions, launch games directly, switch games, and manage multiple emulation instances.
 
-The macOS player can resume the last session, open or switch ROMs, and run independent games in separate player windows. The Window menu switches between running players. [Desktop player controls](./input.md#playing-and-replaying-input)
+The macOS player can stop or restart a cartridge, continue each game from its library checkpoint, resume the last session, and run independent games in separate player windows. Pause When Unfocused is optional. Each window can stay on top. The Window menu switches between running players. [Desktop player controls](./input.md#playing-and-replaying-input)
 
 - [x] **REQ-081 — Controller-first usability**
 
 Core gameplay and library operations shall remain usable with a controller without requiring a mouse.
 
-On macOS a controller can open the library, choose or change its folder, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. [Controller controls](./input.md#game-controllers-on-macos)
+On macOS a controller can open the quick menu, open the library, choose or change its folder, search with an on-screen keyboard, filter and sort games, toggle favorites, choose a patch base, launch a game, and return to gameplay. [Controller controls](./input.md#game-controllers-on-macos)
 
 - [x] **REQ-082 — High-DPI UI**
 

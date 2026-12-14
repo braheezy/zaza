@@ -218,3 +218,6 @@ header p {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* The display case keeps its own lighting and printed cover colors. */
 .showcase {color:#f6f2e9}
+
+#continue img {vertical-align:middle;margin-right:8px;border-radius:3px}
+.controls #play.secondary {background:transparent;color:var(--text);font-weight:500}

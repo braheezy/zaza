@@ -549,6 +549,15 @@ if (location.origin === 'https://library.zaza.invalid') {
             time.textContent = time.hidden ? '' : 'Playtime · ' + data.duration;
             get('#counter').textContent = (index + 1) + ' / ' + entries.length;
             get('.front b').textContent = get('.shell b').textContent = title;
+            const resume = get('#continue');
+            resume.hidden = folder || !data.session || data.action !== 'launch_game';
+            resume.dataset.row = data.row;
+            const preview = resume.querySelector('img');
+            preview.hidden = true;
+            preview.onload = () => { preview.hidden = false; };
+            if (!resume.hidden) preview.src = data.session;
+            else preview.removeAttribute('src');
+            get('#play').classList.toggle('secondary', !resume.hidden);
             get('#play').dataset.action = data.action;
             get('#play').dataset.row = data.row;
             get('#play').textContent = data.action === 'select_base' ? 'Use this base' : 'Play game';

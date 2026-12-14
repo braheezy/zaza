@@ -287,6 +287,12 @@ const Game = struct {
         rtc.phase = @intCast(@divFloor(@mod(ns, std.time.ns_per_s) * (1 << 24), std.time.ns_per_s));
     }
 
+    fn togglePause(self: *Game) void {
+        self.paused = !self.paused;
+        if (!self.paused) self.frames_to_advance = 0;
+        if (self.paused and self.run_ahead != null) self.refresh_frame = true;
+    }
+
     fn flush(self: *Game, io: std.Io) !void {
         if (self.fault != null) return;
         if (self.clock_path) |path| {
@@ -402,6 +408,15 @@ const App = struct {
     options: cartridge.Options,
     game: ?Game = null,
     // AppKit replaces the cartridge on the main thread, between emulation frames.
+    pause_menu_dirty: bool = false,
+    menu_fps: bool = false,
+    menu_recording: bool = false,
+    fps_enabled: std.atomic.Value(u8) = .init(0),
+    pause_unfocused: bool = false,
+    always_on_top: bool = false,
+    background: bool = false,
+    quick_open: bool = false,
+    clear_frame: bool = false,
     managing_states: bool = false,
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
@@ -492,6 +507,7 @@ const App = struct {
         app.player_window = window;
         Players.setFullScreenRole(window, .primary);
         try @import("appearance.zig").restore();
+        app.fps_enabled.store(@intFromBool(app.config.show_fps), .monotonic);
         app.menu = try Menu.install(app, performCommand, window, app.replay_path != null);
         app.syncOutput();
         Players.publishTitle(if (app.game) |g| g.title["Zaza — ".len..] else "Empty Player");
@@ -524,7 +540,7 @@ const App = struct {
             Menu.showError("Couldn’t open the game", failed.path, failed.reason);
             app.open_failure = null;
         } else if (!app.new_window and has_session and app.game == null and Menu.resumeOnLaunch() and std.meta.eql(app.options, cartridge.Options{})) {
-            app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err);
+            app.resumeLast(true) catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err);
         }
         if (app.new_window) Players.bringForward();
         app.app_thread = try mach.startThread(core, app_mod.id.tick, core_mod, .app);
@@ -561,7 +577,7 @@ const App = struct {
             return;
         }
         if (app.mmpx_warning_pending.swap(false, .acq_rel)) {
-            _ = Menu.backupAlert("MMPX is unavailable", "This player is using nearest filtering. You can choose another filter from Display → Filtering.", false);
+            _ = Menu.backupAlert("MMPX is unavailable", "This player is using nearest filtering. You can choose another filter from Settings → Display.", false);
         }
         // NSWindowOcclusionStateVisible includes partially exposed windows.
         const visible_bit = 1 << 1;
@@ -579,7 +595,21 @@ const App = struct {
                 app.fast_controller_timer = fast;
             }
         }
-        if (app.reporting_recovery) return;
+        if (app.reporting_recovery or app.quick_open) return;
+        if (app.game_mutex.tryLock()) {
+            if (app.pause_menu_dirty) {
+                app.pause_menu_dirty = false;
+                if (app.game) |*game| app.menu.updateGameControls(true, game.paused, game.speed);
+            }
+            const recording = if (app.game) |*game| game.recording != null else false;
+            app.game_mutex.unlock(app.core.io);
+            const fps = app.fps_enabled.load(.monotonic) != 0;
+            if (fps != app.menu_fps or recording != app.menu_recording) {
+                app.menu.updateIndicators(fps, recording);
+                app.menu_fps = fps;
+                app.menu_recording = recording;
+            }
+        }
         if (app.recovery_pending.load(.acquire) and Gamepad.focused(app.player_window))
             app.presentRecovery();
         const revision = Outputs.revision.load(.acquire);
@@ -679,14 +709,14 @@ const App = struct {
         app.controller_fast.store(gesture.fast, .release);
         if (gesture.capture_input) {
             app.controller_buttons.store(0, .release);
+            if (gesture.action == .library or gesture.action == .quick_menu) {
+                if (gesture.action == .quick_menu and app.game != null) app.performCommand(.quick_menu, 0) else app.openLibrary(.controller);
+                return;
+            }
             app.controllerRewind(gesture.action) catch |err| {
                 app.releaseController();
                 Menu.showError("Couldn’t rewind", "Checkpoints", err);
             };
-            return;
-        }
-        if (state.library) {
-            app.openLibrary(.controller);
             return;
         }
         const pad: GameplayInput.Pad = .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
@@ -715,7 +745,7 @@ const App = struct {
         if (audio_failed) {
             app.audio_suspended = true;
             app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch_audio)) catch unreachable;
-            if (detail == null and Menu.replayPrompt("Audio output stopped", "Gameplay can continue silently. You can also retry later from the Audio menu.", "Retry Audio"))
+            if (detail == null and Menu.replayPrompt("Audio output stopped", "Gameplay can continue silently. You can also retry later from View → Audio.", "Retry Audio"))
                 app.performCommand(.retry_audio, 0);
         }
         if (detail) |message| {
@@ -829,6 +859,8 @@ const App = struct {
             };
         }
         app.menu.updateTilt(tilt_rom != null, app.tilt_pad != null);
+        app.pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0;
+        app.menu.checkWindowOptions(app.pause_unfocused, app.always_on_top);
         app.track_playtime = Prefs.user.trackPlaytime();
         const settings = Settings.load(app.settingsRom());
         if (app.game) |*game| {
@@ -868,7 +900,7 @@ const App = struct {
             if (app.core.windows.get(app.window_id, .vsync_mode) != mode)
                 app.core.windows.set(app.window_id, .vsync_mode, mode);
         }
-        app.menu.checkDisplay(settings, app.game != null);
+        app.menu.checkDisplay(settings);
         app.display_profile.store(settings.effective(.profile), .monotonic);
         app.affine_2x.store(settings.effective(.affine_2x) != 0, .monotonic);
         app.fractional_scaling.store(settings.effective(.scaling) != 0, .monotonic);
@@ -1020,11 +1052,60 @@ const App = struct {
         };
         if (chosen) |launch| {
             var reading = launch.sources[0];
-            app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, &reading) catch |err| {
+            app.launchFromLibrary(arena.allocator(), launch, &reading) catch |err| {
                 Menu.showError("Couldn’t launch the game", reading.name(), err);
                 return;
             };
             launch.remember();
+        }
+    }
+
+    fn launchFromLibrary(app: *App, a: std.mem.Allocator, launch: @import("../library/library_window.zig").Launch, reading: *Source) !void {
+        const hash = launch.resume_hash orelse return app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, reading);
+        const path = try LastSession.gamePath(a, app.storage.root, hash, .zaza);
+        const saved = try LastSession.readPath(a, app.core.io, path);
+        var recipe = saved.meta.cartridge;
+        // Follow moved ROMs. A patched session retains its entire patch chain.
+        if (recipe.sources.len == 1) recipe.sources = launch.sources;
+        try app.openRecipe(recipe, saved, reading);
+    }
+
+    fn quickMenu(app: *App) !void {
+        const io = app.core.io;
+        const a = app.core.allocator;
+        const result = menu: {
+            app.game_mutex.lockUncancelable(io);
+            if (app.quick_open or app.managing_states or app.game == null or app.game.?.history.cursor != null) {
+                app.game_mutex.unlock(io);
+                return;
+            }
+            app.quick_open = true;
+            const can_load = app.game.?.states.occupied[0];
+            const paused = app.game.?.paused;
+            const muted = if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else false;
+            app.releaseController();
+            app.game_mutex.unlock(io);
+            defer {
+                app.game_mutex.lockUncancelable(io);
+                app.quick_open = false;
+                app.bindings_changed = true;
+                app.releaseController();
+                app.game_mutex.unlock(io);
+            }
+            const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
+                if (paused) @as([]const u8, "toggle_pause") else "cancel",
+                if (paused) @as([]const u8, "Resume") else "Back to Game",
+                if (can_load) @as([]const u8, "") else "disabled",
+                if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
+            }, 0);
+            defer a.free(html);
+            break :menu try @import("windows/web_dialog.zig").runWithAction(null, a, "Quick Menu", .{ .width = 310, .height = 360, .pad = &app.gamepad }, html.ptr, "choose:", {}, null, null);
+        };
+        const choice = result orelse return;
+        defer a.free(choice);
+        if (std.mem.eql(u8, choice, "library")) return app.openLibrary(.controller);
+        inline for (.{ Menu.Action.toggle_pause, .save_state, .load_state, .toggle_mute, .restart_game, .stop_game }) |command| {
+            if (std.mem.eql(u8, choice, @tagName(command))) return app.performCommand(command, if (command == .stop_game) 1 else 0);
         }
     }
 
@@ -1263,9 +1344,14 @@ const App = struct {
                 app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
+            .stop_game => {
+                const stopped = app.stopGame() catch |err| return Menu.showError("Couldn’t stop the game", "Current session", err);
+                if (stopped) app.openLibrary(if (slot == 1) .controller else .desktop);
+            },
+            .restart_game => app.restartGame() catch |err| Menu.showError("Couldn’t restart the game", "Current cartridge", err),
             .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
                 Menu.showError("Couldn’t open a player window", "Zaza", err),
-            .resume_last => app.resumeLast() catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
+            .resume_last => app.resumeLast(false) catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
             .toggle_auto_resume => try app.menu.toggleAutoResume(),
             .toggle_pause, .toggle_fast_forward, .toggle_half_speed => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -1273,9 +1359,7 @@ const App = struct {
                 const game = if (app.game) |*current| current else return;
                 if (game.fault != null) return;
                 if (action == .toggle_pause) {
-                    game.paused = !game.paused;
-                    if (!game.paused) game.frames_to_advance = 0;
-                    if (game.paused and game.run_ahead != null) game.refresh_frame = true;
+                    game.togglePause();
                 } else {
                     game.speed = if (action == .toggle_fast_forward)
                         game.speed.cycleFastForward()
@@ -1297,21 +1381,30 @@ const App = struct {
                 app.editSettingsPane(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, action == .audio_settings) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
-            .toggle_channel, .toggle_mute, .filtering, .scaling, .vsync, .affine_2x, .graphics_preset, .display_profile, .pixel_grid, .sharpness, .remember_game_profile, .use_global_profile => {
+            .player_guide => Menu.openGuide(),
+            .quick_menu => app.quickMenu() catch |err| Menu.showError("Couldn’t open the quick menu", "Quick Menu", err),
+            .always_on_top => {
+                app.always_on_top = !app.always_on_top;
+                objc.objc.msgSend(app.player_window, "setLevel:", void, .{@as(isize, if (app.always_on_top) 3 else 0)});
+                app.menu.checkWindowOptions(app.pause_unfocused, app.always_on_top);
+            },
+            .pause_unfocused => {
+                try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                app.pause_unfocused = !app.pause_unfocused;
+                app.menu.checkWindowOptions(app.pause_unfocused, app.always_on_top);
+            },
+            .toggle_input => app.toggleRecording() catch |err| Menu.showError("Couldn’t record input", "Input recording", err),
+            .toggle_fps => {
+                _ = app.fps_enabled.fetchXor(1, .monotonic);
+            },
+            .toggle_channel, .toggle_mute, .graphics_preset => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
                 const settings = Settings.load(rom);
                 switch (action) {
-                    .remember_game_profile => if (rom != null) try Settings.store(.profile, rom, settings.effective(.profile)),
-                    .use_global_profile => if (rom != null) try Settings.store(.profile, rom, null),
-                    .sharpness => try settings.storeEffective(.sharpness, rom, @intCast(slot)),
-                    .pixel_grid => try settings.storeEffective(.pixel_grid, rom, @intCast(slot)),
-                    .display_profile => try settings.storeEffective(.profile, rom, @intCast(slot)),
-                    .affine_2x => try settings.storeEffective(.affine_2x, rom, @intCast(slot)),
-                    .vsync => try settings.storeEffective(.vsync, rom, @intCast(slot)),
-                    .scaling => try settings.storeEffective(.scaling, rom, @intCast(slot)),
-                    .filtering => try settings.storeEffective(.filtering, rom, @intCast(slot)),
                     .graphics_preset => {
                         var after = settings;
                         Settings.presets[slot].apply(&after);
@@ -1705,12 +1798,72 @@ const App = struct {
         try app.replaceCartridgeLocked(source, patch_base, app.options, null);
     }
 
-    fn resumeLast(app: *App) !void {
+    fn checkpoint(app: *App, game: *Game, reason: enum { stop, switch_game, quit }) !void {
+        const meta: LastSession.Metadata = .{
+            .cartridge = game.cartridge_source,
+            .paused = game.paused,
+            .stopped = reason == .stop,
+            .speed = game.speed,
+            .battery_digest = LastSession.batteryDigest(game.machine, if (game.save) |save| save.exists else false),
+        };
+        try LastSession.writeGame(app.core.allocator, app.core.io, app.storage.root, &game.library_hash, meta, game.states, game.machine, reason != .switch_game);
+    }
+
+    fn stopGame(app: *App) !bool {
+        const core = app.core;
+        app.game_mutex.lockUncancelable(core.io);
+        defer app.game_mutex.unlock(core.io);
+        const game = if (app.game) |*g| g else return false;
+        if (game.history.cursor != null) return error.RewindActive;
+        try game.flush(core.io);
+        if (game.fault == null) try app.checkpoint(game, .stop);
+        try game.stopRecording(core.io);
+        if (game.movie) |movie| {
+            game.movie = null;
+            game.movie_interrupted = false;
+            app.menu.movieActive(false);
+            try movie.stop();
+        }
+        app.flushPlaytimeLocked();
+        game.deinit(core.io);
+        app.game = null;
+        app.cartridge_generation +%= 1;
+        app.releaseController();
+        app.bindings_changed = true;
+        app.clear_frame = true;
+        app.rumble_until.store(0, .release);
+        if (app.audio) |audio| audio.buffer.discardQueued();
+        app.menu.updateStates(null);
+        app.menu.updateGameControls(false, false, .normal);
+        app.menu.enableResume(app.sessionAvailable());
+        app.syncSettingsLocked();
+        Players.publishTitle("Empty Player");
+        core.windows.lock();
+        defer core.windows.unlock();
+        try core.fmtTitle(app.window_id, "Zaza — Open ROM (⌘O)", .{});
+        return true;
+    }
+
+    fn restartGame(app: *App) !void {
+        const game = if (app.game) |*g| g else return;
+        var arena = std.heap.ArenaAllocator.init(app.core.allocator);
+        defer arena.deinit();
+        // The old cartridge arena is released when the replacement succeeds.
+        const recipe = game.cartridge_source;
+        const sources = recipe.sources;
+        const last = sources.len - 1;
+        const copy = try LastSession.Cartridge.capture(arena.allocator(), app.core.io, sources[0..last], sources[last], recipe.options);
+        var reading: Source = undefined;
+        try app.openRecipe(copy, null, &reading);
+    }
+
+    fn resumeLast(app: *App, automatic: bool) !void {
         const core = app.core;
         var arena = std.heap.ArenaAllocator.init(core.allocator);
         defer arena.deinit();
         const session = try LastSession.read(arena.allocator(), core.io, app.storage.root);
         var reading: Source = undefined;
+        if (automatic and session.meta.stopped) return;
         try app.openRecipe(session.meta.cartridge, session, &reading);
     }
 
@@ -1752,6 +1905,10 @@ const App = struct {
             next.speed = saved.meta.speed;
             next.refresh_frame = true;
         }
+        if (app.game) |*current| {
+            if (current.fault == null and current.history.cursor == null)
+                try app.checkpoint(current, .switch_game);
+        }
         {
             core.windows.lock();
             defer core.windows.unlock();
@@ -1782,6 +1939,8 @@ const App = struct {
         if (app.game) |*current| current.deinit(core.io);
         app.cartridge_generation +%= 1;
         app.rumble_until.store(0, .release);
+        app.clear_frame = false;
+        app.bindings_changed = true;
         app.game = next;
         app.releaseController();
         Players.publishTitle(next.title["Zaza — ".len..]);
@@ -1931,7 +2090,7 @@ const App = struct {
                 app.bindings_changed = false;
             }
             const idle = if (core.graphics_failed.load(.acquire)) true else if (app.replay_path != null) app.replay_paused or app.replay_done else if (app.game) |*game|
-                app.managing_states or game.fault != null or game.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
+                app.quick_open or (app.background and app.pause_unfocused) or app.managing_states or game.fault != null or game.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
             else
                 true;
             break :blk .{ app.bindings, idle };
@@ -1960,7 +2119,9 @@ const App = struct {
             switch (event) {
                 .close => core.exit(),
                 .mouse_press => |mouse| if (mouse.button == .left) app.clickRewind(mouse.pos),
+                .focus_gained => app.background = false,
                 .focus_lost => {
+                    app.background = true;
                     app.endRewind();
                     app.keys = .{};
                     app.fast_forward_key = null;
@@ -1976,7 +2137,7 @@ const App = struct {
                             .rewind => app.startRewind(key.key) catch |err| std.log.err("rewind failed: {s}", .{@errorName(err)}),
                             .fastForward => app.fast_forward_key = key.key,
                             .quit => core.exit(),
-                            .showFps => app.config.show_fps = !app.config.show_fps,
+                            .showFps => _ = app.fps_enabled.fetchXor(1, .monotonic),
                         }
                     } else if (bindings.button(physicalKey(key.key))) |button| {
                         app.keys.buttons.press(button);
@@ -1986,6 +2147,17 @@ const App = struct {
                         app.keys.cheat_held = true;
                         app.keys.cheat_pending = true;
                     } else if (!key.mods.super) {
+                        if (key.key == .space and !key.mods.control and !key.mods.alt and !key.mods.shift) {
+                            // A configured binding above takes precedence. Only AppKit updates the menu.
+                            app.game_mutex.lockUncancelable(core.io);
+                            defer app.game_mutex.unlock(core.io);
+                            if (app.game) |*game| {
+                                if (game.fault == null and game.history.cursor == null) {
+                                    game.togglePause();
+                                    app.pause_menu_dirty = true;
+                                }
+                            }
+                        }
                         if (key.key == .left_bracket) app.keys.gyro_left = true;
                         if (key.key == .right_bracket) app.keys.gyro_right = true;
                     }
@@ -2092,10 +2264,20 @@ const App = struct {
         }
         app.pending_capture = .{};
         app.pending_state_notice = null;
+        if (app.clear_frame) {
+            app.pending = @splat(@splat(black));
+            app.pending_affine = false;
+            app.pending_speed_notice = null;
+            app.clear_frame = false;
+        }
         const game = if (app.game) |*current| current else return;
         if (game.fault != null) {
             game.playtime.sample(now_ns, false);
             app.pending_state_notice = .{ .kind = .stopped };
+            return;
+        }
+        if (app.quick_open or (app.background and app.pause_unfocused)) {
+            game.playtime.sample(now_ns, false);
             return;
         }
         const counting = app.track_playtime and app.playtime_focused.load(.monotonic) and
@@ -2322,16 +2504,17 @@ const App = struct {
         }
         if (app.pending != null) app.skipped_snapshot = false;
         const invalidated = app.redraw_requested.swap(false, .acq_rel);
-        const changed = invalidated or app.pending != null or app.display_fps != app.config.show_fps or
+        const show_fps = app.fps_enabled.load(.monotonic) != 0;
+        const changed = invalidated or app.pending != null or app.display_fps != show_fps or
             app.display_period_ns != app.pending_period_ns or app.display_speed_notice != app.pending_speed_notice or
             !std.meta.eql(app.display_meters, app.pending_meters) or !std.meta.eql(app.display_capture, app.pending_capture) or
             !std.meta.eql(app.display_state_notice, app.pending_state_notice);
-        if (!app.redraw.needed(std.Io.Clock.awake.now(io).nanoseconds, visible, changed, app.config.show_fps and app.fps_needs_sample.load(.acquire))) return;
+        if (!app.redraw.needed(std.Io.Clock.awake.now(io).nanoseconds, visible, changed, show_fps and app.fps_needs_sample.load(.acquire))) return;
         try core.snapshotStart(io);
         defer core.snapshotEnd(io);
         app.display_period_ns = app.pending_period_ns;
         app.display_meters = app.pending_meters;
-        app.display_fps = app.config.show_fps;
+        app.display_fps = show_fps;
         app.display_speed_notice = app.pending_speed_notice;
         app.display_capture = app.pending_capture;
         app.display_state_notice = app.pending_state_notice;
@@ -2460,12 +2643,7 @@ const App = struct {
             }
             try game.flush(io);
             if (game.fault == null) {
-                LastSession.write(app.core.allocator, io, app.storage.root, .{
-                    .cartridge = game.cartridge_source,
-                    .paused = game.paused,
-                    .speed = game.speed,
-                    .battery_digest = LastSession.batteryDigest(game.machine, if (game.save) |save| save.exists else false),
-                }, game.states, game.machine) catch |err| Menu.showError("Couldn’t save the last session", LastSession.filename, err);
+                app.checkpoint(game, .quit) catch |err| Menu.showError("Couldn’t save the last session", LastSession.filename, err);
             }
         }
         if (app.renderer) |renderer| {
