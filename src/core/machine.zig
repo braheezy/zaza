@@ -464,10 +464,11 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
     while (count < limit) {
         const remaining = bus.batch_deadline - self.elapsed_cycles;
         if (mapping == .rom) {
+            const thumb = @import("thumb.zig");
             const run = if (probe)
-                @import("thumb.zig").runRomThumbToBackedge(&self.cpu, bus, code, limit - count, remaining, true)
+                thumb.runRomThumbToBackedge(&self.cpu, bus, code, limit - count, remaining, &cache.rng_wait, true)
             else
-                self.cpu.runRomThumb(bus, code, limit - count, remaining);
+                thumb.runRomThumbToBackedge(&self.cpu, bus, code, limit - count, remaining, &cache.rng_wait, false);
             count += run.steps;
             if (self.retireStream(run.cycles, run.edge_cycles)) break;
             if (linked_blocks and run.backedge and count < limit) {

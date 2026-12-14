@@ -20,6 +20,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| WarioWare – Twisted! | Reusing verified RNG wait timing across device intervals improved the opening by 12.2% against stock and brought it to 106.8% of mGBA. [Profile, timings and checks](performance-experiments-archive.md#reusing-rng-wait-timing-in-warioware--twisted) |
 | Mixed-width ARM RAM loops | The two-pointer fixture ran 5.53× as fast with native loops. Paws & Claws gained 5.0%, and the eight-ROM panel gained 0.43% on geometric mean. The six-ROM holdout was flat. [Timings and coverage](performance-experiments-archive.md#general-mixed-width-ram-loops-in-the-arm64-jit) |
 | Metroid – Zero Mission and Sword of Mana | Batching ARM stereo interpolation and five-voice mixing brought the openings to 116.1% and 93.1% of mGBA in the final comparison. [Profiles and validation](performance-experiments-archive.md#arm-stereo-mixing-in-metroid-zero-mission-and-sword-of-mana) |
 | Monster Truck Madness | Batching transparent byte textures raised opening throughput from 1,559 to 1,730 FPS against 2,005 in mGBA. [Profile and validation](performance-experiments-archive.md#transparent-byte-textures-in-monster-truck-madness) |

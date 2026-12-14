@@ -7527,6 +7527,53 @@ and full WAV.
 [Output comparison](../.zig-cache/bench/under80-dec13/verify-combined.log) ·
 [Tests](../.zig-cache/bench/under80-dec13/tests.log)
 
+### Reusing RNG wait timing in WarioWare – Twisted!
+
+The reported 0.73× result did not reproduce at `8fff0f5`. A fresh
+3,000-frame boot with the shared emibios ran at 2,742 FPS against
+2,891 FPS in mGBA. The Thumb loop at `0x0800130C` and its RNG helper
+at `0x08001424` still accounted for 406 of 695 guest-attributed
+samples. The ROM, save setup and input schedule were the same for
+each Zaza comparison.
+
+The RNG batch now keeps the timing of a completed iteration in
+the frame's Thumb cache when the instructions, live CPU inputs and
+cartridge fetch state allow another identical iteration. On a hit
+it samples the flag, folds the seed updates and commits the final
+stack value before the next device event. The existing checks for
+ROM code and memory aliases still apply. Literal and table accesses that
+can reach cartridge GPIO return to timed execution.
+
+In five alternating runs, the initial cache raised throughput from
+2,776 to 2,906 FPS (+4.7%). In the separate standard comparison it
+ran at 2,913 FPS against 2,902 FPS in mGBA.
+
+The retained version also uses verified timing when only one complete
+iteration fits before the next device event. The cold path still
+requires enough time to run an actual iteration and measure it.
+Five rotated runs per build gave 2,758 FPS for stock, 2,916 FPS for
+the initial cache and 3,094 FPS for the retained change (+12.2% over
+stock). The standard benchmark gave 3,093 FPS against 2,897 FPS in
+mGBA, with Zaza ahead in all three pairs. Retired host instructions
+fell from 25.07 to 21.68 billion (13.5%). All 69 Thumb tests passed,
+including reuse with enough room for exactly one iteration and a
+fallback when that iteration would reach the event. All 30 frame
+checkpoints, the final BMP and the full WAV matched stock on
+Twisted!, Jurassic Park III and Spyro Orange.
+
+Five warmed pairs per control measured −1.58% on Jurassic Park III,
+−1.42% on Metroid – Zero Mission, and −0.45% on Spyro Orange.
+
+[Stock comparison](../.zig-cache/bench/wario-twisted/baseline.log) ·
+[Profile](../.zig-cache/bench/wario-twisted/profile-stock.log) ·
+[Initial cache timings](../.zig-cache/bench/wario-twisted/cached-windows.log) ·
+[Rotated timings](../.zig-cache/bench/wario-twisted/short-windows.log) ·
+[Final mGBA comparison](../.zig-cache/bench/wario-twisted/short-mgba.log) ·
+[Retired instructions](../.zig-cache/bench/wario-twisted/retired.log) ·
+[Warmed controls](../.zig-cache/bench/wario-twisted/warmed-controls.log) ·
+[Output checks](../.zig-cache/bench/wario-twisted/verify.log) ·
+[Thumb tests](../.zig-cache/bench/wario-twisted/short-tests.log)
+
 ## RAM waits and BIOS halfword fills in Drake & Josh and Paws & Claws
 
 Profiled fresh 3,000-frame openings on `f119732`. Drake & Josh

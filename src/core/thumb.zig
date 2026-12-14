@@ -562,11 +562,12 @@ inline fn streamStatusRead(self: *Cpu, bus: anytype, op: u16, elapsed: u64, rema
 /// RAM operands can change on every visit. An access that can observe devices,
 /// a complex control transfer or an unsupported opcode stays queued for step.
 pub fn runRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
-    return runRomThumbToBackedge(self, bus, code, limit, deadline, false);
+    var rng: RngWaitCache = .{};
+    return runRomThumbToBackedge(self, bus, code, limit, deadline, &rng, false);
 }
 
 /// Optionally hand control back to the machine at a loop entry with a coherent pipeline.
-pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool) ThumbRun {
+pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, rng: *RngWaitCache, comptime probe: bool) ThumbRun {
     var total: ThumbRun = .{};
     while (true) {
         const part = streamRomThumb(self, bus, code, limit - total.steps, deadline - total.cycles, probe, false);
@@ -576,7 +577,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
         total.backedge = part.backedge;
         if (part.loop_candidate == 0) return total;
         if (part.loop_candidate == rng_wait_candidate) {
-            const extra = repeatRngWait(self, bus, code, limit - total.steps, deadline - total.cycles);
+            const extra = repeatRngWait(self, bus, code, limit - total.steps, deadline - total.cycles, rng);
             total.steps += extra.steps;
             total.cycles += extra.cycles;
             total.edge_cycles = extra.edge_cycles;
@@ -646,6 +647,28 @@ const rng_advance = [_]u16{
 };
 const rng_multiplier: u16 = 109;
 
+pub const RngWaitCache = struct {
+    key: u32 = 0,
+    entry: Entry = undefined,
+
+    const Entry = struct {
+        waitcnt: u16,
+        stack_region: u8,
+        fifo: timing.CartridgePrefetch,
+        latch: u32,
+        nonsequential: bool,
+        rom_data: ?u32,
+        registers: [3]u32,
+        cpsr: u32,
+        link: u32,
+        cycles: u64,
+        bus_cycles: u64,
+        internal: u64,
+        rom_cycles: u64,
+        iwram: u64,
+    };
+};
+
 inline fn startsRngWait(rom: []const u8, pc: u32) bool {
     const offset = pc -% @import("bus.zig").rom_base;
     if (offset >= 0x0200_0000 or offset + 8 > rom.len) return false;
@@ -662,12 +685,14 @@ fn thumbCodeMatches(rom: []const u8, offset: u32, comptime expected: []const u16
 }
 
 /// Fold a wait that writes its updated random seed and an indexed ROM word every iteration.
-noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64) ThumbRun {
+noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, cache: *RngWaitCache) ThumbRun {
     const steps = 2 + rng_wait_tail.len + rng_advance.len;
     const rom_base = @TypeOf(bus.*).rom_base;
     const pc = self.instruction_address;
     const offset = pc -% rom_base;
-    if (limit < 2 * steps or deadline < 256 or bus.rom.len < 0x40000 or
+    const cached = cache.key == pc;
+    if (limit < steps or (if (cached) deadline <= cache.entry.cycles else limit < 2 * steps or deadline < 256) or
+        bus.rom.len < 0x40000 or
         bus.matrix != null or bus.observed_read != null or bus.immediate_dma_at != null or
         bus.dma_active or bus.rtcMinuteIrqEnabled() or offset >= 0x0200_0000 or
         !thumbCodeMatches(bus.rom, offset + 4, &rng_wait_tail)) return .{};
@@ -685,6 +710,8 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
     const increment_literal = thumbLiteralAddress(target + 12, rng_advance[4]) -% rom_base;
     if (@max(flag_literal, seed_literal, increment_literal) >= 0x0200_0000 or
         @max(flag_literal, seed_literal, increment_literal) + 4 > bus.rom.len) return .{};
+    if (bus.gpioRegister(rom_base + flag_literal) or bus.gpioRegister(rom_base + seed_literal) or
+        bus.gpioRegister(rom_base + increment_literal)) return .{};
     const flag_addr = std.mem.readInt(u32, bus.rom[flag_literal..][0..4], .little);
     const seed_addr = std.mem.readInt(u32, bus.rom[seed_literal..][0..4], .little);
     const increment: u16 = @truncate(std.mem.readInt(u32, bus.rom[increment_literal..][0..4], .little));
@@ -696,9 +723,20 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
     if (seed == flag or std.mem.readInt(u16, flag, .little) != 0 or
         @intFromPtr(seed) & ~@as(usize, 3) == @intFromPtr(stack) or
         @intFromPtr(flag) & ~@as(usize, 3) == @intFromPtr(stack)) return .{};
-    const next_seed = std.mem.readInt(u16, seed, .little) *% rng_multiplier +% increment;
+    const state_before = std.mem.readInt(u16, seed, .little);
+    const stack_region: u8 = @truncate(stack_addr >> 24);
+    const entry = &cache.entry;
+    if (cached and entry.waitcnt == bus.waitcnt and entry.stack_region == stack_region and
+        entry.nonsequential == bus.next_fetch_nonsequential and entry.latch == bus.prefetch_word and
+        entry.rom_data == bus.next_rom_data_address and std.meta.eql(entry.fifo, bus.cartridge_prefetch) and
+        self.cpsr == entry.cpsr and self.readRegister(link_register) == entry.link and
+        std.mem.eql(u32, self.registers[0..3], &entry.registers))
+    {
+        return applyRngWait(self, bus, seed, stack, state_before, increment, @min(limit / steps, (deadline - 1) / entry.cycles), entry);
+    }
+    if (limit < 2 * steps or deadline < 256) return .{};
+    const next_seed = state_before *% rng_multiplier +% increment;
     if (bus.gpioRegister(rom_base + 4 * @as(u32, next_seed))) return .{};
-
     const fifo = bus.cartridge_prefetch;
     const nonsequential = bus.next_fetch_nonsequential;
     const latch = bus.prefetch_word;
@@ -707,14 +745,46 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
     const before_internal = self.internal_cycles;
     const before_rom = bus.rom_fetch_cycles;
     const before_iwram = bus.iwram_data_cycles;
+    const registers = self.registers[0..3].*;
+    const cpsr = self.cpsr;
+    const link = self.readRegister(link_register);
     var run = streamRomThumb(self, bus, code, steps, deadline, false, false);
     if (run.steps != steps or run.edge_cycles != 0 or self.instruction_address != pc or
         bus.next_fetch_nonsequential != nonsequential or bus.prefetch_word != latch or
         bus.next_rom_data_address != rom_data or !std.meta.eql(bus.cartridge_prefetch, fifo)) return run;
 
-    // Each table lookup is aligned in the same wait-state window. GPIO reads need the ordinary path.
+    const measured: RngWaitCache.Entry = .{
+        .waitcnt = bus.waitcnt,
+        .stack_region = stack_region,
+        .fifo = fifo,
+        .latch = latch,
+        .nonsequential = nonsequential,
+        .rom_data = rom_data,
+        .registers = self.registers[0..3].*,
+        .cpsr = self.cpsr,
+        .link = self.readRegister(link_register),
+        .cycles = run.cycles,
+        .bus_cycles = bus.bus_cycles - before,
+        .internal = self.internal_cycles - before_internal,
+        .rom_cycles = bus.rom_fetch_cycles - before_rom,
+        .iwram = bus.iwram_data_cycles - before_iwram,
+    };
+    if (std.mem.eql(u32, &registers, &measured.registers) and cpsr == measured.cpsr and link == measured.link) {
+        cache.key = pc;
+        entry.* = measured;
+    }
     const capacity = @min((limit - steps) / steps, (deadline - 1 - run.cycles) / run.cycles);
-    var state = next_seed;
+    const extra = applyRngWait(self, bus, seed, stack, next_seed, increment, capacity, &measured);
+    run.steps += extra.steps;
+    run.cycles += extra.cycles;
+    return run;
+}
+
+/// Each table lookup uses the same wait-state window. A GPIO access stays timed.
+fn applyRngWait(self: *Cpu, bus: anytype, seed: *[2]u8, stack: *[4]u8, initial: u16, increment: u16, capacity: usize, measured: *const RngWaitCache.Entry) ThumbRun {
+    const steps = 2 + rng_wait_tail.len + rng_advance.len;
+    const rom_base = @TypeOf(bus.*).rom_base;
+    var state = initial;
     var count: usize = 0;
     for (0..capacity) |_| {
         const next = state *% rng_multiplier +% increment;
@@ -722,20 +792,19 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
         state = next;
         count += 1;
     }
-    if (count == 0) return run;
+    if (count == 0) return .{};
 
     const word_offset = 4 * @as(u32, state);
     std.mem.writeInt(u16, seed, state, .little);
     stack.* = bus.rom[word_offset..][0..4].*;
-    const internal = (self.internal_cycles - before_internal) * count;
+    const internal = measured.internal * count;
     self.internal_cycles += internal;
     bus.cpu_internal_cycles += internal;
-    bus.bus_cycles += (bus.bus_cycles - before) * count;
-    bus.rom_fetch_cycles += (bus.rom_fetch_cycles - before_rom) * count;
-    bus.iwram_data_cycles += (bus.iwram_data_cycles - before_iwram) * count;
-    run.steps += steps * count;
-    run.cycles += run.cycles * count;
-    return run;
+    bus.bus_cycles += measured.bus_cycles * count;
+    bus.rom_fetch_cycles += measured.rom_cycles * count;
+    bus.iwram_data_cycles += measured.iwram * count;
+    bus.dma_bus_word = null;
+    return .{ .steps = steps * count, .cycles = measured.cycles * count };
 }
 
 test "Thumb RNG waits preserve stack writes and cartridge timing" {
@@ -774,8 +843,29 @@ test "Thumb RNG waits preserve stack writes and cartridge timing" {
         bus.advanceWithinDisplayInterval(run.cycles);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, bus.*);
-        const folded = repeatRngWait(&machine.cpu, bus, bus.codeMapping(.rom), steps, reference.elapsed_cycles + 1);
+        var rng: RngWaitCache = .{};
+        const folded = repeatRngWait(&machine.cpu, bus, bus.codeMapping(.rom), steps, reference.elapsed_cycles + 1, &rng);
         try std.testing.expectEqual(steps, folded.steps);
+        try std.testing.expectEqual(pc, rng.key);
+        var uncached: RngWaitCache = .{};
+        var control = machine;
+        const warm = repeatRngWait(&machine.cpu, bus, bus.codeMapping(.rom), steps, reference.elapsed_cycles + 1, &rng);
+        const cold = repeatRngWait(&control.cpu, &control.bus, control.bus.codeMapping(.rom), steps, reference.elapsed_cycles + 1, &uncached);
+        try std.testing.expectEqual(steps, warm.steps);
+        try std.testing.expectEqualDeep(cold, warm);
+        try std.testing.expectEqualDeep(control.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(control.bus, bus.*);
+        const iteration_cycles = rng.entry.cycles;
+        const iteration_steps = caller.len + rng_advance.len;
+        const edge = repeatRngWait(&machine.cpu, bus, bus.codeMapping(.rom), iteration_steps, iteration_cycles, &rng);
+        try std.testing.expectEqual(0, edge.steps);
+        const timed = streamRomThumb(&control.cpu, &control.bus, control.bus.codeMapping(.rom), iteration_steps, iteration_cycles + 1, false, false);
+        const single = repeatRngWait(&machine.cpu, bus, bus.codeMapping(.rom), iteration_steps, iteration_cycles + 1, &rng);
+        try std.testing.expectEqual(iteration_steps, single.steps);
+        try std.testing.expectEqual(iteration_cycles, single.cycles);
+        try std.testing.expectEqualDeep(timed, single);
+        try std.testing.expectEqualDeep(control.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(control.bus, bus.*);
     }
 }
 
@@ -989,6 +1079,7 @@ pub const PollCache = struct {
 
     // The frame runner sets the VBlank boundary. An isolated batch stays within one edge.
     frame_end: u64 = 0,
+    rng_wait: RngWaitCache = .{},
     // Most frames visit few slots. Only the PC tags need initialization.
     pcs: [slot_count]u32 = @splat(0),
     // Thumb PCs are even. Bit zero marks a literal-load path proven to end before a back edge.
