@@ -52,6 +52,7 @@ pub const Cache = struct {
     blocks: @import("blocks.zig").Store = .{},
     code: [*]u32,
     used: usize = 0,
+    published: [4096]u32 = @splat(0),
     disabled: bool = false,
 
     pub fn init() ?Cache {
@@ -147,9 +148,18 @@ pub const Cache = struct {
     }
 
     pub fn publish(c: *Cache, code: []const u32) ?[*]u32 {
+        // Patched guest blocks can lower to the same native body. The hash
+        // only selects a candidate. Compare every word before reusing it.
+        const index = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(code)) % c.published.len;
+        const end = c.published[index];
+        if (end != 0 and end >= code.len) {
+            const previous = c.code[end - code.len .. end];
+            if (std.mem.eql(u32, previous, code)) return previous.ptr;
+        }
         if (c.used + code.len > capacity / 4) {
             // No generated calls are active during discovery.
             @memset(&c.tags, 0);
+            @memset(&c.published, 0);
             for (&c.traces) |*pair| for (pair) |*t| {
                 t.length = 0;
             };
@@ -164,20 +174,29 @@ pub const Cache = struct {
             return null;
         }
         c.used += dest.len;
+        c.published[index] = @intCast(c.used);
         return dest.ptr;
     }
 };
 
-test "recycling the native arena invalidates both Thumb loop tables" {
+test "recycling the native arena invalidates published bodies and both Thumb loop tables" {
     if (!@import("target.zig").supported) return error.SkipZigTest;
     const cache = try std.testing.allocator.create(Cache);
     defer std.testing.allocator.destroy(cache);
     cache.* = Cache.init() orelse return error.CannotMapNativeCode;
     defer cache.deinit();
+    const body = [_]u32{ 0xd503201f, 0xd65f03c0 };
+    const first = cache.publish(&body) orelse return error.CannotPublishNativeCode;
+    const second = cache.publish(&body) orelse return error.CannotPublishNativeCode;
+    try std.testing.expect(first == second);
+    try std.testing.expectEqual(body.len, cache.used);
     cache.thumb_loops[1].len = 16;
     cache.conditional_loops[2].len = 18;
     cache.used = capacity / 4;
     _ = cache.publish(&.{0xd65f03c0}) orelse return error.CannotPublishNativeCode;
+    const fresh = cache.publish(&body) orelse return error.CannotPublishNativeCode;
+    try std.testing.expect(fresh == cache.code + 1);
+    try std.testing.expectEqualSlices(u32, &body, fresh[0..body.len]);
     try std.testing.expectEqual(@as(usize, 0), cache.thumb_loops[1].len);
     try std.testing.expectEqual(@as(usize, 0), cache.conditional_loops[2].len);
 }
