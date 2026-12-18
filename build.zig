@@ -1,6 +1,7 @@
 const std = @import("std");
 const Build = std.Build;
 const Module = Build.Module;
+const notice_files = .{ "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES" };
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
@@ -104,7 +105,9 @@ fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) v
     const package = b.addWriteFiles();
     _ = package.addCopyFile(wasm.getEmittedBin(), "zaza.wasm");
     _ = package.addCopyFile(b.path("src/web/zaza.mjs"), "zaza.mjs");
-    _ = package.addCopyFile(b.path("THIRD_PARTY_NOTICES"), "THIRD_PARTY_NOTICES");
+    inline for (notice_files) |file| {
+        _ = package.addCopyFile(b.path(file), file);
+    }
     const files = package.getDirectory();
     b.addNamedLazyPath("web", files);
     const player = b.addWriteFiles();
@@ -120,8 +123,10 @@ fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) v
 }
 
 fn installNotices(b: *Build, parser: *Build.Dependency) *Build.Step {
-    const notices = b.step("notices", "Install dependency license notices");
-    notices.dependOn(&b.addInstallFile(b.path("THIRD_PARTY_NOTICES"), "share/licenses/THIRD_PARTY_NOTICES").step);
+    const notices = b.step("notices", "Install project and dependency license notices");
+    inline for (notice_files) |file| {
+        notices.dependOn(&b.addInstallFile(b.path(file), "share/licenses/" ++ file).step);
+    }
     const licence = b.addInstallFile(parser.path("LICENCE"), "share/licenses/ini/LICENCE");
     notices.dependOn(&licence.step);
     return notices;
@@ -218,7 +223,9 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     inline for (.{ "Info.plist", "Resources/Zaza.icns" }, .{ "Info.plist", "Zaza.icns" }) |dest, source| {
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/" ++ source), bundle ++ dest).step);
     }
-    desktop.dependOn(&b.addInstallFile(b.path("THIRD_PARTY_NOTICES"), bundle ++ "Resources/licenses/THIRD_PARTY_NOTICES").step);
+    inline for (notice_files) |file| {
+        desktop.dependOn(&b.addInstallFile(b.path(file), bundle ++ "Resources/licenses/" ++ file).step);
+    }
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
