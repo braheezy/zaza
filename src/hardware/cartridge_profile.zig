@@ -126,7 +126,7 @@ pub fn advanceWarsLoop(comptime profile: Profile, cpu: *const Cpu, bus: *const B
 
     const callback = bus.iwramWord(regs[4]);
     const steps: u8, const cycles: u8 = switch (profile) {
-        .advance_wars_usa => if (callback == 0x0803_83cd)
+        .advance_wars_usa => if (callback == 0x0803_83cd or callback == 0x0803_8539)
             .{ 29, 141 }
         else
             return null,

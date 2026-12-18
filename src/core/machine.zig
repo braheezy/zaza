@@ -4272,6 +4272,10 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
 }
 
 test "Advance Wars poll periods preserve stack writes and yields around HBlank DMA" {
+    for ([_]u32{ 0x0803_83cd, 0x0803_8539 }) |callback| try checkAdvanceWarsPoll(callback);
+}
+
+fn checkAdvanceWarsPoll(callback: u32) !void {
     const std = @import("std");
     const rom = try std.testing.allocator.alloc(u8, 0x7b400);
     defer std.testing.allocator.free(rom);
@@ -4279,6 +4283,8 @@ test "Advance Wars poll periods preserve stack writes and yields around HBlank D
     const parts = [_]struct { offset: usize, words: []const u16 }{
         .{ .offset = 0x383cc, .words = &.{ 0xb510, 0x4c0c, 0x7820, 0x2800, 0xd111 } },
         .{ .offset = 0x383fa, .words = &.{ 0xbc10, 0xbc01, 0x4700, 0x4434, 0x0300 } },
+        .{ .offset = 0x38538, .words = &.{ 0xb510, 0x4c0f, 0x7820, 0x2800, 0xd116 } },
+        .{ .offset = 0x38570, .words = &.{ 0xbc10, 0xbc01, 0x4700, 0, 0x4434, 0x0300 } },
         .{ .offset = 0x387de, .words = &.{ 0x6820, 0x2800, 0xd001, 0xf042, 0xfe02, 0xf000, 0xf806, 0xe7f7 } },
         .{ .offset = 0x387f8, .words = &.{ 0xb500, 0x4806, 0x8801, 0x4a06, 0x1c10, 0x4388, 0x210f, 0x4008, 0x280f, 0xd101 } },
         .{ .offset = 0x38810, .words = &.{ 0xbc01, 0x4700, 0x0130, 0x0400, 0x03ff, 0 } },
@@ -4308,7 +4314,7 @@ test "Advance Wars poll periods preserve stack writes and yields around HBlank D
     const stack = registers[13];
     initial.bus.writeData(u32, stack, registers[14]);
     initial.bus.writeData(u32, stack - 4, registers[4]);
-    initial.bus.writeData(u32, registers[4], 0x0803_83cd);
+    initial.bus.writeData(u32, registers[4], callback);
     initial.bus.iwram[0x4434] = 1;
     initial.bus.pressed_buttons = 1;
     initial.bus.waitcnt = 0x45b7;

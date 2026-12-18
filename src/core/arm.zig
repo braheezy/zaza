@@ -665,7 +665,8 @@ const IwramBatchChecks = packed struct(u8) {
     masked_texture: bool = false,
     unrolled_voices: bool = false,
     pcm: bool = false,
-    padding: u3 = 0,
+    sprite_attributes: bool = false,
+    padding: u2 = 0,
 };
 
 const iwram_batch_checks = blk: {
@@ -684,7 +685,10 @@ const iwram_batch_checks = blk: {
         if (key & iwramBatchKey(channel_mix.mixer_load_mask) == iwramBatchKey(channel_mix.mixer_load))
             check.standard = true;
     }
+    checks[iwramBatchKey(@import("arm_packed_audio.zig").feedback_entry)].packed_audio = true;
     checks[iwramBatchKey(@import("arm_packed_audio.zig").entry)].packed_audio = true;
+    checks[iwramBatchKey(@import("arm_sprite_attributes.zig").promote_entry)].sprite_attributes = true;
+    checks[iwramBatchKey(@import("arm_sprite_attributes.zig").entry)].sprite_attributes = true;
     for (pack.masked_texture_entries) |entry| checks[iwramBatchKey(entry)].masked_texture = true;
     checks[iwramBatchKey(channel_mix.unrolled_voices_entry)].unrolled_voices = true;
     checks[iwramBatchKey(@import("arm_fractional_pcm.zig").signed_pcm_entry)].pcm = true;
@@ -792,6 +796,25 @@ noinline fn runMappedArmLoop(
             if (region != .iwram) break :iwram_batch;
             const checks = iwram_batch_checks[iwramBatchKey(queue[0])];
             if (@as(u8, @bitCast(checks)) == 0) break :iwram_batch;
+            const sprite = @import("arm_sprite_attributes.zig");
+            if (unbanked and checks.sprite_attributes and queue[0] == sprite.promote_entry) {
+                const promoted = sprite.promote(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += promoted.steps;
+                run.cycles += promoted.cycles;
+                if (promoted.steps != 0) continue;
+            }
+            if (unbanked and checks.sprite_attributes and queue[0] == sprite.entry) {
+                const packed_sprite = sprite.packVisible(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += packed_sprite.steps;
+                run.cycles += packed_sprite.cycles;
+                if (packed_sprite.steps != 0) continue;
+            }
+            if (unbanked and checks.packed_audio and queue[0] == packed_audio.feedback_entry) {
+                const mixed = packed_audio.feedback(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                run.steps += mixed.steps;
+                run.cycles += mixed.cycles;
+                if (mixed.steps != 0) continue;
+            }
             if (unbanked and checks.packed_audio and packed_audio.starts(queue)) {
                 const mixed = packed_audio.mix(.iwram, self, bus, &queue, limit - run.steps, budget - run.cycles);
                 run.steps += mixed.steps;

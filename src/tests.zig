@@ -66,6 +66,7 @@ test {
     _ = @import("core/jit/tests.zig");
     _ = @import("core/arm_channel_mix.zig");
     _ = @import("core/arm_packed_audio.zig");
+    _ = @import("core/arm_sprite_attributes.zig");
 }
 
 test "native host observes work RAM before and after a hooked guest store" {
