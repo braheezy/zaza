@@ -20,6 +20,7 @@ Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11�
 
 | Opening | Finding |
 | --- | --- |
+| Advance Wars and Catwoman | Batching the stereo variant of the packed ARM mixer at `0x03000C44` raised Advance Wars from 2,971 to 3,178 FPS against mGBA’s 3,618 over 3,000 boot frames. Three alternating runs per build against ac1f813 put Catwoman at 3,321 → 3,355 FPS and Drome Racers at 2,105 → 2,116 FPS. The final framebuffer and full stereo WAV matched stock for Advance Wars and Catwoman. |
 | Drome Racers | Reusing byte-identical native code in the thread-local JIT arena cut instruction-cache invalidation from 65 samples to 1 in four-second host profiles. Over 3,000 boot frames, median throughput rose from 2,099 to 2,199 FPS against 2,320 for mGBA. All three alternating pairs beat b08b39a. The final framebuffer and full WAV matched. Catwoman gained 1.0%, Mario Golf 2.3%, and Madden NFL 2004 and Famicom Mini Zelda changed by less than 0.4%. |
 | Bomberman Max 2 – Red Advance and FIFA Soccer 2005 | Folding the counter wait and decoding the halfword fill's registers brought the openings to 162% and 116% of mGBA. [Profiles and timings](performance-experiments-archive.md#thumb-counter-waits-and-halfword-fills-in-bomberman-max-2-and-fifa-soccer-2005) |
 | WarioWare – Twisted! | Reusing verified RNG wait timing across device intervals improved the opening by 12.2% against stock and brought it to 106.8% of mGBA. [Profile, timings and checks](performance-experiments-archive.md#reusing-rng-wait-timing-in-warioware--twisted) |
