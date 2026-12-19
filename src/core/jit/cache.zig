@@ -147,7 +147,9 @@ pub const Cache = struct {
         return true;
     }
 
-    pub fn publish(c: *Cache, code: []const u32) ?[*]u32 {
+    pub fn publish(c: *Cache, words: []const u32) ?[*]u32 {
+        var buffer: @import("target.zig").Code = .{};
+        const code = buffer.lower(words) orelse return null;
         // Patched guest blocks can lower to the same native body. The hash
         // only selects a candidate. Compare every word before reusing it.
         const index = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(code)) % c.published.len;
@@ -185,18 +187,20 @@ test "recycling the native arena invalidates published bodies and both Thumb loo
     defer std.testing.allocator.destroy(cache);
     cache.* = Cache.init() orelse return error.CannotMapNativeCode;
     defer cache.deinit();
-    const body = [_]u32{ 0xd503201f, 0xd65f03c0 };
+    const body = [_]u32{ 0x52800000, 0xd65f03c0 };
     const first = cache.publish(&body) orelse return error.CannotPublishNativeCode;
+    const size = cache.used;
     const second = cache.publish(&body) orelse return error.CannotPublishNativeCode;
     try std.testing.expect(first == second);
-    try std.testing.expectEqual(body.len, cache.used);
+    try std.testing.expectEqual(size, cache.used);
     cache.thumb_loops[1].len = 16;
     cache.conditional_loops[2].len = 18;
     cache.used = capacity / 4;
     _ = cache.publish(&.{0xd65f03c0}) orelse return error.CannotPublishNativeCode;
+    const start = cache.used;
     const fresh = cache.publish(&body) orelse return error.CannotPublishNativeCode;
-    try std.testing.expect(fresh == cache.code + 1);
-    try std.testing.expectEqualSlices(u32, &body, fresh[0..body.len]);
+    try std.testing.expect(fresh == cache.code + start);
+    try std.testing.expectEqual(size, cache.used - start);
     try std.testing.expectEqual(@as(usize, 0), cache.thumb_loops[1].len);
     try std.testing.expectEqual(@as(usize, 0), cache.conditional_loops[2].len);
 }

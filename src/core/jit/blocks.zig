@@ -1,4 +1,4 @@
-//! Thread-owned AArch64 blocks for ARM and Thumb in immutable BIOS and cartridge memory.
+//! Thread-owned native blocks for ARM and Thumb in immutable BIOS and cartridge memory.
 //! Native tails jump to validated successors. Compilation and arena reuse happen off-stack.
 const std = @import("std");
 const Machine = @import("../machine.zig");
@@ -151,32 +151,16 @@ fn terminal(word: u32, is_thumb: bool) bool {
         word & 0x0ffffff0 == 0x012fff10 or (word >> 25 & 7 == 4 and word & 0x00108000 == 0x00108000);
 }
 
-const Builder = struct {
-    code: [64]u32 = undefined,
-    len: usize = 0,
-
-    fn put(b: *Builder, value: u32) void {
-        b.code[b.len] = value;
-        b.len += 1;
-    }
-    fn constant(b: *Builder, reg: u5, value: u64) void {
-        b.put(0xd2800000 | (@as(u32, @truncate(value & 0xffff)) << 5) | reg);
-        inline for (1..4) |i| {
-            const part: u32 = @truncate((value >> (16 * i)) & 0xffff);
-            if (part != 0) b.put(0xf2800000 | (@as(u32, i) << 21) | (part << 5) | reg);
-        }
-    }
-    fn call(b: *Builder, function: anytype) void {
-        b.constant(16, @intFromPtr(function));
-        b.put(0xd63f0200); // BLR x16
-    }
+const target = @import("target.zig");
+const Builder = switch (target.backend) {
+    .x86_64 => @import("x86_64.zig").Block,
+    else => @import("aarch64.zig").Block,
 };
 
 fn compile(s: *Store, e: *Entry, bytes: []const u8, is_thumb: bool) bool {
     const width: usize = if (is_thumb) 2 else 4;
     var b: Builder = .{};
-    b.put(0xa9bf7bf3); // STP x19,x30,[sp,#-16]!
-    b.put(0xaa0003f3); // MOV x19,x0 (context)
+    b.start();
     var leaf: groups.Lowering = .{};
     leaf.compile(&e.group, bytes, is_thumb);
     // Enter native code for arithmetic, or follow its exits through a branch.
@@ -188,41 +172,27 @@ fn compile(s: *Store, e: *Entry, bytes: []const u8, is_thumb: bool) bool {
     }
     var guard: ?usize = null;
     if (e.group.count != 0) {
-        b.constant(1, @intFromPtr(e));
-        b.call(&grouped);
-        guard = b.len;
-        b.put(0); // CBZ w0,return
+        b.invoke(&grouped, @intFromPtr(e));
+        guard = b.guardExit();
     }
     // One ordinary instruction can end the group with a load, store, branch or ISA exchange.
     var n: usize = e.group.count;
     if ((n + 2) * width <= bytes.len) {
         const off = n * width;
         const word: u32 = if (is_thumb) std.mem.readInt(u16, bytes[off..][0..2], .little) else std.mem.readInt(u32, bytes[off..][0..4], .little);
-        b.put(0xaa1303e0); // MOV x0,x19
-        b.constant(1, word);
-        b.call(if (is_thumb) thumb_steps[word >> 6] else arm_steps[word >> 20 & 255]);
+        b.invoke(if (is_thumb) thumb_steps[word >> 6] else arm_steps[word >> 20 & 255], word);
         n += 1;
     }
-    b.put(0xaa1303e0);
-    b.constant(1, @intFromPtr(e));
-    b.call(&successor);
-    b.put(0xaa0003f0); // MOV x16,x0
-    b.put(0xaa1303e0);
-    b.put(0xa8c17bf3); // LDP x19,x30,[sp],#16
-    b.put(0xb4000050); // CBZ x16,return
-    b.put(0xd61f0200); // BR x16 (tail-link)
-    b.put(0xd65f03c0);
-    if (guard) |i| {
-        b.code[i] = 0x34000000 | (@as(u32, @intCast(b.len - i)) << 5);
-        b.put(0xa8c17bf3);
-        b.put(0xd65f03c0);
-    }
+    b.invoke(&successor, @intFromPtr(e));
+    b.finish(guard);
+    var buffer: target.Code = .{};
+    const native = if (leaf.len == 0) &[_]u32{} else buffer.lower(leaf.code[0..leaf.len]) orelse return false;
     const arena = s.code orelse zaza_jit_alloc(arena_bytes) orelse {
         s.disabled = true;
         return false;
     };
     s.code = arena;
-    if (s.used + b.len + leaf.len > arena_bytes / 4) {
+    if (s.used + b.len + native.len > arena_bytes / 4) {
         // No generated function is on the stack during compilation.
         for (s.entries.?) |*slot| slot.* = .{};
         s.used = 0;
@@ -234,14 +204,14 @@ fn compile(s: *Store, e: *Entry, bytes: []const u8, is_thumb: bool) bool {
         return false;
     }
     s.used += b.len;
-    if (leaf.len != 0) {
+    if (native.len != 0) {
         const leaf_code = arena + s.used;
-        if (!zaza_jit_publish(leaf_code, &leaf.code, leaf.len * 4, arena, arena_bytes)) {
+        if (!zaza_jit_publish(leaf_code, native.ptr, native.len * 4, arena, arena_bytes)) {
             s.disabled = true;
             return false;
         }
         e.group.body = @ptrCast(leaf_code);
-        s.used += leaf.len;
+        s.used += native.len;
     }
     @memcpy(e.bytes[0 .. (n + 1) * width], bytes[0 .. (n + 1) * width]);
     e.n = @intCast(n);

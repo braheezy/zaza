@@ -207,3 +207,49 @@ fn Builder(comptime max_words: usize) type {
         }
     };
 }
+
+pub const Block = struct {
+    code: [64]u32 = undefined,
+    len: usize = 0,
+
+    fn put(b: *Block, value: u32) void {
+        b.code[b.len] = value;
+        b.len += 1;
+    }
+    fn constant(b: *Block, reg: u5, value: u64) void {
+        b.put(0xd2800000 | (@as(u32, @truncate(value & 0xffff)) << 5) | reg);
+        inline for (1..4) |i| {
+            const part: u32 = @truncate((value >> (16 * i)) & 0xffff);
+            if (part != 0) b.put(0xf2800000 | (@as(u32, i) << 21) | (part << 5) | reg);
+        }
+    }
+
+    pub fn start(b: *Block) void {
+        b.put(0xa9bf7bf3); // STP x19,x30,[sp,#-16]!
+        b.put(0xaa0003f3); // MOV x19,x0 (context)
+
+    }
+    pub fn invoke(b: *Block, function: anytype, arg: usize) void {
+        b.put(0xaa1303e0);
+        b.constant(1, arg);
+        b.constant(16, @intFromPtr(function));
+        b.put(0xd63f0200);
+    }
+    pub fn guardExit(b: *Block) usize {
+        b.put(0);
+        return b.len - 1;
+    }
+    pub fn finish(b: *Block, guard: ?usize) void {
+        b.put(0xaa0003f0); // MOV x16,x0
+        b.put(0xaa1303e0);
+        b.put(0xa8c17bf3); // LDP x19,x30,[sp],#16
+        b.put(0xb4000050); // CBZ x16,return
+        b.put(0xd61f0200); // BR x16 (tail-link)
+        b.put(0xd65f03c0);
+        if (guard) |i| {
+            b.code[i] = 0x34000000 | (@as(u32, @intCast(b.len - i)) << 5);
+            b.put(0xa8c17bf3);
+            b.put(0xd65f03c0);
+        }
+    }
+};
