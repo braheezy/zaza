@@ -40,6 +40,7 @@ test {
     _ = @import("desktop/motion_tilt.zig");
     _ = @import("desktop/controller_gestures.zig");
     _ = @import("desktop/gameplay_input.zig");
+    _ = @import("desktop/game_session.zig");
     _ = @import("desktop/run_ahead.zig");
     _ = @import("desktop/windows/keyboard_window.zig");
     _ = @import("state/state_file.zig");

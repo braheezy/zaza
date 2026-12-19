@@ -2,7 +2,7 @@ const std = @import("std");
 const Named = @import("../../state/named_states.zig");
 const Store = @import("../../state/state_file.zig");
 
-pub const Choice = struct { action: enum { create, load, load_slot, rename, delete }, row: usize, name: []const u8 };
+pub const Choice = @import("../game_session.zig").StateChoice;
 
 pub fn choose(arena: std.mem.Allocator, io: std.Io, store: Store, game: []const u8, entries: []Named.Entry, recovering: bool) !?Choice {
     var html: std.Io.Writer.Allocating = .init(arena);

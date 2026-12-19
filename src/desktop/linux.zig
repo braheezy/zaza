@@ -10,8 +10,7 @@ const Settings = @import("scoped_settings.zig");
 const Library = @import("../library/linux_library.zig");
 const Menu = @import("linux_settings.zig");
 const AudioSettings = @import("audio_settings.zig");
-const Store = @import("../state/state_file.zig");
-const Cheats = @import("../cheats/cheats.zig");
+const Session = @import("game_session.zig");
 const GameplayInput = @import("gameplay_input.zig");
 const LinuxWeb = @import("windows/linux_web.zig");
 const Playtime = @import("../library/playtime.zig");
@@ -73,8 +72,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
 fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool) !bool {
     const path = game.path;
     const rom = game.rom;
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.Blake3.hash(rom, &digest, .{});
+    const digest = Session.imageHash(rom);
     const settings = Settings.load(digest);
     // Open the sound device while the main thread prepares the cartridge and save file.
     // Playback must stay at a stable address for the entire callback lifetime.
@@ -83,45 +81,36 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     errdefer if (opening) |*task| {
         if (task.await(init.io)) |audio| audio.deinit();
     };
-    const emu = try arena.create(gba.Emulator);
-    const boot = try options.emulatorOptions(init.io, arena);
-    try emu.init(rom, boot);
-    var storage = options.save;
-    if (storage.path == null and (storage.kind orelse emu.saveMemory().kind) != .none) {
-        const dir = try std.fs.path.join(arena, &.{ root, "saves" });
-        try std.Io.Dir.cwd().createDirPath(init.io, dir);
-        storage.path = try std.fmt.allocPrint(arena, "{s}/{x}.sav", .{ dir, &digest });
-    }
-    var save = try storage.open(init.io, arena, emu.saveMemory());
-    defer if (save) |s| s.close(init.io);
-    const states = try Store.init(arena, init.io, try std.fs.path.join(arena, &.{ root, "states" }), emu, emu.saveMemory().kind);
-    const cheat_path = try std.fmt.allocPrint(arena, "{s}/cheats/{x}.json", .{ root, &digest });
-    var cheats = if (std.Io.Dir.cwd().access(init.io, cheat_path, .{})) |_| try loadCheats(init.io, rom, cheat_path) else |err| switch (err) {
-        error.FileNotFound => Cheats.empty(std.heap.page_allocator),
-        else => return err,
-    };
-    defer cheats.deinit();
-    try cheats.patches.rebuild(cheats.arena.allocator(), rom, cheats.active);
+    const session = try Session.create(init.gpa, arena, init.io, .{
+        .rom = rom,
+        .digest = digest,
+        .preferences = &Prefs.user,
+        .options = try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, options),
+        .paths = .{
+            .states = try std.fs.path.join(arena, &.{ root, "states" }),
+            .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
+        },
+    });
+    defer session.deinit(init.io);
+    const saves = try std.fs.path.join(arena, &.{ root, "saves" });
+    _ = try session.openBattery(arena, init.io, saves, options.save.path, null);
+    if (std.Io.Dir.cwd().access(init.io, session.cheat_path, .{})) |_| {
+        try session.loadCheats(init.io, null);
+    } else |err| if (err != error.FileNotFound) return err;
+    try session.setRunAhead(settings.effective(.run_ahead) == 1);
     var modules: Modules = undefined;
     try modules.init(arena, init.io);
     defer modules.deinit(arena);
     const app = &modules.mods.app;
     app.* = .{
-        .run_ahead = if (settings.effective(.run_ahead) == 1) try arena.create(gba.Emulator) else null,
-        .boot = boot,
-        .rom = rom,
-        .states = states,
-        .cheats = &cheats,
-        .cheat_path = cheat_path,
+        .session = session,
         .settings = settings,
-        .digest = digest,
-        .emu = emu,
         .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0),
     };
     if (opening) |*task| {
         app.audio = task.await(init.io);
         opening = null;
-        if (app.audio) |audio| emu.setAudioCapture(&audio.capture);
+        if (app.audio) |audio| session.machine.setAudioCapture(&audio.capture);
     }
     defer if (app.audio) |audio| {
         audio.deinit();
@@ -134,20 +123,10 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         }
     };
     modules.get(.app).run(.main);
-    if (save) |*s| try s.flush(init.io, emu.saveMemory());
+    try session.flush(init.io);
     if (game.hash.len == 40 and Prefs.user.trackPlaytime()) try app.playtime.flush(init.io, root, game.hash[0..40]);
     if (app.failure) |err| return err;
     return app.back;
-}
-
-fn loadCheats(io: std.Io, rom: []const u8, path: []const u8) !Cheats {
-    var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer pool.deinit();
-    const catalog = try @import("../library/catalog.zig").open(io);
-    defer catalog.close();
-    var hash: [40]u8 = undefined;
-    const available = try catalog.available(pool.allocator(), @import("../library/library.zig").fingerprint(rom, &hash));
-    return Cheats.open(std.heap.page_allocator, io, path, .fromRom(rom), available);
 }
 
 const Command = enum { menu, cancel, toggle_pause, save_state, load_state, states, cheats, toggle_mute, library, restart_game, stop_game };
@@ -156,16 +135,9 @@ const App = struct {
     pub const mach_systems = .{ .main, .render };
     back: bool = false,
     playtime: Playtime.Timer = .{},
-    run_ahead: ?*gba.Emulator,
-    boot: gba.Options,
-    rom: []const u8,
-    states: Store,
-    cheats: *Cheats,
-    cheat_path: []const u8,
+    session: *Session,
     paused: bool = false,
-    digest: [32]u8,
     settings: Settings,
-    emu: *gba.Emulator,
     title: [:0]const u8,
     failure: ?anyerror = null,
     audio: ?*Playback = null,
@@ -181,7 +153,7 @@ const App = struct {
         defer core.deinit() catch {};
         _ = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
         defer if (app.renderer) |r| r.deinit();
-        const bindings = Keyboard.effective(app.digest);
+        const bindings = Keyboard.effective(app.session.rom_hash);
         var keys: GameplayInput = .{};
         var pad: @import("linux_gamepad.zig").Listener = .{};
         pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
@@ -251,15 +223,14 @@ const App = struct {
             }
             const controller: GameplayInput.Pad = .{ .buttons = if (focused) pad.sample() else 0 };
             if (!app.paused or step) {
-                try Cheats.Operation.runFrame(app.cheats.active, app.cheats.patches.image, app.emu, keys.sample(controller), keys.sampleCheatButton(controller));
+                try app.session.runFrame(keys.sample(controller), keys.sampleCheatButton(controller));
                 if (app.audio) |audio| audio.publish();
             }
-            if (!app.paused and app.run_ahead != null) {
-                var predicted = keys;
-                @import("run_ahead.zig").preview(app.run_ahead.?, app.emu, app.cheats.active, app.cheats.patches.image, predicted.sample(controller), predicted.sampleCheatButton(controller), &app.frame) catch {
-                    try app.emu.snapshotFrame(&app.frame);
+            if (!app.paused and app.session.run_ahead != null) {
+                app.session.preview(keys, controller, &app.frame) catch {
+                    try app.session.machine.snapshotFrame(&app.frame);
                 };
-            } else try app.emu.snapshotFrame(&app.frame);
+            } else try app.session.machine.snapshotFrame(&app.frame);
             try core.tick(cm, io);
             app.playtime.sample(std.Io.Clock.awake.now(io).nanoseconds, focused and !app.paused);
             deadline += gba.frame_period_ns;
@@ -278,7 +249,7 @@ const App = struct {
             const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
                 if (app.paused) @as([]const u8, "toggle_pause") else "cancel",
                 if (app.paused) @as([]const u8, "Resume") else "Back to Game",
-                if (app.states.occupied[0]) @as([]const u8, "") else "disabled",
+                if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
                 "<button value=states>Manage Save States…</button><button value=cheats>Cheats…</button>",
@@ -292,21 +263,17 @@ const App = struct {
         switch (choice) {
             .cancel, .menu => {},
             .toggle_pause => app.paused = !app.paused,
-            .save_state => try app.states.save(a, io, 0, app.emu),
-            .load_state => try app.states.load(a, io, 0, app.emu),
+            .save_state => try app.session.states.save(a, io, 0, app.session.machine),
+            .load_state => try app.session.states.load(a, io, 0, app.session.machine),
             .toggle_mute => if (app.audio) |audio| {
                 audio.buffer.muted.store(!muted, .monotonic);
             } else return error.AudioDisabledAtLaunch,
             .states => try app.manageStates(io),
             .cheats => {
-                var original = try loadCheats(io, app.rom, app.cheat_path);
-                defer original.deinit();
-                var edited = try @import("windows/cheat_window.zig").edit(a, app.title, original.entries, .fromRom(app.rom)) orelse return false;
+                try app.session.loadCheats(io, null);
+                var edited = try @import("windows/cheat_window.zig").edit(a, app.title, app.session.cheats.entries, app.session.cheatGameId()) orelse return false;
                 errdefer edited.deinit();
-                try edited.patches.rebuild(edited.arena.allocator(), app.rom, edited.active);
-                try edited.save(io, app.cheat_path);
-                app.cheats.deinit();
-                app.cheats.* = edited;
+                try app.session.replaceCheats(io, &edited);
             },
             .library, .stop_game => {
                 app.back = choice == .library;
@@ -315,10 +282,10 @@ const App = struct {
             .restart_game => {
                 const battery = try a.create(gba.SaveMemory);
                 defer a.destroy(battery);
-                battery.* = app.emu.saveMemory().*;
-                try app.emu.init(app.rom, app.boot);
-                app.emu.saveMemory().* = battery.*;
-                if (app.audio) |audio| app.emu.setAudioCapture(&audio.capture);
+                battery.* = app.session.machine.saveMemory().*;
+                try app.session.machine.init(app.session.machine.machine.bus.rom, app.session.boot);
+                app.session.machine.saveMemory().* = battery.*;
+                if (app.audio) |audio| app.session.machine.setAudioCapture(&audio.capture);
                 app.paused = false;
             },
         }
@@ -331,16 +298,11 @@ const App = struct {
             var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer pool.deinit();
             const a = pool.allocator();
-            const entries = try Named.list(a, io, app.states);
-            const choice = try @import("windows/state_manager.zig").choose(a, io, app.states, app.title, entries, false) orelse return;
-            if (choice.action != .create and choice.row >= entries.len) return error.InvalidStateSelection;
-            switch (choice.action) {
-                .create => try Named.create(a, io, app.states, app.emu, choice.name),
-                .rename => try Named.rename(a, io, app.states, entries[choice.row], choice.name),
-                .delete => try Named.remove(a, io, app.states, entries[choice.row]),
-                .load => return Named.load(a, io, app.states, entries[choice.row], app.emu),
-                .load_slot => return error.InvalidStateSelection,
-            }
+            const entries = try Named.list(a, io, app.session.states);
+            const choice = try @import("windows/state_manager.zig").choose(a, io, app.session.states, app.title, entries, false) orelse return;
+            if (choice.action == .load_slot) return error.InvalidStateSelection;
+            try app.session.applyStateChoice(a, io, entries, choice);
+            if (choice.action == .load) return;
         }
     }
     pub fn render(app: *App, core: *mach.Core) void {

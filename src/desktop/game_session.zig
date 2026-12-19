@@ -1,0 +1,249 @@
+//! Gameplay shared by the desktop hosts. The cartridge arena owns the session,
+//! machine, ROM, BIOS and paths. Deinit releases resources outside that arena.
+const std = @import("std");
+const gba = @import("libzaza");
+const Allocator = std.mem.Allocator;
+const Session = @This();
+const Cartridge = @import("../cartridge/cartridge.zig");
+const Hardware = @import("save_hardware.zig");
+const Prefs = @import("preferences.zig");
+const Battery = @import("../state/save_file.zig");
+const Cheats = @import("../cheats/cheats.zig");
+const Input = @import("gameplay_input.zig");
+const Named = @import("../state/named_states.zig");
+
+gpa: Allocator,
+machine: *gba.Emulator,
+boot: gba.Options,
+rom_hash: [32]u8,
+states: @import("../state/state_file.zig"),
+save: ?Battery.Session = null,
+cheats: Cheats,
+cheat_path: []const u8,
+catalog_loaded: bool = false,
+run_ahead: ?*gba.Emulator = null,
+
+pub fn imageHash(rom: []const u8) [32]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.Blake3.hash(rom, &digest, .{});
+    return digest;
+}
+
+pub const Paths = struct { states: []const u8, cheats: []const u8 };
+pub const Startup = struct {
+    rom: []const u8,
+    digest: [32]u8,
+    options: Cartridge.Options,
+    preferences: ?*const Prefs,
+    paths: Paths,
+};
+
+pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Session {
+    const machine = try arena.create(gba.Emulator);
+    var boot = try start.options.emulatorOptions(io, arena);
+    if (start.preferences) |prefs| boot.peripherals = Hardware.peripheralOverrides(prefs, start.digest);
+    try machine.init(start.rom, boot);
+    if (machine.machine.bus.solar) |*solar| {
+        if (start.preferences) |prefs| solar.level = @min(100, prefs.number(start.digest, "sunlight") orelse solar.level);
+    }
+    const memory = machine.saveMemory();
+    memory.kind = Hardware.resolve(start.preferences, start.digest, start.options.save.kind, memory.kind);
+    const self = try arena.create(Session);
+    self.* = .{
+        .gpa = gpa,
+        .machine = machine,
+        .boot = boot,
+        .rom_hash = start.digest,
+        .states = try .init(arena, io, start.paths.states, machine, memory.kind),
+        .cheat_path = try std.fmt.allocPrint(arena, "{s}/{x}.json", .{ start.paths.cheats, &start.digest }),
+        .cheats = Cheats.empty(gpa),
+    };
+    return self;
+}
+
+pub fn deinit(self: *Session, io: std.Io) void {
+    if (self.save) |file| file.close(io);
+    if (self.run_ahead) |scratch| self.gpa.destroy(scratch);
+    self.cheats.deinit();
+}
+
+/// Reusing a lock is transactional. The old session remains its sole owner
+/// until the host has restored the checkpoint and accepted the replacement.
+pub fn openBattery(self: *Session, arena: Allocator, io: std.Io, directory: []const u8, override: ?[]const u8, previous: ?Battery.Session) !?Battery.Session {
+    const memory = self.machine.saveMemory();
+    var options: Battery.Options = .{ .kind = memory.kind, .path = override };
+    if (override == null and memory.kind != .none) {
+        try std.Io.Dir.cwd().createDirPath(io, directory);
+        options.path = try std.fmt.allocPrint(arena, "{s}/{x}.sav", .{ directory, &self.rom_hash });
+    }
+    if (previous) |file| {
+        if (options.path) |path| {
+            if (std.mem.eql(u8, file.path, path)) return try file.reload(io, arena, path, memory);
+        }
+    }
+    self.save = options.open(io, arena, memory) catch |err| switch (err) {
+        error.WouldBlock => return error.SaveAlreadyOpen,
+        else => return err,
+    };
+    return null;
+}
+
+pub fn flush(self: *Session, io: std.Io) !void {
+    if (self.save) |*file| try file.flush(io, self.machine.saveMemory());
+}
+
+pub fn setRunAhead(self: *Session, enabled: bool) !void {
+    if (enabled == (self.run_ahead != null)) return;
+    if (enabled) {
+        self.run_ahead = try self.gpa.create(gba.Emulator);
+    } else {
+        self.gpa.destroy(self.run_ahead.?);
+        self.run_ahead = null;
+    }
+}
+
+pub fn cheatGameId(self: *const Session) Cheats.GameId {
+    return .fromRom(self.machine.machine.bus.rom);
+}
+
+/// Direct launches without saved cheats can defer the catalog until the editor opens.
+pub fn loadCheats(self: *Session, io: std.Io, sha1: ?*const [40]u8) !void {
+    if (self.catalog_loaded) return;
+    const rom = self.machine.machine.bus.rom;
+    var pool = std.heap.ArenaAllocator.init(self.gpa);
+    defer pool.deinit();
+    const catalog = try @import("../library/catalog.zig").open(io);
+    defer catalog.close();
+    var hash: [40]u8 = undefined;
+    const available = try catalog.available(pool.allocator(), if (sha1) |id| id else @import("../library/library.zig").fingerprint(rom, &hash));
+    const id = self.cheatGameId();
+    var loaded = Cheats.open(self.gpa, io, self.cheat_path, id, available) catch |err| blk: {
+        std.log.warn("Could not load cheats from {s} ({s})", .{ self.cheat_path, @errorName(err) });
+        break :blk try Cheats.restore(self.gpa, "[]", id, available);
+    };
+    errdefer loaded.deinit();
+    try loaded.patches.rebuild(loaded.arena.allocator(), rom, loaded.active);
+    self.cheats.deinit();
+    self.cheats = loaded;
+    self.catalog_loaded = true;
+}
+
+/// Takes ownership only after both the patched image and the file are ready.
+pub fn replaceCheats(self: *Session, io: std.Io, edited: *Cheats) !void {
+    try edited.patches.rebuild(edited.arena.allocator(), self.machine.machine.bus.rom, edited.active);
+    try edited.save(io, self.cheat_path);
+    self.cheats.deinit();
+    self.cheats = edited.*;
+    self.catalog_loaded = true;
+}
+
+pub fn runFrame(self: *Session, buttons: gba.input.Buttons, cheat_button: bool) !void {
+    try Cheats.Operation.runFrame(self.cheats.active, self.cheats.patches.image, self.machine, buttons, cheat_button);
+}
+
+pub fn preview(self: *Session, keys: Input, pad: Input.Pad, frame: *gba.video.Frame) !void {
+    var predicted = keys;
+    try @import("run_ahead.zig").preview(self.run_ahead.?, self.machine, self.cheats.active, self.cheats.patches.image, predicted.sample(pad), predicted.sampleCheatButton(pad), frame);
+}
+
+pub const StateChoice = struct { action: enum { create, load, load_slot, rename, delete }, row: usize, name: []const u8 };
+
+pub fn validateChoice(self: *const Session, entries: []const Named.Entry, choice: StateChoice) !void {
+    switch (choice.action) {
+        .create => {},
+        .load_slot => if (choice.row >= self.states.occupied.len) return error.InvalidStateSelection,
+        else => if (choice.row >= entries.len) return error.InvalidStateSelection,
+    }
+}
+
+pub fn applyStateChoice(self: *Session, arena: Allocator, io: std.Io, entries: []const Named.Entry, choice: StateChoice) !void {
+    try self.validateChoice(entries, choice);
+    switch (choice.action) {
+        .create => try Named.create(arena, io, self.states, self.machine, choice.name),
+        .rename => try Named.rename(arena, io, self.states, entries[choice.row], choice.name),
+        .delete => try Named.remove(arena, io, self.states, entries[choice.row]),
+        .load => try Named.load(arena, io, self.states, entries[choice.row], self.machine),
+        .load_slot => {
+            try self.states.load(arena, io, choice.row, self.machine);
+        },
+    }
+}
+
+fn testSession(a: Allocator, root: []const u8) !*Session {
+    // An ARM branch to itself keeps the cartridge running without guest writes.
+    const rom = &[_]u8{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 };
+    return create(std.testing.allocator, a, std.testing.io, .{
+        .rom = rom,
+        .digest = imageHash(rom),
+        .preferences = null,
+        .options = .{ .save = .{ .kind = .sram } },
+        .paths = .{ .states = root, .cheats = root },
+    });
+}
+
+test "desktop session keeps the original battery lock until a replacement succeeds" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const first = try testSession(a, root);
+    defer first.deinit(io);
+    try std.testing.expect(try first.openBattery(a, io, root, null, null) == null);
+    first.machine.saveMemory().writeParallel(0, 42);
+    try first.flush(io);
+    {
+        const discarded = try testSession(a, root);
+        defer discarded.deinit(io);
+        try std.testing.expect(try discarded.openBattery(a, io, root, null, first.save) != null);
+        try std.testing.expect(discarded.save == null);
+    }
+    const second = try testSession(a, root);
+    defer second.deinit(io);
+    try std.testing.expectError(error.SaveAlreadyOpen, second.openBattery(a, io, root, null, null));
+    const reused = (try second.openBattery(a, io, root, null, first.save)).?;
+    try std.testing.expectEqual(@as(u8, 42), second.machine.saveMemory().readParallel(0));
+    second.save = reused;
+    first.save = null;
+}
+
+test "desktop session commits cheats, predicts without advancing and restores named states" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const session = try testSession(a, root);
+    defer session.deinit(io);
+    {
+        var problem: Cheats.Problem = .{};
+        var edited = try Cheats.parse(std.testing.allocator,
+            \\[{"name":"Freeze","enabled":true,"code":"32000000 002a"}]
+        , &problem, session.cheatGameId());
+        errdefer edited.deinit();
+        try session.replaceCheats(io, &edited);
+    }
+    try session.runFrame(0, false);
+    try std.testing.expectEqual(@as(u8, 42), session.machine.machine.bus.ewram[0]);
+    const cycles = session.machine.machine.elapsed_cycles;
+    try session.setRunAhead(true);
+    var frame: gba.video.Frame = undefined;
+    try session.preview(.{}, .{}, &frame);
+    try session.setRunAhead(false);
+    try std.testing.expectEqual(cycles, session.machine.machine.elapsed_cycles);
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .create, .row = 0, .name = "Test" });
+    const entries = try Named.list(a, io, session.states);
+    try std.testing.expectEqual(1, entries.len);
+    try session.runFrame(0, false);
+    try std.testing.expectError(error.InvalidStateSelection, session.applyStateChoice(a, io, entries, .{ .action = .load, .row = 1, .name = "" }));
+    try session.applyStateChoice(a, io, entries, .{ .action = .load, .row = 0, .name = "" });
+    try std.testing.expectEqual(cycles, session.machine.machine.elapsed_cycles);
+    const reopened = try testSession(a, root);
+    defer reopened.deinit(io);
+    try reopened.loadCheats(io, null);
+    try std.testing.expectEqual(1, reopened.cheats.active.len);
+}
