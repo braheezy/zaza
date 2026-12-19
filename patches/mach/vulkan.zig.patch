@@ -1,24 +1,61 @@
 --- vulkan.zig
 +++ vulkan.zig
-@@ -392,6 +392,7 @@
+@@ -392,6 +392,8 @@
      /// Retained by deinit of a previous SwapChain so that the next createSwapChain
      /// can pass it as old_swapchain to vkCreateSwapchainKHR for a safe handoff.
      old_vk_swapchain: vk.SwapchainKHR = .null_handle,
 +    old_device: vk.Device = .null_handle,
- 
++    wayland: bool,
+
      pub fn init(instance: *Instance, desc: *const sysgpu.Surface.Descriptor) !*Surface {
          const vk_instance = instance.vk_instance;
-@@ -448,6 +449,9 @@
+@@ -441,6 +443,7 @@
+         surface.* = .{
+             .instance = instance,
+             .vk_surface = vk_surface,
++            .wayland = utils.findChained(sysgpu.Surface.DescriptorFromWaylandSurface, desc.next_in_chain.generic) != null,
+         };
+         return surface;
+     }
+@@ -448,6 +451,9 @@
      pub fn deinit(surface: *Surface) void {
          const vk_instance = surface.instance.vk_instance;
- 
+
 +        if (surface.old_vk_swapchain != .null_handle) {
 +            vkd.destroySwapchainKHR(surface.old_device, surface.old_vk_swapchain, null);
 +        }
          vki.destroySurfaceKHR(vk_instance, surface.vk_surface, null);
          allocator.destroy(surface);
      }
-@@ -1126,6 +1130,7 @@
+@@ -1010,7 +1016,6 @@
+         );
+
+         // TODO: query surface formats
+-        // TODO: query surface present modes
+
+         const composite_alpha = blk: {
+             const composite_alpha_flags = [_]vk.CompositeAlphaFlagsKHR{
+@@ -1046,7 +1051,18 @@
+             ),
+         };
+         const image_usage = conv.vulkanImageUsageFlags(desc.usage, desc.format);
+-        const present_mode = conv.vulkanPresentMode(desc.present_mode);
++        var present_mode = conv.vulkanPresentMode(desc.present_mode);
++        // Wayland FIFO can block acquisition until the next compositor
++        // repaint, starving the player and pointer events. Mailbox still
++        // synchronizes presentation while the player paces its own frames.
++        if (surface.wayland and present_mode == .fifo_khr) {
++            var count: u32 = 0;
++            _ = try vki.getPhysicalDeviceSurfacePresentModesKHR(device.adapter.physical_device, surface.vk_surface, &count, null);
++            const modes = try allocator.alloc(vk.PresentModeKHR, count);
++            defer allocator.free(modes);
++            _ = try vki.getPhysicalDeviceSurfacePresentModesKHR(device.adapter.physical_device, surface.vk_surface, &count, modes.ptr);
++            if (std.mem.indexOfScalar(vk.PresentModeKHR, modes[0..count], .mailbox_khr) != null) present_mode = .mailbox_khr;
++        }
+
+         const vk_swapchain = try vkd.createSwapchainKHR(vk_device, &.{
+             .surface = surface.vk_surface,
+@@ -1126,6 +1142,7 @@
          // Stash the swapchain handle on the surface so the next createSwapChain
          // can pass it as old_swapchain to vkCreateSwapchainKHR.
          sc.surface.old_vk_swapchain = sc.vk_swapchain;

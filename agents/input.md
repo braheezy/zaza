@@ -24,7 +24,11 @@ In Settings → Library, use App appearance to preview the system, light, dark, 
 
 Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. For games with a solar sensor, set the sunlight level here. Zaza saves that level for each game.
 
-For tilt games, set the two sliders in Cartridge Accessories or move the right stick. When you release the stick, the sliders control tilt again. For gyroscope games, move the right stick horizontally or use the bracket keys. Recordings include these inputs.
+Games with a tilt sensor or gyroscope open a pad beside the game. Drag its title bar to move it over the game. Choose Dock to put it back. Press Ctrl+T or use the F1 menu to hide or show the pad. Hiding the pad releases held input.
+
+On the Tilt Pad, drag toward the edge you want to lower. On the Gyroscope pad, drag left or right to set the turn rate. Select Hold tilt or Hold rate to keep the value after you release the mouse. Center or Stop clears it. The sliders in Cartridge Accessories set the resting tilt.
+
+The right stick overrides the pad. For gyroscope games, you can also hold [ or ] to turn. Recordings include sensor changes.
 
 If the active controller exposes motion sensors, open F1 → Cartridge Accessories in a compatible game. For tilt games, select Controller motion and hold the controller in its resting position as you select Apply. Use Recenter to change that position. For gyroscope games, Zaza uses the controller gyroscope by default. Clear Use controller gyroscope to use the right stick instead.
 

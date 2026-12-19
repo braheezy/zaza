@@ -1,6 +1,14 @@
 --- Wayland.zig
 +++ Wayland.zig
-@@ -171,6 +171,8 @@
+@@ -77,6 +77,7 @@
+     // input stuff
+     keyboard: ?*c.wl_keyboard = null,
+     pointer: ?*c.wl_pointer = null,
++    pointer_position: Core.Position = .{ .x = 0, .y = 0 },
+
+     // keyboard stuff
+     xkb_context: *c.xkb_context,
+@@ -171,6 +172,8 @@
      core_window = core.windows.getValue(window_id);
      wl = &core_window.native.?.wayland;
 
@@ -9,7 +17,7 @@
      // Setup surface
      wl.surface = c.wl_compositor_create_surface(wl.interfaces.wl_compositor) orelse return error.UnableToCreateSurface;
      wl.surface_descriptor = .{ .display = wl.display, .surface = wl.surface };
-@@ -267,6 +269,8 @@
+@@ -267,7 +270,9 @@
  }
 
  pub fn tick(window_id: mach.ObjectID) !void {
@@ -18,7 +26,8 @@
 +    @import("linux_activation").Wayland(c).poll(&libwaylandclient.?, wl.surface);
 
      while (libwaylandclient.?.wl_display_flush(wl.display) == -1) {
-@@ -500,13 +504,15 @@
+         if (std.posix.errno(-1) == std.posix.E.AGAIN) {
+@@ -500,13 +505,15 @@
                  @min(3, version),
              ) orelse @panic("uh idk how to proceed"));
              _ = c.wl_output_add_listener(wl.interfaces.wl_output, &wl_output_listener.listener, @ptrFromInt(window_id));
@@ -41,7 +50,43 @@
          } else if (std.mem.eql(u8, "xdg_wm_base", interface)) {
              wl.interfaces.xdg_wm_base = @ptrCast(c.wl_registry_bind(
                  registry,
-@@ -906,7 +912,7 @@
+@@ -826,11 +833,7 @@
+     }
+
+     fn handlePointerEnter(window_id: mach.ObjectID, pointer: ?*c.struct_wl_pointer, serial: u32, surface: ?*c.struct_wl_surface, fixed_x: c.wl_fixed_t, fixed_y: c.wl_fixed_t) callconv(.c) void {
+-        _ = fixed_x;
+-        _ = fixed_y;
+-        _ = window_id;
+-        _ = pointer;
+-        _ = serial;
++        handlePointerMotion(window_id, pointer, serial, fixed_x, fixed_y);
+         _ = surface;
+     }
+
+@@ -848,6 +851,11 @@
+         const x = c.wl_fixed_to_double(fixed_x);
+         const y = c.wl_fixed_to_double(fixed_y);
+
++        // A button can follow motion in the same dispatch, before Core.events
++        // updates input_state. Keep the surface coordinates for that button.
++        var window = core_ptr.windows.getValue(window_id);
++        window.native.?.wayland.pointer_position = .{ .x = x, .y = y };
++        core_ptr.windows.setValueRaw(window_id, window);
+         core_ptr.pushEvent(.{ .mouse_motion = .{ .pos = .{ .x = x, .y = y }, .window_id = window_id } });
+     }
+
+@@ -859,8 +867,8 @@
+
+         const mouse_button: Core.MouseButtonID = @enumFromInt(button - c.BTN_LEFT);
+         const pressed = state == c.WL_POINTER_BUTTON_STATE_PRESSED;
+-        const x = core_ptr.input_state.mouse_position.x;
+-        const y = core_ptr.input_state.mouse_position.y;
++        const x = wl.pointer_position.x;
++        const y = wl.pointer_position.y;
+
+         if (pressed) {
+             core_ptr.pushEvent(Core.Event{ .mouse_press = .{
+@@ -906,7 +914,7 @@
          const wl = &core_window.native.?.wayland;
          var changed = false;
 
@@ -50,7 +95,7 @@
              changed = true;
              wl.keyboard = c.wl_seat_get_keyboard(seat);
 
-@@ -918,7 +924,7 @@
+@@ -918,7 +926,7 @@
              // TODO
          }
 
@@ -59,7 +104,7 @@
              changed = true;
              wl.pointer = c.wl_seat_get_pointer(seat);
 
-@@ -1234,7 +1240,7 @@
+@@ -1234,7 +1242,7 @@
      var core_window = core_ptr.windows.getValue(window_id);
      var wl = &core_window.native.?.wayland;
 

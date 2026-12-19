@@ -46,6 +46,7 @@ test {
         _ = @import("desktop/linux_link.zig");
         _ = @import("desktop/linux_sessions.zig");
         _ = @import("desktop/linux_players.zig");
+        _ = @import("desktop/linux_motion_pad.zig");
         _ = @import("library/linux_library.zig");
     }
     _ = @import("desktop/motion_tilt.zig");

@@ -3,6 +3,8 @@ const gpu = @import("mach").gpu;
 const video = @import("libzaza").video;
 const Viewport = @import("viewport.zig");
 const Renderer = @This();
+const Pad = @import("linux_motion_pad.zig");
+const Face = @import("linux_motion_face.zig");
 const Settings = @import("scoped_settings.zig");
 const Filter = @import("../media/processed_screenshot.zig").Filter;
 const Mmpx = @import("../media/mmpx.zig");
@@ -16,6 +18,8 @@ settings: Settings,
 texture: *gpu.Texture,
 bind_group: *gpu.BindGroup,
 pipeline: *gpu.RenderPipeline,
+bind_layout: *gpu.BindGroupLayout,
+panel: ?struct { texture: *gpu.Texture, group: *gpu.BindGroup, face: ?Pad.Face = null } = null,
 
 pub fn init(device: *gpu.Device, format: gpu.Texture.Format, settings: Settings, enhanced: ?*Enlarged) Renderer {
     const scale: u32 = if (enhanced == null) 1 else 2;
@@ -36,7 +40,6 @@ pub fn init(device: *gpu.Device, format: gpu.Texture.Format, settings: Settings,
             false,
         )},
     }));
-    defer bind_layout.release();
     const bind_group = device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
         .layout = bind_layout,
         .entries = &.{gpu.BindGroup.Entry.initTextureView(0, view)},
@@ -59,22 +62,50 @@ pub fn init(device: *gpu.Device, format: gpu.Texture.Format, settings: Settings,
         .fragment = &fragment,
     });
 
-    return .{ .settings = settings, .enhanced = enhanced, .pipeline = pipeline, .texture = texture, .bind_group = bind_group };
+    return .{ .bind_layout = bind_layout, .settings = settings, .enhanced = enhanced, .pipeline = pipeline, .texture = texture, .bind_group = bind_group };
 }
 
 pub fn deinit(self: Renderer) void {
+    if (self.panel) |panel| {
+        panel.group.release();
+        panel.texture.release();
+    }
+    self.bind_layout.release();
     self.pipeline.release();
     self.bind_group.release();
     self.texture.release();
 }
 
 const Fps = @import("fps.zig");
-const Overlay = struct { meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, notice: ?Fps.StateNotice };
+const Overlay = struct { pad: ?*const Pad = null, meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, notice: ?Fps.StateNotice };
 
-pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, affine: ?*const video.AffineFrame, overlay: Overlay) void {
+fn updatePanel(self: *Renderer, window: anytype, face: Pad.Face) void {
+    if (self.panel == null) {
+        const texture = window.device.createTexture(&.{
+            .size = .{ .width = Pad.width * 2, .height = Pad.height * 2 },
+            .format = .bgra8_unorm,
+            .usage = .{ .copy_dst = true, .texture_binding = true },
+        });
+        const view = texture.createView(&.{});
+        defer view.release();
+        const group = window.device.createBindGroup(&gpu.BindGroup.Descriptor.init(.{
+            .layout = self.bind_layout,
+            .entries = &.{gpu.BindGroup.Entry.initTextureView(0, view)},
+        }));
+        self.panel = .{ .texture = texture, .group = group };
+    }
+    const panel = &self.panel.?;
+    if (panel.face) |prev| if (std.meta.eql(prev, face)) return;
+    var pixels: Face.Pixels = undefined;
+    Face.draw(&pixels, face);
+    upload(window.queue, panel.texture, &pixels);
+    panel.face = face;
+}
+
+pub fn draw(self: *Renderer, window: anytype, view: Viewport, frame: *const video.Frame, affine: ?*const video.AffineFrame, overlay: Overlay) void {
     const target = window.swap_chain.getCurrentTextureView() orelse return;
     defer target.release();
-    const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, self.settings.effective(.scaling) != 0);
+    if (overlay.pad) |pad| self.updatePanel(window, pad.face);
     self.drawIn(window, target, view, true, frame, affine, overlay);
 }
 
@@ -135,6 +166,14 @@ fn drawIn(self: Renderer, window: anytype, target: *gpu.TextureView, view: Viewp
     const bicubic: u32 = @intFromBool(filter == .bicubic);
     const grid = @import("../media/processed_screenshot.zig").gridStrength(view.width, view.height, self.settings.effective(.pixel_grid));
     pass.draw(3, 1, 0, self.settings.effective(.profile) | (bicubic << 2) | (grid << 3));
+    if (overlay.pad) |pad| {
+        const r = pad.rect;
+        const sx = @as(f32, @floatFromInt(window.framebuffer_width)) / @as(f32, @floatFromInt(window.width));
+        const sy = @as(f32, @floatFromInt(window.framebuffer_height)) / @as(f32, @floatFromInt(window.height));
+        pass.setViewport(r.x * sx, (@as(f32, @floatFromInt(window.height)) - r.y - r.height) * sy, r.width * sx, r.height * sy, 0, 1);
+        pass.setBindGroup(0, self.panel.?.group, &.{});
+        pass.draw(3, 1, 0, 0);
+    }
     pass.end();
     const command = encoder.finish(null);
     defer command.release();

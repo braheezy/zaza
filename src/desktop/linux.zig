@@ -2,6 +2,7 @@ const std = @import("std");
 const mach = @import("mach");
 const gba = @import("libzaza");
 const cartridge = @import("../cartridge/cartridge.zig");
+const MotionPad = @import("linux_motion_pad.zig");
 const Renderer = @import("linux_renderer.zig");
 const Outputs = @import("linux_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
@@ -255,7 +256,7 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -287,7 +288,7 @@ const App = struct {
     title: [:0]const u8,
     failure: ?anyerror = null,
     outputs: *Outputs,
-    manual_tilt: gba.Tilt.Axes = .{},
+    motion_pad: MotionPad = .{},
     device: @import("linux_controller.zig") = .{},
     audio: ?*Playback = null,
     renderer: ?Renderer = null,
@@ -299,10 +300,20 @@ const App = struct {
             app.failure = err;
         };
     }
+    fn resetPad(app: *App) void {
+        const bus = &app.session.machine.machine.bus;
+        app.motion_pad = if (app.viewer == null) MotionPad.init(bus.tilt != null, bus.gyro != null) else .{};
+        if (app.motion_pad.visible) @import("linux_motion_face.zig").load() catch |err| {
+            std.log.warn("Motion pad unavailable ({s})", .{@errorName(err)});
+            app.motion_pad = .{};
+        };
+    }
+
     fn run(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) !void {
         try core.init(io);
         defer core.deinit() catch {};
-        const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
+        app.resetPad();
+        const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = if (app.motion_pad.visible) 960 + MotionPad.width else 960, .height = 640, .on_render = mod.id.render });
         Players.start(io, app.capture.root, app.title);
         defer Players.stop();
         defer if (app.renderer) |r| r.deinit();
@@ -337,10 +348,14 @@ const App = struct {
             var events = core.events(.poll);
             while (events.next()) |event| switch (event) {
                 .close => return,
+                .mouse_press => |e| if (e.button == .left) app.motion_pad.press(@floatCast(e.pos.x), @floatCast(e.pos.y), &app.device),
+                .mouse_motion => |e| app.motion_pad.move(@floatCast(e.pos.x), @floatCast(e.pos.y)),
+                .mouse_release => |e| if (e.button == .left) app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds),
                 .focus_gained => focused = true,
                 .focus_lost => {
                     app.device.stop();
                     focused = false;
+                    app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds);
                     keys = .{};
                     fast_key = null;
                     rewind_key = null;
@@ -411,6 +426,10 @@ const App = struct {
                         }
                         if (mods.control and physical == .v) {
                             cmd = .movie;
+                            continue;
+                        }
+                        if (mods.control and !mods.shift and !mods.alt and physical == .t and app.motion_pad.face.kind != .none) {
+                            app.motion_pad.toggle();
                             continue;
                         }
                         if (mods.control and physical == .m) {
@@ -484,6 +503,7 @@ const App = struct {
                 app.device.stop();
                 fast_key = null;
                 keys = .{};
+                app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds);
                 app.playtime.sample(0, false);
                 if (app.audio) |audio| {
                     audio.buffer.discardQueued();
@@ -507,6 +527,7 @@ const App = struct {
             if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {
                 app.switchOutput() catch |err| std.log.warn("Audio output change failed ({s})", .{@errorName(err)});
             }
+            app.motion_pad.sync(&app.device);
             const machine = if (app.viewer) |viewer| viewer.machine else session.machine;
             const rewinding = rewind_key != null or controller_rewind;
             const paused = app.paused or (!focused and app.pause_unfocused);
@@ -533,6 +554,8 @@ const App = struct {
                 const enabled = focused and !gesture.capture_input and cmd == null;
                 const stick: gba.Tilt.Axes = if (enabled) @bitCast(pad.motion.load(.acquire)) else .{};
                 const controller: GameplayInput.Pad = if (gesture.capture_input or cmd != null) .{} else .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
+                const manual = if (app.motion_pad.face.kind != .none) app.motion_pad.sample(std.Io.Clock.awake.now(io).nanoseconds) else app.motion_pad.rest;
+                if (paused and !app.motion_pad.face.motion) app.motion_pad.face.axes = manual;
                 if (!paused or step) {
                     if (session.clock_path != null and app.capture.recording == null) session.syncWallClock(io);
                     const predict = !paused and speed == .normal and session.run_ahead != null;
@@ -557,14 +580,16 @@ const App = struct {
                             }
                         } else {
                             if (machine.machine.bus.tilt) |*tilt| {
-                                const axes = tilt_sample orelse if (stick.x != 0 or stick.y != 0) stick else app.manual_tilt;
+                                const axes = tilt_sample orelse if (stick.x != 0 or stick.y != 0) stick else manual;
+                                app.motion_pad.face.axes = axes;
                                 if (tilt.input != axes) {
                                     tilt.input = axes;
                                     if (app.capture.recording) |*rec| rec.pending_tilt = axes;
                                 }
                             }
                             if (machine.machine.bus.gyro) |*gyro| {
-                                const rate = if (keys.gyro_left or keys.gyro_right) @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28 else gyro_sample orelse stick.x;
+                                const rate = if (keys.gyro_left or keys.gyro_right) @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28 else gyro_sample orelse if (stick.x != 0 or app.motion_pad.face.kind != .gyro) stick.x else manual.x;
+                                if (app.motion_pad.face.kind == .gyro) app.motion_pad.face.axes = .{ .x = rate };
                                 if (gyro.rate != rate) {
                                     gyro.rate = rate;
                                     if (app.capture.recording) |*rec| rec.pending_gyro = rate;
@@ -696,7 +721,7 @@ const App = struct {
         app.title = title;
         Players.publish(title);
         app.paused = false;
-        app.manual_tilt = .{};
+        app.resetPad();
         app.playtime = .{};
         app.notice = .{};
         app.indexGame(io);
@@ -761,6 +786,11 @@ const App = struct {
         var choice = command;
         if (choice == .menu) {
             const menu_buttons = try std.fmt.allocPrint(a, @embedFile("windows/linux_menu.html"), .{
+                @as([]const u8, switch (app.motion_pad.face.kind) {
+                    .none => "",
+                    .tilt => if (app.motion_pad.visible) "<button value=motion_pad>Hide Tilt Pad (Ctrl+T)</button>" else "<button value=motion_pad>Show Tilt Pad (Ctrl+T)</button>",
+                    .gyro => if (app.motion_pad.visible) "<button value=motion_pad>Hide Gyroscope (Ctrl+T)</button>" else "<button value=motion_pad>Show Gyroscope (Ctrl+T)</button>",
+                }),
                 if (app.device.motor == null) @as([]const u8, "disabled") else "",
                 if (app.capture.recording == null) @as([]const u8, "Start") else "Stop",
                 if (app.capture.movie == null) @as([]const u8, "Start") else "Stop",
@@ -814,6 +844,7 @@ const App = struct {
                 return true;
             },
             .settings => try app.editSettings(),
+            .motion_pad => app.motion_pad.toggle(),
             .players => try Players.choose(io),
             .new_player => try gtk.newPlayer(io, a),
             .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
@@ -878,7 +909,7 @@ const App = struct {
             .accessories => {
                 const bus = &app.session.machine.machine.bus;
                 const current = bus.serial.selection();
-                const draft = try @import("linux_accessories.zig").edit(bus.rom, current, if (bus.solar) |solar| solar.level else null, if (bus.tilt != null) app.manual_tilt else null, bus.gyro != null, &app.device) orelse return false;
+                const draft = try @import("linux_accessories.zig").edit(bus.rom, current, if (bus.solar) |solar| solar.level else null, if (bus.tilt != null) app.motion_pad.rest else null, bus.gyro != null, &app.device) orelse return false;
                 if (bus.solar) |*solar| {
                     if (solar.level != draft.level) {
                         try Prefs.saveNumber(app.session.rom_hash, "sunlight", draft.level);
@@ -886,7 +917,8 @@ const App = struct {
                         if (app.capture.recording) |*rec| rec.pending_sunlight = draft.level;
                     }
                 }
-                app.manual_tilt = draft.tilt;
+                app.motion_pad.cancel();
+                app.motion_pad.rest = draft.tilt;
                 if (!std.meta.eql(current, draft.chip)) bus.serial.selectGate(draft.chip);
             },
             .cheats => {
@@ -972,11 +1004,15 @@ const App = struct {
     }
     pub fn render(app: *App, core: *mach.Core) void {
         const window = core.windows.getValue(core.window);
-        app.viewport = @import("viewport.zig").fit(window.framebuffer_width, window.framebuffer_height, app.settings.effective(.scaling) != 0);
         if (app.renderer == null) app.renderer = Renderer.init(window.device, window.framebuffer_format, app.settings, app.enhanced);
         if (app.link_frames.len != 0) return app.renderer.?.drawLinked(window, app.link_frames);
         const now = std.Io.Clock.awake.now(core.io).nanoseconds;
-        app.renderer.?.draw(window, &app.frame, app.affine, .{
+        if (window.width == 0 or window.height == 0) return;
+        const game_width = app.motion_pad.layout(window.width, window.height);
+        const pixels = @as(u64, game_width) * window.framebuffer_width / window.width;
+        app.viewport = @import("viewport.zig").fit(@intCast(pixels), window.framebuffer_height, app.settings.effective(.scaling) != 0);
+        app.renderer.?.draw(window, app.viewport, &app.frame, app.affine, .{
+            .pad = if (app.motion_pad.visible) &app.motion_pad else null,
             .meters = if (app.audio) |audio| if (audio.capture.peaks) |peaks| .{ .peaks = peaks, .muted = audio.capture.muted_channels } else null else null,
             .fps = if (app.config.show_fps) app.fps else null,
             .capture = .{ .input = app.capture.indicator.visible(now), .video = app.capture.video_indicator.visible(now) },
