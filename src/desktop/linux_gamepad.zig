@@ -14,7 +14,65 @@ buttons: Buttons = undefined,
 held: input.Buttons = 0,
 stick: input.Buttons = 0,
 hat: input.Buttons = 0,
-retry: i96 = 0,
+
+/// Like the macOS controller callbacks, publish a single coherent sample.
+/// Only the worker touches the device, including during hotplug and removal.
+pub const Listener = struct {
+    buttons: std.atomic.Value(u16) = .init(0),
+    thread: ?std.Thread = null,
+    stop_fd: linux.fd_t = undefined,
+
+    pub fn start(self: *Listener) !void {
+        const stop = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
+        errdefer for (stop) |fd| {
+            _ = linux.close(fd);
+        };
+        self.stop_fd = stop[1];
+        self.thread = try std.Thread.spawn(.{}, listen, .{ self, stop[0] });
+    }
+
+    pub fn close(self: *Listener) void {
+        const thread = self.thread orelse return;
+        // Closing the writer wakes poll even when a connected pad is idle.
+        _ = linux.close(self.stop_fd);
+        thread.join();
+        self.thread = null;
+    }
+
+    pub fn sample(self: *const Listener) input.Buttons {
+        return @intCast(self.buttons.load(.acquire));
+    }
+
+    fn listen(self: *Listener, stop: linux.fd_t) void {
+        defer _ = linux.close(stop);
+        var pad: Gamepad = .{};
+        defer pad.close();
+        defer self.buttons.store(0, .release);
+        while (true) {
+            if (pad.fd == null) pad.connect();
+            if (!self.wait(stop, &pad)) return;
+        }
+    }
+
+    fn wait(self: *Listener, stop: linux.fd_t, pad: *Gamepad) bool {
+        var fds = [_]linux.pollfd{
+            .{ .fd = stop, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = pad.fd orelse -1, .events = linux.POLL.IN, .revents = 0 },
+        };
+        // A negative descriptor is ignored. Retry discovery once per second
+        // only while disconnected.
+        _ = std.posix.poll(&fds, if (pad.fd == null) 1000 else -1) catch |err| {
+            std.log.warn("Gamepad polling stopped ({s})", .{@errorName(err)});
+            return false;
+        };
+        if (fds[0].revents != 0) return false;
+        if (fds[1].revents != 0) {
+            if (fds[1].revents & linux.POLL.IN != 0) pad.read() else pad.close();
+            self.buttons.store(pad.held | pad.stick | pad.hat, .release);
+        }
+        return true;
+    }
+};
 
 pub fn close(self: *Gamepad) void {
     if (self.fd) |fd| _ = linux.close(fd);
@@ -40,20 +98,15 @@ fn connect(self: *Gamepad) void {
     }
 }
 
-pub fn poll(self: *Gamepad, now: i96) input.Buttons {
-    if (self.fd == null and now >= self.retry) {
-        self.retry = now + std.time.ns_per_s;
-        self.connect();
-    }
-    const fd = self.fd orelse return 0;
+fn read(self: *Gamepad) void {
+    const fd = self.fd.?;
     var events: [32]Event = undefined;
     const n = linux.read(fd, std.mem.asBytes(&events), @sizeOf(@TypeOf(events)));
     switch (linux.errno(n)) {
         .AGAIN, .INTR => {},
-        .SUCCESS => for (events[0 .. n / @sizeOf(Event)]) |event| self.update(event),
+        .SUCCESS => if (n == 0) self.close() else for (events[0 .. n / @sizeOf(Event)]) |event| self.update(event),
         else => self.close(),
     }
-    return self.held | self.stick | self.hat;
 }
 
 fn update(self: *Gamepad, event: Event) void {
@@ -105,4 +158,30 @@ test "Linux gamepad maps initial buttons and keeps D-pad and stick independent" 
     try std.testing.expectEqual(input.Button.a.mask() | input.Button.left.mask(), pad.held | pad.hat | pad.stick);
     pad.close();
     try std.testing.expectEqual(0, pad.held | pad.hat | pad.stick);
+}
+
+test "Linux gamepad listener publishes input, clears it on unplug and accepts a replacement" {
+    var listener: Listener = .{};
+    const stop = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
+    defer _ = linux.close(stop[0]);
+    var pad: Gamepad = .{};
+    defer pad.close();
+
+    for ([_]input.Button{ .a, .b }, 0..) |button, i| {
+        const js = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true, .NONBLOCK = true });
+        pad.fd = js[0];
+        pad.buttons[0] = @intCast(0x130 + i);
+        {
+            defer _ = linux.close(js[1]);
+            const event: Event = .{ .time = 0, .value = 1, .kind = 0x81, .number = 0 };
+            try std.testing.expectEqual(@sizeOf(Event), linux.write(js[1], std.mem.asBytes(&event), @sizeOf(Event)));
+            try std.testing.expect(listener.wait(stop[0], &pad));
+            try std.testing.expectEqual(button.mask(), listener.sample());
+        }
+        try std.testing.expect(listener.wait(stop[0], &pad));
+        try std.testing.expect(pad.fd == null);
+        try std.testing.expectEqual(0, listener.sample());
+    }
+    _ = linux.close(stop[1]);
+    try std.testing.expect(!listener.wait(stop[0], &pad));
 }

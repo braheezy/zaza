@@ -63,7 +63,8 @@ const App = struct {
         defer if (app.renderer) |r| r.deinit();
         const bindings: Bindings = .{};
         var keys: gba.input.LiveKeys = .{};
-        var pad: @import("linux_gamepad.zig") = .{};
+        var pad: @import("linux_gamepad.zig").Listener = .{};
+        pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
         defer pad.close();
         var focused = true;
         var deadline = std.Io.Clock.awake.now(io).nanoseconds;
@@ -88,7 +89,7 @@ const App = struct {
                 },
                 else => {},
             };
-            const buttons = pad.poll(std.Io.Clock.awake.now(io).nanoseconds);
+            const buttons = pad.sample();
             try app.emu.runFrame(keys.sample() | if (focused) buttons else 0);
             if (app.audio) |audio| audio.publish();
             try app.emu.snapshotFrame(&app.frame);
