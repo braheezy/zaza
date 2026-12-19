@@ -4,6 +4,8 @@
 
 Run `zig build run -Doptimize=ReleaseFast` to start Zaza. The first time the library opens, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
+Drop one local `.gba` file or replay `.zip` onto the library or player window. A ROM opens in the current player. A replay opens in a separate window. If you drop a ROM onto a replay viewer, Zaza starts another player and keeps the replay open. Zaza ignores drops with multiple files.
+
 Press Ctrl+O in the library or during play to choose a local `.gba` file. You can also choose Open ROM in the library or the F1 menu. The picker leaves your library folder unchanged. If you cancel or Zaza cannot load the cartridge, the current game stays open. When you switch games, Zaza saves a checkpoint for the previous game and starts the new game from its battery save.
 
 During play, choose F1 → Apply ROM Patch and select an `.ips`, `.ups`, `.bps` or `.xdelta` file for your ROM revision. The game restarts with the patch applied. Each new patch builds on the current image. The window title shows the first patch and the number of additional patches. Zaza leaves the original ROM unchanged. Open it again to play without patches.

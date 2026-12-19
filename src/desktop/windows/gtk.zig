@@ -5,7 +5,14 @@ pub const Object = *anyopaque;
 const O = Object;
 const Str = [*:0]const u8;
 const Callback = *const anyopaque;
+pub const FileList = extern struct { file: O, next: ?*const FileList };
 const Api = struct {
+    gtk_drop_target_new: *const fn (usize, c_uint) callconv(.c) O,
+    gtk_widget_add_controller: *const fn (O, O) callconv(.c) void,
+    gtk_event_controller_set_propagation_phase: *const fn (O, c_int) callconv(.c) void,
+    gdk_file_list_get_type: *const fn () callconv(.c) usize,
+    gdk_file_list_get_files: *const fn (O) callconv(.c) ?*const FileList,
+    g_value_get_boxed: *const fn (O) callconv(.c) ?O,
     g_spawn_async: *const fn (?Str, [*:null]const ?Str, ?[*:null]const ?Str, c_int, ?Callback, ?O, ?*c_int, ?*O) callconv(.c) c_int,
     gtk_init_check: *const fn () callconv(.c) c_int,
     gtk_window_is_active: *const fn (O) callconv(.c) c_int,
@@ -85,6 +92,19 @@ pub fn openReplay(io: std.Io, a: std.mem.Allocator, parent: ?O) !void {
     const path = try choose(a, parent, "Open Replay", .replay) orelse return;
     defer a.free(path);
     if (!std.ascii.endsWithIgnoreCase(path, ".zip")) return error.ExpectedReplayZip;
+    try launchPath(io, a, path);
+}
+
+/// A replay always opens separately. A game can replace the active cartridge.
+pub fn launchDrop(io: std.Io, a: std.mem.Allocator, path: []const u8, viewer: bool) !bool {
+    const kind = @import("linux_drop").kind(path) orelse return error.UnsupportedFile;
+    if ((try std.Io.Dir.cwd().statFile(io, path, .{})).kind != .file) return error.ExpectedFile;
+    if (kind == .rom and !viewer) return false;
+    try launchPath(io, a, path);
+    return true;
+}
+
+fn launchPath(io: std.Io, a: std.mem.Allocator, path: []const u8) !void {
     const arg = try a.dupeZ(u8, path);
     defer a.free(arg);
     try launch(io, a, arg.ptr);

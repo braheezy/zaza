@@ -1,6 +1,14 @@
 --- X11.zig
 +++ X11.zig
-@@ -218,7 +218,7 @@
+@@ -133,6 +133,7 @@
+         &set_window_attrs,
+     );
+
++    @import("linux_drop").X11(c).init(&libx11.?, display, x_window_id);
+     const blank_pixmap = libx11.?.XCreatePixmap(display, x_window_id, 1, 1, 1);
+     var color = c.XColor{};
+     core_window.refresh_rate = blk: {
+@@ -218,7 +219,7 @@
  pub fn tick(window_id: mach.ObjectID) !void {
      var core_window = core_ptr.windows.getValue(window_id);
      var x11 = &core_window.native.?.x11;
@@ -9,11 +17,21 @@
          var event: c.XEvent = undefined;
          _ = libx11.?.XNextEvent(x11.display, &event);
          processEvent(window_id, &event);
-@@ -360,6 +360,7 @@
+@@ -360,6 +361,9 @@
      XCreateWindow: *const fn (?*c.Display, c.Window, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, [*c]c.Visual, c_ulong, [*c]c.XSetWindowAttributes) callconv(.c) c.Window,
      XSelectInput: *const fn (?*c.Display, c.Window, c_long) callconv(.c) c_int,
      XMapWindow: *const fn (?*c.Display, c.Window) callconv(.c) c_int,
 +    XPending: *const fn (?*c.Display) callconv(.c) c_int,
++    XGetWindowProperty: *const fn (?*c.Display, c.Window, c.Atom, c_long, c_long, c_int, c.Atom, [*c]c.Atom, [*c]c_int, [*c]c_ulong, [*c]c_ulong, [*c][*c]u8) callconv(.c) c_int,
++    XConvertSelection: *const fn (?*c.Display, c.Atom, c.Atom, c.Atom, c.Window, c.Time) callconv(.c) c_int,
      XNextEvent: *const fn (?*c.Display, [*c]c.XEvent) callconv(.c) c_int,
      XDisplayWidth: *const fn (?*c.Display, c_int) callconv(.c) c_int,
      XDisplayHeight: *const fn (?*c.Display, c_int) callconv(.c) c_int,
+@@ -584,6 +588,7 @@
+ fn processEvent(window_id: mach.ObjectID, event: *c.XEvent) void {
+     var core_window = core_ptr.windows.getValue(window_id);
+     const x11 = &core_window.native.?.x11;
++    if (@import("linux_drop").X11(c).handle(&libx11.?, x11, event)) return;
+     switch (event.type) {
+         c.KeyPress, c.KeyRelease => {
+             // TODO: key repeat event

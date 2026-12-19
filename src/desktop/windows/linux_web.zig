@@ -13,6 +13,7 @@ pub const Host = struct {
     manager: O,
     closed: bool = false,
     message: ?[:0]u8 = null,
+    dropped: ?[]u8 = null,
     handler: c_ulong = 0,
     termination_handler: c_ulong = 0,
     timer: c_uint = 0,
@@ -66,6 +67,23 @@ pub const Host = struct {
         defer api.webkit_user_script_unref(js);
         api.webkit_user_content_manager_add_script(manager, js);
     }
+    pub fn acceptFiles(self: *Host) void {
+        const api = gtk.api;
+        const target = api.gtk_drop_target_new(api.gdk_file_list_get_type(), 1); // GDK_ACTION_COPY
+        api.gtk_event_controller_set_propagation_phase(target, 1); // Capture before WebKit.
+        _ = gtk.connect(target, "drop", @ptrCast(&drop), self);
+        api.gtk_widget_add_controller(self.window, target);
+    }
+    fn drop(_: O, value: O, _: f64, _: f64, self: *Host) callconv(.c) c_int {
+        if (!self.shelf or self.dropped != null or self.message != null) return 0;
+        const files = gtk.api.gdk_file_list_get_files(gtk.api.g_value_get_boxed(value) orelse return 0) orelse return 0;
+        if (files.next != null) return 0;
+        const path = gtk.api.g_file_get_path(files.file) orelse return 0;
+        defer gtk.api.g_free(path);
+        if (@import("linux_drop").kind(std.mem.span(path)) == null) return 0;
+        self.dropped = alloc.dupe(u8, std.mem.span(path)) catch return 0;
+        return 1;
+    }
     pub fn deinit(self: *Host) void {
         parent = self.previous;
         if (self.timer != 0) _ = gtk.api.g_source_remove(self.timer);
@@ -73,6 +91,7 @@ pub const Host = struct {
         gtk.api.g_signal_handler_disconnect(self.manager, self.handler);
         gtk.api.gtk_window_destroy(self.window);
         if (self.message) |m| alloc.free(m);
+        if (self.dropped) |path| alloc.free(path);
     }
     pub fn load(self: *Host, html: [*:0]const u8, origin: ?[*:0]const u8) void {
         self.shelf = origin != null;
@@ -153,7 +172,7 @@ pub const Host = struct {
         gtk.api.webkit_web_view_evaluate_javascript(self.web, js.ptr, @intCast(js.len), world, null, null, null, null);
     }
     pub fn next(self: *Host) ?[:0]u8 {
-        while (!self.closed and self.message == null) _ = gtk.api.g_main_context_iteration(null, 1);
+        while (!self.closed and self.message == null and self.dropped == null) _ = gtk.api.g_main_context_iteration(null, 1);
         const msg = self.message;
         self.message = null;
         return msg;

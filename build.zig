@@ -209,10 +209,14 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
     if (target.result.os.tag == .linux) {
         addLinuxInput(b, app, target, optimize);
+        // The native display callbacks and the player share a single drop queue.
+        const drop = b.createModule(.{ .root_source_file = b.path("src/desktop/linux_drop.zig"), .target = target, .optimize = optimize });
+        mach.addImport("linux_drop", drop);
+        app.addImport("linux_drop", drop);
         // XPending reads new input from the X server even when the local queue is empty.
         // Release the last Vulkan swap chain before destroying the surface.
         // Stop the PulseAudio thread before disconnecting its context.
-        patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
+        patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "core/linux/Wayland.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza-replay.xml"), "share/mime/packages/zaza-replay.xml").step);
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza.desktop"), "share/applications/zaza.desktop").step);
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/cobalt.svg"), "share/icons/hicolor/scalable/apps/zaza.svg").step);

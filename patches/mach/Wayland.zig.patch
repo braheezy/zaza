@@ -1,0 +1,40 @@
+--- Wayland.zig
++++ Wayland.zig
+@@ -171,6 +171,8 @@
+     core_window = core.windows.getValue(window_id);
+     wl = &core_window.native.?.wayland;
+
++    @import("linux_drop").Wayland(c).init(&libwaylandclient.?, wl.interfaces.wl_data_device_manager, wl.interfaces.wl_seat);
++
+     // Setup surface
+     wl.surface = c.wl_compositor_create_surface(wl.interfaces.wl_compositor) orelse return error.UnableToCreateSurface;
+     wl.surface_descriptor = .{ .display = wl.display, .surface = wl.surface };
+@@ -267,6 +269,7 @@
+ }
+
+ pub fn tick(window_id: mach.ObjectID) !void {
++    @import("linux_drop").Wayland(c).poll();
+     const wl = &core_ptr.windows.getValue(window_id).native.?.wayland;
+
+     while (libwaylandclient.?.wl_display_flush(wl.display) == -1) {
+@@ -500,13 +503,13 @@
+                 @min(3, version),
+             ) orelse @panic("uh idk how to proceed"));
+             _ = c.wl_output_add_listener(wl.interfaces.wl_output, &wl_output_listener.listener, @ptrFromInt(window_id));
+-            // } else if (std.mem.eql(u8, "wl_data_device_manager", interface)) {
+-            //     wl.interfaces.wl_data_device_manager = @ptrCast(c.wl_registry_bind(
+-            //         registry,
+-            //         name,
+-            //         libwaylandclient.?.wl_data_device_manager_interface,
+-            //         @min(3, version),
+-            //     ) orelse @panic("uh idk how to proceed"));
++        } else if (std.mem.eql(u8, "wl_data_device_manager", interface)) {
++            wl.interfaces.wl_data_device_manager = @ptrCast(c.wl_registry_bind(
++                registry,
++                name,
++                libwaylandclient.?.wl_data_device_manager_interface,
++                @min(3, version),
++            ));
+         } else if (std.mem.eql(u8, "xdg_wm_base", interface)) {
+             wl.interfaces.xdg_wm_base = @ptrCast(c.wl_registry_bind(
+                 registry,

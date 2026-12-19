@@ -40,6 +40,7 @@ test {
     _ = @import("desktop/hid_gamepad.zig");
     _ = @import("desktop/controller_layout.zig");
     if (@import("builtin").os.tag == .linux) {
+        _ = @import("desktop/linux_drop.zig");
         _ = @import("desktop/linux_gamepad.zig");
         _ = @import("desktop/linux_controller.zig");
         _ = @import("desktop/linux_link.zig");

@@ -50,6 +50,7 @@ pub fn settingsWindow(init: std.process.Init) !void {
     try Menu.edit(profile);
 }
 
+const Drop = @import("linux_drop");
 const Sessions = @import("linux_sessions.zig");
 const Start = enum { automatic, library, resume_last };
 const Exit = union(enum) { quit, library, stop, open: Sessions.Request };
@@ -253,7 +254,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -473,7 +474,8 @@ const App = struct {
                     session.finishRewind();
                 },
             };
-            if (app.viewer != null and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (Drop.ready() and cmd == null and !controller_rewind and rewind_key == null) cmd = .dropped_file;
+            if (app.viewer != null and cmd != .dropped_file and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
             if (cmd) |command| {
                 app.device.stop();
                 fast_key = null;
@@ -781,8 +783,17 @@ const App = struct {
                 defer a.free(path);
                 try app.applyPatch(io, path);
             },
-            .open_rom, .sessions => {
-                const request = (if (choice == .open_rom) try Sessions.openRom(app.arena, null) else try Sessions.choose(app.arena, io, app.capture.root)) orelse return false;
+            .open_rom, .sessions, .dropped_file => {
+                const request: Sessions.Request = switch (choice) {
+                    .open_rom => try Sessions.openRom(app.arena, null) orelse return false,
+                    .sessions => try Sessions.choose(app.arena, io, app.capture.root) orelse return false,
+                    .dropped_file => blk: {
+                        const path = Drop.take() orelse return false;
+                        if (try gtk.launchDrop(io, a, path, app.viewer != null)) return false;
+                        break :blk .{ .rom = try app.arena.dupe(u8, path) };
+                    },
+                    else => unreachable,
+                };
                 // Check ROMs, archives and patches before releasing the running game.
                 var temp = std.heap.ArenaAllocator.init(a);
                 defer temp.deinit();

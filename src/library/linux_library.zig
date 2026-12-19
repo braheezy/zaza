@@ -216,6 +216,7 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
     var host: Web.Host = undefined;
     try host.init("Zaza", 1060, 740, script);
     defer host.deinit();
+    host.acceptFiles();
     if (!Art.registered) {
         gtk.api.webkit_web_context_register_uri_scheme(gtk.api.webkit_web_view_get_context(host.web), "zaza-art", @ptrCast(&Art.request), null, null);
         Art.registered = true;
@@ -273,7 +274,19 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                 host.load(styled, "https://library.zaza.invalid/");
                 dirty = false;
             }
-            const msg = host.next() orelse return null;
+            const msg = host.next() orelse {
+                const path = host.dropped orelse return null;
+                host.dropped = null;
+                defer std.heap.page_allocator.free(path);
+                if (gtk.launchDrop(io, scratch, path, false) catch |err| {
+                    try Settings.showError(err);
+                    continue;
+                }) continue;
+                return direct(a, io, try a.dupe(u8, path)) catch |err| {
+                    try Settings.showError(err);
+                    continue;
+                };
+            };
             defer std.heap.page_allocator.free(msg);
             const prefix = "collections:";
             if (std.mem.startsWith(u8, msg, prefix)) {
