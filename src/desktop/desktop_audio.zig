@@ -13,6 +13,7 @@ player: sysaudio.Player,
 pcm: std.Io.Writer.Allocating,
 capture: zaza.AudioCapture,
 buffer: Buffer,
+dropped: u64 = 0,
 idle: @import("idle.zig").Audio = .{},
 
 // The callback retains this address until player.deinit stops the stream.
@@ -63,6 +64,7 @@ fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio
         .pcm = .init(allocator),
         .capture = .{ .writer = &self.pcm.writer, .muted_channels = settings.muted_channels },
         .buffer = .{
+            .pacing = if (@import("builtin").os.tag == .linux) .{} else null,
             .rate = player.sampleRate(),
             .channels = player.channels().len,
             .filter = .init(settings.filter),
@@ -82,7 +84,9 @@ pub fn deinit(self: *Playback) void {
 }
 
 pub fn publish(self: *Playback) void {
-    _ = self.buffer.publish(self.pcm.written());
+    const pcm = self.pcm.written();
+    const accepted = self.buffer.publish(pcm);
+    self.dropped += pcm.len / 4 - accepted;
     self.pcm.clearRetainingCapacity();
     self.capture.bytes = 0;
 }

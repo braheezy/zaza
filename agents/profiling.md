@@ -65,6 +65,21 @@ both output rates give −0.027 dB at 1 kHz, −1.738 dB at 8 kHz, and −4.017 
 at 12 kHz. The 32,768 Hz native-rate control gives 0.000 dB to three decimal
 places for all three tones.
 
+## Linux playback during gameplay
+
+Run `zig build run -Doptimize=ReleaseFast -- --audio-stats path/to/game.gba` and exit normally for a summary of the [player audio queue](input.md#linux-player). The silent benchmark above uses a fixed resampling rate. The Linux player adjusts the rate to compensate for clock drift.
+
+A Zeleste prologue trial compared revision `0429f91` with Linux audio pacing enabled in a second build. Both ReleaseFast builds used an i5-13600KF, a Radeon RX 6800, a private 60 Hz Gamescope session and PulseAudio at 48 kHz. Each run replayed the same inputs. After 90 desktop frames of warmup, the instrumented player recorded 3,600 frame intervals and the queue depth after each audio request. All four final images matched the headless replay.
+
+| Display | Pacing | Mean queue in first 10 s | Mean queue in last 10 s | 99th percentile frame interval |
+| --- | --- | ---: | ---: | ---: |
+| Wayland | Fixed | 74.64 ms | 76.50 ms | 17.87 ms |
+| Wayland | Adaptive | 41.46 ms | 33.67 ms | 18.01 ms |
+| Xwayland | Fixed | 31.24 ms | 33.02 ms | 18.40 ms |
+| Xwayland | Adaptive | 33.01 ms | 33.73 ms | 18.70 ms |
+
+All four runs sustained 59.73 FPS with zero queue underruns and zero dropped source frames during gameplay. The initial queue depth varied with startup timing. These single runs measure queue stability, not a consistent latency difference between display servers. Frame intervals use the time between returns from Mach's presentation call. The measurements exclude physical display and audio output latency.
+
 ## Local cartridges
 
 Paths beginning with `../` assume the command runs from the Zaza checkout.

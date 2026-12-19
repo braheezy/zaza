@@ -7,7 +7,7 @@ const Playback = @import("desktop_audio.zig");
 const Bindings = @import("windows/keyboard_window.zig").Bindings;
 const Modules = mach.Modules(.{ mach.Core, App });
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
     const arena = init.arena.allocator();
     const rom = try cartridge.loadRom(init.io, arena, path);
     const emu = try arena.create(gba.Emulator);
@@ -36,7 +36,16 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: []const u8
             emu.setAudioCapture(&playback.capture);
         } else |err| std.log.warn("Playing without audio because the output failed to open ({s})", .{@errorName(err)});
     }
-    defer if (app.audio) |audio| audio.deinit();
+    defer if (app.audio) |audio| {
+        audio.deinit();
+        if (audio_stats) {
+            const stats = audio.buffer.pacing.?;
+            const queued_ms = stats.queued_total * 1000 / @max(1, stats.callbacks) / gba.sample_rate;
+            std.debug.print("Audio {d} Hz, {d} complete callbacks, mean queue {d} ms, {d} underruns, {d} missing output frames, {d} dropped source frames\n", .{
+                audio.buffer.rate, stats.callbacks, queued_ms, stats.underruns, stats.missing_frames, audio.dropped,
+            });
+        }
+    };
     modules.get(.app).run(.main);
     if (save) |*s| try s.flush(init.io, emu.saveMemory());
     if (app.failure) |err| return err;

@@ -17,7 +17,8 @@ discard_before: std.atomic.Value(u64) = .init(no_cutoff),
 source_rate: std.atomic.Value(u32) = .init(zaza.sample_rate),
 fraction: u32 = 0,
 primed: bool = false,
-// The silent benchmark can vary the startup and recovery threshold per stream.
+// Only the audio callback updates pacing. Read the totals after stopping the player.
+pacing: ?Pacing = null,
 priming_samples: u32 = default_priming_samples,
 rate: u32,
 channels: usize,
@@ -26,6 +27,35 @@ muted: std.atomic.Value(bool),
 filter: std.atomic.Value(@import("audio_settings.zig").Filter) = .init(.off),
 // Only the callback owns the one-pole low-pass history.
 history: [2]f32 = @splat(0),
+
+/// Compensate for drift between the sound device and the emulation clock.
+/// Keep about two GBA frames in reserve after filling each output request.
+pub const Pacing = struct {
+    const target = default_priming_samples;
+    const limit: f32 = @as(f32, zaza.sample_rate) / 400; // About 0.25% pitch change at most.
+    filtered_error: f32 = 0,
+    recovering: bool = false,
+    underruns: u64 = 0,
+    missing_frames: u64 = 0,
+    callbacks: u64 = 0,
+    queued_total: u64 = 0,
+
+    fn rate(self: *const Pacing) u32 {
+        // Drain excess samples over roughly five seconds. A shallow queue
+        // produces a negative correction, so the resampler consumes less.
+        const adjustment: i32 = @intFromFloat(@round(std.math.clamp(self.filtered_error / 5, -limit, limit)));
+        return @intCast(@as(i32, zaza.sample_rate) + adjustment);
+    }
+
+    fn observe(self: *Pacing, remaining: u32, frames: usize, output_rate: u32) void {
+        // Smooth the sawtooth from per-frame publication over half a second.
+        const weight = @min(1.0, 2.0 * @as(f32, @floatFromInt(frames)) / @as(f32, @floatFromInt(output_rate)));
+        const err = @as(f32, @floatFromInt(remaining)) - target;
+        self.filtered_error += weight * (err - self.filtered_error);
+        self.callbacks += 1;
+        self.queued_total += remaining;
+    }
+};
 
 pub fn publish(self: *Buffer, bytes: []const u8) usize {
     std.debug.assert(bytes.len % 4 == 0);
@@ -65,15 +95,36 @@ pub fn render(user_data: ?*anyopaque, output: []u8) void {
         }
         self.primed = false;
         self.fraction = 0;
+        if (self.pacing) |*p| {
+            p.filtered_error = 0;
+            p.recovering = false;
+        }
     }
-    const source_rate = self.source_rate.load(.acquire);
-    if (source_rate == 0) return;
+    const nominal = self.source_rate.load(.acquire);
+    if (nominal == 0) return;
     const head = self.published.load(.acquire);
-    // Double speed publishes two emulated frames per producer tick.
-    const target = if (source_rate > zaza.sample_rate) 2 * self.priming_samples else self.priming_samples;
-    if (!self.primed and head -% tail < target) return;
-    if (!self.primed) self.history = @splat(0);
-    self.primed = true;
+    const frame_size = self.channels * 2;
+    const frames = output.len / frame_size;
+    const pacing = if (nominal == zaza.sample_rate and self.pacing != null) &self.pacing.? else null;
+    const source_rate = if (pacing) |p| p.rate() else nominal;
+    if (!self.primed) {
+        // Double speed publishes two emulated frames per producer tick.
+        var target: usize = if (nominal > zaza.sample_rate) 2 * self.priming_samples else self.priming_samples;
+        if (pacing != null) {
+            // PulseAudio can request a larger block on startup. Leave one
+            // sample for interpolation before starting or resuming playback.
+            target = @max(target, @min(capacity, (frames * source_rate + self.fraction) / self.rate + 2));
+        }
+        if (head -% tail < target) {
+            if (pacing) |p| if (p.recovering) {
+                p.missing_frames += frames;
+            };
+            return;
+        }
+        if (pacing) |p| p.recovering = false;
+        self.history = @splat(0);
+        self.primed = true;
+    }
     const hz: f32 = switch (self.filter.load(.monotonic)) {
         .off => 0,
         .light => 8000,
@@ -82,11 +133,16 @@ pub fn render(user_data: ?*anyopaque, output: []u8) void {
     const gain = if (hz == 0) 1 else 1 - @exp(-2 * std.math.pi * hz / @as(f32, @floatFromInt(self.rate)));
     // Consume muted audio on schedule so unmuting picks up at the current frame.
     const volume = if (self.muted.load(.monotonic)) 0 else self.volume.load(.monotonic);
-    const frame_size = self.channels * 2;
-    for (0..output.len / frame_size) |i| {
+    for (0..frames) |i| {
         const advance = (self.fraction + source_rate) / self.rate;
         if (head -% tail < @max(2, advance)) {
             self.primed = false;
+            if (pacing) |p| {
+                p.recovering = true;
+                p.underruns += 1;
+                p.missing_frames += frames - i;
+                p.filtered_error = 0;
+            }
             break;
         }
         const a = self.frames[tail % capacity];
@@ -112,6 +168,9 @@ pub fn render(user_data: ?*anyopaque, output: []u8) void {
         tail +%= advance;
         self.fraction = (self.fraction + source_rate) % self.rate;
     }
+    if (pacing) |p| if (self.primed) {
+        p.observe(head -% tail, frames, self.rate);
+    };
     self.consumed.store(tail, .release);
 }
 
@@ -136,4 +195,57 @@ test "desktop audio filter attenuates alternating samples independently and clea
     _ = buffer.publish(&input);
     render(&buffer, &output);
     try std.testing.expect(std.mem.allEqual(u8, &output, 0));
+}
+
+test "desktop audio pacing corrects drift in both directions without losing frames" {
+    const pcm = [_]u8{0} ** (3000 * 4);
+    var output: [512 * 4]u8 = undefined;
+    // Model a slow or fast producer clock, with a deep or shallow initial queue.
+    for ([_]u32{ 44100, 48000 }, [_]usize{ 3000, 1200 }, [_]usize{ 32775, 32761 }) |rate, initial, incoming| {
+        var buf: Buffer = .{ .rate = rate, .channels = 2, .volume = .init(100), .muted = .init(false), .pacing = .{} };
+        try std.testing.expectEqual(initial, buf.publish(pcm[0 .. initial * 4]));
+        var produced: usize = 0;
+        for (0..3500) |i| {
+            render(&buf, &output);
+            const next = (i + 1) * 512 * incoming / rate;
+            try std.testing.expectEqual(next - produced, buf.publish(pcm[0 .. 4 * (next - produced)]));
+            produced = next;
+        }
+        const remaining = buf.published.load(.monotonic) -% buf.consumed.load(.monotonic);
+        const queue = remaining - 512 * incoming / rate;
+        try std.testing.expect(queue >= 1040 and queue <= 1160);
+        try std.testing.expectEqual(0, buf.pacing.?.underruns);
+        try std.testing.expectEqual(3500, buf.pacing.?.callbacks);
+    }
+}
+
+test "desktop audio pacing separates startup silence from underrun and recovery" {
+    var buf: Buffer = .{ .rate = zaza.sample_rate, .channels = 2, .volume = .init(100), .muted = .init(false), .pacing = .{} };
+    const pcm = [_]u8{1} ** (1500 * 4);
+    var output: [1200 * 4]u8 = undefined;
+    const stats = &buf.pacing.?;
+    _ = buf.publish(pcm[0 .. 1100 * 4]);
+    render(&buf, &output);
+    try std.testing.expectEqual(0, buf.consumed.load(.monotonic));
+    try std.testing.expectEqual(0, stats.missing_frames);
+    _ = buf.publish(pcm[0 .. 400 * 4]);
+    render(&buf, &output);
+    try std.testing.expectEqual(1, stats.callbacks);
+    render(&buf, output[0 .. 512 * 4]);
+    try std.testing.expectEqual(1, stats.underruns);
+    // The resampler can stretch the remaining input. Count silence in the
+    // actual output rather than assuming one output frame per source frame.
+    const missing = std.mem.count(u8, output[0 .. 512 * 4], &.{0}) / 4;
+    try std.testing.expect(missing > 0 and missing < 512);
+    try std.testing.expectEqual(missing, stats.missing_frames);
+    render(&buf, output[0 .. 512 * 4]);
+    try std.testing.expectEqual(missing + 512, stats.missing_frames);
+    _ = buf.publish(&pcm);
+    render(&buf, output[0 .. 512 * 4]);
+    try std.testing.expectEqual(1, stats.underruns);
+    try std.testing.expectEqual(2, stats.callbacks);
+    buf.discardQueued();
+    render(&buf, &output);
+    try std.testing.expectEqual(0, stats.filtered_error);
+    try std.testing.expectEqual(missing + 512, stats.missing_frames);
 }
