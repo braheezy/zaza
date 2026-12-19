@@ -54,6 +54,34 @@ const Sessions = @import("linux_sessions.zig");
 const Start = enum { automatic, library, resume_last };
 const Exit = union(enum) { quit, library, stop, open: Sessions.Request };
 
+pub fn openReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
+    watchReplay(init, options, path, volume, audio_stats) catch |err| {
+        try Menu.showError(err);
+        return err;
+    };
+}
+
+fn watchReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
+    const Viewer = @import("linux_replay.zig");
+    const profile = try Profile.open(init);
+    defer profile.close();
+    const root = profile.paths.root;
+    const a = init.arena.allocator();
+    const bundle = try Replay.Bundle.open(a, init.io, path);
+    const game = try Viewer.choose(a, init.gpa, init.io, root, bundle) orelse return;
+    var launch = options;
+    while (true) {
+        var attempt = std.heap.ArenaAllocator.init(init.gpa);
+        defer attempt.deinit();
+        _ = runGame(init, attempt.allocator(), root, launch, game, volume, audio_stats, bundle) catch |err| {
+            if (err != error.DifferentCartridge and err != error.InvalidBiosSize) return err;
+            launch.bios_path = try Viewer.chooseBios(a, bundle) orelse return;
+            continue;
+        };
+        return;
+    }
+}
+
 pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8, start: Start) !void {
     const profile = try Profile.open(init);
     defer profile.close();
@@ -70,7 +98,8 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
             continue;
         } else null;
         const game = saved orelse if (direct) |file| try Library.direct(a, init.io, file) else try Library.choose(a, init.io, profile) orelse return;
-        const next = runGame(init, a, root, options, game, volume, audio_stats, replay) catch |err| {
+        const bundle = if (replay) |path| try Replay.Bundle.open(a, init.io, path) else null;
+        const next = runGame(init, a, root, options, game, volume, audio_stats, bundle) catch |err| {
             if (direct != null) return err;
             try Menu.showError(err);
             continue;
@@ -130,7 +159,7 @@ fn loadGameFiles(arena: std.mem.Allocator, io: std.Io, root: []const u8, game: L
     return .{ .paused = checkpoint.meta.paused, .reused = reused };
 }
 
-fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !Exit {
+fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?Replay.Bundle) !Exit {
     const rom = game.rom;
     var start = try gameStartup(arena, root, game, launch_options);
     const digest = start.digest;
@@ -154,8 +183,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
     defer session.deinit(init.io);
     var viewer: ?Replay.Player = null;
     var paused = false;
-    if (replay) |file| {
-        const bundle = try Replay.Bundle.open(arena, init.io, file);
+    if (replay) |bundle| {
         viewer = try Replay.Player.init(arena, bundle, rom, session.boot);
         if (bundle.manifest.display) |display| try display.apply(&settings);
     } else {
@@ -187,7 +215,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
         .pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0,
         .settings = settings,
         .config = config,
-        .title = try game.title(arena),
+        .title = if (replay) |bundle| try std.fmt.allocPrintSentinel(arena, "{s} · Replay", .{bundle.manifest.title}, 0) else try game.title(arena),
     };
     if (replay == null) {
         if (game.sources.len == 1 and game.sources[0].member == null) {
@@ -225,7 +253,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { open_rom, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -747,6 +775,7 @@ const App = struct {
         }
         switch (choice) {
             .cancel, .menu => {},
+            .open_replay => try gtk.openReplay(io, a, null),
             .apply_patch => {
                 const path = try gtk.choose(a, null, "Apply ROM Patch", .patch) orelse return false;
                 defer a.free(path);

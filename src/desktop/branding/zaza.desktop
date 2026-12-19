@@ -6,7 +6,7 @@ Exec=zaza %f
 Icon=zaza
 Terminal=false
 Categories=Game;Emulator;
-MimeType=application/x-gba-rom;
+MimeType=application/x-gba-rom;application/x-zaza-replay;
 Actions=Library;Settings;
 
 [Desktop Action Library]

@@ -28,6 +28,15 @@ zig build desktop -Doptimize=ReleaseFast
 
 To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. This path loads GTK and WebKit only when you open a dialog. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
 
+To open replay ZIPs with Zaza from your file manager, refresh the file type and application databases after the local install.
+
+```sh
+update-mime-database "$HOME/.local/share/mime"
+update-desktop-database "$HOME/.local/share/applications"
+```
+
+You can also run `./zig-out/bin/zaza recording.zip` or choose Open Replay in the library.
+
 See [Linux controls and saves](agents/input.md#linux-player). The separate `zaza-cli` executable runs headless commands.
 
 On macOS, open the app bundle.

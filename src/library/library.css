@@ -100,6 +100,7 @@ h2 {font:normal 23px/1.18 Georgia,serif;letter-spacing:-.025em;margin:0}
 
 #search {flex-shrink:0;min-width:8em;width:min(30vw,22em);border:1px solid var(--border);border-radius:8px;padding:7px 10px;background:var(--surface);color:inherit;font:inherit}
 header div {min-width:0} header nav {flex-shrink:0}
+@media(max-width:1000px){header:has([data-action=open_replay]){flex-wrap:wrap;gap:8px}header:has([data-action=open_replay]) nav{width:100%}}
 @media(max-width:600px){header,header nav{flex-wrap:wrap}header nav{max-width:100%}#search{order:1;width:100%}}
 
 #family {grid-column:1/-1;gap:0;align-items:stretch;overflow-x:auto;padding:5px 0}

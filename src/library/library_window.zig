@@ -226,7 +226,7 @@ fn browse(temp: std.mem.Allocator, result: std.mem.Allocator, io: std.Io, folder
             .choose_folder_controller => return .{ .folder = .controller },
             .close => return .close,
             .rescan => return .rescan,
-            .open_rom, .sessions => continue, // macOS uses the native File menu.
+            .open_rom, .open_replay, .sessions => continue, // macOS uses the native File menu.
             .settings => {
                 settings(context, &host, null, null) catch |err|
                     @import("../desktop/macos_menu.zig").showError("Couldn’t open settings", "Settings", err);

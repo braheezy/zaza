@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-zaza-replay">
+    <comment>Zaza replay</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="zaza"/>
+    <!-- Give ordinary ZIP files priority when only the filename is available. -->
+    <glob pattern="*.zip" weight="40"/>
+    <!-- Zaza writes replay.json as the first uncompressed ZIP entry. -->
+    <magic priority="75">
+      <match type="string" value="PK\003\004" offset="0">
+        <match type="string" value="replay.json{&quot;version&quot;:" offset="30"/>
+      </match>
+    </magic>
+  </mime-type>
+</mime-info>

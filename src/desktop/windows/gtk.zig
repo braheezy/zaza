@@ -78,10 +78,23 @@ fn response(_: O, code: c_int, answer: *c_int) callconv(.c) void {
 
 /// GLib reaps the independent child and closes inherited descriptors.
 pub fn newPlayer(io: std.Io, a: std.mem.Allocator) !void {
+    try launch(io, a, "--new-window");
+}
+
+pub fn openReplay(io: std.Io, a: std.mem.Allocator, parent: ?O) !void {
+    const path = try choose(a, parent, "Open Replay", .replay) orelse return;
+    defer a.free(path);
+    if (!std.ascii.endsWithIgnoreCase(path, ".zip")) return error.ExpectedReplayZip;
+    const arg = try a.dupeZ(u8, path);
+    defer a.free(arg);
+    try launch(io, a, arg.ptr);
+}
+
+fn launch(io: std.Io, a: std.mem.Allocator, arg: Str) !void {
     try init();
     const exe = try std.process.executablePathAlloc(io, a);
     defer a.free(exe);
-    const argv = [_:null]?Str{ exe.ptr, "--new-window" };
+    const argv = [_:null]?Str{ exe.ptr, arg };
     if (api.g_spawn_async(null, &argv, null, 0, null, null, null, null) == 0) return error.PlayerLaunchFailed;
 }
 
@@ -89,19 +102,22 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, patch, save, folder }) !?[]const u8 {
+pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, patch, replay, save, folder }) !?[]const u8 {
     try init();
     const action: c_int = switch (mode) {
-        .open, .rom, .patch => 0,
+        .open, .rom, .patch, .replay => 0,
         .save => 1,
         .folder => 2,
     };
     const dialog = api.gtk_file_chooser_native_new(title, parent, action, if (mode == .save) "Save" else "Open", "Cancel");
     defer api.g_object_unref(dialog);
-    if (mode == .rom or mode == .patch) {
+    if (mode == .rom or mode == .patch or mode == .replay) {
         const filter = api.gtk_file_filter_new();
         defer api.g_object_unref(filter);
-        if (mode == .patch) {
+        if (mode == .replay) {
+            api.gtk_file_filter_set_name(filter, "Zaza replays (*.zip)");
+            api.gtk_file_filter_add_suffix(filter, "zip");
+        } else if (mode == .patch) {
             api.gtk_file_filter_set_name(filter, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)");
             for ([_]Str{ "ips", "ups", "bps", "xdelta" }) |suffix| api.gtk_file_filter_add_suffix(filter, suffix);
         } else {

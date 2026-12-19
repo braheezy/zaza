@@ -213,6 +213,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         // Release the last Vulkan swap chain before destroying the surface.
         // Stop the PulseAudio thread before disconnecting its context.
         patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
+        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza-replay.xml"), "share/mime/packages/zaza-replay.xml").step);
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza.desktop"), "share/applications/zaza.desktop").step);
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/cobalt.svg"), "share/icons/hicolor/scalable/apps/zaza.svg").step);
         const player = installFrontend(b, desktop, "zaza", app, check);

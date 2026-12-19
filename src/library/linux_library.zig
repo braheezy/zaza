@@ -191,7 +191,7 @@ const Scan = struct {
     }
 };
 
-fn savedFolder(a: Allocator) !?[]const u8 {
+pub fn savedFolder(a: Allocator) !?[]const u8 {
     const hex = Prefs.user.get(null, "library_folder") orelse return null;
     if (hex.len % 2 != 0) return null;
     const path = std.fmt.hexToBytes(try a.alloc(u8, hex.len / 2), hex) catch return null;
@@ -288,6 +288,10 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                     folder = try gtk.folder(a, host.window) orelse continue;
                     remember = true;
                     continue :scan;
+                },
+                .open_replay => {
+                    gtk.openReplay(io, scratch, host.window) catch |err| try Settings.showError(err);
+                    continue;
                 },
                 .open_rom, .sessions => {
                     const request = (if (act == .open_rom) try Sessions.openRom(a, host.window) else try Sessions.choose(a, io, root)) orelse continue;

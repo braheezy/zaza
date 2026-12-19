@@ -76,7 +76,9 @@ For games with a real-time clock, Zaza uses the system clock and saves the cartr
 
 The same data directory contains `screenshots/`, `reports/` and `recordings/`. A recording includes a starting state and input transcript. When recording stops, Zaza writes a replay ZIP alongside the recording folder. Rewinding, loading a state or restarting ends the recording. If the emulator stops on a game error, you can save a diagnostic report or load a state.
 
-Run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback.
+Choose Open Replay in the library or F1 → Open Replay during play. Select a replay ZIP. You can also run `./zig-out/bin/zaza recording.zip`. Zaza searches the library for the exact ROM revision, including a matching base ROM and patch. If Zaza cannot find a match, choose Locate ROM and select the playable `.gba` with all patches applied. Choose Play Replay to watch in a separate window. If prompted, select the BIOS used for the recording.
+
+To skip the picker, run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback.
 
 ## macOS player
 
