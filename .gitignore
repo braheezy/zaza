@@ -4,6 +4,7 @@ CPU-TEST-RESOURCES.md
 *.pdf
 *.bmp
 *.gba
+!/site/zeleste.gba
 PLAN.md
 
 zaza.ini

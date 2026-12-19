@@ -8,9 +8,22 @@
 
 https://github.com/user-attachments/assets/ee416915-b9ce-4e69-a9cd-52ba708f8d24
 
-## running
+## Play
 
-If you wanna run it, you have to build it yourself. Start by getting the project:
+[Open Zaza in your browser](https://braheezy.github.io/zaza/) and choose a local
+`.gba` file, or try **Surprise me** for a homebrew game. Browser saves stay
+in that browser profile.
+
+On an Apple silicon Mac, install with [Homebrew](https://brew.sh/):
+
+```sh
+brew install braheezy/tap/zaza
+zaza
+```
+
+[Desktop controls and save states](agents/input.md) · [Report a bug](https://github.com/braheezy/zaza/issues/new)
+
+## Build from source
 
 ```
 git clone https://github.com/braheezy/zaza
