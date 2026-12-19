@@ -4,6 +4,8 @@
 
 Run `zig build run -Doptimize=ReleaseFast` to start Zaza. The first time the library opens, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
+Press Ctrl+O in the library or during play to choose a local `.gba` file. You can also choose Open ROM in the library or the F1 menu. The picker leaves your library folder unchanged. If you cancel or Zaza cannot load the cartridge, the current game stays open. When you switch games, Zaza saves a checkpoint for the previous game and starts the new game from its battery save.
+
 Press Ctrl+N or choose F1 → New Player Window to open the library in a separate process. Choose another game there. Use your desktop’s window switcher to change players. Each player has independent playback and recording controls. Only one player can use a given battery save at a time. For a second copy of the same game, run `zaza --new-window --save second.sav game.gba`.
 
 With the matching game open, press Ctrl+I or choose F1 → Import mGBA State. Select a raw or PNG-wrapped mGBA 0.10.x GBA state. Zaza validates the state before it stops input recording and replaces the current game state. If the file includes a battery save, that save replaces the current one. Otherwise, Zaza keeps the current save.

@@ -71,7 +71,7 @@ pub fn direct(a: Allocator, io: std.Io, path: []const u8) !Game {
 pub fn openRequest(a: Allocator, io: std.Io, root: []const u8, request: Sessions.Request) !Game {
     return switch (request) {
         .resume_last => (try resumeLast(a, io, root, false)) orelse unreachable,
-        .recent => |path| try direct(a, io, path),
+        .rom => |path| try direct(a, io, path),
     };
 }
 
@@ -264,8 +264,8 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                     remember = true;
                     continue :scan;
                 },
-                .sessions => {
-                    const request = try Sessions.choose(a, io, root) orelse continue;
+                .open_rom, .sessions => {
+                    const request = (if (act == .open_rom) try Sessions.openRom(a, host.window) else try Sessions.choose(a, io, root)) orelse continue;
                     return openRequest(a, io, root, request) catch |err| {
                         try Settings.showError(err);
                         continue;

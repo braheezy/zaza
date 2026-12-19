@@ -1,11 +1,12 @@
 const std = @import("std");
 const Prefs = @import("preferences.zig");
 const Last = @import("last_session.zig");
+const gtk = @import("windows/gtk.zig");
 const Web = @import("windows/web_dialog.zig");
 const page = @import("../library/library_page.zig");
 const Allocator = std.mem.Allocator;
 
-pub const Request = union(enum) { resume_last, recent: []const u8 };
+pub const Request = union(enum) { resume_last, rom: []const u8 };
 const key = "recent_roms";
 const limit = 10;
 
@@ -49,6 +50,11 @@ pub fn remember(a: Allocator, path: []const u8) !void {
         };
         return;
     }
+}
+
+pub fn openRom(a: Allocator, parent: ?gtk.Object) !?Request {
+    const path = try gtk.choose(a, parent, "Open ROM", .rom) orelse return null;
+    return .{ .rom = path };
 }
 
 pub fn choose(result: Allocator, io: std.Io, root: []const u8) !?Request {
@@ -105,7 +111,7 @@ pub fn choose(result: Allocator, io: std.Io, root: []const u8) !?Request {
         if (std.mem.eql(u8, reply, "resume")) return .resume_last;
         const i = std.fmt.parseInt(usize, reply, 10) catch return null;
         if (i >= paths.len) return null;
-        return .{ .recent = try result.dupe(u8, paths[i]) };
+        return .{ .rom = try result.dupe(u8, paths[i]) };
     }
 }
 

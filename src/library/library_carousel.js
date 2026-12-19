@@ -1,6 +1,14 @@
 // Presentation only. Native actions refer to the scan's original row, even after filtering.
 if (location.origin === 'https://library.zaza.invalid') {
     document.addEventListener('keydown', event => {
+        if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && !document.querySelector('dialog[open]')) {
+            const open = document.querySelector('button[data-action=open_rom]');
+            if (open) {
+                event.preventDefault();
+                if (!event.repeat) open.click();
+                return;
+            }
+        }
         const field = document.querySelector('#search');
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && field?.offsetWidth && !document.querySelector('dialog[open]')) {
             event.preventDefault();

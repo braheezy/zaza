@@ -89,7 +89,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
         const argv: []const []const u8 = switch (next) {
             .open => |request| switch (request) {
                 .resume_last => &.{ exe, "--resume-last" },
-                .recent => |path| &.{ exe, path },
+                .rom => |path| &.{ exe, path },
             },
             else => blk: {
                 if (direct != null or start == .resume_last) break :blk &.{ exe, "--new-window" };
@@ -102,11 +102,40 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
     }
 }
 
+fn gameStartup(arena: std.mem.Allocator, root: []const u8, game: Library.Game, launch: cartridge.Options) !Session.Startup {
+    const digest = Session.imageHash(game.rom);
+    return .{
+        .rom = game.rom,
+        .digest = digest,
+        .preferences = if (game.checkpoint == null) &Prefs.user else null,
+        .options = if (game.checkpoint) |saved| saved.meta.cartridge.options else try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, launch),
+        .paths = .{
+            .states = try std.fs.path.join(arena, &.{ root, "states" }),
+            .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
+        },
+    };
+}
+
+fn loadGameFiles(arena: std.mem.Allocator, io: std.Io, root: []const u8, game: Library.Game, options: cartridge.Options, session: *Session, previous: ?*Session) !bool {
+    const saves = try std.fs.path.join(arena, &.{ root, "saves" });
+    const reused = try session.openBattery(arena, io, saves, options.save.path, if (previous) |old| old.save else null);
+    try session.openClock(arena, io, reused, options.rtc_start == null, localOffset);
+    if (std.Io.Dir.cwd().access(io, session.cheat_path, .{})) |_| {
+        try session.loadCheats(io, null);
+    } else |err| if (err != error.FileNotFound) return err;
+    if (!game.resume_game and game.checkpoint == null) return false;
+    const checkpoint = game.checkpoint orelse try Last.readPath(arena, io, try Last.gamePath(arena, root, game.hash, .zaza));
+    try checkpoint.restore(session.gpa, session.states, session.machine, if (reused orelse session.save) |save| save.exists else false);
+    session.speed = checkpoint.meta.speed;
+    return checkpoint.meta.paused;
+}
+
 fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !Exit {
     const path = game.path;
     const rom = game.rom;
-    const digest = Session.imageHash(rom);
-    const options = if (game.checkpoint) |saved| saved.meta.cartridge.options else try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, launch_options);
+    var start = try gameStartup(arena, root, game, launch_options);
+    const digest = start.digest;
+    const options = start.options;
     var settings = Settings.load(digest);
     const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
@@ -117,17 +146,8 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
     errdefer if (opening) |*task| {
         _ = task.await(init.io);
     };
-    const session = try Session.create(init.gpa, arena, init.io, .{
-        .rom = rom,
-        .digest = digest,
-        .rewind_seconds = config.rewind_seconds,
-        .preferences = if (game.checkpoint == null) &Prefs.user else null,
-        .options = options,
-        .paths = .{
-            .states = try std.fs.path.join(arena, &.{ root, "states" }),
-            .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
-        },
-    });
+    start.rewind_seconds = config.rewind_seconds;
+    const session = try Session.create(init.gpa, arena, init.io, start);
     defer session.deinit(init.io);
     var viewer: ?Replay.Player = null;
     var paused = false;
@@ -136,18 +156,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
         viewer = try Replay.Player.init(arena, bundle, rom, session.boot);
         if (bundle.manifest.display) |display| try display.apply(&settings);
     } else {
-        const saves = try std.fs.path.join(arena, &.{ root, "saves" });
-        _ = try session.openBattery(arena, init.io, saves, options.save.path, null);
-        try session.openClock(arena, init.io, null, options.rtc_start == null, localOffset);
-        if (std.Io.Dir.cwd().access(init.io, session.cheat_path, .{})) |_| {
-            try session.loadCheats(init.io, null);
-        } else |err| if (err != error.FileNotFound) return err;
-        if (game.resume_game or game.checkpoint != null) {
-            const checkpoint = game.checkpoint orelse try Last.readPath(arena, init.io, try Last.gamePath(arena, root, game.hash, .zaza));
-            try checkpoint.restore(init.gpa, session.states, session.machine, if (session.save) |save| save.exists else false);
-            session.speed = checkpoint.meta.speed;
-            paused = checkpoint.meta.paused;
-        }
+        paused = try loadGameFiles(arena, init.io, root, game, options, session, null);
         try session.setRunAhead(settings.effective(.run_ahead) == 1);
     }
     var modules: Modules = undefined;
@@ -222,7 +231,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { open_rom, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -360,6 +369,10 @@ const App = struct {
                                 continue;
                             },
                         };
+                        if (mods.control and !mods.alt and !mods.shift and physical == .o) {
+                            cmd = .open_rom;
+                            continue;
+                        }
                         if (mods.control and (physical == .n or physical == .i)) {
                             cmd = if (physical == .n) .new_player else .import_mgba;
                             continue;
@@ -651,12 +664,18 @@ const App = struct {
         }
         switch (choice) {
             .cancel, .menu => {},
-            .sessions => {
-                const request = try Sessions.choose(app.arena, io, app.capture.root) orelse return false;
+            .open_rom, .sessions => {
+                const request = (if (choice == .open_rom) try Sessions.openRom(app.arena, null) else try Sessions.choose(app.arena, io, app.capture.root)) orelse return false;
                 // Check ROMs, archives and patches before releasing the running game.
                 var temp = std.heap.ArenaAllocator.init(a);
                 defer temp.deinit();
-                _ = try Library.openRequest(temp.allocator(), io, app.capture.root, request);
+                const arena = temp.allocator();
+                const game = try Library.openRequest(arena, io, app.capture.root, request);
+                var start = try gameStartup(arena, app.capture.root, game, .{});
+                start.rewind_seconds = 0;
+                const candidate = try Session.create(a, arena, io, start);
+                defer candidate.deinit(io);
+                _ = try loadGameFiles(arena, io, app.capture.root, game, start.options, candidate, app.session);
                 app.next = .{ .open = request };
                 return true;
             },

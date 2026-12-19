@@ -22,6 +22,10 @@ const Api = struct {
     gtk_window_set_transient_for: *const fn (O, O) callconv(.c) void,
     gtk_file_chooser_native_new: *const fn (Str, ?O, c_int, Str, Str) callconv(.c) O,
     gtk_native_dialog_show: *const fn (O) callconv(.c) void,
+    gtk_file_filter_new: *const fn () callconv(.c) O,
+    gtk_file_filter_set_name: *const fn (O, Str) callconv(.c) void,
+    gtk_file_filter_add_suffix: *const fn (O, Str) callconv(.c) void,
+    gtk_file_chooser_add_filter: *const fn (O, O) callconv(.c) void,
     gtk_file_chooser_get_file: *const fn (O) callconv(.c) ?O,
     g_file_get_path: *const fn (O) callconv(.c) ?Str,
     g_main_context_iteration: *const fn (?O, c_int) callconv(.c) c_int,
@@ -85,10 +89,22 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum(c_int) { open = 0, save = 1, folder = 2 }) !?[]const u8 {
+pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, save, folder }) !?[]const u8 {
     try init();
-    const dialog = api.gtk_file_chooser_native_new(title, parent, @intFromEnum(mode), if (mode == .save) "Save" else "Open", "Cancel");
+    const action: c_int = switch (mode) {
+        .open, .rom => 0,
+        .save => 1,
+        .folder => 2,
+    };
+    const dialog = api.gtk_file_chooser_native_new(title, parent, action, if (mode == .save) "Save" else "Open", "Cancel");
     defer api.g_object_unref(dialog);
+    if (mode == .rom) {
+        const filter = api.gtk_file_filter_new();
+        defer api.g_object_unref(filter);
+        api.gtk_file_filter_set_name(filter, "Game Boy Advance ROMs (*.gba)");
+        api.gtk_file_filter_add_suffix(filter, "gba");
+        api.gtk_file_chooser_add_filter(dialog, filter);
+    }
     var answer: c_int = 0;
     _ = connect(dialog, "response", @ptrCast(&response), &answer);
     api.gtk_native_dialog_show(dialog);
