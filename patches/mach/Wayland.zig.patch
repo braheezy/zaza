@@ -9,15 +9,16 @@
      // Setup surface
      wl.surface = c.wl_compositor_create_surface(wl.interfaces.wl_compositor) orelse return error.UnableToCreateSurface;
      wl.surface_descriptor = .{ .display = wl.display, .surface = wl.surface };
-@@ -267,6 +269,7 @@
+@@ -267,6 +269,8 @@
  }
 
  pub fn tick(window_id: mach.ObjectID) !void {
 +    @import("linux_drop").Wayland(c).poll();
      const wl = &core_ptr.windows.getValue(window_id).native.?.wayland;
++    @import("linux_activation").Wayland(c).poll(&libwaylandclient.?, wl.surface);
 
      while (libwaylandclient.?.wl_display_flush(wl.display) == -1) {
-@@ -500,13 +503,13 @@
+@@ -500,13 +504,15 @@
                  @min(3, version),
              ) orelse @panic("uh idk how to proceed"));
              _ = c.wl_output_add_listener(wl.interfaces.wl_output, &wl_output_listener.listener, @ptrFromInt(window_id));
@@ -28,6 +29,8 @@
 -            //         libwaylandclient.?.wl_data_device_manager_interface,
 -            //         @min(3, version),
 -            //     ) orelse @panic("uh idk how to proceed"));
++        } else if (std.mem.eql(u8, "xdg_activation_v1", interface)) {
++            @import("linux_activation").Wayland(c).bind(registry, name);
 +        } else if (std.mem.eql(u8, "wl_data_device_manager", interface)) {
 +            wl.interfaces.wl_data_device_manager = @ptrCast(c.wl_registry_bind(
 +                registry,
@@ -38,3 +41,30 @@
          } else if (std.mem.eql(u8, "xdg_wm_base", interface)) {
              wl.interfaces.xdg_wm_base = @ptrCast(c.wl_registry_bind(
                  registry,
+@@ -906,7 +912,7 @@
+         const wl = &core_window.native.?.wayland;
+         var changed = false;
+
+-        if ((caps & c.WL_SEAT_CAPABILITY_KEYBOARD) != 0) {
++        if (wl.keyboard == null and (caps & c.WL_SEAT_CAPABILITY_KEYBOARD) != 0) {
+             changed = true;
+             wl.keyboard = c.wl_seat_get_keyboard(seat);
+
+@@ -918,7 +924,7 @@
+             // TODO
+         }
+
+-        if ((caps & c.WL_SEAT_CAPABILITY_POINTER) != 0) {
++        if (wl.pointer == null and (caps & c.WL_SEAT_CAPABILITY_POINTER) != 0) {
+             changed = true;
+             wl.pointer = c.wl_seat_get_pointer(seat);
+
+@@ -1234,7 +1240,7 @@
+     var core_window = core_ptr.windows.getValue(window_id);
+     var wl = &core_window.native.?.wayland;
+
+-    wl.libdecor_context = libdecor.?.libdecor_new(wl.display, &libdecor_listener.interface);
++    wl.libdecor_context = @import("linux_activation").decorations(libdecor.?.libdecor_new, wl.display, &libdecor_listener.interface);
+     if (wl.libdecor_context == null) {
+         return error.FailedLibDecorInitialization;
+     }

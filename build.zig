@@ -213,6 +213,9 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         const drop = b.createModule(.{ .root_source_file = b.path("src/desktop/linux_drop.zig"), .target = target, .optimize = optimize });
         mach.addImport("linux_drop", drop);
         app.addImport("linux_drop", drop);
+        const activation = b.createModule(.{ .root_source_file = b.path("src/desktop/linux_activation.zig"), .target = target, .optimize = optimize });
+        mach.addImport("linux_activation", activation);
+        app.addImport("linux_activation", activation);
         // XPending reads new input from the X server even when the local queue is empty.
         // Release the last Vulkan swap chain before destroying the surface.
         // Stop the PulseAudio thread before disconnecting its context.

@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><meta name=color-scheme content="light dark">
+<style>
+body{margin:14px;background:var(--background);color:var(--text);font:15px system-ui}
+button{display:block;width:100%;border:0;border-radius:6px;padding:9px 12px;background:transparent;color:inherit;text-align:left;font:inherit;overflow-wrap:anywhere}
+button:hover:enabled{background:var(--control)}
+button:focus{background:var(--selection);color:var(--on_selection)}
+button:disabled{color:var(--muted)}
+hr{border:0;border-top:1px solid var(--border)}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',()=>document.querySelector('button:enabled').focus());
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button');
+  if(button) document.title='choose:'+button.value;
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+    e.preventDefault();
+    globalThis.dialogGamepad(e.key==='ArrowUp'?'up':'down');
+  }
+});
+</script>

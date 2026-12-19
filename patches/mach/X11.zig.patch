@@ -8,16 +8,17 @@
      const blank_pixmap = libx11.?.XCreatePixmap(display, x_window_id, 1, 1, 1);
      var color = c.XColor{};
      core_window.refresh_rate = blk: {
-@@ -218,7 +219,7 @@
+@@ -218,7 +219,8 @@
  pub fn tick(window_id: mach.ObjectID) !void {
      var core_window = core_ptr.windows.getValue(window_id);
      var x11 = &core_window.native.?.x11;
 -    while (c.QLength(x11.display) != 0) {
++    @import("linux_activation").x11(c, &libx11.?, x11);
 +    while (libx11.?.XPending(x11.display) != 0) {
          var event: c.XEvent = undefined;
          _ = libx11.?.XNextEvent(x11.display, &event);
          processEvent(window_id, &event);
-@@ -360,6 +361,9 @@
+@@ -360,6 +362,9 @@
      XCreateWindow: *const fn (?*c.Display, c.Window, c_int, c_int, c_uint, c_uint, c_uint, c_int, c_uint, [*c]c.Visual, c_ulong, [*c]c.XSetWindowAttributes) callconv(.c) c.Window,
      XSelectInput: *const fn (?*c.Display, c.Window, c_long) callconv(.c) c_int,
      XMapWindow: *const fn (?*c.Display, c.Window) callconv(.c) c_int,
@@ -27,7 +28,7 @@
      XNextEvent: *const fn (?*c.Display, [*c]c.XEvent) callconv(.c) c_int,
      XDisplayWidth: *const fn (?*c.Display, c_int) callconv(.c) c_int,
      XDisplayHeight: *const fn (?*c.Display, c_int) callconv(.c) c_int,
-@@ -584,6 +588,7 @@
+@@ -584,6 +589,7 @@
  fn processEvent(window_id: mach.ObjectID, event: *c.XEvent) void {
      var core_window = core_ptr.windows.getValue(window_id);
      const x11 = &core_window.native.?.x11;

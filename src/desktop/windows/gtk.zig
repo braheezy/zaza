@@ -14,6 +14,11 @@ const Api = struct {
     gdk_file_list_get_files: *const fn (O) callconv(.c) ?*const FileList,
     g_value_get_boxed: *const fn (O) callconv(.c) ?O,
     g_spawn_async: *const fn (?Str, [*:null]const ?Str, ?[*:null]const ?Str, c_int, ?Callback, ?O, ?*c_int, ?*O) callconv(.c) c_int,
+    gtk_window_set_startup_id: *const fn (O, Str) callconv(.c) void,
+    gdk_display_get_default: *const fn () callconv(.c) ?O,
+    gdk_display_get_app_launch_context: *const fn (O) callconv(.c) O,
+    g_app_info_create_from_commandline: *const fn (Str, Str, c_int, ?*O) callconv(.c) ?O,
+    g_app_launch_context_get_startup_notify_id: *const fn (O, O, ?O) callconv(.c) ?Str,
     gtk_init_check: *const fn () callconv(.c) c_int,
     gtk_window_is_active: *const fn (O) callconv(.c) c_int,
     g_timeout_add: *const fn (c_uint, Callback, O) callconv(.c) c_uint,
@@ -61,6 +66,15 @@ const Api = struct {
 
 pub var api: Api = undefined;
 var ready = false;
+
+pub fn activationToken() ?Str {
+    const display = api.gdk_display_get_default() orelse return null;
+    const context = api.gdk_display_get_app_launch_context(display);
+    defer api.g_object_unref(context);
+    const info = api.g_app_info_create_from_commandline("zaza", "Zaza", 0, null) orelse return null;
+    defer api.g_object_unref(info);
+    return api.g_app_launch_context_get_startup_notify_id(context, info, null);
+}
 
 pub fn init() !void {
     if (ready) return;

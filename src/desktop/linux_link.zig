@@ -61,6 +61,10 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     const io = core.io;
     const players = link.players();
     const host = players[0];
+    const Players = @import("linux_players.zig");
+    var title: [64]u8 = undefined;
+    Players.publish(try std.fmt.bufPrint(&title, "Link Cable · {d} players", .{players.len}));
+    defer Players.publish(app.title);
     app.session.machine.setAudioCapture(null);
     defer {
         app.link_frames = &.{};
@@ -90,6 +94,12 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             .key_press, .key_release => |key| {
                 const pressed = event == .key_press;
                 if (pressed and key.key == .escape) return false;
+                if (pressed and key.key == .f1) {
+                    keys = @splat(.{});
+                    Players.choose(io) catch |err| std.log.warn("Cannot switch players ({s})", .{@errorName(err)});
+                    pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
+                    continue;
+                }
                 if (pressed and key.key == .space) paused = !paused;
                 input(&keys, switch (key.key) {
                     inline else => |k| @field(Key, @tagName(k)),
@@ -124,6 +134,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         if (pacing.present(ready, stopped)) {
             for (players, frames) |player, *frame| try player.snapshotFrame(frame);
             app.link_frames = frames;
+            Players.poll();
             try core.tick(cm, io);
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;

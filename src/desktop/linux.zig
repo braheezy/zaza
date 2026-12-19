@@ -254,7 +254,8 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Players = @import("linux_players.zig");
+const Command = enum { players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -302,6 +303,8 @@ const App = struct {
         try core.init(io);
         defer core.deinit() catch {};
         const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
+        Players.start(io, app.capture.root, app.title);
+        defer Players.stop();
         defer if (app.renderer) |r| r.deinit();
         if (app.recent_path) |path| Sessions.remember(app.arena, path) catch |err|
             std.log.warn("Could not remember recent game ({s})", .{@errorName(err)});
@@ -475,7 +478,8 @@ const App = struct {
                 },
             };
             if (Drop.ready() and cmd == null and !controller_rewind and rewind_key == null) cmd = .dropped_file;
-            if (app.viewer != null and cmd != .dropped_file and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (app.viewer != null and cmd == .menu) cmd = .players;
+            if (app.viewer != null and cmd != .players and cmd != .dropped_file and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
             if (cmd) |command| {
                 app.device.stop();
                 fast_key = null;
@@ -605,6 +609,7 @@ const App = struct {
                 } else try machine.snapshotFrame(&app.frame);
             }
             app.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, !paused and !rewinding);
+            Players.poll();
             try core.tick(cm, io);
             app.playtime.sample(std.Io.Clock.awake.now(io).nanoseconds, focused and !app.paused and !rewinding);
             deadline += if (speed == .half) 2 * gba.frame_period_ns else gba.frame_period_ns;
@@ -689,6 +694,7 @@ const App = struct {
         app.rom = game.rom;
         app.options = start.options;
         app.title = title;
+        Players.publish(title);
         app.paused = false;
         app.manual_tilt = .{};
         app.playtime = .{};
@@ -808,6 +814,7 @@ const App = struct {
                 return true;
             },
             .settings => try app.editSettings(),
+            .players => try Players.choose(io),
             .new_player => try gtk.newPlayer(io, a),
             .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
             .import_mgba => {

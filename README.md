@@ -19,7 +19,7 @@ cd zaza
 
 Use the Zig version that [Mach](https://machengine.org/) nominates for this project. [`anyzig`](https://marler8997.github.io/anyzig/) selects it for you. The build also uses `patch`.
 
-On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and dialogs use the GTK 4 and WebKitGTK 6.0 runtime libraries. Start Zaza and choose a folder of games.
+On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and dialogs use the GTK 4 and WebKitGTK 6.0 runtime libraries. On Wayland, install the Cairo plugin for libdecor for window borders. Its GTK 3 plugin conflicts with GTK 4 dialogs. Start Zaza and choose a folder of games.
 
 ```sh
 zig build desktop -Doptimize=ReleaseFast

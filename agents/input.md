@@ -12,7 +12,7 @@ During play, choose F1 → Apply ROM Patch and select an `.ips`, `.ups`, `.bps` 
 
 Automatic battery saves and state slots follow the patched image. Patch combinations with the same first patch share a library checkpoint. Keep the original ROM and all patches in place so Zaza can restore the session.
 
-Press Ctrl+N or choose F1 → New Player Window to open the library in a separate process. Choose another game there. Use your desktop’s window switcher to change players. Each player has independent playback and recording controls. Only one player can use a given battery save at a time. For a second copy of the same game, run `zaza --new-window --save second.sav game.gba`.
+Press Ctrl+N or choose F1 → New Player Window to open the library in a separate process. Choose another game there. To switch players, choose Player Windows in the library or press F1 and choose Player Windows in a game. During replay or local link play, F1 opens the list directly. Each player has independent playback and recording controls. Only one player can use a given battery save at a time. For a second copy of the same game, run `zaza --new-window --save second.sav game.gba`.
 
 With the matching game open, press Ctrl+I or choose F1 → Import mGBA State. Select a raw or PNG-wrapped mGBA 0.10.x GBA state. Zaza validates the state before it stops input recording and replaces the current game state. If the file includes a battery save, that save replaces the current one. Otherwise, Zaza keeps the current save.
 

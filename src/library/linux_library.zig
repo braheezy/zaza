@@ -217,6 +217,11 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
     try host.init("Zaza", 1060, 740, script);
     defer host.deinit();
     host.acceptFiles();
+    const Players = @import("../desktop/linux_players.zig");
+    Players.start(io, root, "Game Library");
+    defer Players.stop();
+    const player_timer = gtk.api.g_timeout_add(80, @ptrCast(&Players.present), host.window);
+    defer _ = gtk.api.g_source_remove(player_timer);
     if (!Art.registered) {
         gtk.api.webkit_web_context_register_uri_scheme(gtk.api.webkit_web_view_get_context(host.web), "zaza-art", @ptrCast(&Art.request), null, null);
         Art.registered = true;
@@ -301,6 +306,10 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                     folder = try gtk.folder(a, host.window) orelse continue;
                     remember = true;
                     continue :scan;
+                },
+                .players => {
+                    Players.choose(io) catch |err| try Settings.showError(err);
+                    continue;
                 },
                 .open_replay => {
                     gtk.openReplay(io, scratch, host.window) catch |err| try Settings.showError(err);

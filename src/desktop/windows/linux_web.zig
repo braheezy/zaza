@@ -195,6 +195,10 @@ pub fn run(a: std.mem.Allocator, title: [:0]const u8, size: Size, html: [*:0]con
     var host: Host = undefined;
     try host.init(title, size.width, size.height, dialog_script);
     defer host.deinit();
+    return dialog(&host, a, html, prefix);
+}
+
+pub fn dialog(host: *Host, a: std.mem.Allocator, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
     const styled = try std.fmt.allocPrintSentinel(alloc, "{s}<style>{s}</style><script>{s}</script>", .{ std.mem.span(html), @embedFile("../appearance.css"), @embedFile("dialog_gamepad.js") }, 0);
     defer alloc.free(styled);
     host.load(styled, null);
