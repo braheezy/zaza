@@ -188,6 +188,11 @@ fn patchMach(b: *Build, dep: *Build.Dependency, mach: *Module, comptime paths: [
     mach.root_source_file = files.getDirectory().path(b, "main.zig");
 }
 
+fn addLinuxInput(b: *Build, module: *Module, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const header = b.addWriteFiles().add("linux_input.h", "#include <linux/input.h>\n");
+    module.addImport("linux_input", b.addTranslateC(.{ .root_source_file = header, .target = target, .optimize = optimize }).createModule());
+}
+
 fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
@@ -203,6 +208,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     app.addImport("mach", mach);
     desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
     if (target.result.os.tag == .linux) {
+        addLinuxInput(b, app, target, optimize);
         // XPending reads new input from the X server even when the local queue is empty.
         // Release the last Vulkan swap chain before destroying the surface.
         // Stop the PulseAudio thread before disconnecting its context.
@@ -255,6 +261,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
 
     const module = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize });
     addNativeBackend(b, module, target, block_jit);
+    if (target.result.os.tag == .linux) addLinuxInput(b, module, target, optimize);
     module.addImport("rarz", rar);
     module.addImport("z7z", archive);
     module.addImport("libzaza", module);

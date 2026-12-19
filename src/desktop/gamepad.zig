@@ -60,9 +60,7 @@ pub const Motion = struct {
         self.activate(profile);
         const Rate = extern struct { x: f64, y: f64, z: f64 };
         const rate = send(profile, "rotationRate", Rate, .{}).z;
-        if (!std.math.isFinite(rate) or @abs(rate) < 0.05) return 0;
-        // Core Motion reports counterclockwise roll in radians per second.
-        return @intFromFloat(@round(std.math.clamp(-rate * 6.25, -100, 100)));
+        return @import("motion_tilt.zig").turnRate(rate);
     }
 
     pub fn read(self: *Motion, profile: *Id) @import("libzaza").Tilt.Axes {

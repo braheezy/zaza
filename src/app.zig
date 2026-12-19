@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
         if (args.len == 3 and std.mem.eql(u8, args[0], "--restore-backup") and std.mem.eql(u8, args[2], "--replace")) return linux.backup(init, args[1], true);
         if (args.len == 1 and std.mem.eql(u8, args[0], "--settings")) return linux.settingsWindow(init);
         if ((replay != null and (args.len != 1 or options.save.path != null)) or args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-")) or (args.len == 0 and options.save.path != null)) {
-            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba]\n       zaza --replay replay.zip game.gba\n       zaza --settings\n       zaza --export-backup backup.zip\n       zaza --restore-backup backup.zip --replace\n", .{});
+            std.debug.print("Usage: zaza [--new-window] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba]\n       zaza --replay replay.zip game.gba\n       zaza --settings\n       zaza --export-backup backup.zip\n       zaza --restore-backup backup.zip --replace\n", .{});
             if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
             if (args.len == 0) std.debug.print("--save requires a game path. Each library game uses its own save.\n", .{});
             return error.InvalidArguments;

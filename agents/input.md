@@ -4,6 +4,10 @@
 
 Run `zig build run -Doptimize=ReleaseFast` to open the library. On first launch, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
+Press Ctrl+N or choose F1 → New Player Window to open the library in a separate process. Choose another game there. Use your desktop’s window switcher to change players. Each player has independent playback and recording controls. Only one player can use a given battery save at a time. For a second copy of the same game, run `zaza --new-window --save second.sav game.gba`.
+
+With the matching game open, press Ctrl+I or choose F1 → Import mGBA State. Select a raw or PNG-wrapped mGBA 0.10.x GBA state. Zaza validates the state before it stops input recording and replaces the current game state. If the file includes a battery save, that save replaces the current one. Otherwise, Zaza keeps the current save.
+
 To skip the library, run `zig build run -Doptimize=ReleaseFast -- path/to/game.gba`. Mach tries Wayland first. To select X11, set `MACH_FORCE_BACKEND=x11`. Both use Vulkan.
 
 Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B. Tap the west button to open the library or hold it for the quick menu. Hold the left trigger to fast-forward. Hold the right trigger for half a second to save. Click the left stick to load. Hold both triggers and press Left or Right to browse rewind checkpoints. Release the triggers to resume.
@@ -13,6 +17,10 @@ In Settings → Library, use App appearance to preview the system, light, dark, 
 Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. For games with a solar sensor, set the sunlight level here. Zaza saves that level for each game.
 
 For tilt games, set the two sliders in Cartridge Accessories or move the right stick. When you release the stick, the sliders control tilt again. For gyroscope games, move the right stick horizontally or use the bracket keys. Recordings include these inputs.
+
+If the active controller exposes motion sensors, open F1 → Cartridge Accessories in a compatible game. For tilt games, select Controller motion and hold the controller in its resting position as you select Apply. Use Recenter to change that position. For gyroscope games, Zaza uses the controller gyroscope by default. Clear Use controller gyroscope to use the right stick instead.
+
+Choose F1 → Test Rumble to play a quarter-second pulse. Linux needs write access to the controller’s force feedback device for rumble. Motion input needs a readable sensor device that reports axis resolution. If those devices are unavailable, Zaza keeps the keyboard and joystick controls active.
 
 Press Ctrl+V to start or stop video recording. During gameplay you can also press F1 and choose Start Video Recording or Stop Video Recording. Ctrl+V also works during replay playback. Zaza finishes the movie when you close the game. To export a copy, open Game details in the library and choose Export Copy beside the movie.
 

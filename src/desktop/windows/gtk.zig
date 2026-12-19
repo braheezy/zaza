@@ -6,6 +6,7 @@ const O = Object;
 const Str = [*:0]const u8;
 const Callback = *const anyopaque;
 const Api = struct {
+    g_spawn_async: *const fn (?Str, [*:null]const ?Str, ?[*:null]const ?Str, c_int, ?Callback, ?O, ?*c_int, ?*O) callconv(.c) c_int,
     gtk_init_check: *const fn () callconv(.c) c_int,
     gtk_window_is_active: *const fn (O) callconv(.c) c_int,
     g_timeout_add: *const fn (c_uint, Callback, O) callconv(.c) c_uint,
@@ -69,6 +70,15 @@ pub fn connect(object: O, signal: Str, callback: Callback, data: O) c_ulong {
 
 fn response(_: O, code: c_int, answer: *c_int) callconv(.c) void {
     answer.* = code;
+}
+
+/// GLib reaps the independent child and closes inherited descriptors.
+pub fn newPlayer(io: std.Io, a: std.mem.Allocator) !void {
+    try init();
+    const exe = try std.process.executablePathAlloc(io, a);
+    defer a.free(exe);
+    const argv = [_:null]?Str{ exe.ptr, "--new-window" };
+    if (api.g_spawn_async(null, &argv, null, 0, null, null, null, null) == 0) return error.PlayerLaunchFailed;
 }
 
 pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {

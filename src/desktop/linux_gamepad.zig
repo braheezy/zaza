@@ -11,6 +11,7 @@ const Event = extern struct { time: u32, value: i16, kind: u8, number: u8 };
 const Axes = [64]u8;
 const Buttons = [512]u16;
 fd: ?linux.fd_t = null,
+index: u8 = 0,
 axes: Axes = undefined,
 buttons: Buttons = undefined,
 held: u32 = 0,
@@ -24,6 +25,9 @@ right_stick: Motion = .{},
 pub const Listener = struct {
     motion: std.atomic.Value(u16) = .init(0),
     physical: std.atomic.Value(u32) = .init(0),
+    // Low byte is the js index plus one. A new generation distinguishes
+    // reconnects on the same port while the UI is in a dialog.
+    binding: std.atomic.Value(u32) = .init(0),
     connected: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
     stop_fd: linux.fd_t = undefined,
@@ -54,8 +58,14 @@ pub const Listener = struct {
         var pad: Gamepad = .{};
         defer pad.close();
         defer self.physical.store(0, .release);
+        var generation: u32 = 0;
+        defer self.binding.store(0, .release);
         while (true) {
-            if (pad.fd == null) pad.connect();
+            if (pad.fd == null) {
+                pad.connect();
+                generation +%= 256;
+                self.binding.store(if (pad.fd != null) generation | (pad.index + 1) else 0, .release);
+            }
             self.connected.store(pad.fd != null, .release);
             if (!self.wait(stop, &pad)) return;
         }
@@ -99,6 +109,7 @@ fn connect(self: *Gamepad) void {
             linux.ioctl(fd, linux.IOCTL.IOR('j', 0x34, Buttons), @intFromPtr(&self.buttons)) == 0 and
             std.mem.indexOfScalar(u16, &self.buttons, 0x130) != null)
         {
+            self.index = @intCast(i);
             self.fd = fd;
             return;
         }

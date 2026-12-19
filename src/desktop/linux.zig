@@ -14,6 +14,7 @@ const Menu = @import("linux_settings.zig");
 const AudioSettings = @import("audio_settings.zig");
 const Session = @import("game_session.zig");
 const GameplayInput = @import("gameplay_input.zig");
+const gtk = @import("windows/gtk.zig");
 const LinuxWeb = @import("windows/linux_web.zig");
 const Playtime = @import("../library/playtime.zig");
 const Last = @import("last_session.zig");
@@ -198,7 +199,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { settings, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -226,6 +227,7 @@ const App = struct {
     failure: ?anyerror = null,
     outputs: *Outputs,
     manual_tilt: gba.Tilt.Axes = .{},
+    device: @import("linux_controller.zig") = .{},
     audio: ?*Playback = null,
     renderer: ?Renderer = null,
     enhanced: ?*Renderer.Enlarged,
@@ -246,6 +248,7 @@ const App = struct {
         var pad: @import("linux_gamepad.zig").Listener = .{};
         pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
         defer pad.close();
+        defer app.device.close();
         LinuxWeb.gamepad = &pad;
         defer LinuxWeb.gamepad = null;
         const session = app.session;
@@ -272,6 +275,7 @@ const App = struct {
                 .close => return,
                 .focus_gained => focused = true,
                 .focus_lost => {
+                    app.device.stop();
                     focused = false;
                     keys = .{};
                     fast_key = null;
@@ -329,6 +333,10 @@ const App = struct {
                                 continue;
                             },
                         };
+                        if (mods.control and (physical == .n or physical == .i)) {
+                            cmd = if (physical == .n) .new_player else .import_mgba;
+                            continue;
+                        }
                         if (mods.control and physical == .l) {
                             cmd = .link;
                             continue;
@@ -376,6 +384,7 @@ const App = struct {
                 },
                 else => {},
             };
+            app.device.attach(io, pad.binding.load(.acquire));
             const physical = if (focused) pad.physical.load(.acquire) else 0;
             const state = layout.map(physical);
             const gesture = gestures.sample(state, std.Io.Clock.awake.now(io).nanoseconds);
@@ -400,8 +409,9 @@ const App = struct {
                     session.finishRewind();
                 },
             };
-            if (app.viewer != null and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (app.viewer != null and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
             if (cmd) |command| {
+                app.device.stop();
                 fast_key = null;
                 keys = .{};
                 app.playtime.sample(0, false);
@@ -449,12 +459,17 @@ const App = struct {
                     shown_speed = null;
                 }
             } else {
-                const motion: gba.Tilt.Axes = if (focused and !gesture.capture_input and cmd == null) @bitCast(pad.motion.load(.acquire)) else .{};
+                const enabled = focused and !gesture.capture_input and cmd == null;
+                const stick: gba.Tilt.Axes = if (enabled) @bitCast(pad.motion.load(.acquire)) else .{};
                 const controller: GameplayInput.Pad = if (gesture.capture_input or cmd != null) .{} else .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
                 if (!paused or step) {
                     if (session.clock_path != null and app.capture.recording == null) session.syncWallClock(io);
                     const predict = !paused and speed == .normal and session.run_ahead != null;
+                    const sensors = enabled and app.viewer == null;
+                    const tilt_sample = if (sensors and machine.machine.bus.tilt != null) app.device.tilt() else null;
+                    const gyro_sample = if (sensors and machine.machine.bus.gyro != null) app.device.gyro() else null;
                     for (0..speed.framesPerTick()) |index| {
+                        const starts = if (machine.machine.bus.rumble) |r| r.starts else 0;
                         machine.machine.affine_output = if (!predict and index + 1 == speed.framesPerTick()) app.affine else null;
                         defer machine.machine.affine_output = null;
                         const live = if (!paused and speed.audioRate() != 0) app.audio else null;
@@ -471,14 +486,14 @@ const App = struct {
                             }
                         } else {
                             if (machine.machine.bus.tilt) |*tilt| {
-                                const axes = if (motion.x != 0 or motion.y != 0) motion else app.manual_tilt;
+                                const axes = tilt_sample orelse if (stick.x != 0 or stick.y != 0) stick else app.manual_tilt;
                                 if (tilt.input != axes) {
                                     tilt.input = axes;
                                     if (app.capture.recording) |*rec| rec.pending_tilt = axes;
                                 }
                             }
                             if (machine.machine.bus.gyro) |*gyro| {
-                                const rate = if (keys.gyro_left or keys.gyro_right) @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28 else motion.x;
+                                const rate = if (keys.gyro_left or keys.gyro_right) @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28 else gyro_sample orelse stick.x;
                                 if (gyro.rate != rate) {
                                     gyro.rate = rate;
                                     if (app.capture.recording) |*rec| rec.pending_gyro = rate;
@@ -496,6 +511,13 @@ const App = struct {
                                 app.capture.close(io);
                                 app.capture.indicator.set(.failed);
                             };
+                        }
+                        if (focused and !paused and app.device.motor != null) {
+                            if (machine.machine.bus.rumble) |r| {
+                                if (r.active() or r.starts != starts) app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, false) catch {
+                                    app.device.disableMotor();
+                                };
+                            }
                         }
                         if (app.capture.movie) |movie| {
                             try machine.snapshotFrame(&app.frame);
@@ -579,14 +601,20 @@ const App = struct {
         const muted = if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else true;
         var choice = command;
         if (choice == .menu) {
-            var menu_buttons: [512]u8 = undefined;
+            const menu_buttons = try std.fmt.allocPrint(a, @embedFile("windows/linux_menu.html"), .{
+                if (app.device.motor == null) @as([]const u8, "disabled") else "",
+                if (app.capture.recording == null) @as([]const u8, "Start") else "Stop",
+                if (app.capture.movie == null) @as([]const u8, "Start") else "Stop",
+                if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable",
+            });
+            defer a.free(menu_buttons);
             const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
                 if (app.paused) @as([]const u8, "toggle_pause") else "cancel",
                 if (app.paused) @as([]const u8, "Resume") else "Back to Game",
                 if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=link>Local Link Cable…</button><button value=record>{s} Input Recording</button><button value=movie>{s} Video Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.capture.movie == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
+                menu_buttons,
                 "↑ ↓ Select　 Enter Confirm　 Esc Back",
             }, 0);
             defer a.free(html);
@@ -597,6 +625,22 @@ const App = struct {
         switch (choice) {
             .cancel, .menu => {},
             .settings => try app.editSettings(),
+            .new_player => try gtk.newPlayer(io, a),
+            .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
+            .import_mgba => {
+                const mgba = @import("../state/mgba_state.zig");
+                const path = try gtk.choose(a, null, "Import mGBA State", .open) orelse return false;
+                defer a.free(path);
+                const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(mgba.max_file_size));
+                defer a.free(data);
+                // Validate the whole state before touching the running game or its recording.
+                const next = try mgba.decode(a, app.session.machine, data);
+                defer a.destroy(next);
+                try app.capture.stop(io);
+                app.session.machine.* = next.*;
+                app.session.clearHistory();
+                app.notice.show(.{ .kind = .loaded });
+            },
             .pause_unfocused => {
                 try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
                 app.pause_unfocused = !app.pause_unfocused;
@@ -644,7 +688,7 @@ const App = struct {
             .accessories => {
                 const bus = &app.session.machine.machine.bus;
                 const current = bus.serial.selection();
-                const draft = try @import("linux_accessories.zig").edit(bus.rom, current, if (bus.solar) |solar| solar.level else null, if (bus.tilt != null) app.manual_tilt else null, bus.gyro != null) orelse return false;
+                const draft = try @import("linux_accessories.zig").edit(bus.rom, current, if (bus.solar) |solar| solar.level else null, if (bus.tilt != null) app.manual_tilt else null, bus.gyro != null, &app.device) orelse return false;
                 if (bus.solar) |*solar| {
                     if (solar.level != draft.level) {
                         try Prefs.saveNumber(app.session.rom_hash, "sunlight", draft.level);

@@ -12,7 +12,7 @@ fn slider(w: *std.Io.Writer, id: []const u8, label: []const u8, value: i8, min: 
     , .{ label, id, min, value, value });
 }
 
-pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba.Tilt.Axes, gyro: bool) !?Draft {
+pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba.Tilt.Axes, gyro: bool, device: *@import("linux_controller.zig")) !?Draft {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -28,12 +28,18 @@ pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba
     );
     if (sunlight) |level| try slider(w, "level", "Sunlight", @intCast(level), 0);
     if (tilt) |axes| {
-        try w.writeAll("<p>Move the right stick to override these tilt values.</p>");
+        if (device.tilt_available) {
+            try w.print("<p><input type=checkbox id=motion {s}> Controller motion <button id=calibrate onclick=\"this.dataset.reset=1;this.textContent='Center on resume';document.getElementById('motion').checked=true\">Recenter</button></p>", .{if (device.use_tilt) @as([]const u8, "checked") else ""});
+        }
+        try w.writeAll("<p>With motion off, the right stick overrides these tilt values.</p>");
         try slider(w, "x", "Tilt X", axes.x, -100);
         try slider(w, "y", "Tilt Y", axes.y, -100);
         try w.writeAll("<button onclick=\"for(const id of ['x','y']){const s=document.getElementById(id);s.value=0;s.oninput()}\">Center</button>");
     }
-    if (gyro) try w.writeAll("<p>Move the right stick horizontally or press [ and ] to rotate.</p>");
+    if (gyro) {
+        if (device.gyro_available) try w.print("<p><input type=checkbox id=gyro {s}> Use controller gyroscope</p>", .{if (device.use_gyro) @as([]const u8, "checked") else ""});
+        try w.writeAll("<p>Press [ and ] to rotate or use the right stick with the gyroscope off.</p>");
+    }
     try w.writeAll("<h2>Chip Gate</h2><select id=chip aria-label='Chip Gate'><option>Disconnected</option>");
     var options: std.ArrayList(?Gate.Selection) = .empty;
     try options.append(a, null);
@@ -58,13 +64,18 @@ pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba
         \\<script>
         \\function apply(){
         \\ const value=id=>Number(document.getElementById(id)?.value||0);
-        \\ document.title='apply:'+JSON.stringify({chip:document.getElementById('chip').selectedIndex,level:value('level'),x:value('x'),y:value('y')});
+        \\ document.title='apply:'+JSON.stringify({motion:!!document.getElementById('motion')?.checked,gyro:!!document.getElementById('gyro')?.checked,reset:!!document.getElementById('calibrate')?.dataset.reset,chip:document.getElementById('chip').selectedIndex,level:value('level'),x:value('x'),y:value('y')});
         \\}
         \\</script>
     );
     try w.writeByte(0);
-    const reply = try Web.run(a, "Cartridge Accessories", .{ .width = 480, .height = if (tilt != null) 440 else 295 }, @ptrCast(html.written().ptr), "apply:") orelse return null;
-    const d = try std.json.parseFromSliceLeaky(struct { chip: usize, level: u8, x: i8, y: i8 }, a, reply, .{});
+    const reply = try Web.run(a, "Cartridge Accessories", .{ .width = 480, .height = if (tilt != null) 540 else 355 }, @ptrCast(html.written().ptr), "apply:") orelse return null;
+    const d = try std.json.parseFromSliceLeaky(struct { motion: bool, gyro: bool, reset: bool, chip: usize, level: u8, x: i8, y: i8 }, a, reply, .{});
     if (d.chip >= options.items.len or d.level > 100 or @abs(d.x) > 100 or @abs(d.y) > 100) return error.InvalidAccessory;
+    if (tilt != null and device.tilt_available) {
+        if (device.use_tilt != d.motion or d.reset) device.calibration = .{};
+        device.use_tilt = d.motion;
+    }
+    if (gyro and device.gyro_available) device.use_gyro = d.gyro;
     return .{ .chip = options.items[d.chip], .level = d.level, .tilt = .{ .x = d.x, .y = d.y } };
 }

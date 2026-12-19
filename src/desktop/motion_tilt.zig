@@ -21,6 +21,12 @@ fn cross(a: Vec, b: Vec) Vec {
     return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
 }
 
+/// Convert counterclockwise roll in radians per second to cartridge input.
+pub fn turnRate(rate: f64) i8 {
+    if (!std.math.isFinite(rate) or @abs(rate) < 0.05) return 0;
+    return @intFromFloat(@round(std.math.clamp(-rate * 6.25, -100, 100)));
+}
+
 fn axis(value: f64) i8 {
     // Suppress small hand tremors and reach full travel at about 35 degrees.
     const magnitude = std.math.clamp((@abs(value) - 0.035) / 0.54, 0, 1);
