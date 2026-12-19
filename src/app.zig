@@ -26,12 +26,15 @@ pub fn main(init: std.process.Init) !void {
         } else break;
     }
     if (@import("builtin").os.tag == .linux) {
-        if (new_window or args.len != 1 or std.mem.startsWith(u8, args[0], "-")) {
-            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] game.gba\n", .{});
-            if (args.len == 0 or std.mem.eql(u8, args[0], "--help")) return;
+        const linux = @import("desktop/linux.zig");
+        if (args.len == 1 and std.mem.eql(u8, args[0], "--settings")) return linux.settingsWindow(init);
+        if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-")) or (args.len == 0 and options.save.path != null)) {
+            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba]\n       zaza --settings\n", .{});
+            if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
+            if (args.len == 0) std.debug.print("--save requires a game path. Each library game uses its own save.\n", .{});
             return error.InvalidArguments;
         }
-        return @import("desktop/linux.zig").play(init, options, args[0], volume, audio_stats);
+        return linux.play(init, options, if (args.len == 0) null else args[0], volume, audio_stats);
     }
     if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
         std.debug.print("Usage: zaza [--new-window] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip]\n", .{});

@@ -125,13 +125,20 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
     );
     try html.writer.writeAll("<script>const reserved = new Set([");
     for (std.enums.values(Key)) |key| {
-        if (config.action(key, .{}) != null) try html.writer.print("'{s}',", .{@tagName(key)});
+        const reserved = if (@import("builtin").os.tag == .linux) switch (key) {
+            .escape, .space, .f1, .f5, .f6, .f7, .f8, .f9, .f10 => true,
+            else => false,
+        } else config.action(key, .{}) != null;
+        if (reserved) try html.writer.print("'{s}',", .{@tagName(key)});
     }
     try html.writer.writeAll("]);\n");
     if (nested) try html.writer.writeAll("document.querySelector('#save').textContent='Done';\n");
     try html.writer.writeAll("" ++ @embedFile("keyboard.js") ++ "</script>\x00");
     const allocator = std.heap.page_allocator;
-    const value = try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:", {}, null, null) orelse return null;
+    const value = (if (@import("builtin").os.tag == .linux)
+        try Web.run(allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:")
+    else
+        try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:", {}, null, null)) orelse return null;
     defer allocator.free(value);
     return try Bindings.decode(value);
 }

@@ -1096,7 +1096,10 @@ const App = struct {
                 if (paused) @as([]const u8, "toggle_pause") else "cancel",
                 if (paused) @as([]const u8, "Resume") else "Back to Game",
                 if (can_load) @as([]const u8, "") else "disabled",
+                "",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
+                "",
+                "↑ ↓ Select　 A Confirm　 B Back",
             }, 0);
             defer a.free(html);
             break :menu try @import("windows/web_dialog.zig").runWithAction(null, a, "Quick Menu", .{ .width = 310, .height = 360, .pad = &app.gamepad }, html.ptr, "choose:", {}, null, null);

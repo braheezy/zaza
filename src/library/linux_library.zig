@@ -1,0 +1,283 @@
+const std = @import("std");
+const gtk = @import("../desktop/windows/gtk.zig");
+const Web = @import("../desktop/windows/web_dialog.zig");
+const Settings = @import("../desktop/linux_settings.zig");
+const Prefs = @import("../desktop/preferences.zig");
+const index = @import("library.zig");
+const page = @import("library_page.zig");
+const Catalog = @import("catalog.zig");
+const shelf = @import("shelf.zig");
+const action = @import("library_action.zig");
+const cover = @import("library_cover.zig");
+const Source = @import("library_archive.zig").Source;
+const Allocator = std.mem.Allocator;
+const gba = @import("libzaza");
+
+pub const Game = struct {
+    path: []const u8,
+    rom: []const u8,
+    hash: []const u8,
+};
+
+fn save(key: []const u8, value: ?[]const u8) !void {
+    try Prefs.user.save(&.{.{ .rom = null, .key = key, .value = value }});
+}
+
+fn keyFor(a: Allocator, name: []const u8, entry: index.Entry) ![]const u8 {
+    return std.fmt.allocPrint(a, "{s}.{s}", .{ name, entry.content_hash });
+}
+
+fn source(a: Allocator, folder: []const u8, entry: index.Entry) !Source {
+    return .{ .path = try std.fs.path.join(a, &.{ folder, entry.archive_path orelse entry.path }), .member = entry.member };
+}
+
+fn launch(a: Allocator, io: std.Io, folder: []const u8, entries: []const index.Entry, base: usize, patches: []const usize) !Game {
+    const cart = try source(a, folder, entries[base]);
+    var rom: []const u8 = try cart.read(io, a, gba.max_rom_size);
+    var last = base;
+    for (patches) |i| {
+        const patch = try source(a, folder, entries[i]);
+        const data = try patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024);
+        defer std.heap.page_allocator.free(data);
+        rom = try @import("../desktop/last_session.zig").applyPatch(a, rom, data);
+        last = i;
+    }
+    try gba.validateRom(rom);
+    if (patches.len != 0) try save(try keyFor(a, "base", entries[patches[0]]), entries[base].content_hash);
+    return .{ .path = try a.dupe(u8, entries[last].path), .rom = rom, .hash = try a.dupe(u8, entries[last].content_hash) };
+}
+
+const Art = struct {
+    web: gtk.Object,
+    catalog: Catalog,
+    entries: []const index.Entry,
+    io: std.Io,
+    const Image = struct { data: []const u8, mime: [:0]const u8 };
+    fn read(self: Art, a: Allocator, address: []const u8) !Image {
+        const catalog_prefix = "zaza-art://catalog/";
+        if (std.mem.startsWith(u8, address, catalog_prefix)) {
+            const path = address[catalog_prefix.len..];
+            if (std.mem.startsWith(u8, path, "labels/") and std.mem.endsWith(u8, path, ".jpg"))
+                return .{ .data = try self.catalog.labelBytes(self.io, a, path[7 .. path.len - 4]), .mime = "image/jpeg" };
+            return .{ .data = try self.catalog.imageBytes(a, path), .mime = cover.mime(path) orelse "image/png" };
+        }
+        const prefix = "zaza-art://library/";
+        if (!std.mem.startsWith(u8, address, prefix)) return error.InvalidAddress;
+        const route = address[prefix.len..];
+        const slash = std.mem.indexOfScalar(u8, route, '/') orelse return error.InvalidAddress;
+        const row = try std.fmt.parseInt(usize, route[0..slash], 10);
+        if (row >= self.entries.len) return error.InvalidAddress;
+        const e = self.entries[row];
+        const key = route[slash + 1 ..];
+        const src: Source = if (std.mem.startsWith(u8, key, "cover-")) blk: {
+            const i = try std.fmt.parseInt(usize, key[6..], 10);
+            if (i >= e.cover_images.len) return error.MissingArt;
+            break :blk e.cover_images[i];
+        } else .{ .path = e.overrides.get(std.meta.stringToEnum(index.Face, key) orelse return error.MissingArt) orelse return error.MissingArt };
+        return .{ .mime = cover.mime(src.name()) orelse return error.MissingArt, .data = try src.read(self.io, a, cover.max_bytes) };
+    }
+    // WebKit owns the scheme for the lifetime of its default context.
+    var registered = false;
+    var current: ?Art = null;
+    fn request(req: gtk.Object, _: ?gtk.Object) callconv(.c) void {
+        const api = gtk.api;
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        var image: Image = .{ .data = "", .mime = "image/png" };
+        if (current) |art| if (api.webkit_uri_scheme_request_get_web_view(req) == art.web) {
+            image = art.read(arena.allocator(), std.mem.span(api.webkit_uri_scheme_request_get_uri(req))) catch image;
+        };
+        const bytes = api.g_bytes_new(image.data.ptr, image.data.len);
+        defer api.g_bytes_unref(bytes);
+        const stream = api.g_memory_input_stream_new_from_bytes(bytes);
+        defer api.g_object_unref(stream);
+        api.webkit_uri_scheme_request_finish(req, stream, @intCast(image.data.len), image.mime.ptr);
+    }
+};
+
+// A scan owns its arena until the worker finishes. Only the UI thread calls GTK.
+const Scan = struct {
+    cancel: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    result: anyerror![]index.Entry = undefined,
+
+    fn run(self: *Scan, a: Allocator, io: std.Io, folder: []const u8, root: []const u8) void {
+        var cache = index.Cache.open(a, io, root, folder) catch null;
+        self.result = index.scan(a, io, folder, &self.cancel, if (cache) |*c| c else null);
+        self.done.store(true, .release);
+    }
+
+    fn wait(host: *Web.Host, a: Allocator, io: std.Io, folder: []const u8, root: []const u8) !?[]index.Entry {
+        var job: Scan = .{};
+        const worker = try std.Thread.spawn(.{}, run, .{ &job, a, io, folder, root });
+        defer worker.join();
+        defer job.cancel.store(true, .release);
+        // Show feedback on large folders. The gamepad timer also wakes this loop.
+        host.load("<!doctype html><meta charset=utf-8><style>" ++ @embedFile("../desktop/appearance.css") ++ "body{font:16px system-ui;margin:28px}</style><p role=status>Checking game folder…</p>", null);
+        while (!job.done.load(.acquire)) {
+            if (host.closed) return null;
+            _ = gtk.api.g_main_context_iteration(null, 1);
+        }
+        return try job.result;
+    }
+};
+
+fn savedFolder(a: Allocator) !?[]const u8 {
+    const hex = Prefs.user.get(null, "library_folder") orelse return null;
+    if (hex.len % 2 != 0) return null;
+    const path = std.fmt.hexToBytes(try a.alloc(u8, hex.len / 2), hex) catch return null;
+    return if (std.fs.path.isAbsolute(path) and std.mem.indexOfScalar(u8, path, 0) == null) path else null;
+}
+
+pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
+    const LinuxWeb = @import("../desktop/windows/linux_web.zig");
+    var pad: @import("../desktop/linux_gamepad.zig").Listener = .{};
+    pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
+    defer pad.close();
+    LinuxWeb.gamepad = &pad;
+    defer LinuxWeb.gamepad = null;
+    const saved = try savedFolder(a);
+    var folder = saved orelse try gtk.folder(a, null) orelse return null;
+    var remember = saved == null;
+    const catalog = try Catalog.open(io);
+    defer catalog.close();
+    const script = try shelf.javascript(catalog);
+    defer std.heap.page_allocator.free(script);
+    var host: Web.Host = undefined;
+    try host.init("Zaza", 1060, 740, script);
+    defer host.deinit();
+    if (!Art.registered) {
+        gtk.api.webkit_web_context_register_uri_scheme(gtk.api.webkit_web_view_get_context(host.web), "zaza-art", @ptrCast(&Art.request), null, null);
+        Art.registered = true;
+    }
+    scan: while (true) {
+        var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer pool.deinit();
+        const temp = pool.allocator();
+        const entries = (Scan.wait(&host, temp, io, folder, root) catch |err| {
+            try Settings.showError(err);
+            folder = try gtk.folder(a, host.window) orelse return null;
+            remember = true;
+            continue;
+        }) orelse return null;
+        if (remember) {
+            // Hex preserves paths with comment delimiters or newlines in the INI file.
+            try save("library_folder", try std.fmt.allocPrint(temp, "{x}", .{folder}));
+            remember = false;
+        }
+        const totals = try @import("playtime.zig").load(temp, io, root);
+        for (entries) |*entry| {
+            entry.favorite = Prefs.user.number(null, try keyFor(temp, "favorite", entry.*)) == 1;
+            entry.last_played = std.fmt.parseInt(i64, Prefs.user.get(null, try keyFor(temp, "played", entry.*)) orelse "0", 10) catch 0;
+            entry.playtime_ms = totals.get(entry.content_hash) orelse 0;
+            if (entry.kind == .patch) {
+                if (Prefs.user.get(null, try keyFor(temp, "rhdn", entry.*))) |value| entry.rhdn_id = std.fmt.parseInt(u32, value, 10) catch 0;
+                entry.base_row = index.pairedBase(entries, entry.*, null);
+                if (!entry.format.checksBase()) if (Prefs.user.get(null, try keyFor(temp, "base", entry.*))) |hash| {
+                    entry.base_row = index.baseByFingerprint(entries, try std.fmt.allocPrint(temp, "{s}\n", .{hash}));
+                };
+                const id = std.fmt.parseInt(usize, Prefs.user.get(null, try keyFor(temp, "cover", entry.*)) orelse "0", 10) catch 0;
+                if (id > 0 and id <= entry.cover_images.len) entry.chosen_cover = id - 1;
+            }
+        }
+        Art.current = .{ .web = host.web, .catalog = catalog, .io = io, .entries = entries };
+        defer Art.current = null;
+        var selecting: ?usize = null;
+        var order: action.PatchOrder = .{};
+        var dirty = true;
+        while (true) {
+            var iteration = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer iteration.deinit();
+            const scratch = iteration.allocator();
+            if (dirty) {
+                const html = try page.render(scratch, folder, entries, if (selecting) |i| .{ .row = i } else null);
+                const styled = try std.fmt.allocPrintSentinel(scratch, "{s}<style>{s}</style>", .{ html, @embedFile("../desktop/appearance.css") }, 0);
+                host.load(styled, "https://library.zaza.invalid/");
+                dirty = false;
+            }
+            const msg = host.next() orelse return null;
+            defer std.heap.page_allocator.free(msg);
+            const prefix = "collections:";
+            if (std.mem.startsWith(u8, msg, prefix)) {
+                host.eval(try shelf.collections(scratch, entries, msg[prefix.len..]));
+                continue;
+            }
+            const act = action.Action.decode(msg) orelse continue;
+            const row = switch (act) {
+                .close => return null,
+                .rescan => continue :scan,
+                .choose_folder, .choose_folder_controller => {
+                    folder = try gtk.folder(a, host.window) orelse continue;
+                    remember = true;
+                    continue :scan;
+                },
+                .settings => {
+                    try Settings.edit();
+                    continue;
+                },
+                .back => {
+                    selecting = null;
+                    order.len = 0;
+                    dirty = true;
+                    continue;
+                },
+                .add_favorite, .remove_favorite => |i| {
+                    if (i >= entries.len) continue;
+                    const fav = act == .add_favorite;
+                    try save(try keyFor(scratch, "favorite", entries[i]), if (fav) "1" else null);
+                    for (entries) |*e| if (std.mem.eql(u8, e.content_hash, entries[i].content_hash)) {
+                        e.favorite = fav;
+                    };
+                    continue;
+                },
+                inline .assign_rhdn, .choose_cover => |v, tag| {
+                    if (v.row >= entries.len or entries[v.row].kind != .patch) continue;
+                    const e = &entries[v.row];
+                    if (tag == .choose_cover and v.id > e.cover_images.len) continue;
+                    try save(try keyFor(scratch, if (tag == .choose_cover) "cover" else "rhdn", e.*), try std.fmt.allocPrint(scratch, "{d}", .{v.id}));
+                    if (tag == .choose_cover) e.chosen_cover = if (v.id == 0) null else v.id - 1 else e.rhdn_id = v.id;
+                    continue;
+                },
+                .game_details => |i| {
+                    if (i < entries.len) try Settings.details(entries[i]);
+                    continue;
+                },
+                .extract_patch => |i| {
+                    if (i >= entries.len or entries[i].kind != .patch or entries[i].member == null) continue;
+                    _ = index.extractPatch(scratch, io, folder, entries[i]) catch |err| {
+                        try Settings.showError(err);
+                        continue;
+                    };
+                    continue :scan;
+                },
+                .launch_order => |value| blk: {
+                    for (value.rows[0..value.len]) |i| if (i >= entries.len or entries[i].kind != .patch) continue :scan;
+                    order = value;
+                    break :blk value.rows[0];
+                },
+                .select_base => |i| if (selecting != null) i else continue,
+                .launch_game, .choose_patch_base, .continue_game => |i| if (selecting == null) i else continue,
+            };
+            if (row >= entries.len) continue;
+            const entry = entries[row];
+            var base = row;
+            if (entry.kind == .patch) {
+                if (selecting != null) continue;
+                if (act != .launch_order) {
+                    order.rows[0] = row;
+                    order.len = 1;
+                }
+                if (act == .choose_patch_base or entry.base_row == null) {
+                    selecting = row;
+                    dirty = true;
+                    continue;
+                }
+                base = entry.base_row.?;
+            } else if (selecting == null) order.len = 0;
+            return launch(a, io, folder, entries, base, order.rows[0..order.len]) catch |err| {
+                try Settings.showError(err);
+                continue;
+            };
+        }
+    }
+}

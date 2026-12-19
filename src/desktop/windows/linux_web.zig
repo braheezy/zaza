@@ -1,0 +1,142 @@
+const std = @import("std");
+const gtk = @import("gtk.zig");
+const O = gtk.Object;
+const world = "zaza";
+const alloc = std.heap.page_allocator;
+var parent: ?O = null;
+pub var gamepad: ?*const @import("../linux_gamepad.zig").Listener = null;
+
+pub const Host = struct {
+    window: O,
+    web: O,
+    manager: O,
+    closed: bool = false,
+    message: ?[:0]u8 = null,
+    handler: c_ulong = 0,
+    termination_handler: c_ulong = 0,
+    timer: c_uint = 0,
+    shelf: bool = false,
+    previous_buttons: u10 = 0,
+    previous: ?O,
+
+    fn close(_: O, self: *Host) callconv(.c) c_int {
+        self.closed = true;
+        return 1;
+    }
+    fn terminated(_: O, _: c_int, self: *Host) callconv(.c) void {
+        std.log.err("The WebKit process stopped unexpectedly", .{});
+        self.closed = true;
+    }
+    fn receive(_: O, value: O, self: *Host) callconv(.c) void {
+        const raw = gtk.api.jsc_value_to_string(value);
+        defer gtk.api.g_free(raw);
+        if (self.message == null) self.message = alloc.dupeZ(u8, std.mem.span(raw)) catch {
+            self.closed = true;
+            return;
+        };
+    }
+
+    pub fn init(self: *Host, title: [:0]const u8, width: c_int, height: c_int, script: [:0]const u8) !void {
+        try gtk.init();
+        const api = gtk.api;
+        const web = api.webkit_web_view_new();
+        const win = api.gtk_window_new();
+        const manager = api.webkit_web_view_get_user_content_manager(web);
+        self.* = .{ .web = web, .window = win, .manager = manager, .previous = parent };
+        parent = win;
+        errdefer self.deinit();
+        api.gtk_window_set_child(win, web);
+        api.gtk_window_set_title(win, title);
+        api.gtk_window_set_icon_name(win, "zaza");
+        api.gtk_window_set_default_size(win, width, height);
+        if (self.previous) |p| {
+            api.gtk_window_set_transient_for(win, p);
+            api.gtk_window_set_modal(win, 1);
+        }
+        _ = gtk.connect(win, "close-request", @ptrCast(&close), self);
+        self.termination_handler = gtk.connect(web, "web-process-terminated", @ptrCast(&terminated), self);
+        self.handler = gtk.connect(manager, "script-message-received::zaza", @ptrCast(&receive), self);
+        if (api.webkit_user_content_manager_register_script_message_handler(manager, "zaza", world) == 0) return error.MessageHandlerUnavailable;
+        // Top frame only, document start. Shelf HTML has no script permission.
+        const js = api.webkit_user_script_new_for_world(script.ptr, 1, 0, world, null, null);
+        defer api.webkit_user_script_unref(js);
+        api.webkit_user_content_manager_add_script(manager, js);
+    }
+    pub fn deinit(self: *Host) void {
+        parent = self.previous;
+        if (self.timer != 0) _ = gtk.api.g_source_remove(self.timer);
+        gtk.api.g_signal_handler_disconnect(self.web, self.termination_handler);
+        gtk.api.g_signal_handler_disconnect(self.manager, self.handler);
+        gtk.api.gtk_window_destroy(self.window);
+        if (self.message) |m| alloc.free(m);
+    }
+    pub fn load(self: *Host, html: [*:0]const u8, origin: ?[*:0]const u8) void {
+        self.shelf = origin != null;
+        if (self.timer == 0 and gamepad != null) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
+        gtk.api.webkit_web_view_load_html(self.web, html, origin);
+        gtk.api.gtk_window_present(self.window);
+    }
+    fn poll(self: *Host) callconv(.c) c_int {
+        const pad = gamepad orelse return 1;
+        const buttons = pad.sample();
+        const pressed = buttons & ~self.previous_buttons;
+        self.previous_buttons = buttons;
+        if (parent != self.window or gtk.api.gtk_window_is_active(self.window) == 0) return 1;
+        const Button = @import("libzaza").input.Button;
+        inline for (comptime std.enums.values(Button)) |button| {
+            if (pressed & button.mask() != 0) {
+                const command = comptime switch (button) {
+                    .left => "previous",
+                    .right => "next",
+                    .a => "play",
+                    .b => "back",
+                    .l => "collection",
+                    .r => "sort",
+                    .select => "favorite",
+                    else => @tagName(button),
+                };
+                if (self.shelf) self.eval("globalThis.libraryController?.('" ++ command ++ "')") else self.evalPage("globalThis.dialogGamepad?.('" ++ @tagName(button) ++ "')");
+            }
+        }
+        return 1;
+    }
+    pub fn evalPage(self: *Host, js: [:0]const u8) void {
+        gtk.api.webkit_web_view_evaluate_javascript(self.web, js.ptr, @intCast(js.len), null, null, null, null, null);
+    }
+    pub fn eval(self: *Host, js: [:0]const u8) void {
+        gtk.api.webkit_web_view_evaluate_javascript(self.web, js.ptr, @intCast(js.len), world, null, null, null, null);
+    }
+    pub fn next(self: *Host) ?[:0]u8 {
+        while (!self.closed and self.message == null) _ = gtk.api.g_main_context_iteration(null, 1);
+        const msg = self.message;
+        self.message = null;
+        return msg;
+    }
+};
+
+pub const dialog_script =
+    \\document.addEventListener('DOMContentLoaded', () => {
+    \\  new MutationObserver(() => window.webkit.messageHandlers.zaza.postMessage(document.querySelector("title")?.textContent ?? ""))
+    \\    .observe(document.head, {childList:true,subtree:true,characterData:true});
+    \\});
+    \\document.addEventListener('keydown', event => {
+    \\  if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]'))
+    \\    document.title = 'cancel';
+    \\});
+;
+pub const Size = struct { width: c_int, height: c_int };
+
+pub fn run(a: std.mem.Allocator, title: [:0]const u8, size: Size, html: [*:0]const u8, prefix: []const u8) !?[:0]u8 {
+    var host: Host = undefined;
+    try host.init(title, size.width, size.height, dialog_script);
+    defer host.deinit();
+    const styled = try std.fmt.allocPrintSentinel(alloc, "{s}<style>{s}</style><script>{s}</script>", .{ std.mem.span(html), @embedFile("../appearance.css"), @embedFile("dialog_gamepad.js") }, 0);
+    defer alloc.free(styled);
+    host.load(styled, null);
+    while (host.next()) |msg| {
+        defer alloc.free(msg);
+        if (std.mem.eql(u8, msg, "cancel")) break;
+        if (std.mem.startsWith(u8, msg, prefix)) return try a.dupeZ(u8, msg[prefix.len..]);
+    }
+    return null;
+}

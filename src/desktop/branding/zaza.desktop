@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Zaza
+Comment=Browse and play Game Boy Advance games
+Exec=zaza %f
+Icon=zaza
+Terminal=false
+Categories=Game;Emulator;
+MimeType=application/x-gba-rom;
+Actions=Library;Settings;
+
+[Desktop Action Library]
+Name=Game Library
+Exec=zaza
+
+[Desktop Action Settings]
+Name=Settings
+Exec=zaza --settings

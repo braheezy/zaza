@@ -14,12 +14,12 @@ footer {{ text-align:center; color:var(--muted); font-size:12px; margin-top:12px
 <button id="done" autofocus value="{s}">{s}</button>
 <button value="save_state">Quick Save</button>
 <button value="load_state" {s}>Quick Load</button>
-<button value="toggle_mute">{s}</button>
-<hr>
+<button value="toggle_mute" {s}>{s}</button>
+{s}<hr>
 <button value="library">Game Library…</button>
 <button value="restart_game">Restart Game</button>
 <button value="stop_game">Stop Game</button>
-<footer>↑ ↓ Select　 A Confirm　 B Back</footer>
+<footer>{s}</footer>
 <script>
 document.addEventListener('click', e => {{
   const button = e.target.closest('button');

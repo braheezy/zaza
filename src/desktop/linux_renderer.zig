@@ -58,7 +58,7 @@ pub fn deinit(self: Renderer) void {
     self.texture.release();
 }
 
-pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame) void {
+pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, fractional: bool) void {
     const target = window.swap_chain.getCurrentTextureView() orelse return;
     defer target.release();
     var pixels: [video.height][video.width][4]u8 = undefined;
@@ -72,7 +72,7 @@ pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame) void {
         .color_attachments = &.{.{ .view = target, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .load_op = .clear, .store_op = .store }},
     }));
     defer pass.release();
-    const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, false);
+    const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, fractional);
     pass.setViewport(view.x, view.y, view.width, view.height, 0, 1);
     pass.setPipeline(self.pipeline);
     pass.setBindGroup(0, self.bind_group, &.{});

@@ -19,12 +19,14 @@ cd zaza
 
 Use the Zig version that [Mach](https://machengine.org/) nominates for this project. [`anyzig`](https://marler8997.github.io/anyzig/) selects it for you. The build also uses `patch`.
 
-On Linux, use a Vulkan driver and a Wayland or X11 session. Pass a GBA cartridge to the player.
+On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and dialogs use the GTK 4 and WebKitGTK 6.0 runtime libraries. Start Zaza and choose a folder of games.
 
 ```sh
 zig build desktop -Doptimize=ReleaseFast
-./zig-out/bin/zaza path/to/game.gba
+./zig-out/bin/zaza
 ```
+
+To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. This path loads GTK and WebKit only when you open a dialog. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
 
 See [Linux controls and saves](agents/input.md#linux-player). The separate `zaza-cli` executable runs headless commands.
 

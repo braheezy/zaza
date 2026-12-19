@@ -1,0 +1,88 @@
+//! GTK4 / WebKitGTK 6 C ABI. Load the desktop libraries only on the UI thread
+//! when a window is requested. GTK types and callbacks live until process exit.
+const std = @import("std");
+pub const Object = *anyopaque;
+const O = Object;
+const Str = [*:0]const u8;
+const Callback = *const anyopaque;
+const Api = struct {
+    gtk_init_check: *const fn () callconv(.c) c_int,
+    gtk_window_is_active: *const fn (O) callconv(.c) c_int,
+    g_timeout_add: *const fn (c_uint, Callback, O) callconv(.c) c_uint,
+    g_source_remove: *const fn (c_uint) callconv(.c) c_int,
+    gtk_window_new: *const fn () callconv(.c) O,
+    gtk_window_set_title: *const fn (O, Str) callconv(.c) void,
+    gtk_window_set_default_size: *const fn (O, c_int, c_int) callconv(.c) void,
+    gtk_window_set_child: *const fn (O, O) callconv(.c) void,
+    gtk_window_present: *const fn (O) callconv(.c) void,
+    gtk_window_destroy: *const fn (O) callconv(.c) void,
+    gtk_window_set_icon_name: *const fn (O, Str) callconv(.c) void,
+    gtk_window_set_modal: *const fn (O, c_int) callconv(.c) void,
+    gtk_window_set_transient_for: *const fn (O, O) callconv(.c) void,
+    gtk_file_chooser_native_new: *const fn (Str, ?O, c_int, Str, Str) callconv(.c) O,
+    gtk_native_dialog_show: *const fn (O) callconv(.c) void,
+    gtk_file_chooser_get_file: *const fn (O) callconv(.c) ?O,
+    g_file_get_path: *const fn (O) callconv(.c) ?Str,
+    g_main_context_iteration: *const fn (?O, c_int) callconv(.c) c_int,
+    g_signal_connect_data: *const fn (O, Str, Callback, O, ?Callback, c_int) callconv(.c) c_ulong,
+    g_signal_handler_disconnect: *const fn (O, c_ulong) callconv(.c) void,
+    g_object_unref: *const fn (O) callconv(.c) void,
+    g_free: *const fn (?*const anyopaque) callconv(.c) void,
+    g_bytes_new: *const fn ([*]const u8, usize) callconv(.c) O,
+    g_bytes_unref: *const fn (O) callconv(.c) void,
+    g_memory_input_stream_new_from_bytes: *const fn (O) callconv(.c) O,
+    webkit_web_view_new: *const fn () callconv(.c) O,
+    webkit_web_view_get_user_content_manager: *const fn (O) callconv(.c) O,
+    webkit_web_view_get_context: *const fn (O) callconv(.c) O,
+    webkit_web_context_register_uri_scheme: *const fn (O, Str, Callback, ?O, ?Callback) callconv(.c) void,
+    webkit_uri_scheme_request_get_uri: *const fn (O) callconv(.c) Str,
+    webkit_uri_scheme_request_get_web_view: *const fn (O) callconv(.c) ?O,
+    webkit_uri_scheme_request_finish: *const fn (O, O, i64, Str) callconv(.c) void,
+    webkit_web_view_load_html: *const fn (O, Str, ?Str) callconv(.c) void,
+    webkit_web_view_evaluate_javascript: *const fn (O, Str, isize, ?Str, ?Str, ?O, ?Callback, ?O) callconv(.c) void,
+    webkit_user_content_manager_register_script_message_handler: *const fn (O, Str, ?Str) callconv(.c) c_int,
+    webkit_user_content_manager_add_script: *const fn (O, O) callconv(.c) void,
+    webkit_user_script_new_for_world: *const fn (Str, c_int, c_int, Str, ?O, ?O) callconv(.c) O,
+    webkit_user_script_unref: *const fn (O) callconv(.c) void,
+    jsc_value_to_string: *const fn (O) callconv(.c) Str,
+};
+
+pub var api: Api = undefined;
+var ready = false;
+
+pub fn init() !void {
+    if (ready) return;
+    var lib = std.DynLib.open("libwebkitgtk-6.0.so.4") catch return error.WebKitGTK6Unavailable;
+    inline for (std.meta.fields(Api)) |field| {
+        @field(api, field.name) = lib.lookup(field.type, field.name) orelse {
+            std.log.err("WebKitGTK 6 is missing {s}", .{field.name});
+            return error.IncompatibleWebKitGTK;
+        };
+    }
+    if (api.gtk_init_check() == 0) return error.DisplayUnavailable;
+    ready = true;
+}
+
+pub fn connect(object: O, signal: Str, callback: Callback, data: O) c_ulong {
+    return api.g_signal_connect_data(object, signal, callback, data, null, 0);
+}
+
+fn response(_: O, code: c_int, answer: *c_int) callconv(.c) void {
+    answer.* = code;
+}
+
+pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
+    try init();
+    const dialog = api.gtk_file_chooser_native_new("Choose your game folder", parent, 2, "Open", "Cancel");
+    defer api.g_object_unref(dialog);
+    var answer: c_int = 0;
+    _ = connect(dialog, "response", @ptrCast(&response), &answer);
+    api.gtk_native_dialog_show(dialog);
+    while (answer == 0) _ = api.g_main_context_iteration(null, 1);
+    if (answer != -3) return null; // GTK_RESPONSE_ACCEPT
+    const file = api.gtk_file_chooser_get_file(dialog) orelse return null;
+    defer api.g_object_unref(file);
+    const path = api.g_file_get_path(file) orelse return error.LocalFolderRequired;
+    defer api.g_free(path);
+    return try a.dupe(u8, std.mem.span(path));
+}

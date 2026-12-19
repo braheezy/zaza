@@ -2,7 +2,9 @@
 
 ## Linux player
 
-Run `zig build run -Doptimize=ReleaseFast -- path/to/game.gba` to build the Mach player and open a cartridge. Mach tries Wayland first. To select X11, set `MACH_FORCE_BACKEND=x11`. Both use Vulkan.
+Run `zig build run -Doptimize=ReleaseFast` to open the library. On first launch, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit scaling, VSync, one-frame run-ahead, keyboard controls, audio and playtime tracking. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
+
+To skip the library, run `zig build run -Doptimize=ReleaseFast -- path/to/game.gba`. Mach tries Wayland first. To select X11, set `MACH_FORCE_BACKEND=x11`. Both use Vulkan.
 
 Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B.
 
@@ -12,7 +14,19 @@ Linux playback adjusts the resampling rate by up to about 0.25% to keep roughly 
 
 To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close the window normally. The player prints a summary on exit if it opened an audio stream. The mean queue depth covers completed audio requests. An underrun starts when the queue runs out during playback. Missing output frames include the silence while the queue refills. The count excludes initial buffering and silence from the game. Dropped source frames are samples that did not fit in the queue. These numbers cover the emulator queue only. The audio server and hardware can add latency or lose samples separately.
 
-Press Escape or close the window to exit and write any changes to battery memory. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
+| Key | Action |
+| --- | --- |
+| F1 | Open the quick menu |
+| Space | Pause or resume |
+| F10 | Advance one frame while paused |
+| F5 / F8 | Save or load the quick state |
+| F6 | Manage named states and previews |
+| F7 | Edit cheats |
+| F9 | Return to the library |
+
+Press Escape or close the game window to write battery memory. Zaza returns to the library if you started there. A direct launch exits instead. Press Escape in the library to quit. The player opens a fresh library window on return, so the search and selected row reset.
+
+Zaza keeps states, cheats and playtime under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
 
 ## macOS player
 

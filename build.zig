@@ -196,25 +196,26 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         .sysaudio = true,
     }) orelse return;
     const mach = dep.module("mach");
+    const app = frontendModule(b, target, optimize, "src/app.zig", imports);
+    app.addOptions("build_info", build_info);
+    app.addImport("z7z", archive);
+    app.addImport("rarz", rar);
+    app.addImport("mach", mach);
+    desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
     if (target.result.os.tag == .linux) {
         // XPending reads new input from the X server even when the local queue is empty.
         // Release the last Vulkan swap chain before destroying the surface.
         // Stop the PulseAudio thread before disconnecting its context.
         patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
-        const app = frontendModule(b, target, optimize, "src/app.zig", imports);
-        app.addImport("mach", mach);
+        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza.desktop"), "share/applications/zaza.desktop").step);
+        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/cobalt.svg"), "share/icons/hicolor/scalable/apps/zaza.svg").step);
         const player = installFrontend(b, desktop, "zaza", app, check);
         runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
         return;
     }
     patchMach(b, dep, mach, &.{ "Core.zig", "sysgpu/metal.zig" });
-    const app = frontendModule(b, target, optimize, "src/app.zig", imports);
-    app.addOptions("build_info", build_info);
-    app.addImport("z7z", archive);
-    app.addImport("mach", mach);
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
-    app.addImport("rarz", rar);
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
@@ -244,7 +245,6 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
-    desktop.dependOn(&b.addInstallFile(rar_license, "share/licenses/rarz/LICENSE").step);
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
 }
 
