@@ -67,7 +67,7 @@ pub fn build(b: *Build) void {
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
 
     // Tests
-    const desktop_supported = target.result.os.tag == .macos and b.dep_prefix.len == 0;
+    const desktop_supported = (target.result.os.tag == .macos or target.result.os.tag == .linux) and b.dep_prefix.len == 0;
     const archive = archiveReader(b, target, optimize) orelse return;
     // The upstream CLI's build script only accepts desktop targets. Resolve its
     // sources on the host and compile the archive library for Zaza's target.
@@ -80,12 +80,12 @@ pub fn build(b: *Build) void {
     addCpuTests(b, optimize);
 
     // Desktop app
-    const desktop = b.step("desktop", "Install the macOS desktop player");
+    const desktop = b.step("desktop", "Install the desktop player");
     if (desktop_supported) {
         desktop.dependOn(notices);
         addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"), build_info);
     } else if (target.result.os.tag != .macos) {
-        desktop.dependOn(&b.addFail("Desktop playback currently requires macOS.").step);
+        desktop.dependOn(&b.addFail("Desktop playback requires macOS or Linux.").step);
     }
 }
 
@@ -172,18 +172,12 @@ fn rarBindings(b: *Build, dep: *Build.Dependency, target: Build.ResolvedTarget, 
     return bindings;
 }
 
-fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
-    const dep = b.lazyDependency("mach", .{
-        .target = target,
-        .optimize = optimize,
-        .core = true,
-        .sysaudio = true,
-    }) orelse return;
-    const mach = dep.module("mach");
-    // Apply the desktop GPU error-handling fixes to the pinned Mach sources.
+fn patchMach(b: *Build, dep: *Build.Dependency, mach: *Module, comptime paths: []const []const u8) void {
+    var exclude: [paths.len][]const u8 = undefined;
+    inline for (paths, 0..) |path, i| exclude[i] = std.fs.path.basename(path);
     const files = b.addWriteFiles();
-    _ = files.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &.{ "Core.zig", "metal.zig" } });
-    inline for (.{ "Core.zig", "sysgpu/metal.zig" }) |path| {
+    _ = files.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &exclude });
+    inline for (paths) |path| {
         const name = std.fs.path.basename(path);
         const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
         const patched = patch.addOutputFileArg(name);
@@ -192,6 +186,27 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         _ = files.addCopyFile(patched, path);
     }
     mach.root_source_file = files.getDirectory().path(b, "main.zig");
+}
+
+fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
+    const dep = b.lazyDependency("mach", .{
+        .target = target,
+        .optimize = optimize,
+        .core = true,
+        .sysaudio = true,
+    }) orelse return;
+    const mach = dep.module("mach");
+    if (target.result.os.tag == .linux) {
+        // XPending reads new input from the X server even when the local queue is empty.
+        // Release the last Vulkan swap chain before destroying the surface.
+        patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig" });
+        const app = frontendModule(b, target, optimize, "src/app.zig", imports);
+        app.addImport("mach", mach);
+        const player = installFrontend(b, desktop, "zaza", app, check);
+        runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
+        return;
+    }
+    patchMach(b, dep, mach, &.{ "Core.zig", "sysgpu/metal.zig" });
     const app = frontendModule(b, target, optimize, "src/app.zig", imports);
     app.addOptions("build_info", build_info);
     app.addImport("z7z", archive);

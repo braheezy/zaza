@@ -1,0 +1,28 @@
+--- vulkan.zig
++++ vulkan.zig
+@@ -392,6 +392,7 @@
+     /// Retained by deinit of a previous SwapChain so that the next createSwapChain
+     /// can pass it as old_swapchain to vkCreateSwapchainKHR for a safe handoff.
+     old_vk_swapchain: vk.SwapchainKHR = .null_handle,
++    old_device: vk.Device = .null_handle,
+ 
+     pub fn init(instance: *Instance, desc: *const sysgpu.Surface.Descriptor) !*Surface {
+         const vk_instance = instance.vk_instance;
+@@ -448,6 +449,9 @@
+     pub fn deinit(surface: *Surface) void {
+         const vk_instance = surface.instance.vk_instance;
+ 
++        if (surface.old_vk_swapchain != .null_handle) {
++            vkd.destroySwapchainKHR(surface.old_device, surface.old_vk_swapchain, null);
++        }
+         vki.destroySurfaceKHR(vk_instance, surface.vk_surface, null);
+         allocator.destroy(surface);
+     }
+@@ -1126,6 +1130,7 @@
+         // Stash the swapchain handle on the surface so the next createSwapChain
+         // can pass it as old_swapchain to vkCreateSwapchainKHR.
+         sc.surface.old_vk_swapchain = sc.vk_swapchain;
++        sc.surface.old_device = vk_device;
+         allocator.free(sc.textures);
+         allocator.free(sc.texture_views);
+         allocator.destroy(sc);

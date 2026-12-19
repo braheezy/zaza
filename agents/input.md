@@ -1,5 +1,17 @@
 # Playing and replaying input
 
+## Linux player
+
+Run `zig build run -Doptimize=ReleaseFast -- path/to/game.gba` to build the Mach player and open a cartridge. Mach tries Wayland first. To select X11, set `MACH_FORCE_BACKEND=x11`. Both use Vulkan.
+
+Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B.
+
+The player uses the default audio output. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
+
+Press Escape or close the window to exit and write any changes to battery memory. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
+
+## macOS player
+
 On macOS, build the player and open a cartridge.
 
 ```sh

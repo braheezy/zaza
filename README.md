@@ -17,7 +17,18 @@ git clone https://github.com/braheezy/zaza
 cd zaza
 ```
 
-Only requirement is Zig and this project uses [Mach](https://machengine.org/) so you'll need the proper nominated Zig version. [`anyzig`](https://marler8997.github.io/anyzig/) will handle this for you.
+Use the Zig version that [Mach](https://machengine.org/) nominates for this project. [`anyzig`](https://marler8997.github.io/anyzig/) selects it for you. The build also uses `patch`.
+
+On Linux, use a Vulkan driver and a Wayland or X11 session. Pass a GBA cartridge to the player.
+
+```sh
+zig build desktop -Doptimize=ReleaseFast
+./zig-out/bin/zaza path/to/game.gba
+```
+
+See [Linux controls and saves](agents/input.md#linux-player). The separate `zaza-cli` executable runs headless commands.
+
+On macOS, open the app bundle.
 
 ```
 zig build desktop

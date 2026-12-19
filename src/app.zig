@@ -21,6 +21,14 @@ pub fn main(init: std.process.Init) !void {
             args = args[2..];
         } else break;
     }
+    if (@import("builtin").os.tag == .linux) {
+        if (new_window or args.len != 1 or std.mem.startsWith(u8, args[0], "-")) {
+            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] game.gba\n", .{});
+            if (args.len == 0 or std.mem.eql(u8, args[0], "--help")) return;
+            return error.InvalidArguments;
+        }
+        return @import("desktop/linux.zig").play(init, options, args[0], volume);
+    }
     if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
         std.debug.print("Usage: zaza [--new-window] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip]\n", .{});
         if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;

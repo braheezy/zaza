@@ -1,7 +1,7 @@
 # Game Boy Advance Emulator
 ## Project Requirements Specification
 
-**Status:** Playable macOS emulator, partial hardware conformance  
+**Status:** Playable macOS and Linux emulator, partial hardware conformance<br>
 **Language:** Zig  
 **Target platforms:** macOS (Apple Silicon), Linux, web browsers<br>
 **Graphics:** Mach / native GPU  
@@ -17,7 +17,7 @@ open box can mean partial support or an unverified acceptance criterion.
 - The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
 - The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](./input.md#save-states) · [Cross-build check](./performance-experiments.md)
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
-- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. Linux desktop support remains open. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../THIRD_PARTY_NOTICES)
+- Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. The Linux player opens a cartridge directly and uses Mach for Wayland or X11, Vulkan rendering and audio. The library and AppKit windows remain macOS-only. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../THIRD_PARTY_NOTICES)
 - Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
 - The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering and audio accuracy remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
@@ -37,7 +37,7 @@ The emulator shall reproduce observable GBA hardware behavior as accurately as p
 
 The emulator shall prioritize efficient execution, low latency, minimal memory overhead, and hardware-accelerated graphics.
 Hardware fidelity and deterministic replay take precedence over throughput.
-ARM64 macOS and Linux builds enable native translation of hot ARM sequences in internal work RAM by default. The portable interpreter handles other targets and instructions outside JIT coverage.
+ARM64 macOS builds and ARM64 and x86-64 Linux builds enable native translation of hot ARM sequences in internal work RAM by default. The portable interpreter handles other targets and instructions outside JIT coverage.
 The long-term throughput goal is to exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
 Use stock Zaza as the baseline for individual optimization trials and mGBA for periodic corpus comparisons.
 
