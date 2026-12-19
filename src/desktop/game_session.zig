@@ -12,6 +12,10 @@ const Cheats = @import("../cheats/cheats.zig");
 const Input = @import("gameplay_input.zig");
 const Named = @import("../state/named_states.zig");
 
+const History = @import("../state/rewind.zig");
+history: History,
+next_rewind_ns: ?i96 = null,
+speed: @import("desktop_config.zig").Speed = .normal,
 gpa: Allocator,
 machine: *gba.Emulator,
 boot: gba.Options,
@@ -36,6 +40,7 @@ pub const Startup = struct {
     options: Cartridge.Options,
     preferences: ?*const Prefs,
     paths: Paths,
+    rewind_seconds: u8 = 10,
 };
 
 pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Session {
@@ -50,6 +55,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
     memory.kind = Hardware.resolve(start.preferences, start.digest, start.options.save.kind, memory.kind);
     const self = try arena.create(Session);
     self.* = .{
+        .history = try History.init(arena, start.rewind_seconds),
         .gpa = gpa,
         .machine = machine,
         .boot = boot,
@@ -137,7 +143,50 @@ pub fn replaceCheats(self: *Session, io: std.Io, edited: *Cheats) !void {
     self.catalog_loaded = true;
 }
 
+pub fn canRewind(self: *const Session) bool {
+    return self.history.count != 0 and self.history.cursor == null;
+}
+
+pub fn beginRewind(self: *Session, automatic_start_ns: ?i96) void {
+    self.history.begin(self.machine);
+    self.next_rewind_ns = if (automatic_start_ns) |now| now + 350 * std.time.ns_per_ms else null;
+}
+
+pub fn moveRewind(self: *Session, direction: History.Direction) bool {
+    self.next_rewind_ns = null;
+    return self.history.move(self.machine, direction);
+}
+
+pub fn advanceRewind(self: *Session, now_ns: i96) bool {
+    const next = self.next_rewind_ns orelse return false;
+    if (now_ns < next) return false;
+    const moved = self.history.move(self.machine, .older);
+    self.next_rewind_ns = if (self.history.cursor == 0) null else now_ns + 250 * std.time.ns_per_ms;
+    return moved;
+}
+
+pub fn finishRewind(self: *Session) void {
+    self.history.finish();
+    self.next_rewind_ns = null;
+}
+
+pub fn clearHistory(self: *Session) void {
+    self.history.clear();
+    self.next_rewind_ns = null;
+}
+
 pub fn runFrame(self: *Session, buttons: gba.input.Buttons, cheat_button: bool) !void {
+    const machine = self.machine;
+    self.history.beforeFrame(machine, .{
+        .cheat_button = cheat_button,
+        .buttons = buttons,
+        .clock = if (machine.machine.bus.rtc) |rtc| if (rtc.host_driven) .{ .seconds = rtc.seconds, .phase = rtc.phase } else null else null,
+        .gyro = if (machine.machine.bus.gyro) |g| g.rate else null,
+        .tilt = if (machine.machine.bus.tilt) |t| t.input else null,
+        .battle_chip = machine.machine.bus.serial.selection(),
+        .sunlight = if (machine.machine.bus.solar) |s| s.level else null,
+        .log_position = @import("../cli/logging.zig").guestPosition(),
+    });
     try Cheats.Operation.runFrame(self.cheats.active, self.cheats.patches.image, self.machine, buttons, cheat_button);
 }
 
@@ -246,4 +295,36 @@ test "desktop session commits cheats, predicts without advancing and restores na
     defer reopened.deinit(io);
     try reopened.loadCheats(io, null);
     try std.testing.expectEqual(1, reopened.cheats.active.len);
+}
+
+test "desktop session rewinds automatically until manual selection and branches on release" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const session = try testSession(a, root);
+    defer session.deinit(io);
+    try std.testing.expect(!session.canRewind());
+    for (0..History.interval_frames) |_| try session.runFrame(0, false);
+    const branch_cycles = session.machine.machine.elapsed_cycles;
+    try session.runFrame(0, false);
+    session.beginRewind(0);
+    try std.testing.expect(!session.advanceRewind(349 * std.time.ns_per_ms));
+    try std.testing.expect(session.advanceRewind(350 * std.time.ns_per_ms));
+    var frame: gba.video.Frame = undefined;
+    try session.machine.snapshotFrame(&frame);
+    const original = frame;
+    try std.testing.expect(session.history.drawStrip(&frame) != null);
+    try std.testing.expect(!std.mem.eql(u8, std.mem.asBytes(&original), std.mem.asBytes(&frame)));
+    try std.testing.expect(session.moveRewind(.newer));
+    try std.testing.expect(!session.advanceRewind(std.time.ns_per_s));
+    session.finishRewind();
+    try std.testing.expectEqual(branch_cycles, session.machine.machine.elapsed_cycles);
+    try std.testing.expectEqual(1, session.history.count);
+    try session.runFrame(0, false);
+    session.clearHistory();
+    try std.testing.expect(!session.canRewind());
 }

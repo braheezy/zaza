@@ -116,7 +116,7 @@ const Game = struct {
     clock_path: ?[]const u8 = null,
     saved_clock: ?Rtc.Data = null,
     paused: bool = false,
-    speed: Config.Speed = .normal,
+
     speed_notice_until_ns: i96 = 0,
     input_indicator: Fps.Capture.Indicator = .{},
     video_indicator: Fps.Capture.Indicator = .{},
@@ -132,8 +132,7 @@ const Game = struct {
     movie: ?*Movie = null,
     movie_interrupted: bool = false,
     recording: ?Recording = null,
-    history: History,
-    next_rewind_ns: ?i96 = null,
+
     rewind_strip: ?History.Strip = null,
     controller_rewind: bool = false,
 
@@ -177,6 +176,7 @@ const Game = struct {
         const digest = GameSession.imageHash(rom);
         const startup = if (preferences) |prefs| try @import("bios_settings.zig").resolve(allocator, storage.root, prefs, digest, options) else options;
         const session = try GameSession.create(gpa, allocator, io, .{
+            .rewind_seconds = rewind_seconds,
             .rom = rom,
             .digest = digest,
             .options = startup,
@@ -204,7 +204,6 @@ const Game = struct {
                 _ = fingerprint(base.rom, &hex);
                 break :hash hex;
             } else null,
-            .history = try History.init(allocator, rewind_seconds),
         };
         // A resumed checkpoint must reopen its original chip, even after a preference edit.
         game.cartridge_source.options.save.kind = machine.saveMemory().kind;
@@ -550,7 +549,7 @@ const App = struct {
         if (app.game_mutex.tryLock()) {
             if (app.pause_menu_dirty) {
                 app.pause_menu_dirty = false;
-                if (app.game) |*game| app.menu.updateGameControls(true, game.paused, game.speed);
+                if (app.game) |*game| app.menu.updateGameControls(true, game.paused, game.session.speed);
             }
             const recording = if (app.game) |*game| game.recording != null else false;
             app.game_mutex.unlock(app.core.io);
@@ -734,7 +733,7 @@ const App = struct {
     fn cancelControllerRewindLocked(app: *App, game: *Game) void {
         if (!app.cancel_controller_rewind.swap(false, .acq_rel) or !game.controller_rewind) return;
         // Restore the live position when the controller loses ownership during browsing.
-        _ = game.history.select(game.session.machine, game.history.count);
+        _ = game.session.history.select(game.session.machine, game.session.history.count);
         app.finishRewindLocked(game);
     }
 
@@ -1019,7 +1018,7 @@ const App = struct {
         const a = app.core.allocator;
         const result = menu: {
             app.game_mutex.lockUncancelable(io);
-            if (app.quick_open or app.managing_states or app.game == null or app.game.?.history.cursor != null) {
+            if (app.quick_open or app.managing_states or app.game == null or app.game.?.session.history.cursor != null) {
                 app.game_mutex.unlock(io);
                 return;
             }
@@ -1235,7 +1234,7 @@ const App = struct {
                 defer app.game_mutex.unlock(app.core.io);
                 if (app.cartridge_generation != generation) return;
                 const game = if (app.game) |*g| g else return;
-                if (game.history.cursor != null) app.finishRewindLocked(game);
+                if (game.session.history.cursor != null) app.finishRewindLocked(game);
                 game.session.machine.machine.bus.serial.selectGate(selected);
             },
             .toggle_tilt_pad => {
@@ -1252,7 +1251,7 @@ const App = struct {
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*g| g else return;
                 const solar = if (game.session.machine.machine.bus.solar) |*s| s else return;
-                if (game.history.cursor != null) app.finishRewindLocked(game);
+                if (game.session.history.cursor != null) app.finishRewindLocked(game);
                 const level: u8 = @intCast(slot);
                 solar.level = level;
                 if (game.recording) |*recording| recording.pending_sunlight = level;
@@ -1308,18 +1307,18 @@ const App = struct {
                 if (action == .toggle_pause) {
                     game.togglePause();
                 } else {
-                    game.speed = if (action == .toggle_fast_forward)
-                        game.speed.cycleFastForward()
-                    else if (game.speed == .half) .normal else .half;
+                    game.session.speed = if (action == .toggle_fast_forward)
+                        game.session.speed.cycleFastForward()
+                    else if (game.session.speed == .half) .normal else .half;
                     game.speed_notice_until_ns = std.Io.Clock.awake.now(app.core.io).nanoseconds + std.time.ns_per_s;
                 }
-                app.menu.updateGameControls(true, game.paused, game.speed);
+                app.menu.updateGameControls(true, game.paused, game.session.speed);
             },
             .advance_frame => {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
-                if (game.paused and game.history.cursor == null) game.frames_to_advance +|= 1;
+                if (game.paused and game.session.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings, .audio_settings => {
@@ -1466,7 +1465,7 @@ const App = struct {
             .revision = @import("build_info").revision,
             .display = Replay.Display.from(settings),
             .audio = settings.playback(app.launch_audio),
-            .speed = game.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused),
+            .speed = game.session.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused),
             .paused = game.paused,
         };
     }
@@ -1491,7 +1490,7 @@ const App = struct {
                 .base = if (game.base_sha1) |hex| try a.dupe(u8, &hex) else null,
                 .display = context.display,
             };
-            break :capture try Diagnostic.Snapshot.capture(a, &game.history, game.session.machine, game.session.cheats.active, context);
+            break :capture try Diagnostic.Snapshot.capture(a, &game.session.history, game.session.machine, game.session.cheats.active, context);
         };
         const path = Menu.chooseCapturePath(.diagnostic) orelse return;
         try Replay.writeBytes(a, io, path, manifest, snapshot.transcript, snapshot.state, snapshot.report);
@@ -1580,12 +1579,11 @@ const App = struct {
         app.rumble_until.store(0, .release);
         app.syncSunlightLocked();
         game.fault = null;
-        const was_rewinding = game.history.cursor != null;
-        game.history.clear();
+        const was_rewinding = game.session.history.cursor != null;
+        game.session.clearHistory();
         game.controller_rewind = false;
         if (was_rewinding) app.rewindTitle(game);
         game.rewind_strip = null;
-        game.next_rewind_ns = null;
         game.frames_to_advance = 0;
         if (app.audio) |audio| audio.buffer.discardQueued();
         game.refresh_frame = true;
@@ -1604,8 +1602,8 @@ const App = struct {
             return error.CartridgeChanged;
         if (game.fault != null) return error.LoadStateFirst;
         try game.session.replaceCheats(core.io, &edited);
-        if (game.history.cursor != null) app.finishRewindLocked(game);
-        game.history.clear(); // Begin a new replayable interval under the edited cheats.
+        if (game.session.history.cursor != null) app.finishRewindLocked(game);
+        game.session.clearHistory(); // Begin a new replayable interval under the edited cheats.
         if (game.recording) |*recording| recording.cheats_changed = true;
     }
 
@@ -1733,7 +1731,7 @@ const App = struct {
             .cartridge = game.cartridge_source,
             .paused = game.paused,
             .stopped = reason == .stop,
-            .speed = game.speed,
+            .speed = game.session.speed,
             .battery_digest = LastSession.batteryDigest(game.session.machine, if (game.session.save) |save| save.exists else false),
         };
         try LastSession.writeGame(app.core.allocator, app.core.io, app.storage.root, &game.library_hash, meta, game.session.states, game.session.machine, reason != .switch_game);
@@ -1744,7 +1742,7 @@ const App = struct {
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*g| g else return false;
-        if (game.history.cursor != null) return error.RewindActive;
+        if (game.session.history.cursor != null) return error.RewindActive;
         try game.flush(core.io);
         if (game.fault == null) try app.checkpoint(game, .stop);
         try game.stopRecording(core.io);
@@ -1832,11 +1830,11 @@ const App = struct {
             const battery = loaded.reused_save orelse next.session.save;
             try saved.restore(core.allocator, next.session.states, next.session.machine, if (battery) |file| file.exists else false);
             next.paused = saved.meta.paused;
-            next.speed = saved.meta.speed;
+            next.session.speed = saved.meta.speed;
             next.refresh_frame = true;
         }
         if (app.game) |*current| {
-            if (current.fault == null and current.history.cursor == null)
+            if (current.fault == null and current.session.history.cursor == null)
                 try app.checkpoint(current, .switch_game);
         }
         {
@@ -1881,7 +1879,7 @@ const App = struct {
         if (patch_base == null and source.member == null) app.menu.rememberRom(core.io, app.storage.root, source.path);
         LibraryPreferences.recordLaunch(core.io, &next.library_hash);
         app.menu.updateStates(next.session.states.occupied);
-        app.menu.updateGameControls(true, next.paused, next.speed);
+        app.menu.updateGameControls(true, next.paused, next.session.speed);
         // Explicit save options belong to the first successfully opened cartridge.
         app.options.save = .{};
     }
@@ -1891,7 +1889,7 @@ const App = struct {
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*current| current else return;
-        if (game.fault != null or game.history.cursor != null) return;
+        if (game.fault != null or game.session.history.cursor != null) return;
         errdefer game.input_indicator.set(.failed);
         if (game.recording != null) {
             try game.stopRecording(core.io);
@@ -1909,7 +1907,7 @@ const App = struct {
             const id = game.recording.?.state_identity;
             if (!std.mem.eql(u8, &id, &game.session.states.identity)) game.indexGame(core.io, app.storage, id);
             if (game.session.machine.machine.bus.rtc) |*rtc| {
-                if (rtc.host_driven) game.history.clear();
+                if (rtc.host_driven) game.session.clearHistory();
                 rtc.host_driven = false;
             }
             game.input_indicator.set(.active);
@@ -1921,8 +1919,8 @@ const App = struct {
         const core = app.core;
         core.windows.lock();
         defer core.windows.unlock();
-        if (game.history.cursor) |cursor| {
-            core.fmtTitle(app.window_id, "{s} · Rewind {d}/{d}", .{ game.title, cursor + 1, game.history.count + 1 }) catch {};
+        if (game.session.history.cursor) |cursor| {
+            core.fmtTitle(app.window_id, "{s} · Rewind {d}/{d}", .{ game.title, cursor + 1, game.session.history.count + 1 }) catch {};
         } else {
             core.fmtTitle(app.window_id, "{s}", .{game.title}) catch {};
         }
@@ -1938,10 +1936,9 @@ const App = struct {
 
     fn beginRewindLocked(app: *App, game: *Game, automatic: bool) !bool {
         const io = app.core.io;
-        if (game.fault != null or game.history.count == 0 or game.history.cursor != null) return false;
+        if (game.fault != null or !game.session.canRewind()) return false;
         try game.stopRecording(io);
-        game.history.begin(game.session.machine);
-        game.next_rewind_ns = if (automatic) std.Io.Clock.awake.now(io).nanoseconds + 350 * std.time.ns_per_ms else null;
+        game.session.beginRewind(if (automatic) std.Io.Clock.awake.now(io).nanoseconds else null);
         game.frames_to_advance = 0;
         game.refresh_frame = true;
         if (app.audio) |audio| audio.buffer.discardQueued();
@@ -1955,17 +1952,16 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return;
-        if (game.history.cursor == null or game.controller_rewind) return;
+        if (game.session.history.cursor == null or game.controller_rewind) return;
         app.finishRewindLocked(game);
     }
 
     fn finishRewindLocked(app: *App, game: *Game) void {
         game.controller_rewind = false;
-        game.history.finish();
+        game.session.finishRewind();
         app.syncSunlightLocked();
         game.rewind_strip = null;
         game.refresh_frame = true;
-        game.next_rewind_ns = null;
         app.rewindTitle(game);
     }
 
@@ -1974,14 +1970,13 @@ const App = struct {
         app.game_mutex.lockUncancelable(app.core.io);
         defer app.game_mutex.unlock(app.core.io);
         const game = if (app.game) |*current| current else return false;
-        if (game.history.cursor == null or game.controller_rewind) return false;
+        if (game.session.history.cursor == null or game.controller_rewind) return false;
         app.moveRewindLocked(game, if (key == .left) .older else .newer);
         return true;
     }
 
     fn moveRewindLocked(app: *App, game: *Game, direction: History.Direction) void {
-        game.next_rewind_ns = null;
-        if (game.history.move(game.session.machine, direction)) {
+        if (game.session.moveRewind(direction)) {
             game.refresh_frame = true;
             app.rewindTitle(game);
         }
@@ -2004,8 +1999,8 @@ const App = struct {
         const game = if (app.game) |*current| current else return;
         const strip = game.rewind_strip orelse return;
         const position = strip.hit(@intFromFloat(x * video.width / viewport.width), @intFromFloat(y * video.height / viewport.height)) orelse return;
-        game.next_rewind_ns = null;
-        if (game.history.select(game.session.machine, position)) {
+        game.session.next_rewind_ns = null;
+        if (game.session.history.select(game.session.machine, position)) {
             game.refresh_frame = true;
             app.rewindTitle(game);
         }
@@ -2020,7 +2015,7 @@ const App = struct {
                 app.bindings_changed = false;
             }
             const idle = if (core.graphics_failed.load(.acquire)) true else if (app.replay_path != null) app.replay_paused or app.replay_done else if (app.game) |*game|
-                app.quick_open or (app.background and app.pause_unfocused) or app.managing_states or game.fault != null or game.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
+                app.quick_open or (app.background and app.pause_unfocused) or app.managing_states or game.fault != null or game.session.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
             else
                 true;
             break :blk .{ app.bindings, idle };
@@ -2082,7 +2077,7 @@ const App = struct {
                             app.game_mutex.lockUncancelable(core.io);
                             defer app.game_mutex.unlock(core.io);
                             if (app.game) |*game| {
-                                if (game.fault == null and game.history.cursor == null) {
+                                if (game.fault == null and game.session.history.cursor == null) {
                                     game.togglePause();
                                     app.pause_menu_dirty = true;
                                 }
@@ -2211,23 +2206,18 @@ const App = struct {
             return;
         }
         const counting = app.track_playtime and app.playtime_focused.load(.monotonic) and
-            !app.managing_states and !game.paused and game.history.cursor == null;
+            !app.managing_states and !game.paused and game.session.history.cursor == null;
         game.playtime.sample(now_ns, counting);
         if (game.controller_rewind) app.cancelControllerRewindLocked(game);
         if (app.managing_states) return;
         defer app.pending_capture = .{ .input = game.input_indicator.visible(now_ns), .video = game.video_indicator.visible(now_ns) };
         app.pending_state_notice = game.state_notice.visible(now_ns);
-        app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.speed else null;
-        const speed = game.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused);
+        app.pending_speed_notice = if (now_ns < game.speed_notice_until_ns) game.session.speed else null;
+        const speed = game.session.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused);
         if (speed == .half) app.next_frame_ns = @max(now_ns, deadline_ns + 2 * frame_period_ns);
-        if (game.next_rewind_ns) |next| {
-            if (now_ns >= next) {
-                if (game.history.move(game.session.machine, .older)) {
-                    game.refresh_frame = true;
-                    app.rewindTitle(game);
-                }
-                game.next_rewind_ns = if (game.history.cursor == 0) null else now_ns + 250 * std.time.ns_per_ms;
-            }
+        if (game.session.advanceRewind(now_ns)) {
+            game.refresh_frame = true;
+            app.rewindTitle(game);
         }
         if (game.refresh_frame) {
             game.refresh_frame = false;
@@ -2236,12 +2226,12 @@ const App = struct {
             game.session.machine.snapshotFrame(&restored) catch {
                 restored = @splat(@splat(black));
             };
-            game.rewind_strip = game.history.drawStrip(&restored);
+            game.rewind_strip = game.session.history.drawStrip(&restored);
             app.pending_affine = false;
             app.pending = restored;
             return;
         }
-        if (game.history.cursor != null) return;
+        if (game.session.history.cursor != null) return;
         if (game.paused) {
             if (game.frames_to_advance == 0) return;
             game.frames_to_advance -= 1;
@@ -2288,16 +2278,6 @@ const App = struct {
                     if (game.recording) |*rec| rec.pending_tilt = axes;
                 }
             }
-            game.history.beforeFrame(machine, .{
-                .cheat_button = cheat_button,
-                .buttons = buttons,
-                .clock = if (machine.machine.bus.rtc) |rtc| if (rtc.host_driven) .{ .seconds = rtc.seconds, .phase = rtc.phase } else null else null,
-                .gyro = if (machine.machine.bus.gyro) |g| g.rate else null,
-                .tilt = if (machine.machine.bus.tilt) |t| t.input else null,
-                .battle_chip = machine.machine.bus.serial.selection(),
-                .sunlight = if (machine.machine.bus.solar) |s| s.level else null,
-                .log_position = @import("../cli/logging.zig").guestPosition(),
-            });
             const present = visible and index + 1 == frames;
             const predict = present and speed == .normal and !game.paused and game.session.run_ahead != null;
             const enhanced = app.affineCapture(present);
@@ -2380,14 +2360,14 @@ const App = struct {
     fn finishFaultRecording(app: *App, game: *Game, recording: *Recording) !void {
         const before = try app.core.allocator.create(Machine);
         defer app.core.allocator.destroy(before);
-        try Diagnostic.rebuildBeforeFault(&game.history, game.session.cheats.active, game.session.cheats.patches.image, before);
+        try Diagnostic.rebuildBeforeFault(&game.session.history, game.session.cheats.active, game.session.cheats.patches.image, before);
         try recording.finish(app.core.io, before);
     }
 
     fn stopFaultedGame(app: *App, game: *Game, err: anyerror) void {
         const pc = game.session.machine.instructionAddress();
         std.log.err("{s} stopped at 0x{x:0>8}: {s}", .{ game.title, pc, @errorName(err) });
-        game.fault = .{ .reason = @errorName(err), .pc = pc, .cycles = game.session.machine.machine.elapsed_cycles, .input = game.history.sample(game.history.elapsed - 1).* };
+        game.fault = .{ .reason = @errorName(err), .pc = pc, .cycles = game.session.machine.machine.elapsed_cycles, .input = game.session.history.sample(game.session.history.elapsed - 1).* };
         if (game.recording) |*recording| {
             defer {
                 recording.close(app.core.io);

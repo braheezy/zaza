@@ -8,7 +8,9 @@ To skip the library, run `zig build run -Doptimize=ReleaseFast -- path/to/game.g
 
 Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B.
 
-The player uses the default audio output. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
+The player saves a checkpoint every 1.5 seconds of game time. The default rewind window is about 10 seconds. Set `rewindSeconds` under `[ports.qt]` in `zaza.ini` to a value from 0 to 60. Zero disables rewind. To change the hold keys, set `fastForward` and `rewind` under `[shortcutKey]`.
+
+The player mutes audio during rewind and at 4× speed. The player uses the default audio output. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
 
 Linux playback adjusts the resampling rate by up to about 0.25% to keep roughly 34 ms of audio in the queue after each callback. The emulator keeps its normal frame rate.
 
@@ -17,6 +19,9 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 | Key | Action |
 | --- | --- |
 | F1 | Open the quick menu |
+| F2 | Cycle through 2×, 4× and normal speed |
+| Hold Tab | Play at 4× until you release Tab |
+| Hold Backspace | Rewind. Use Left and Right to select a checkpoint. Release Backspace to resume from it |
 | Space | Pause or resume |
 | F10 | Advance one frame while paused |
 | F5 / F8 | Save or load the quick state |

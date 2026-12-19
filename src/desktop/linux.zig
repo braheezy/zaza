@@ -6,6 +6,7 @@ const Renderer = @import("linux_renderer.zig");
 const Playback = @import("desktop_audio.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Prefs = @import("preferences.zig");
+const Config = @import("desktop_config.zig");
 const Settings = @import("scoped_settings.zig");
 const Library = @import("../library/linux_library.zig");
 const Menu = @import("linux_settings.zig");
@@ -74,6 +75,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     const rom = game.rom;
     const digest = Session.imageHash(rom);
     const settings = Settings.load(digest);
+    const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
     // Playback must stay at a stable address for the entire callback lifetime.
     var playback: Playback = undefined;
@@ -84,6 +86,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     const session = try Session.create(init.gpa, arena, init.io, .{
         .rom = rom,
         .digest = digest,
+        .rewind_seconds = config.rewind_seconds,
         .preferences = &Prefs.user,
         .options = try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, options),
         .paths = .{
@@ -105,6 +108,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     app.* = .{
         .session = session,
         .settings = settings,
+        .config = config,
         .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0),
     };
     if (opening) |*task| {
@@ -138,6 +142,7 @@ const App = struct {
     session: *Session,
     paused: bool = false,
     settings: Settings,
+    config: Config,
     title: [:0]const u8,
     failure: ?anyerror = null,
     audio: ?*Playback = null,
@@ -151,7 +156,7 @@ const App = struct {
     fn run(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) !void {
         try core.init(io);
         defer core.deinit() catch {};
-        _ = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
+        const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
         defer if (app.renderer) |r| r.deinit();
         const bindings = Keyboard.effective(app.session.rom_hash);
         var keys: GameplayInput = .{};
@@ -160,6 +165,10 @@ const App = struct {
         defer pad.close();
         LinuxWeb.gamepad = &pad;
         defer LinuxWeb.gamepad = null;
+        const session = app.session;
+        var fast_key: ?Config.Key = null;
+        var rewind_key: ?Config.Key = null;
+        var shown_speed: ?Config.Speed = .normal;
         var focused = true;
         // The first tick also creates the window and Vulkan pipeline. Allow one
         // extra frame of catch-up so audio can prime without a sleep between
@@ -169,6 +178,7 @@ const App = struct {
         while (true) {
             var cmd: ?Command = null;
             var step = false;
+            var redraw_strip = false;
             var events = core.events(.poll);
             while (events.next()) |event| switch (event) {
                 .close => return,
@@ -176,13 +186,50 @@ const App = struct {
                 .focus_lost => {
                     focused = false;
                     keys = .{};
+                    fast_key = null;
+                    rewind_key = null;
+                    session.finishRewind();
                 },
-                .key_press, .key_release => |key| {
+                .key_press, .key_release, .key_repeat => |key| {
                     const pressed = event == .key_press;
                     if (pressed and key.key == .escape) return;
-                    const physical: @import("desktop_config.zig").Key = switch (key.key) {
-                        inline else => |k| @field(@import("desktop_config.zig").Key, @tagName(k)),
+                    const physical: Config.Key = switch (key.key) {
+                        inline else => |k| @field(Config.Key, @tagName(k)),
                     };
+                    if (event == .key_release) {
+                        if (fast_key == physical) fast_key = null;
+                        if (rewind_key == physical) {
+                            rewind_key = null;
+                            session.finishRewind();
+                        }
+                    }
+                    if (rewind_key != null) {
+                        if (event != .key_release and (physical == .left or physical == .right)) {
+                            redraw_strip = session.moveRewind(if (physical == .left) .older else .newer) or redraw_strip;
+                        }
+                        continue;
+                    }
+                    if (event == .key_repeat) continue;
+                    if (pressed) {
+                        const mods = key.mods;
+                        if (app.config.action(physical, .{ .ctrl = mods.control, .shift = mods.shift, .alt = mods.alt, .meta = mods.super })) |action| switch (action) {
+                            .fastForward => {
+                                fast_key = physical;
+                                continue;
+                            },
+                            .rewind => {
+                                if (cmd == null and session.canRewind()) {
+                                    keys = .{};
+                                    step = false;
+                                    rewind_key = physical;
+                                    session.beginRewind(std.Io.Clock.awake.now(io).nanoseconds);
+                                    redraw_strip = true;
+                                }
+                                continue;
+                            },
+                            else => {},
+                        };
+                    }
                     if (bindings.button(physical)) |button| {
                         if (pressed) keys.buttons.press(button) else keys.buttons.release(button);
                     } else if (bindings.turboButton(physical)) |button| {
@@ -192,6 +239,7 @@ const App = struct {
                         if (pressed) keys.cheat_pending = true;
                     } else if (pressed) switch (physical) {
                         .f1 => cmd = .menu,
+                        .f2 => session.speed = session.speed.cycleFastForward(),
                         .f5 => cmd = .save_state,
                         .f8 => cmd = .load_state,
                         .f6 => cmd = .states,
@@ -205,6 +253,7 @@ const App = struct {
                 else => {},
             };
             if (cmd) |command| {
+                fast_key = null;
                 keys = .{};
                 app.playtime.sample(0, false);
                 if (app.audio) |audio| {
@@ -221,18 +270,42 @@ const App = struct {
                 };
                 deadline = std.Io.Clock.awake.now(io).nanoseconds;
             }
-            const controller: GameplayInput.Pad = .{ .buttons = if (focused) pad.sample() else 0 };
-            if (!app.paused or step) {
-                try app.session.runFrame(keys.sample(controller), keys.sampleCheatButton(controller));
-                if (app.audio) |audio| audio.publish();
+            const rewinding = rewind_key != null;
+            const speed = session.speed.effective(fast_key != null, app.paused or rewinding);
+            if (!rewinding and speed != shown_speed) {
+                try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
+                shown_speed = speed;
             }
-            if (!app.paused and app.session.run_ahead != null) {
-                app.session.preview(keys, controller, &app.frame) catch {
-                    try app.session.machine.snapshotFrame(&app.frame);
-                };
-            } else try app.session.machine.snapshotFrame(&app.frame);
+            if (app.audio) |audio| {
+                const rate = if (rewinding) 0 else speed.audioRate();
+                audio.buffer.setSourceRate(rate);
+                session.machine.setAudioCapture(if (rate == 0) null else &audio.capture);
+            }
+            if (rewinding) {
+                if (session.advanceRewind(std.Io.Clock.awake.now(io).nanoseconds) or redraw_strip) {
+                    try session.machine.snapshotFrame(&app.frame);
+                    _ = session.history.drawStrip(&app.frame);
+                    try core.fmtTitle(window, "{s} · Rewind {d}/{d}", .{ app.title, session.history.cursor.? + 1, session.history.count + 1 });
+                    shown_speed = null;
+                }
+            } else {
+                const controller: GameplayInput.Pad = .{ .buttons = if (focused) pad.sample() else 0 };
+                if (!app.paused or step) {
+                    for (0..speed.framesPerTick()) |_| {
+                        try session.runFrame(keys.sample(controller), keys.sampleCheatButton(controller));
+                        if (app.audio) |audio| {
+                            if (speed.audioRate() != 0) audio.publish();
+                        }
+                    }
+                }
+                if (!app.paused and speed == .normal and session.run_ahead != null) {
+                    session.preview(keys, controller, &app.frame) catch {
+                        try session.machine.snapshotFrame(&app.frame);
+                    };
+                } else try session.machine.snapshotFrame(&app.frame);
+            }
             try core.tick(cm, io);
-            app.playtime.sample(std.Io.Clock.awake.now(io).nanoseconds, focused and !app.paused);
+            app.playtime.sample(std.Io.Clock.awake.now(io).nanoseconds, focused and !app.paused and !rewinding);
             deadline += gba.frame_period_ns;
             const now = std.Io.Clock.awake.now(io).nanoseconds;
             if (deadline > now) try io.sleep(.fromNanoseconds(deadline - now), .awake) else if (now - deadline > gba.frame_period_ns) {
@@ -264,7 +337,10 @@ const App = struct {
             .cancel, .menu => {},
             .toggle_pause => app.paused = !app.paused,
             .save_state => try app.session.states.save(a, io, 0, app.session.machine),
-            .load_state => try app.session.states.load(a, io, 0, app.session.machine),
+            .load_state => {
+                try app.session.states.load(a, io, 0, app.session.machine);
+                app.session.clearHistory();
+            },
             .toggle_mute => if (app.audio) |audio| {
                 audio.buffer.muted.store(!muted, .monotonic);
             } else return error.AudioDisabledAtLaunch,
@@ -274,6 +350,7 @@ const App = struct {
                 var edited = try @import("windows/cheat_window.zig").edit(a, app.title, app.session.cheats.entries, app.session.cheatGameId()) orelse return false;
                 errdefer edited.deinit();
                 try app.session.replaceCheats(io, &edited);
+                app.session.clearHistory();
             },
             .library, .stop_game => {
                 app.back = choice == .library;
@@ -286,6 +363,7 @@ const App = struct {
                 try app.session.machine.init(app.session.machine.machine.bus.rom, app.session.boot);
                 app.session.machine.saveMemory().* = battery.*;
                 if (app.audio) |audio| app.session.machine.setAudioCapture(&audio.capture);
+                app.session.clearHistory();
                 app.paused = false;
             },
         }
@@ -302,7 +380,10 @@ const App = struct {
             const choice = try @import("windows/state_manager.zig").choose(a, io, app.session.states, app.title, entries, false) orelse return;
             if (choice.action == .load_slot) return error.InvalidStateSelection;
             try app.session.applyStateChoice(a, io, entries, choice);
-            if (choice.action == .load) return;
+            if (choice.action == .load) {
+                app.session.clearHistory();
+                return;
+            }
         }
     }
     pub fn render(app: *App, core: *mach.Core) void {

@@ -72,7 +72,8 @@ pub fn edit() !void {
         if (std.mem.startsWith(u8, msg, "action:")) {
             const colon = std.mem.indexOfScalarPos(u8, msg, 7, ':') orelse continue;
             const current = Keyboard.Bindings.decode(msg[colon + 1 ..]) catch continue;
-            if (try Keyboard.edit(null, current, &.{}, true)) |next| {
+            const config = try @import("desktop_config.zig").load(Prefs.user.io, a, Prefs.user.text);
+            if (try Keyboard.edit(null, current, &config, true)) |next| {
                 var buf: [512]u8 = undefined;
                 const js = try std.fmt.allocPrintSentinel(a, "acceptKeyboardLayout({f})", .{std.json.fmt(next.encode(&buf), .{})}, 0);
                 host.evalPage(js);

@@ -126,8 +126,11 @@ pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: 
     try html.writer.writeAll("<script>const reserved = new Set([");
     for (std.enums.values(Key)) |key| {
         const reserved = if (@import("builtin").os.tag == .linux) switch (key) {
-            .escape, .space, .f1, .f5, .f6, .f7, .f8, .f9, .f10 => true,
-            else => false,
+            .escape, .space, .f1, .f2, .f5, .f6, .f7, .f8, .f9, .f10 => true,
+            else => if (config.action(key, .{})) |action| switch (action) {
+                .rewind, .fastForward => true,
+                else => false,
+            } else false,
         } else config.action(key, .{}) != null;
         if (reserved) try html.writer.print("'{s}',", .{@tagName(key)});
     }
