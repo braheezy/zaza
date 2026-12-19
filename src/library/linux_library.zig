@@ -23,6 +23,15 @@ pub const Game = struct {
     sources: []const Source,
     checkpoint: ?Last = null,
     resume_game: bool = false,
+
+    pub fn title(game: Game, a: Allocator) ![:0]const u8 {
+        const base = game.sources[0].name();
+        return switch (game.sources.len) {
+            1 => std.fmt.allocPrintSentinel(a, "Zaza - {s}", .{base}, 0),
+            2 => std.fmt.allocPrintSentinel(a, "Zaza - {s} · {s}", .{ base, game.sources[1].name() }, 0),
+            else => std.fmt.allocPrintSentinel(a, "Zaza - {s} · {s} (+{d})", .{ base, game.sources[1].name(), game.sources.len - 2 }, 0),
+        };
+    }
 };
 
 fn save(key: []const u8, value: ?[]const u8) !void {
@@ -54,13 +63,29 @@ fn load(a: Allocator, io: std.Io, sources: []const Source, known_hash: ?[]const 
     var rom: []const u8 = try sources[0].read(io, a, gba.max_rom_size);
     var hash = known_hash;
     for (sources[1..]) |patch| {
-        const data = try patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024);
-        defer std.heap.page_allocator.free(data);
-        if (hash == null) hash = index.fingerprint(data, try a.create([40]u8));
-        rom = try Last.applyPatch(a, rom, data);
+        rom = try apply(a, io, rom, patch, &hash);
     }
     try gba.validateRom(rom);
     return .{ .path = sources[sources.len - 1].name(), .rom = rom, .hash = hash orelse index.fingerprint(rom, try a.create([40]u8)), .sources = sources };
+}
+
+fn apply(a: Allocator, io: std.Io, rom: []const u8, patch: Source, primary: *?[]const u8) ![]const u8 {
+    const data = patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024) catch |err| switch (err) {
+        error.StreamTooLong => return error.PatchTooLarge,
+        else => return err,
+    };
+    defer std.heap.page_allocator.free(data);
+    if (primary.* == null) primary.* = index.fingerprint(data, try a.create([40]u8));
+    return Last.applyPatch(a, rom, data);
+}
+
+pub fn patched(a: Allocator, io: std.Io, current: []const u8, sources: []const Source, hash: []const u8, path: []const u8) !Game {
+    const patch: Source = .{ .path = path };
+    var primary: ?[]const u8 = if (sources.len == 1) null else try a.dupe(u8, hash);
+    const image = try apply(a, io, current, patch, &primary);
+    try gba.validateRom(image);
+    const recipe = try Last.Cartridge.capture(a, io, sources, patch, .{});
+    return .{ .path = recipe.sources[sources.len].name(), .rom = image, .hash = primary.?, .sources = recipe.sources };
 }
 
 pub fn direct(a: Allocator, io: std.Io, path: []const u8) !Game {
@@ -357,4 +382,35 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
             return game;
         }
     }
+}
+
+test "player patches stack in memory and reopen in the same order" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const base = try std.fs.path.join(a, &.{ root, "base.gba" });
+    const first = try std.fs.path.join(a, &.{ root, "one.ips" });
+    const second = try std.fs.path.join(a, &.{ root, "two.ips" });
+    const original = "abcdefgh";
+    const ips = "PATCH\x00\x00\x01\x00\x02XYEOF";
+    try tmp.dir.writeFile(io, .{ .sub_path = "one.ips", .data = ips });
+    try tmp.dir.writeFile(io, .{ .sub_path = "two.ips", .data = "PATCH\x00\x00\x02\x00\x01ZEOF" });
+    // The base is deliberately absent on disk until the restore.
+    const one = try patched(a, io, original, &.{.{ .path = base }}, "", first);
+    try std.testing.expectEqualStrings("aXYdefgh", one.rom);
+    const two = try patched(a, io, one.rom, one.sources, one.hash, second);
+    try std.testing.expectEqualStrings("aXZdefgh", two.rom);
+    try std.testing.expectEqualStrings("Zaza - base.gba · one.ips (+1)", try two.title(a));
+    var hash: [40]u8 = undefined;
+    try std.testing.expectEqualStrings(index.fingerprint(ips, &hash), two.hash);
+    try tmp.dir.writeFile(io, .{ .sub_path = "base.gba", .data = original });
+    const reopened = try load(a, io, two.sources, null);
+    try std.testing.expectEqualStrings(two.rom, reopened.rom);
+    try std.testing.expectEqualStrings(two.hash, reopened.hash);
+    try std.testing.expectError(error.InvalidIpsHeader, patched(a, io, two.rom, two.sources, two.hash, base));
+    try std.testing.expectEqualStrings("aXZdefgh", two.rom);
 }

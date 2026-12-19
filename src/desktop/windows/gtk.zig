@@ -89,20 +89,25 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, save, folder }) !?[]const u8 {
+pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, patch, save, folder }) !?[]const u8 {
     try init();
     const action: c_int = switch (mode) {
-        .open, .rom => 0,
+        .open, .rom, .patch => 0,
         .save => 1,
         .folder => 2,
     };
     const dialog = api.gtk_file_chooser_native_new(title, parent, action, if (mode == .save) "Save" else "Open", "Cancel");
     defer api.g_object_unref(dialog);
-    if (mode == .rom) {
+    if (mode == .rom or mode == .patch) {
         const filter = api.gtk_file_filter_new();
         defer api.g_object_unref(filter);
-        api.gtk_file_filter_set_name(filter, "Game Boy Advance ROMs (*.gba)");
-        api.gtk_file_filter_add_suffix(filter, "gba");
+        if (mode == .patch) {
+            api.gtk_file_filter_set_name(filter, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)");
+            for ([_]Str{ "ips", "ups", "bps", "xdelta" }) |suffix| api.gtk_file_filter_add_suffix(filter, suffix);
+        } else {
+            api.gtk_file_filter_set_name(filter, "Game Boy Advance ROMs (*.gba)");
+            api.gtk_file_filter_add_suffix(filter, "gba");
+        }
         api.gtk_file_chooser_add_filter(dialog, filter);
     }
     var answer: c_int = 0;
