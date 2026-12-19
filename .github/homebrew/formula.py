@@ -1,0 +1,72 @@
+"""Update only the stable Zaza source and bottle in the tap's formula."""
+import base64
+import json
+from pathlib import Path
+import re
+import sys
+
+
+def render(source, tag, revision, asset=None, digest=None):
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?", tag, re.ASCII):
+        raise ValueError("Invalid version tag")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid commit")
+    version = tag[1:]
+    url = "https://github.com/braheezy/zaza"
+    stable = re.compile(
+        rf'^  url "{re.escape(url)}\.git", tag: "[^"]+"(?:, revision: "[0-9a-f]+")?\n'
+        r'  version "(\d+\.\d+\.\d+)"$', re.MULTILINE
+    )
+    match = stable.search(source)
+    if not match:
+        raise ValueError("Unexpected stable source in Formula/zaza.rb")
+    if tuple(map(int, version.split("-")[0].split("."))) < tuple(map(int, match[1].split("."))):
+        raise ValueError("Refusing to downgrade the tap")
+
+    # Remove the previous bottle before building, including on a same-version retry.
+    source = re.sub(r'^\n?  bottle do\n.*?^  end\n\n?', '', source, flags=re.M | re.S)
+    replacement = f'  url "{url}.git", tag: "{tag}", revision: "{revision}"\n  version "{version}"'
+    if asset is not None:
+        bottle = re.fullmatch(rf'zaza-{re.escape(version)}\.(arm64_[a-z_]+)\.bottle\.tar\.gz', asset)
+        if not bottle or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError("Unexpected bottle name or SHA-256")
+        replacement += f'''
+
+  bottle do
+    root_url "{url}/releases/download/{tag}"
+    sha256 {bottle[1]}: "{digest}"
+  end
+'''
+    return stable.sub(replacement, source, count=1)
+
+
+def publish(tag, revision):
+    release = json.loads(Path("release.json").read_text())
+    if release["tag_name"] != tag or release["draft"] or release["prerelease"] or "-" in tag:
+        raise ValueError("Expected a published stable release")
+    # GitHub supplies the digest. Never execute the bottle or downloaded Ruby here.
+    asset, = [a for a in release["assets"] if a["name"].endswith(".bottle.tar.gz")]
+    algorithm, digest = asset["digest"].split(":")
+    if algorithm != "sha256":
+        raise ValueError("Missing GitHub SHA-256 digest")
+    tap = json.loads(Path("tap.json").read_text())
+    original = base64.b64decode(tap["content"]).decode()
+    updated = render(original, tag, revision, asset["name"], digest)
+    if updated != original:
+        # The Contents API rejects the write if the formula changed in the meantime.
+        Path("update.json").write_text(json.dumps({
+            "branch": "main",
+            "message": f"Update zaza to {tag}",
+            "sha": tap["sha"],
+            "content": base64.b64encode(updated.encode()).decode(),
+        }))
+
+
+if __name__ == "__main__":
+    mode, *args = sys.argv[1:]
+    if mode == "build":
+        sys.stdout.write(render(Path("original.rb").read_text(), *args))
+    elif mode == "publish":
+        publish(*args)
+    else:
+        raise ValueError(mode)
