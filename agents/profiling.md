@@ -95,6 +95,24 @@ On the same hardware and Gamescope setup, we alternated the previous player (`e3
 
 All 16 runs matched the headless image at frame 120. No callback ran short of samples between the start of playback and the last frame. The Direct Sound test ROM produces sound immediately. In two trials per build and display, its median delay after presentation also fell on both displays. Total launch time varied more, especially on Xwayland.
 
+### First Vulkan frame on Linux
+
+We timed the first Mach tick in a ReleaseFast build with the PulseAudio shutdown fix. We ran the Direct Sound ROM for 12 frames per launch in the same Gamescope setup. All 40 launches exited normally and produced the same final image. Each column gives the median of 20 launches. Stage medians need not add up to the median for the whole tick.
+
+| Stage | Wayland | Xwayland |
+| --- | ---: | ---: |
+| Start of tick to GPU instance request | 49.16 ms | 8.75 ms |
+| Create the Vulkan instance | 63.87 ms | 63.90 ms |
+| Select the adapter | 4.06 ms | 4.11 ms |
+| Create the device and get the queue | 5.07 ms | 5.03 ms |
+| Create the surface | 0.39 ms | 0.70 ms |
+| Create the swap chain | 1.98 ms | 2.49 ms |
+| Finish window setup and render | 2.12 ms | 2.13 ms |
+| Present the frame | 0.33 ms | 0.63 ms |
+| Whole first tick | 127.74 ms | 90.29 ms |
+
+These measurements include the Gamescope Vulkan layer. They stop when the tick returns. Gamescope also warned about a second swap chain on the same surface. The trace shows that Mach replaced the swap chain after the first presentation.
+
 ## Local cartridges
 
 Paths beginning with `../` assume the command runs from the Zaza checkout.

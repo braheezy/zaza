@@ -199,7 +199,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     if (target.result.os.tag == .linux) {
         // XPending reads new input from the X server even when the local queue is empty.
         // Release the last Vulkan swap chain before destroying the surface.
-        patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig" });
+        // Stop the PulseAudio thread before disconnecting its context.
+        patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
         const app = frontendModule(b, target, optimize, "src/app.zig", imports);
         app.addImport("mach", mach);
         const player = installFrontend(b, desktop, "zaza", app, check);

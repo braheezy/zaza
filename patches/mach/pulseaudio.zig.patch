@@ -1,0 +1,15 @@
+--- pulseaudio.zig
++++ pulseaudio.zig
+@@ -180,11 +180,11 @@
+     }
+ 
+     pub fn deinit(ctx: *Context) void {
++        lib.pa_threaded_mainloop_stop(ctx.main_loop);
+         lib.pa_context_set_subscribe_callback(ctx.pulse_ctx, null, null);
+         lib.pa_context_set_state_callback(ctx.pulse_ctx, null, null);
+         lib.pa_context_disconnect(ctx.pulse_ctx);
+         lib.pa_context_unref(ctx.pulse_ctx);
+-        lib.pa_threaded_mainloop_stop(ctx.main_loop);
+         lib.pa_threaded_mainloop_free(ctx.main_loop);
+         for (ctx.devices_info.list.items) |d|
+             freeDevice(ctx.allocator, d);
