@@ -1,6 +1,7 @@
 //! Native actions address items in the current details view by index.
 const std = @import("std");
-const objc = @import("objc");
+const linux = @import("builtin").os.tag == .linux;
+const objc = if (!linux) @import("objc") else void;
 const Files = @import("game_files.zig");
 const Entry = @import("library.zig").Entry;
 const Source = @import("library_archive.zig").Source;
@@ -10,8 +11,8 @@ const Replay = @import("../desktop/shared_replay.zig");
 const Bios = @import("../desktop/bios_settings.zig");
 const Hardware = @import("../desktop/save_hardware.zig");
 const Prefs = @import("../desktop/preferences.zig");
-const Menu = @import("../desktop/macos_menu.zig");
-const Id = objc.objc.Id;
+const Menu = if (linux) @import("../desktop/linux_files.zig") else @import("../desktop/macos_menu.zig");
+const Id = if (linux) anyopaque else objc.objc.Id;
 
 pub fn show(gpa: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?*Web.Host, ?[32]u8, ?[]const u8) anyerror!void) !void {
     while (true) {
@@ -22,7 +23,8 @@ pub fn show(gpa: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u
 }
 
 fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, entry: Entry, rom: ?Source, patch: ?Source, app: anytype, comptime edit: fn (@TypeOf(app), ?*Web.Host, ?[32]u8, ?[]const u8) anyerror!void) !bool {
-    const collection = try Files.collect(a, io, root, entry.content_hash, rom, patch);
+    const layout = if (linux) app.paths.layout else .standard;
+    const collection = try Files.collectWithLayout(a, io, root, entry.content_hash, rom, patch, layout);
     const variants = collection.variants;
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
@@ -30,6 +32,10 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
     try w.writeAll(@embedFile("game_details.html") ++ "<main><button id=done>← Library</button><header><h1>");
     try escaped(w, entry.title);
     try w.writeAll("</h1></header><details><summary>File information</summary><dl><dt>Library file</dt><dd>");
+    if (entry.archive_path) |archive| {
+        try escaped(w, archive);
+        try w.writeAll("<br>");
+    }
     try escaped(w, entry.path);
     try w.writeAll("</dd><dt>Format</dt><dd>");
     try escaped(w, if (entry.kind == .rom) "Game Boy Advance ROM" else @tagName(entry.format));
@@ -105,7 +111,10 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
                 try escaped(w, file.path);
                 try w.writeAll("</small></div>");
                 if (file.replay_state != null) try w.print("<button data-command='export:{d}:{d}'>Export Replay…</button><button data-command='diagnostic:{d}:{d}'>Export Bug Report…</button>", .{ i, j, i, j });
-                try w.print("<button data-command='file:{d}:{d}'>Show in Finder</button></article>", .{ i, j });
+                if (!linux or (file.replay_state == null and !std.mem.endsWith(u8, file.path, ".zaza-session"))) {
+                    try w.print("<button data-command='file:{d}:{d}'>{s}</button>", .{ i, j, if (linux) "Export Copy…" else "Show in Finder" });
+                }
+                try w.writeAll("</article>");
             }
             if (count == 0) try w.writeAll("<p class=empty>None found</p>");
         }
@@ -128,10 +137,11 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer scratch.deinit();
             const temp = scratch.allocator();
-            const destination: Menu.ReplayExport = if (diagnostic) .{
+            const destination: Menu.ReplayExport = if (linux) try Menu.replayExport(temp, self.title, diagnostic) orelse return else if (diagnostic) .{
                 .path = Menu.chooseCapturePath(.diagnostic) orelse return,
                 .display = false,
             } else try Menu.chooseReplayExport(temp, self.title) orelse return;
+            if (std.mem.eql(u8, destination.path, file.path)) return error.SameFile;
             const hex = std.fmt.bytesToHex(variant.hash, .lower);
             var manifest: Replay.Manifest = .{
                 .game = self.title,
@@ -171,7 +181,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             } else if (manifest.matches(bytes)) manifest.playable_sha1 = self.source_hash;
         }
 
-        fn action(self: *@This(), request: []const u8, _: *Id) !void {
+        pub fn action(self: *@This(), request: []const u8, parent: *Id) !void {
             var parts = std.mem.splitScalar(u8, request, ':');
             const verb = parts.next() orelse return;
             const i = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
@@ -186,6 +196,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
             } else if (std.mem.eql(u8, verb, "file")) {
                 const j = std.fmt.parseInt(usize, parts.next() orelse return, 10) catch return;
                 if (j >= v.files.items.len or parts.next() != null) return;
+                if (linux) return Menu.exportCopy(self.io, parent, v.files.items[j]);
                 const path = try self.allocator.dupeZ(u8, v.files.items[j].path);
                 defer self.allocator.free(path);
                 const Workspace = objc.objc.ExternClass("NSWorkspace", Id, objc.foundation.ObjectInterface, &.{});
@@ -198,7 +209,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         }
     };
     var context = Context{ .owner = app, .host = host, .title = entry.title, .variants = variants, .allocator = a, .io = io, .source_hash = entry.content_hash, .rom = rom, .patch = patch };
-    const reply = try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "details:", &context, Context.action, null) orelse return false;
+    const reply = (if (linux) try Menu.run(a, @ptrCast(html.written().ptr), &context) else try Web.runWithAction(host, a, "Game Details", .{ .width = 600, .height = 520 }, @ptrCast(html.written().ptr), "details:", &context, Context.action, null)) orelse return false;
     var parts = std.mem.splitScalar(u8, reply, ':');
     const action = parts.next() orelse return false;
     if (std.mem.eql(u8, action, "bios")) {
@@ -208,7 +219,7 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         const hash = variants[i].hash;
         const result = switch (command) {
             .show, .skip => Prefs.saveNumber(hash, "bios_startup", if (command == .show) 1 else null),
-            .choose => Bios.importImage(a, root, &Prefs.user, hash, Menu.chooseFile(.bios) orelse return true),
+            .choose => Bios.importImage(a, root, &Prefs.user, hash, (if (linux) try Menu.bios(a) else Menu.chooseFile(.bios)) orelse return true),
             .default => Prefs.user.save(&.{.{ .rom = hash, .key = "bios_image", .value = null }}),
         };
         result catch |err| Menu.showError("Couldn’t change startup settings", entry.title, err);
@@ -232,14 +243,14 @@ fn view(a: std.mem.Allocator, io: std.Io, host: *Web.Host, root: []const u8, ent
         const value = parts.next() orelse return false;
         if (i >= variants.len or parts.next() != null) return false;
         const choice: ?Hardware.Kind = if (std.mem.eql(u8, value, "auto")) null else std.meta.stringToEnum(Hardware.Kind, value) orelse return false;
-        Hardware.store(&Prefs.user, root, variants[i].hash, choice) catch |err| Menu.showError("Couldn’t change save hardware", entry.title, err);
+        Hardware.storeWithLayout(&Prefs.user, root, variants[i].hash, choice, layout) catch |err| Menu.showError("Couldn’t change save hardware", entry.title, err);
         return true;
     }
     if (!std.mem.eql(u8, action, "attach")) return false;
     const kind = std.meta.stringToEnum(Files.Capture, parts.next() orelse return false) orelse return false;
     const i = std.fmt.parseInt(usize, parts.next() orelse return false, 10) catch return false;
     if (i >= variants.len or parts.next() != null) return false;
-    if (@import("../desktop/macos_menu.zig").chooseExistingCapture(kind)) |path| {
+    if (if (linux) try Menu.capture(a, kind) else Menu.chooseExistingCapture(kind)) |path| {
         const location: Files.Location = .{ .root = root, .image = variants[i].hash };
         try location.putCapture(io, kind, path);
     }

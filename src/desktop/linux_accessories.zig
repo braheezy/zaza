@@ -22,8 +22,8 @@ pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba
         \\<!doctype html><meta charset=utf-8><style>
         \\body{font:14px system-ui;margin:20px;background:var(--background);color:var(--text)}
         \\label{display:grid;grid-template-columns:90px 1fr 40px;margin:12px 0}
-        \\output,footer{text-align:right}select{display:block;width:100%;margin:8px 0 24px}
-        \\button{padding:5px 14px}h2{font-size:16px}
+        \\output,footer{text-align:right}select,#query{width:100%;box-sizing:border-box;padding:5px;margin:4px 0}footer{position:sticky;bottom:0;background:var(--background);padding:10px 0}
+        \\button{padding:5px 10px;margin-top:5px}h2{font-size:16px}
         \\</style>
     );
     if (sunlight) |level| try slider(w, "level", "Sunlight", @intCast(level), 0);
@@ -40,9 +40,10 @@ pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba
         if (device.gyro_available) try w.print("<p><input type=checkbox id=gyro {s}> Use controller gyroscope</p>", .{if (device.use_gyro) @as([]const u8, "checked") else ""});
         try w.writeAll("<p>Press [ and ] to rotate or use the right stick with the gyroscope off.</p>");
     }
-    try w.writeAll("<h2>Chip Gate</h2><select id=chip aria-label='Chip Gate'><option>Disconnected</option>");
+    try w.writeAll("<h2>Chip Gate</h2><p id=status></p><select id=gate aria-label='Gate'></select><template id=catalog>");
     var options: std.ArrayList(?Gate.Selection) = .empty;
     try options.append(a, null);
+    var active: usize = 0;
     for ([_]Gate.Kind{ .original, .progress, .beastForRom(rom) }, [_][]const u8{ "Battle Chip Gate", "Progress Chip Gate", "Beast Link Gate" }) |kind, title| {
         try w.print("<optgroup label=\"{s}\">", .{title});
         var names = std.mem.splitScalar(u8, @import("chip_names.zig").list(kind), '\n');
@@ -51,25 +52,20 @@ pub fn edit(rom: []const u8, current: ?Gate.Selection, sunlight: ?u8, tilt: ?gba
             const name = if (id == 0) "Empty slot" else names.next() orelse break;
             if (name.len == 0) continue;
             const selection: Gate.Selection = .{ .kind = kind, .id = id };
+            if (current != null and std.meta.eql(current.?, selection)) active = options.items.len;
+            try w.print("<option value=\"{d}\">", .{options.items.len});
             try options.append(a, selection);
-            try w.writeAll(if (current != null and std.meta.eql(current.?, selection)) "<option selected>" else "<option>");
             try page.escaped(w, name);
-            try w.print(" (#{d})</option>", .{id});
+            if (id != 0) try w.print(" (#{d})", .{id});
+            try w.writeAll("</option>");
         }
         try w.writeAll("</optgroup>");
     }
-    try w.writeAll(
-        \\</select><footer><button onclick="document.title='cancel'">Cancel</button>
-        \\<button onclick="apply()">Apply</button></footer>
-        \\<script>
-        \\function apply(){
-        \\ const value=id=>Number(document.getElementById(id)?.value||0);
-        \\ document.title='apply:'+JSON.stringify({motion:!!document.getElementById('motion')?.checked,gyro:!!document.getElementById('gyro')?.checked,reset:!!document.getElementById('calibrate')?.dataset.reset,chip:document.getElementById('chip').selectedIndex,level:value('level'),x:value('x'),y:value('y')});
-        \\}
-        \\</script>
-    );
+    try w.print("</template><script>const active={d}</script>", .{active});
+    if (tilt != null or gyro or sunlight != null) try w.writeAll("<button onclick='apply(active)'>Apply sensor changes only</button>");
+    try w.writeAll(@embedFile("windows/linux_accessories.html"));
     try w.writeByte(0);
-    const reply = try Web.run(a, "Cartridge Accessories", .{ .width = 480, .height = if (tilt != null) 540 else 355 }, @ptrCast(html.written().ptr), "apply:") orelse return null;
+    const reply = try Web.run(a, "Cartridge Accessories", .{ .width = 520, .height = if (tilt != null or gyro or sunlight != null) 670 else 490 }, @ptrCast(html.written().ptr), "apply:") orelse return null;
     const d = try std.json.parseFromSliceLeaky(struct { motion: bool, gyro: bool, reset: bool, chip: usize, level: u8, x: i8, y: i8 }, a, reply, .{});
     if (d.chip >= options.items.len or d.level > 100 or @abs(d.x) > 100 or @abs(d.y) > 100) return error.InvalidAccessory;
     if (tilt != null and device.tilt_available) {

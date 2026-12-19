@@ -46,7 +46,7 @@ fn prompt(bundle: Replay.Bundle, step: Step) !bool {
 
 pub fn chooseBios(a: Allocator, bundle: Replay.Bundle) !?[]const u8 {
     if (!try prompt(bundle, .bios)) return null;
-    return gtk.choose(a, null, "Locate BIOS", .open);
+    return gtk.choose(a, null, "Locate a 16 KiB GBA BIOS", .bios);
 }
 
 fn match(a: Allocator, gpa: Allocator, io: std.Io, root: []const u8, bundle: Replay.Bundle) !?Matcher.Match {

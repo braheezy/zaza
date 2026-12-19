@@ -361,11 +361,7 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                     const patch = if (entry.kind == .patch) try source(scratch, folder, entry) else null;
                     const base = if (patch == null) i else entry.base_row;
                     const rom = if (base) |row_index| try source(scratch, folder, entries[row_index]) else null;
-                    const files = @import("game_files.zig").collectWithLayout(scratch, io, root, entry.content_hash, rom, patch, profile.paths.layout) catch |err| {
-                        try Settings.showError(err);
-                        continue;
-                    };
-                    try @import("../desktop/linux_files.zig").show(scratch, io, entry, files);
+                    @import("game_details.zig").show(std.heap.page_allocator, io, &host, root, entry, rom, patch, profile, @import("../desktop/linux_files.zig").editGame) catch |err| try Settings.showError(err);
                     continue;
                 },
                 .extract_patch => |i| {

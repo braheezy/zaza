@@ -57,9 +57,13 @@ pub fn label(kind: Kind) []const u8 {
 }
 
 pub fn store(prefs: *Prefs, root: []const u8, hash: [32]u8, choice: ?Kind) !void {
+    return storeWithLayout(prefs, root, hash, choice, .standard);
+}
+
+pub fn storeWithLayout(prefs: *Prefs, root: []const u8, hash: [32]u8, choice: ?Kind, layout: @import("profile_layout.zig").Layout) !void {
     if (choice) |kind| {
         if (kind != .none) {
-            const path = try std.fmt.allocPrint(prefs.allocator, "{s}/Saves/{x}.sav", .{ root, &hash });
+            const path = try std.fmt.allocPrint(prefs.allocator, "{s}/{s}/{x}.sav", .{ root, layout.folder(.Saves), &hash });
             defer prefs.allocator.free(path);
             const stat = std.Io.Dir.cwd().statFile(prefs.io, path, .{}) catch |err| switch (err) {
                 error.FileNotFound => null,
@@ -98,6 +102,14 @@ test "save hardware overrides persist per playable ROM and protect existing batt
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = &existing });
     try std.testing.expectError(error.InvalidSaveSize, store(&prefs, root, hash, .flash128));
     try std.testing.expectEqual(Kind.flash64, stored(&prefs, hash).?);
+    if (@import("builtin").os.tag == .linux) {
+        try tmp.dir.createDir(io, "saves", .default_dir);
+        const xdg_path = try std.fmt.allocPrint(a, "{s}/saves/{x}.sav", .{ root, &other });
+        defer a.free(xdg_path);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = xdg_path, .data = &existing });
+        try std.testing.expectError(error.InvalidSaveSize, storeWithLayout(&prefs, root, other, .flash128, .xdg));
+        try std.testing.expectEqual(null, stored(&prefs, other));
+    }
     try store(&prefs, root, hash, .eeprom);
     var memory: @import("libzaza").SaveMemory = .{ .kind = resolve(&prefs, hash, null, .none) };
     const options: @import("../state/save_file.zig").Options = .{ .path = path };

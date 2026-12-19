@@ -1,0 +1,51 @@
+<input type=search id=query placeholder="Search by name or #ID" aria-label="Search chips" autofocus>
+<select id=chips size=7 aria-label="Chips"></select>
+<footer>
+  <button onclick="document.title='cancel'">Cancel</button>
+  <button id=disconnect onclick="apply(0)">Disconnect</button>
+  <button id=empty></button>
+  <button id=save>Insert</button>
+</footer>
+<script>
+const get = id => document.getElementById(id);
+const gate = get('gate'), chips = get('chips'), query = get('query');
+const groups = [...get('catalog').content.querySelectorAll('optgroup')];
+get('status').textContent = 'Disconnected';
+get('disconnect').disabled = !active;
+for (const group of groups) {
+    const current = group.querySelector('option[value="' + active + '"]');
+    gate.add(new Option(group.label, group.label, false, !!current));
+    if (current) get('status').textContent = group.label + ' · ' + current.text;
+}
+function filter() {
+    const group = groups[gate.selectedIndex];
+    const [empty, ...entries] = group.children;
+    get('empty').textContent = group.querySelector('option[value="' + active + '"]') ? 'Eject' : 'Connect Empty';
+    get('empty').disabled = Number(empty.value) === active;
+    get('empty').onclick = () => apply(Number(empty.value));
+    const term = query.value.trim().toLowerCase();
+    const matches = entries.filter(entry => /^#?\d+$/.test(term)
+        ? entry.text.endsWith('(#' + Number(term.replace('#','')) + ')')
+        : entry.text.toLowerCase().includes(term));
+    chips.replaceChildren(...matches.map(entry => new Option(entry.text, entry.value, false, Number(entry.value) === active)));
+    chips.disabled = get('save').disabled = !matches.length;
+    if (!matches.length) chips.add(new Option('No matching chips'));
+    if (chips.selectedIndex < 0) chips.selectedIndex = 0;
+}
+function apply(chip) {
+    const value = id => Number(get(id)?.value || 0);
+    document.title = 'apply:' + JSON.stringify({
+        motion: !!get('motion')?.checked, gyro: !!get('gyro')?.checked,
+        reset: !!get('calibrate')?.dataset.reset, chip,
+        level: value('level'), x: value('x'), y: value('y')
+    });
+}
+gate.onchange = query.oninput = filter;
+get('save').onclick = () => apply(Number(chips.value));
+chips.ondblclick = () => get('save').click();
+query.onkeydown = chips.onkeydown = event => {
+    if (event.key === 'Enter') get('save').click();
+    if (event.key === 'ArrowDown' && event.target === query) { event.preventDefault(); chips.focus(); }
+};
+filter();
+</script>

@@ -771,7 +771,7 @@ const App = struct {
 
     fn editSettings(app: *App) !void {
         const session = app.session;
-        try Menu.editGame(session.rom_hash, app.title, &app.launch, null, app.outputs);
+        if (!try Menu.editGame(session.rom_hash, app.title, &app.launch, null, app.outputs, .{ .frame = &app.frame, .affine = app.affine })) return;
         try app.applySettings(Settings.load(session.rom_hash));
     }
 
@@ -878,7 +878,7 @@ const App = struct {
             .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
             .import_mgba => {
                 const mgba = @import("../state/mgba_state.zig");
-                const path = try gtk.choose(a, null, "Import mGBA State", .open) orelse return false;
+                const path = try gtk.choose(a, null, "Import mGBA State", .mgba) orelse return false;
                 defer a.free(path);
                 const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(mgba.max_file_size));
                 defer a.free(data);

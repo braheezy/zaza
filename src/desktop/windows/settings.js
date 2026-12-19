@@ -1,4 +1,4 @@
-const {appearance, themes, hosted, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
+const {appearance, themes, hosted, linux, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -22,6 +22,7 @@ const channelNames = ['Square 1', 'Square 2', 'Wave', 'Noise', 'Direct Sound A',
 const graphicsPresets = new Map(presets.map(({label, values}) => [label, values]));
 let editorRequests = 0;
 function previewDisplay() {
+  if (linux && !document.querySelector('#preview')?.open) return;
   document.title = 'action:' + ++editorRequests + ':display:' + JSON.stringify(settings);
 }
 const preset = document.querySelector('#graphics-preset');
@@ -218,9 +219,11 @@ if (hosted) {
     scope.hidden = true;
     document.querySelector('header h1').textContent = 'Default settings';
   }
+}
+if (hosted || linux) {
   back.onclick = () => {
     if (draft() === initialDraft) document.querySelector('#cancel').click();
-    else leaveEditor.showModal();
+    else if (!leaveEditor.open) leaveEditor.showModal();
   };
   document.querySelector('#keep-editing').onclick = () => leaveEditor.close();
   document.querySelector('#discard').onclick = () => {
@@ -255,7 +258,9 @@ if (audio_pane) outputDevice.focus();
 else document.querySelector('[name=pane]:checked').focus();
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.defaultPrevented) return;
-  if (event.altKey || event.ctrlKey || event.shiftKey) return;
+  if (event.altKey || event.shiftKey) return;
+  if (event.ctrlKey && !(linux && event.key === 'Enter')) return;
+  if (document.querySelector('dialog[open]:not(#leave-editor):not(#controller-editor)')) return;
   if (leaveEditor.open) {
     if (event.key === 'Escape') { event.preventDefault(); leaveEditor.close(); }
     return;
@@ -271,8 +276,8 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === 'Escape' && !event.metaKey) {
     event.preventDefault();
-    if (!event.repeat) (hosted ? back : document.querySelector('#cancel')).click();
-  } else if (event.key === 'Enter' && event.metaKey) {
+    if (!event.repeat) (hosted || linux ? back : document.querySelector('#cancel')).click();
+  } else if (event.key === 'Enter' && (event.metaKey || (linux && event.ctrlKey))) {
     event.preventDefault();
     if (!event.repeat) document.querySelector('#save').click();
   }

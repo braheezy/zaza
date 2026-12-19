@@ -5,6 +5,10 @@ const O = gtk.Object;
 const world = "zaza";
 const alloc = std.heap.page_allocator;
 var parent: ?O = null;
+pub fn currentWindow() ?O {
+    return parent;
+}
+
 pub var gamepad: ?*const @import("../linux_gamepad.zig").Listener = null;
 
 pub const Host = struct {
@@ -23,8 +27,13 @@ pub const Host = struct {
     last_physical: ?u64 = null,
     previous_buttons: u10 = 0,
     previous: ?O,
+    confirm_close: bool = false,
 
     fn close(_: O, self: *Host) callconv(.c) c_int {
+        if (self.confirm_close) {
+            self.evalPage("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))");
+            return 1;
+        }
         self.closed = true;
         return 1;
     }
@@ -95,7 +104,7 @@ pub const Host = struct {
     }
     pub fn load(self: *Host, html: [*:0]const u8, origin: ?[*:0]const u8) void {
         self.shelf = origin != null;
-        if (self.timer == 0 and gamepad != null) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
+        if (self.timer == 0 and (gamepad != null or self.outputs != null)) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         const a = arena.allocator();
@@ -133,23 +142,9 @@ pub const Host = struct {
         const pressed = buttons & ~self.previous_buttons;
         self.previous_buttons = buttons;
         const focused = parent == self.window and gtk.api.gtk_window_is_active(self.window) != 0;
-        if (self.controller_session) |session| {
-            const held = if (focused) pad.physical.load(.acquire) else 0;
-            const connected = pad.connected.load(.acquire);
-            const state = @as(u64, held) | (@as(u64, @intFromBool(connected)) << 32) | (@as(u64, @intFromBool(focused)) << 33);
-            if (self.last_physical != state) {
-                var buffer: [256]u8 = undefined;
-                const name: ?[]const u8 = if (connected) "Linux game controller" else null;
-                const js = std.fmt.bufPrintZ(&buffer, "updateController({f})", .{std.json.fmt(.{ .session = session, .held = held, .focused = focused, .name = name, .apple = false }, .{})}) catch return 1;
-                self.evalPage(js);
-                self.last_physical = state;
-            }
-            return 1;
-        }
-        if (!focused) return 1;
         const Button = @import("libzaza").input.Button;
         inline for (comptime std.enums.values(Button)) |button| {
-            if (pressed & button.mask() != 0) {
+            if (focused and pressed & button.mask() != 0) {
                 const command = comptime switch (button) {
                     .left => "previous",
                     .right => "next",
@@ -161,6 +156,20 @@ pub const Host = struct {
                     else => @tagName(button),
                 };
                 if (self.shelf) self.eval("globalThis.libraryController?.('" ++ command ++ "')") else self.evalPage("globalThis.dialogGamepad?.('" ++ @tagName(button) ++ "')");
+            }
+        }
+        // Dispatch navigation first. A binding capture consumes the press
+        // before updateController can finish the assignment and clear it.
+        if (self.controller_session) |session| {
+            const held = if (focused) pad.physical.load(.acquire) else 0;
+            const connected = pad.connected.load(.acquire);
+            const state = @as(u64, held) | (@as(u64, @intFromBool(connected)) << 32) | (@as(u64, @intFromBool(focused)) << 33);
+            if (self.last_physical != state) {
+                var buffer: [256]u8 = undefined;
+                const name: ?[]const u8 = if (connected) "Linux game controller" else null;
+                const js = std.fmt.bufPrintZ(&buffer, "updateController({f})", .{std.json.fmt(.{ .session = session, .held = held, .focused = focused, .name = name, .apple = false }, .{})}) catch return 1;
+                self.evalPage(js);
+                self.last_physical = state;
             }
         }
         return 1;
@@ -179,11 +188,15 @@ pub const Host = struct {
     }
 };
 
-pub const dialog_script =
+pub const title_script =
     \\document.addEventListener('DOMContentLoaded', () => {
-    \\  new MutationObserver(() => window.webkit.messageHandlers.zaza.postMessage(document.querySelector("title")?.textContent ?? ""))
-    \\    .observe(document.head, {childList:true,subtree:true,characterData:true});
+    \\  if (!document.querySelector('title')) document.head.append(document.createElement('title'));
+    \\  const title = document.querySelector('title');
+    \\  new MutationObserver(() => window.webkit.messageHandlers.zaza.postMessage(title.textContent))
+    \\    .observe(title, {childList:true,subtree:true,characterData:true});
     \\});
+;
+pub const dialog_script = title_script ++
     \\document.addEventListener('keydown', event => {
     \\  if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]'))
     \\    document.title = 'cancel';

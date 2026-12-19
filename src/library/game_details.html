@@ -43,6 +43,6 @@ document.addEventListener('click', event => {
   if (button) document.title = 'action:' + (++sequence) + ':' + button.dataset.command;
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') document.title = 'cancel';
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) document.title = 'cancel';
 });
 </script>

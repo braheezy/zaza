@@ -1,85 +1,75 @@
-//! The page sends a row number. Only the host resolves paths and writes files.
+//! GTK actions for the shared Game Details page. The page only supplies
+//! indices into the host's current collection, never filesystem paths.
 const std = @import("std");
-const Files = @import("../library/game_files.zig");
-const Entry = @import("../library/library.zig").Entry;
-const page = @import("../library/library_page.zig");
-const Web = @import("windows/web_dialog.zig");
 const gtk = @import("windows/gtk.zig");
-const Replay = @import("shared_replay.zig");
+const Web = @import("windows/linux_web.zig");
+const Settings = @import("linux_settings.zig");
+const Files = @import("../library/game_files.zig");
 const Allocator = std.mem.Allocator;
 
-const Row = struct {
-    file: Files.File,
-    image: [32]u8,
+pub fn showError(_: []const u8, _: []const u8, err: anyerror) void {
+    Settings.showError(err) catch std.log.err("Game details: {s}", .{@errorName(err)});
+}
 
-    fn exportFile(self: Row, a: Allocator, io: std.Io, entry: Entry) !void {
-        const replay = self.file.replay_state != null;
-        const path = try gtk.choose(a, null, if (replay) "Export replay as a ZIP file" else "Export a copy", .save) orelse return;
-        if (std.mem.eql(u8, path, self.file.path)) return error.SameFile;
-        if (self.file.replay_state) |id| {
-            if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".zip")) return error.ExpectedZipFile;
-            const report_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(self.file.path).?, "diagnostic.json" });
-            const report = std.Io.Dir.cwd().readFileAlloc(io, report_path, a, .limited(65536)) catch |err| switch (err) {
-                error.FileNotFound => null,
-                else => return err,
-            };
-            try Replay.writeRecording(a, io, path, .{
-                .game = entry.title,
-                .title = self.file.name,
-                .source = entry.content_hash,
-                .image = &std.fmt.bytesToHex(self.image, .lower),
-            }, self.file.path, id, report);
-        } else try std.Io.Dir.cwd().copyFile(self.file.path, .cwd(), path, io, .{});
+pub fn run(a: Allocator, html: [*:0]const u8, context: anytype) !?[]const u8 {
+    var host: Web.Host = undefined;
+    try host.init("Game Details", 740, 680, Web.dialog_script);
+    defer host.deinit();
+    const styled = try std.fmt.allocPrintSentinel(a, "{s}<style>{s}</style><script>{s}</script>", .{ std.mem.span(html), @embedFile("appearance.css"), @embedFile("windows/dialog_gamepad.js") }, 0);
+    host.load(styled.ptr, null);
+    while (host.next()) |msg| {
+        defer std.heap.page_allocator.free(msg);
+        if (std.mem.eql(u8, msg, "cancel")) break;
+        if (std.mem.startsWith(u8, msg, "details:")) return try a.dupe(u8, msg["details:".len..]);
+        if (!std.mem.startsWith(u8, msg, "action:")) continue;
+        const colon = std.mem.indexOfScalarPos(u8, msg, "action:".len, ':') orelse continue;
+        context.action(msg[colon + 1 ..], host.window) catch |err| try Settings.showError(err);
     }
-};
+    return null;
+}
 
-pub fn show(a: Allocator, io: std.Io, entry: Entry, collection: Files.Collection) !void {
-    var rows: std.ArrayList(Row) = .empty;
-    var html: std.Io.Writer.Allocating = .init(a);
-    const w = &html.writer;
-    try w.writeAll(
-        \\<!doctype html><meta charset=utf-8><meta name=color-scheme content="light dark">
-        \\<style>body{margin:20px;background:var(--background);color:var(--text);font:14px system-ui;overflow-wrap:anywhere}
-        \\h1{font-size:20px}h2{font-size:15px;margin-top:24px}small,p{color:var(--muted)}article{padding:12px 0;border-top:1px solid var(--border)}button{font:inherit;padding:5px 12px;float:right;margin-left:10px}</style>
-        \\<button autofocus onclick="document.title='cancel'">Done</button><h1>
-    );
-    try page.escaped(w, entry.title);
-    try w.writeAll("</h1><p>");
-    if (entry.archive_path) |archive| {
-        try page.escaped(w, archive);
-        try w.writeAll("<br>");
+pub fn editGame(_: @import("linux_backup.zig"), _: ?*Web.Host, rom: ?[32]u8, title: ?[]const u8) anyerror!void {
+    var launch: @import("scoped_settings.zig").Launch = .{};
+    var outputs: @import("linux_audio_outputs.zig") = .{ .allocator = @import("preferences.zig").user.allocator };
+    defer outputs.deinit();
+    _ = try Settings.editGame(rom, title, &launch, null, &outputs, null);
+}
+
+pub fn exportCopy(io: std.Io, parent: gtk.Object, file: Files.File) !void {
+    const a = std.heap.page_allocator;
+    const path = try gtk.saveAs(a, parent, "Export a Copy", .copy, std.fs.path.basename(file.path)) orelse return;
+    defer a.free(path);
+    if (std.mem.eql(u8, path, file.path)) return error.SameFile;
+    try std.Io.Dir.cwd().copyFile(file.path, .cwd(), path, io, .{});
+}
+
+pub const ReplayExport = struct { path: []const u8, display: bool };
+
+pub fn replayExport(a: Allocator, game: []const u8, diagnostic: bool) !?ReplayExport {
+    var display = false;
+    if (!diagnostic) {
+        const html =
+            \\<!doctype html><meta charset=utf-8><style>body{font:14px system-ui;margin:20px}footer{text-align:right;margin-top:24px}button{font:inherit;padding:5px 12px}</style>
+            \\<label><input type=checkbox id=display> Include my display settings</label>
+            \\<footer><button onclick="document.title='cancel'">Cancel</button>
+            \\<button autofocus onclick="document.title='export:'+Number(document.querySelector('#display').checked)">Continue…</button></footer>
+        ;
+        const reply = try Web.run(a, "Export Replay", .{ .width = 360, .height = 130 }, html, "export:") orelse return null;
+        display = std.mem.eql(u8, reply, "1");
     }
-    try page.escaped(w, entry.path);
-    try w.print("<br>SHA-1　{s}<br>Play time　{d} min</p>", .{ entry.content_hash, entry.playtime_ms / 60000 });
-    if (collection.source_error) |err| try w.print("<p>Could not read the cartridge ({s}). Only indexed files appear below.</p>", .{@errorName(err)});
-    for (collection.variants) |variant| {
-        if (variant.files.items.len == 0) continue;
-        try w.writeAll("<h2>");
-        try page.escaped(w, variant.base);
-        try w.print(" · {x}</h2>", .{variant.hash[0..4]});
-        for (variant.files.items) |file| {
-            try w.writeAll("<article>");
-            if (file.replay_state != null or !std.mem.endsWith(u8, file.path, ".zaza-session")) {
-                const label: []const u8 = if (file.replay_state != null) "Export Replay…" else "Export Copy…";
-                try w.print("<button onclick=\"document.title='export:{d}'\">{s}</button>", .{ rows.items.len, label });
-                try rows.append(a, .{ .file = file, .image = variant.hash });
-            }
-            try w.print("<strong>{s}</strong>　", .{@tagName(file.kind)});
-            try page.escaped(w, file.name);
-            try w.writeAll("<br><small>");
-            try page.escaped(w, file.path);
-            try w.writeAll("</small></article>");
-        }
-    }
-    if (rows.items.len == 0) try w.writeAll("<p>No files available for export.</p>");
-    try w.writeByte(0);
-    while (true) {
-        var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        defer pool.deinit();
-        const temp = pool.allocator();
-        const reply = try Web.run(temp, "Game details", .{ .width = 660, .height = 540 }, @ptrCast(html.written().ptr), "export:") orelse return;
-        const row = std.fmt.parseInt(usize, reply, 10) catch continue;
-        if (row >= rows.items.len) continue;
-        rows.items[row].exportFile(temp, io, entry) catch |err| try @import("linux_settings.zig").showError(err);
-    }
+    const suggested = try std.fmt.allocPrint(a, "{s} {s}.zip", .{ game, if (diagnostic) @as([]const u8, "Bug Report") else "Replay" });
+    const path = try gtk.saveAs(a, Web.currentWindow(), if (diagnostic) "Export Bug Report" else "Export Replay", .replay, suggested) orelse return null;
+    if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".zip")) return error.ExpectedZipFile;
+    return .{ .path = path, .display = display };
+}
+
+pub fn bios(a: Allocator) !?[]const u8 {
+    return gtk.choose(a, Web.currentWindow(), "Choose a 16 KiB GBA BIOS", .bios);
+}
+
+pub fn capture(a: Allocator, kind: Files.Capture) !?[]const u8 {
+    return switch (kind) {
+        .screenshot => gtk.choose(a, Web.currentWindow(), "Link Existing Screenshot", .screenshot),
+        .movie => gtk.choose(a, Web.currentWindow(), "Link Existing Movie", .movie),
+    };
 }

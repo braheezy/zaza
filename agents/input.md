@@ -4,6 +4,10 @@
 
 Run `zig build run -Doptimize=ReleaseFast` to start Zaza. The first time the library opens, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
+To change settings before you launch a game, select it in the library and choose Actions → Game details… → Game Settings. Choose the game or the defaults at the top of the window. During play, expand Preview paused frame at 2× to see how the display settings affect the current frame. Press Ctrl+Enter to save. If you press Escape with unsaved changes, choose Keep editing or Discard changes.
+
+Game details also lets you choose a BIOS, show or skip BIOS startup, change cartridge sensors and rumble, and select the save hardware for each playable version. These changes take effect the next time you open the game. Zaza rejects a save type that conflicts with the size of an existing battery save.
+
 Drop one local `.gba` file or replay `.zip` onto the library or player window. A ROM opens in the current player. A replay opens in a separate window. If you drop a ROM onto a replay viewer, Zaza starts another player and keeps the replay open. Zaza ignores drops with multiple files.
 
 Press Ctrl+O in the library or during play to choose a local `.gba` file. You can also choose Open ROM in the library or the F1 menu. The picker leaves your library folder unchanged. If you cancel or Zaza cannot load the cartridge, the current game stays open. When you switch games, Zaza saves a checkpoint for the previous game and starts the new game from its battery save.
@@ -22,7 +26,7 @@ Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Ente
 
 In Settings → Library, use App appearance to preview the system, light, dark, or custom themes. Select Save Changes to apply the theme to the library and dialogs.
 
-Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. You can also set the sunlight level here for games with a solar sensor.
+Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Search by chip name or exact ID. Select a chip and choose Insert, or press Enter in the search field to insert the selected result. Choose Connect Empty to connect a gate without a chip. Eject removes the chip and keeps the gate connected. Disconnect removes the gate. To change sunlight or motion controls without changing the gate, choose Apply sensor changes only.
 
 In Boktai, drag the Sunlight slider beside the game to change the light without pausing. The game reads the new level on its next measurement. Zaza saves the level for this ROM when you release the mouse. Choose Reset to 50% to restore the default. Press Ctrl+T or use the F1 menu to hide or show the panel.
 
@@ -452,7 +456,7 @@ On Linux, close other Zaza windows and return to the library. Open **Settings �
 
 From a terminal, run `zaza --export-backup backup.zip` to write the archive. This replaces an existing ZIP at that path. Run `zaza --restore-backup backup.zip --replace` to restore without a dialog. The Linux player accepts the same archive format as the Mac player. Linux stores game data under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`.
 
-To copy individual files on Linux, select a game in the library and choose **Actions → Game details…**. Choose **Export Copy…** beside a save, state, screenshot or movie. Choose **Export Replay…** beside a finished input recording to package its starting state and transcript in a ZIP. Zaza can rebuild this ZIP after a restore.
+To copy individual files on Linux, select a game in the library and choose **Actions → Game details…**. Choose **Export Copy…** beside a save, state, screenshot or movie. Choose **Export Replay…** beside a finished input recording to package its starting state and transcript in a ZIP. You can include the display settings in the replay. For a diagnostic ZIP, choose Export Bug Report… instead. Zaza can rebuild the replay ZIP after a restore. To list an existing PNG screenshot or MOV recording under the game, choose Link existing screenshot… or Link existing movie.
 
 On macOS, choose **File → Backup → Export Backup…** to save a ZIP. You can export while playing. Finish any active recording and close other player windows first. Zaza flushes the current cartridge save before writing the archive.
 

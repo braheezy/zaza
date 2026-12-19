@@ -34,6 +34,8 @@ const Api = struct {
     gtk_window_set_transient_for: *const fn (O, O) callconv(.c) void,
     gtk_file_chooser_native_new: *const fn (Str, ?O, c_int, Str, Str) callconv(.c) O,
     gtk_native_dialog_show: *const fn (O) callconv(.c) void,
+    gtk_file_chooser_set_current_name: *const fn (O, Str) callconv(.c) void,
+    gtk_file_filter_add_pattern: *const fn (O, Str) callconv(.c) void,
     gtk_file_filter_new: *const fn () callconv(.c) O,
     gtk_file_filter_set_name: *const fn (O, Str) callconv(.c) void,
     gtk_file_filter_add_suffix: *const fn (O, Str) callconv(.c) void,
@@ -136,30 +138,55 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum { open, rom, patch, replay, save, folder }) !?[]const u8 {
-    try init();
-    const action: c_int = switch (mode) {
-        .open, .rom, .patch, .replay => 0,
-        .save => 1,
-        .folder => 2,
+pub const FileKind = enum { rom, patch, replay, backup, bios, mgba, movie, screenshot, copy, folder };
+
+fn filter(dialog: O, label: Str, suffixes: []const Str) void {
+    const item = api.gtk_file_filter_new();
+    defer api.g_object_unref(item);
+    api.gtk_file_filter_set_name(item, label);
+    if (suffixes.len == 0) api.gtk_file_filter_add_pattern(item, "*");
+    for (suffixes) |suffix| api.gtk_file_filter_add_suffix(item, suffix);
+    api.gtk_file_chooser_add_filter(dialog, item);
+}
+
+pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, kind: FileKind) !?[]const u8 {
+    return picker(a, parent, title, kind, null);
+}
+
+pub fn saveAs(a: std.mem.Allocator, parent: ?O, title: Str, kind: FileKind, name: []const u8) !?[]const u8 {
+    const suggested = try a.dupeZ(u8, name);
+    defer a.free(suggested);
+    for (suggested) |*ch| if (ch.* == '/' or ch.* == ':') {
+        ch.* = '-';
     };
-    const dialog = api.gtk_file_chooser_native_new(title, parent, action, if (mode == .save) "Save" else "Open", "Cancel");
+    return picker(a, parent, title, kind, suggested.ptr);
+}
+
+fn picker(a: std.mem.Allocator, parent: ?O, title: Str, kind: FileKind, name: ?Str) !?[]const u8 {
+    try init();
+    const action: c_int = if (name != null) 1 else if (kind == .folder) 2 else 0;
+    const accept: Str = if (name != null) "Save" else switch (kind) {
+        .folder => "Select Folder",
+        .patch => "Apply and Restart",
+        .movie, .screenshot => "Link to Game",
+        .mgba => "Import",
+        else => "Open",
+    };
+    const dialog = api.gtk_file_chooser_native_new(title, parent, action, accept, "Cancel");
     defer api.g_object_unref(dialog);
-    if (mode == .rom or mode == .patch or mode == .replay) {
-        const filter = api.gtk_file_filter_new();
-        defer api.g_object_unref(filter);
-        if (mode == .replay) {
-            api.gtk_file_filter_set_name(filter, "Zaza replays (*.zip)");
-            api.gtk_file_filter_add_suffix(filter, "zip");
-        } else if (mode == .patch) {
-            api.gtk_file_filter_set_name(filter, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)");
-            for ([_]Str{ "ips", "ups", "bps", "xdelta" }) |suffix| api.gtk_file_filter_add_suffix(filter, suffix);
-        } else {
-            api.gtk_file_filter_set_name(filter, "Game Boy Advance ROMs (*.gba)");
-            api.gtk_file_filter_add_suffix(filter, "gba");
-        }
-        api.gtk_file_chooser_add_filter(dialog, filter);
+    if (name) |value| api.gtk_file_chooser_set_current_name(dialog, value);
+    switch (kind) {
+        .rom => filter(dialog, "Game Boy Advance ROMs (*.gba)", &.{"gba"}),
+        .patch => filter(dialog, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)", &.{ "ips", "ups", "bps", "xdelta" }),
+        .replay => filter(dialog, "Zaza replays (*.zip)", &.{"zip"}),
+        .backup => filter(dialog, "Zaza backups (*.zip)", &.{"zip"}),
+        .screenshot => filter(dialog, "Screenshots (*.png)", &.{"png"}),
+        .movie => filter(dialog, "Movies (*.mov)", &.{"mov"}),
+        .bios => filter(dialog, "GBA BIOS (*.bin, *.bios, *.rom)", &.{ "bin", "bios", "rom" }),
+        .mgba => filter(dialog, "mGBA states (*.ss0–*.ss9, *.png, *.state)", &.{ "ss0", "ss1", "ss2", "ss3", "ss4", "ss5", "ss6", "ss7", "ss8", "ss9", "png", "state" }),
+        .folder, .copy => {},
     }
+    if (kind == .bios or kind == .mgba) filter(dialog, "All files", &.{});
     var answer: c_int = 0;
     _ = connect(dialog, "response", @ptrCast(&response), &answer);
     api.gtk_native_dialog_show(dialog);

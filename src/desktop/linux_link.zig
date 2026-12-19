@@ -44,7 +44,7 @@ pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach
             .same => app.rom,
             .choose => blk: {
                 const title = try std.fmt.allocPrintSentinel(a, "Choose a GBA ROM for Player {d}", .{i + 1}, 0);
-                const file = try gtk.choose(a, null, title.ptr, .open) orelse return false;
+                const file = try gtk.choose(a, null, title.ptr, .rom) orelse return false;
                 break :blk try cartridge.loadRom(io, a, file);
             },
         };

@@ -38,6 +38,16 @@ pub const Options = struct {
 };
 
 pub fn write(allocator: std.mem.Allocator, io: std.Io, path: []const u8, frame: *const video.Frame, affine: ?*const video.AffineFrame, options: Options) !void {
+    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.file.writer(io, &buffer);
+    try writePng(allocator, &writer.interface, frame, affine, options);
+    try writer.interface.flush();
+    try file.replace(io);
+}
+
+pub fn writePng(allocator: std.mem.Allocator, writer: *std.Io.Writer, frame: *const video.Frame, affine: ?*const video.AffineFrame, options: Options) !void {
     const filter = options.filter;
     var sharpened: video.Frame = undefined;
     const source = @import("sharpness.zig").apply(frame, options.sharpness, &sharpened);
@@ -64,13 +74,7 @@ pub fn write(allocator: std.mem.Allocator, io: std.Io, path: []const u8, frame: 
             for (line, 0..) |*pixel, x| pixel.* = samples.pixel(x, y, frame[y / 2][x / 2], source[y / 2][x / 2]);
         }
     } else if (enlarged) |pixels| Mmpx.magnify(source, pixels);
-    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
-    defer file.deinit(io);
-    var buffer: [4096]u8 = undefined;
-    var writer = file.file.writer(io, &buffer);
-    try @import("png.zig").writeRows(&writer.interface, allocator, image);
-    try writer.interface.flush();
-    try file.replace(io);
+    try @import("png.zig").writeRows(writer, allocator, image);
 }
 
 const Axis = struct {

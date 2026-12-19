@@ -46,9 +46,9 @@ pub fn recovery(failure: anyerror, pc: u32) !Recovery {
 
 fn transfer(a: std.mem.Allocator, profile: Profile, parent: gtk.Object, restoring: bool) !bool {
     const path = if (restoring)
-        try gtk.choose(a, parent, "Restore backup", .open) orelse return false
+        try gtk.choose(a, parent, "Restore backup", .backup) orelse return false
     else
-        try gtk.choose(a, parent, "Export backup as a ZIP file", .save) orelse return false;
+        try gtk.saveAs(a, parent, "Export Backup", .backup, "Zaza Backup.zip") orelse return false;
     if (restoring) {
         const html =
             \\<!doctype html><meta charset=utf-8><style>body{font:15px system-ui;margin:22px}button{font:inherit;padding:6px}</style>
@@ -69,10 +69,39 @@ pub fn edit(profile: Profile) !void {
     var launch: Settings.Launch = .{};
     var outputs: Outputs = .{ .allocator = Prefs.user.allocator };
     defer outputs.deinit();
-    try editGame(null, null, &launch, profile, &outputs);
+    _ = try editGame(null, null, &launch, profile, &outputs, null);
 }
 
-pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, profile: ?Profile, outputs: *Outputs) !void {
+const video = @import("libzaza").video;
+pub const Preview = struct {
+    frame: *const video.Frame,
+    affine: ?*const video.AffineFrame,
+
+    fn update(self: Preview, host: *Web.Host, json: []const u8) !void {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const draft = try std.json.parseFromSliceLeaky(Settings, a, json, .{});
+        try draft.validate();
+        var png: std.Io.Writer.Allocating = .init(a);
+        const Image = @import("../media/processed_screenshot.zig");
+        const filter: Image.Filter = @enumFromInt(draft.effective(.filtering));
+        const affine = if (filter != .mmpx and draft.effective(.affine_2x) != 0) self.affine else null;
+        try Image.writePng(a, &png.writer, self.frame, affine, .{
+            .width = video.width * 2,
+            .height = video.height * 2,
+            .filter = filter,
+            .profile = draft.effective(.profile),
+            .pixel_grid = draft.effective(.pixel_grid),
+            .sharpness = draft.effective(.sharpness),
+        });
+        const encoder = std.base64.standard.Encoder;
+        const data = encoder.encode(try a.alloc(u8, encoder.calcSize(png.written().len)), png.written());
+        host.evalPage(try std.fmt.allocPrintSentinel(a, "document.querySelector('#preview img').src='data:image/png;base64,{s}'", .{data}, 0));
+    }
+};
+
+pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, profile: ?Profile, outputs: *Outputs, preview: ?Preview) !bool {
     var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer pool.deinit();
     const a = pool.allocator();
@@ -93,6 +122,7 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         .appearance = theme,
         .themes = themes.keys(),
         .hosted = false,
+        .linux = true,
         .track_playtime = Prefs.user.trackPlaytime(),
         .settings = before,
         .presets = Settings.presets,
@@ -110,7 +140,14 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     const w = &html.writer;
     try w.writeAll(@embedFile("windows/settings.html") ++ "<textarea hidden id=initial>");
     try page.escaped(w, data);
-    try w.writeAll("</textarea><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
+    if (preview != null) try w.writeAll(
+        \\</textarea><details id=preview><summary>Preview paused frame at 2×</summary>
+        \\<img alt="Paused game" style="display:block;max-width:100%;margin:8px auto"></details>
+        \\<script>const previewPanel=document.querySelector('#preview');
+        \\document.querySelector('#display').prepend(previewPanel);
+        \\previewPanel.ontoggle=()=>previewDisplay()</script>
+    ) else try w.writeAll("</textarea>");
+    try w.writeAll("<style>body>footer{position:sticky;bottom:0;background:var(--background);padding:8px 0}.row select{max-width:60%}.row{overflow-wrap:anywhere}nav{flex-wrap:wrap}</style><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
         \\
         \\if (game === null) {
         \\  const row = document.createElement('div');
@@ -128,23 +165,26 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     ++ "\x00");
     const Linux = @import("windows/linux_web.zig");
     var host: Web.Host = undefined;
-    try host.init("Settings", 600, 615, Linux.dialog_script);
+    try host.init("Settings", 600, 615, Linux.title_script ++
+        "document.addEventListener('DOMContentLoaded', () => window.webkit.messageHandlers.zaza.postMessage('ready'));");
     defer host.deinit();
     host.outputs = outputs;
     host.load(@ptrCast(html.written().ptr), null);
     while (host.next()) |msg| {
         defer std.heap.page_allocator.free(msg);
-        if (std.mem.eql(u8, msg, "cancel")) return;
+        host.confirm_close = true;
+        if (std.mem.eql(u8, msg, "cancel")) return false;
         if (std.mem.eql(u8, msg, "backup:export") or std.mem.eql(u8, msg, "backup:restore")) {
             const restored = transfer(a, profile orelse continue, host.window, std.mem.eql(u8, msg, "backup:restore")) catch |err| {
                 try showError(err);
                 continue;
             };
-            if (restored) return;
+            if (restored) return true;
             continue;
         }
         if (std.mem.startsWith(u8, msg, "live:")) {
-            host.controller_session = try std.fmt.parseInt(u32, msg[5..], 10);
+            const session = try std.fmt.parseInt(u32, msg[5..], 10);
+            host.controller_session = if (session == 0) null else session;
             host.last_physical = null;
             continue;
         }
@@ -156,7 +196,11 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
                 if (themes.get(payload["appearance:".len..])) |palette| try host.theme(palette);
                 continue;
             }
-            const current = Keyboard.Bindings.decode(msg[colon + 1 ..]) catch continue;
+            if (std.mem.startsWith(u8, payload, "display:")) {
+                if (preview) |image| try image.update(&host, payload["display:".len..]);
+                continue;
+            }
+            const current = Keyboard.Bindings.decode(payload) catch continue;
             const config = try @import("desktop_config.zig").load(Prefs.user.io, a, Prefs.user.text);
             if (try Keyboard.edit(null, current, &config, true)) |next| {
                 var buf: [512]u8 = undefined;
@@ -182,6 +226,7 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         if (draft.track_playtime != Prefs.user.trackPlaytime()) try changes.append(a, try Prefs.Change.integer(a, null, "track_playtime", @intFromBool(draft.track_playtime)));
         try Prefs.user.save(changes.items);
         launch.* = next_launch;
-        return;
+        return true;
     }
+    return false;
 }
