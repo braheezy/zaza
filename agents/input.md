@@ -22,7 +22,9 @@ Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Ente
 
 In Settings → Library, use App appearance to preview the system, light, dark, or custom themes. Select Save Changes to apply the theme to the library and dialogs.
 
-Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. For games with a solar sensor, set the sunlight level here. Zaza saves that level for each game.
+Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. You can also set the sunlight level here for games with a solar sensor.
+
+In Boktai, drag the Sunlight slider beside the game to change the light without pausing. The game reads the new level on its next measurement. Zaza saves the level for this ROM when you release the mouse. Choose Reset to 50% to restore the default. Press Ctrl+T or use the F1 menu to hide or show the panel.
 
 Games with a tilt sensor or gyroscope open a pad beside the game. Drag its title bar to move it over the game. Choose Dock to put it back. Press Ctrl+T or use the F1 menu to hide or show the pad. Hiding the pad releases held input.
 

@@ -62,9 +62,32 @@ const muted = 0xc6bdca;
 const accent = 0xe4c796;
 pub const Pixels = [Pad.height * 2][Pad.width * 2][4]u8;
 
+fn drawSunlight(canvas: Canvas, level: u8) void {
+    const slider = Pad.slider;
+    const fill = @as(f64, @floatFromInt(level)) * slider.span / 100;
+    var buf: [5]u8 = undefined;
+    const value = std.fmt.bufPrintZ(&buf, "{d}%", .{level}) catch unreachable;
+    api.cairo_set_font_size(canvas.c, 26);
+    canvas.text(16, 79, value, text_color);
+    api.cairo_set_font_size(canvas.c, 13);
+    for (0..10) |i| {
+        const h: f64 = @floatFromInt(7 + i * 2);
+        canvas.rect(@floatFromInt(126 + 10 * i), 79 - h, 7, h, if (level >= (i + 1) * 10) accent else 0x504958);
+    }
+    canvas.rect(slider.left, slider.y - 2, slider.span, 4, 0x625871);
+    canvas.rect(slider.left, slider.y - 2, fill, 4, accent);
+    canvas.dot(slider.left + fill, slider.y, 8, accent);
+    canvas.dot(slider.left + fill, slider.y, 3, 0x211d19);
+    canvas.text(14, 158, "Shade", muted);
+    canvas.text(178, 158, "Full sun", muted);
+    canvas.rect(64, 181, 112, 32, 0x34313e);
+    canvas.text(78, 202, "Reset to 50%", accent);
+}
+
 pub fn draw(pixels: *Pixels, face: Pad.Face) void {
     const surface = api.cairo_image_surface_create_for_data(pixels, 0, Pad.width * 2, Pad.height * 2, Pad.width * 8);
     defer api.cairo_surface_destroy(surface);
+    defer api.cairo_surface_flush(surface);
     const canvas: Canvas = .{ .c = api.cairo_create(surface) };
     defer api.cairo_destroy(canvas.c);
     api.cairo_scale(canvas.c, 2, 2);
@@ -74,10 +97,16 @@ pub fn draw(pixels: *Pixels, face: Pad.Face) void {
     canvas.rect(1, 1, 238, 32, 0x34313e);
     api.cairo_select_font_face(canvas.c, "sans", 0, 1);
     api.cairo_set_font_size(canvas.c, 13);
-    canvas.text(12, 22, if (tilt) "Tilt Pad" else "Gyroscope", text_color);
+    canvas.text(12, 22, switch (face.kind) {
+        .tilt => "Tilt Pad",
+        .gyro => "Gyroscope",
+        .solar => "Sunlight",
+        .none => unreachable,
+    }, text_color);
     api.cairo_select_font_face(canvas.c, "sans", 0, 0);
     canvas.text(161, 22, if (face.docked) "Float" else "Dock", accent);
     canvas.text(219, 22, "×", text_color);
+    if (face.kind == .solar) return drawSunlight(canvas, face.sunlight);
     canvas.rect(8, 39, 224, 116, 0x171720);
     canvas.rect(16, 96.5, 208, 1, 0x625871);
     canvas.rect(119.5, if (tilt) 43 else 84, 1, if (tilt) 108 else 26, 0x625871);
@@ -101,5 +130,4 @@ pub fn draw(pixels: *Pixels, face: Pad.Face) void {
         canvas.option(211, if (tilt) "Motion" else "Controller gyro", face.motion);
         if (tilt) canvas.text(149, 211, "Set neutral", accent);
     } else canvas.text(12, 211, if (tilt) "Drag or use the right stick" else "Drag, use [ ] or the right stick", muted);
-    api.cairo_surface_flush(surface);
 }

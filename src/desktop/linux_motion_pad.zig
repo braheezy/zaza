@@ -8,7 +8,7 @@ const Pad = @This();
 
 pub const width = 240;
 pub const height = 224;
-pub const Kind = enum { none, tilt, gyro };
+pub const Kind = enum { none, tilt, gyro, solar };
 pub const Face = struct {
     kind: Kind = .none,
     docked: bool = true,
@@ -16,10 +16,12 @@ pub const Face = struct {
     available: bool = false,
     motion: bool = false,
     axes: Axes = .{},
+    sunlight: u8 = 50,
 };
 face: Face = .{},
 visible: bool = false,
-drag: enum { idle, move, input } = .idle,
+drag: enum { idle, move, input, sunlight } = .idle,
+pending_sunlight: ?u8 = null,
 offset_x: f32 = 0,
 offset_y: f32 = 0,
 rect: Viewport = .{ .x = 0, .y = 0, .width = width, .height = height },
@@ -27,8 +29,23 @@ manual: Axes = .{},
 rest: Axes = .{},
 spring: ?struct { start: i96, axes: Axes } = null,
 
-pub fn init(tilt: bool, gyro: bool) Pad {
-    return .{ .visible = tilt or gyro, .face = .{ .kind = if (tilt) .tilt else if (gyro) .gyro else .none } };
+pub fn init(kind: Kind) Pad {
+    return .{ .visible = kind != .none, .face = .{ .kind = kind } };
+}
+
+pub const slider = struct {
+    pub const left = 20;
+    pub const span = width - 2 * left;
+    pub const y = 126;
+};
+
+// Keep a drag live until release, including a press and release in one
+// frame. State loads can change the display without writing preferences.
+pub fn sunlightChange(self: *Pad) ?struct { level: u8, commit: bool } {
+    const level = self.pending_sunlight orelse return null;
+    const commit = self.drag != .sunlight;
+    if (commit) self.pending_sunlight = null;
+    return .{ .level = level, .commit = commit };
 }
 
 // Coordinates use the same logical pixels as Mach pointer events.
@@ -62,6 +79,7 @@ pub fn cancel(self: *Pad) void {
     self.face.hold = false;
 }
 pub fn sync(self: *Pad, device: *const Controller) void {
+    if (self.face.kind == .solar or self.face.kind == .none) return;
     const tilt = self.face.kind == .tilt;
     self.face.available = if (tilt) device.tilt_available else device.gyro_available;
     const active = self.face.available and (if (tilt) device.use_tilt else device.use_gyro);
@@ -83,6 +101,13 @@ pub fn press(self: *Pad, px: f32, py: f32, device: *Controller) void {
         self.drag = .move;
         self.offset_x = px - r.x;
         self.offset_y = py - r.y;
+    } else if (self.face.kind == .solar) {
+        if (@abs(y - slider.y) <= 20) {
+            self.drag = .sunlight;
+            self.move(px, py);
+        } else if (y >= 181 and y < 213 and x >= 64 and x < 176) {
+            self.pending_sunlight = 50;
+        }
     } else if (y < 160) {
         if (self.face.motion) return;
         self.drag = .input;
@@ -119,6 +144,10 @@ pub fn move(self: *Pad, px: f32, py: f32) void {
             r.x = px - self.offset_x;
             r.y = py - self.offset_y;
         },
+        .sunlight => {
+            const x = (px - r.x) * width / r.width;
+            self.pending_sunlight = @intFromFloat(@round(std.math.clamp((x - slider.left) / slider.span, 0, 1) * 100));
+        },
         .input => {
             self.manual.x = axis(((px - r.x) * width / r.width - 120) / 104);
             if (self.face.kind == .tilt) self.manual.y = axis(((py - r.y) * height / r.height - 97) / 54);
@@ -152,7 +181,7 @@ pub fn sample(self: *Pad, now: i96) Axes {
 test "Linux motion pad maps scaled drags, springs back and releases held input" {
     const expect = std.testing.expect;
     var device: Controller = .{};
-    var pad = init(true, false);
+    var pad = init(.tilt);
     try expect(pad.layout(300, 200) == 180);
     pad.press(292, 65, &device);
     try expect(pad.sample(0) == (Axes{ .x = 100, .y = -100 }));
@@ -170,7 +199,7 @@ test "Linux motion pad maps scaled drags, springs back and releases held input" 
 }
 
 test "Linux motion pad limits gyro to horizontal input and respects controller mode" {
-    var pad = init(false, true);
+    var pad = init(.gyro);
     var device: Controller = .{ .gyro_available = true };
     pad.sync(&device);
     pad.press(16, 45, &device);
@@ -182,4 +211,30 @@ test "Linux motion pad limits gyro to horizontal input and respects controller m
     pad.press(20, 12, &device);
     pad.move(900, 900);
     try std.testing.expect(pad.layout(600, 400) == 600 and pad.rect.x == 360 and pad.rect.y == 176);
+}
+
+test "Linux motion pad previews scaled sunlight and commits only on release" {
+    const expect = std.testing.expect;
+    var pad = init(.solar);
+    var device: Controller = .{ .gyro_available = true };
+    pad.sync(&device);
+    _ = pad.layout(300, 200);
+    try expect(pad.sunlightChange() == null);
+    pad.press(240, 107, &device);
+    const start = pad.sunlightChange().?;
+    try expect(start.level == 50 and !start.commit);
+    pad.move(150, 10);
+    try expect(pad.sunlightChange().?.level == 0);
+    pad.move(350, 190);
+    try expect(pad.sunlightChange().?.level == 100);
+    pad.move(263, 107);
+    pad.release(0);
+    const end = pad.sunlightChange().?;
+    try expect(end.level == 73 and end.commit);
+    try expect(pad.sunlightChange() == null and pad.spring == null);
+    pad.press(240, 142, &device);
+    try expect(pad.sunlightChange().?.level == 50);
+    pad.press(205, 107, &device);
+    pad.toggle();
+    try expect(pad.sunlightChange().?.commit);
 }

@@ -302,17 +302,36 @@ const App = struct {
     }
     fn resetPad(app: *App) void {
         const bus = &app.session.machine.machine.bus;
-        app.motion_pad = if (app.viewer == null) MotionPad.init(bus.tilt != null, bus.gyro != null) else .{};
+        const kind: MotionPad.Kind = if (bus.tilt != null) .tilt else if (bus.gyro != null) .gyro else if (bus.solar != null) .solar else .none;
+        app.motion_pad = MotionPad.init(if (app.viewer == null) kind else .none);
         if (app.motion_pad.visible) @import("linux_motion_face.zig").load() catch |err| {
-            std.log.warn("Motion pad unavailable ({s})", .{@errorName(err)});
+            std.log.warn("Sensor panel unavailable ({s})", .{@errorName(err)});
             app.motion_pad = .{};
         };
+    }
+
+    fn setSunlight(app: *App, level: u8) void {
+        const solar = if (app.session.machine.machine.bus.solar) |*s| s else return;
+        if (solar.level == level) return;
+        solar.level = level;
+        if (app.capture.recording) |*rec| rec.pending_sunlight = level;
+    }
+
+    fn updateSunlight(app: *App) void {
+        const change = app.motion_pad.sunlightChange() orelse return;
+        app.setSunlight(change.level);
+        if (change.commit) Prefs.saveNumber(app.session.rom_hash, "sunlight", change.level) catch |err|
+            std.log.warn("Could not save the sunlight level ({s})", .{@errorName(err)});
     }
 
     fn run(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) !void {
         try core.init(io);
         defer core.deinit() catch {};
         app.resetPad();
+        defer {
+            app.motion_pad.cancel();
+            app.updateSunlight();
+        }
         const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = if (app.motion_pad.visible) 960 + MotionPad.width else 960, .height = 640, .on_render = mod.id.render });
         Players.start(io, app.capture.root, app.title);
         defer Players.stop();
@@ -499,11 +518,19 @@ const App = struct {
             if (Drop.ready() and cmd == null and !controller_rewind and rewind_key == null) cmd = .dropped_file;
             if (app.viewer != null and cmd == .menu) cmd = .players;
             if (app.viewer != null and cmd != .players and cmd != .dropped_file and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (cmd != null) app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds);
+            if (app.motion_pad.pending_sunlight != null) {
+                if (rewind_key != null or controller_rewind) {
+                    rewind_key = null;
+                    controller_rewind = false;
+                    session.finishRewind();
+                }
+                app.updateSunlight();
+            }
             if (cmd) |command| {
                 app.device.stop();
                 fast_key = null;
                 keys = .{};
-                app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds);
                 app.playtime.sample(0, false);
                 if (app.audio) |audio| {
                     audio.buffer.discardQueued();
@@ -788,6 +815,7 @@ const App = struct {
             const menu_buttons = try std.fmt.allocPrint(a, @embedFile("windows/linux_menu.html"), .{
                 @as([]const u8, switch (app.motion_pad.face.kind) {
                     .none => "",
+                    .solar => if (app.motion_pad.visible) "<button value=motion_pad>Hide Sunlight (Ctrl+T)</button>" else "<button value=motion_pad>Show Sunlight (Ctrl+T)</button>",
                     .tilt => if (app.motion_pad.visible) "<button value=motion_pad>Hide Tilt Pad (Ctrl+T)</button>" else "<button value=motion_pad>Show Tilt Pad (Ctrl+T)</button>",
                     .gyro => if (app.motion_pad.visible) "<button value=motion_pad>Hide Gyroscope (Ctrl+T)</button>" else "<button value=motion_pad>Show Gyroscope (Ctrl+T)</button>",
                 }),
@@ -913,8 +941,7 @@ const App = struct {
                 if (bus.solar) |*solar| {
                     if (solar.level != draft.level) {
                         try Prefs.saveNumber(app.session.rom_hash, "sunlight", draft.level);
-                        solar.level = draft.level;
-                        if (app.capture.recording) |*rec| rec.pending_sunlight = draft.level;
+                        app.setSunlight(draft.level);
                     }
                 }
                 app.motion_pad.cancel();
@@ -1008,6 +1035,9 @@ const App = struct {
         if (app.link_frames.len != 0) return app.renderer.?.drawLinked(window, app.link_frames);
         const now = std.Io.Clock.awake.now(core.io).nanoseconds;
         if (window.width == 0 or window.height == 0) return;
+        if (app.motion_pad.face.kind == .solar) {
+            if (app.session.machine.machine.bus.solar) |solar| app.motion_pad.face.sunlight = solar.level;
+        }
         const game_width = app.motion_pad.layout(window.width, window.height);
         const pixels = @as(u64, game_width) * window.framebuffer_width / window.width;
         app.viewport = @import("viewport.zig").fit(@intCast(pixels), window.framebuffer_height, app.settings.effective(.scaling) != 0);
