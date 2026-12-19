@@ -35,11 +35,36 @@ fn destination(self: *Capture, a: std.mem.Allocator, io: std.Io, kind: []const u
     return std.fmt.allocPrint(a, "{s}/{d}{s}", .{ dir, std.Io.Clock.real.now(io).nanoseconds, extension });
 }
 
-pub fn toggleMovie(self: *Capture, io: std.Io) !void {
+pub const Output = enum {
+    movie,
+    screenshot,
+    processed,
+    report,
+
+    pub fn choose(self: Output, a: std.mem.Allocator) !?[]const u8 {
+        const gtk = @import("windows/gtk.zig");
+        const path = (switch (self) {
+            .movie => try gtk.saveAs(a, null, "Record Video", .movie, "Gameplay.mov"),
+            .screenshot => try gtk.saveAs(a, null, "Save Screenshot", .screenshot, "Screenshot.png"),
+            .processed => try gtk.saveAs(a, null, "Save Processed Screenshot", .screenshot, "Processed Screenshot.png"),
+            .report => try gtk.saveAs(a, null, "Save Gameplay Diagnostics", .replay, "Gameplay diagnostics.zip"),
+        }) orelse return null;
+        errdefer a.free(path);
+        const extension = std.fs.path.extension(path);
+        switch (self) {
+            .movie => if (!std.ascii.eqlIgnoreCase(extension, ".mov")) return error.ExpectedMovFile,
+            .screenshot, .processed => if (!std.ascii.eqlIgnoreCase(extension, ".png")) return error.ExpectedPngFile,
+            .report => if (!std.ascii.eqlIgnoreCase(extension, ".zip")) return error.ExpectedZipFile,
+        }
+        return path;
+    }
+};
+
+pub fn toggleMovie(self: *Capture, io: std.Io, selected: ?[]const u8) !void {
     if (self.movie != null) return self.finishMovie();
     const a = self.session.gpa;
-    const path = try self.destination(a, io, "movies", ".mov");
-    defer a.free(path);
+    const path = selected orelse try self.destination(a, io, "movies", ".mov");
+    defer if (selected == null) a.free(path);
     self.movie = try Movie.start(io, a, path, .{ .root = self.root, .image = self.session.rom_hash });
     self.video_indicator.set(.active);
 }
@@ -53,27 +78,27 @@ pub fn finishMovie(self: *Capture) !void {
 }
 
 const Image = @import("../media/processed_screenshot.zig");
-pub fn screenshot(self: *Capture, io: std.Io, machine: *@import("libzaza").Emulator, processed: ?Image.Options, affine: ?*const @import("libzaza").video.AffineFrame) !void {
+pub fn screenshot(self: *Capture, io: std.Io, selected: ?[]const u8, machine: *@import("libzaza").Emulator, processed: ?Image.Options, affine: ?*const @import("libzaza").video.AffineFrame) !void {
     const a = self.session.gpa;
-    const path = try self.destination(a, io, "screenshots", ".png");
-    defer a.free(path);
+    const path = selected orelse try self.destination(a, io, "screenshots", ".png");
+    defer if (selected == null) a.free(path);
     var frame: @import("libzaza").video.Frame = undefined;
     try machine.snapshotFrame(&frame);
     if (processed) |options| {
         try Image.write(a, io, path, &frame, affine, options);
-    } else try @import("../media/screenshot.zig").write(io, a, path, &frame, .exclusive);
+    } else try @import("../media/screenshot.zig").write(io, a, path, &frame, if (selected == null) .exclusive else .replace);
     const files: @import("../library/game_files.zig").Location = .{ .root = self.root, .image = self.session.rom_hash };
     files.rememberCapture(io, .screenshot, path);
     std.log.info("Saved screenshot to {s}", .{path});
 }
 
-pub fn report(self: *Capture, io: std.Io, context: Diagnostic.Context) !void {
+pub fn report(self: *Capture, io: std.Io, selected: ?[]const u8, context: Diagnostic.Context) !void {
     var pool = std.heap.ArenaAllocator.init(self.session.gpa);
     defer pool.deinit();
     const a = pool.allocator();
     const s = self.session;
     const snapshot = try Diagnostic.Snapshot.capture(a, &s.history, s.machine, s.cheats.active, context);
-    const path = try self.destination(a, io, "reports", ".zip");
+    const path = selected orelse try self.destination(a, io, "reports", ".zip");
     try Replay.writeBytes(a, io, path, self.manifest, snapshot.transcript, snapshot.state, snapshot.report);
     std.log.info("Saved report to {s}", .{path});
 }

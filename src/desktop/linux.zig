@@ -256,7 +256,14 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+fn allowedInReplay(command: Command) bool {
+    return switch (command) {
+        .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
+        else => false,
+    };
+}
+
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -516,8 +523,7 @@ const App = struct {
                 },
             };
             if (Drop.ready() and cmd == null and !controller_rewind and rewind_key == null) cmd = .dropped_file;
-            if (app.viewer != null and cmd == .menu) cmd = .players;
-            if (app.viewer != null and cmd != .players and cmd != .dropped_file and cmd != .new_player and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (app.viewer != null and cmd != null and !allowedInReplay(cmd.?)) cmd = null;
             if (cmd != null) app.motion_pad.release(std.Io.Clock.awake.now(io).nanoseconds);
             if (app.motion_pad.pending_sunlight != null) {
                 if (rewind_key != null or controller_rewind) {
@@ -812,7 +818,22 @@ const App = struct {
         const muted = if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else true;
         var choice = command;
         if (choice == .menu) {
-            const menu_buttons = try std.fmt.allocPrint(a, @embedFile("windows/linux_menu.html"), .{
+            const replay = app.viewer != null;
+            if (!replay) app.session.states.refresh(io);
+            const captures = try std.fmt.allocPrint(a,
+                \\<button value=movie>{s}</button>
+                \\<button value=screenshot>Save Screenshot…</button>
+                \\<button value=processed>Save Processed Screenshot…</button>
+                \\{s}
+            , .{
+                if (app.capture.movie == null) @as([]const u8, "Start Video Recording…") else "Stop Video Recording",
+                if (replay) @as([]const u8, "") else "<button value=report>Save Diagnostic Report…</button>",
+            });
+            defer a.free(captures);
+            const menu_buttons = if (replay) try std.fmt.allocPrint(a,
+                \\{s}<button value=new_player>New Player Window</button>
+                \\<button value=players>Player Windows…</button>
+            , .{captures}) else try std.fmt.allocPrint(a, @embedFile("windows/linux_menu.html"), .{
                 @as([]const u8, switch (app.motion_pad.face.kind) {
                     .none => "",
                     .solar => if (app.motion_pad.visible) "<button value=motion_pad>Hide Sunlight (Ctrl+T)</button>" else "<button value=motion_pad>Show Sunlight (Ctrl+T)</button>",
@@ -821,26 +842,36 @@ const App = struct {
                 }),
                 if (app.device.motor == null) @as([]const u8, "disabled") else "",
                 if (app.capture.recording == null) @as([]const u8, "Start") else "Stop",
-                if (app.capture.movie == null) @as([]const u8, "Start") else "Stop",
+                captures,
                 if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable",
             });
             defer a.free(menu_buttons);
-            const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
-                if (app.paused) @as([]const u8, "toggle_pause") else "cancel",
-                if (app.paused) @as([]const u8, "Resume") else "Back to Game",
-                if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
-                if (app.audio != null) @as([]const u8, "") else "disabled",
-                if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                menu_buttons,
-                "↑ ↓ Select　 Enter Confirm　 Esc Back",
-            }, 0);
+            const html = try @import("windows/quick_menu.zig").render(a, .{
+                .paused = app.paused,
+                .can_load = !replay and app.session.states.occupied[0],
+                .muted = if (!replay and app.audio != null) muted else null,
+                .extra = menu_buttons,
+                .hint = "↑ ↓ Select　 Enter Confirm　 Esc Back",
+                .replay = replay,
+            });
             defer a.free(html);
-            const reply = try @import("windows/web_dialog.zig").run(a, "Quick Menu", .{ .width = 330, .height = 635 }, html.ptr, "choose:") orelse return false;
+            const reply = try @import("windows/web_dialog.zig").run(a, if (replay) "Replay" else "Quick Menu", .{ .width = 330, .height = if (replay) 380 else 660 }, html.ptr, "choose:") orelse return false;
             defer a.free(reply);
             choice = std.meta.stringToEnum(Command, reply) orelse return false;
         }
+        if (app.viewer != null and !allowedInReplay(choice)) return false;
+        const output: ?Capture.Output = switch (choice) {
+            .movie => if (app.capture.movie == null) .movie else null,
+            .screenshot => .screenshot,
+            .processed => .processed,
+            .report => .report,
+            else => null,
+        };
+        const selected = if (command == .menu and output != null) try output.?.choose(a) orelse return false else null;
+        defer if (selected) |path| a.free(path);
         switch (choice) {
             .cancel, .menu => {},
+            .close_replay => return app.viewer != null,
             .open_replay => try gtk.openReplay(io, a, null),
             .apply_patch => {
                 const path = try gtk.choose(a, null, "Apply ROM Patch", .patch) orelse return false;
@@ -895,10 +926,10 @@ const App = struct {
                 app.pause_unfocused = !app.pause_unfocused;
             },
             .link => return @import("linux_link.zig").run(app, core, cm, window),
-            .movie => try app.capture.toggleMovie(io),
+            .movie => try app.capture.toggleMovie(io, selected),
             .record => if (app.capture.recording != null) try app.capture.stop(io) else try app.capture.start(io, app.context()),
             .report => {
-                try app.capture.report(io, app.context());
+                try app.capture.report(io, selected, app.context());
                 app.notice.show(.{ .kind = .diagnostic });
             },
             .screenshot, .processed => {
@@ -914,11 +945,15 @@ const App = struct {
                     .sharpness = app.settings.effective(.sharpness),
                 } else null;
                 const samples = if (app.session.run_ahead == null and view.width >= 480 and view.height >= 320) app.affine else null;
-                try app.capture.screenshot(io, if (app.viewer) |viewer| viewer.machine else app.session.machine, options, samples);
+                try app.capture.screenshot(io, selected, if (app.viewer) |viewer| viewer.machine else app.session.machine, options, samples);
             },
             .toggle_pause => app.paused = !app.paused,
             .save_state => {
-                try app.session.states.save(a, io, app.slot, app.session.machine);
+                if (app.slot != 0) {
+                    app.session.states.refresh(io);
+                    if (app.session.states.occupied[app.slot] and !try Menu.confirmReplace(app.slot)) return false;
+                }
+                try app.session.states.saveSlot(a, io, app.slot, app.session.machine, if (app.slot == 0 or app.session.states.occupied[app.slot]) .replace else .exclusive);
                 app.notice.show(.{ .kind = .saved, .slot = app.slot });
             },
             .load_state => {
@@ -997,7 +1032,7 @@ const App = struct {
         app.faulted = true;
         while (true) switch (try Menu.recovery(failure, diagnostic.fault.?.pc)) {
             .quit => return,
-            .report => app.capture.report(io, diagnostic) catch |err| try Menu.showError(err),
+            .report => app.capture.report(io, null, diagnostic) catch |err| try Menu.showError(err),
             .states => {
                 app.manageStates(io, true) catch |err| {
                     try Menu.showError(err);
@@ -1021,11 +1056,18 @@ const App = struct {
             const entries = try Named.list(a, io, app.session.states);
             const choice = try @import("windows/state_manager.zig").choose(a, io, app.session.states, app.title, entries, recovering) orelse return;
             if (recovering and choice.action != .load and choice.action != .load_slot) return error.InvalidStateSelection;
+            try app.session.validateChoice(entries, choice);
             if (choice.action == .load or choice.action == .load_slot) try app.capture.stop(io);
             try app.session.applyStateChoice(a, io, entries, choice);
-            if (choice.action == .load or choice.action == .load_slot) {
-                app.session.clearHistory();
-                return;
+            switch (choice.action) {
+                .load, .load_slot => {
+                    app.session.clearHistory();
+                    app.notice.show(.{ .kind = .loaded, .slot = if (choice.action == .load_slot) choice.row else null });
+                    return;
+                },
+                .create, .save_slot => app.notice.show(.{ .kind = .saved, .slot = if (choice.action == .save_slot) choice.row else null }),
+                .delete, .delete_slot => app.notice.show(.{ .kind = .deleted, .slot = if (choice.action == .delete_slot) choice.row else null }),
+                .rename => {},
             }
         }
     }

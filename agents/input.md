@@ -40,9 +40,9 @@ If the active controller exposes motion sensors, open F1 → Cartridge Accessori
 
 Choose F1 → Test Rumble to play a quarter-second pulse. Linux needs write access to the controller’s force feedback device for rumble. Motion input needs a readable sensor device that reports axis resolution. If those devices are unavailable, Zaza keeps the keyboard and joystick controls active.
 
-Press Ctrl+V to start or stop video recording. During gameplay you can also press F1 and choose Start Video Recording or Stop Video Recording. Ctrl+V also works during replay playback. Zaza finishes the movie when you close the game. To export a copy, open Game details in the library and choose Export Copy beside the movie.
+To choose a movie filename and folder, press F1 and choose Start Video Recording. To record to the default folder, press Ctrl+V. Choose Stop Video Recording or press Ctrl+V again to finish. Both methods work during gameplay and replay playback. Zaza finishes the movie when you close the game. To export a copy, open Game details in the library and choose Export Copy beside the movie.
 
-Zaza writes uncompressed QuickTime movies to the `movies` folder under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Allow about 420 MB per minute of game time. The movie contains the original 240×160 frames and 32,768 Hz stereo audio. It uses the selected audio channels even when playback is muted. Pauses add no time. Fast-forward records every frame at normal speed.
+By default, Zaza writes uncompressed QuickTime movies to the `movies` folder under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Allow about 420 MB per minute of game time. The movie contains the original 240×160 frames and 32,768 Hz stereo audio. It uses the selected audio channels even when playback is muted. Pauses add no time. Fast-forward records every frame at normal speed.
 
 The player saves a checkpoint every 1.5 seconds of game time. The default rewind window is about 10 seconds. Set `rewindSeconds` under `[ports.qt]` in `zaza.ini` to a value from 0 to 60. Zero disables rewind. To change the hold keys, set `fastForward` and `rewind` under `[shortcutKey]`.
 
@@ -70,7 +70,7 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 | Space | Pause or resume |
 | F10 | Advance one frame while paused |
 | F5 / F8 | Save or load the quick state |
-| F6 | Manage named states and previews |
+| F6 | Manage quick, numbered and named states |
 | F7 | Edit cheats |
 | F9 | Return to the library |
 
@@ -82,15 +82,19 @@ Choose Sessions in the library or press F1 and choose Sessions during play. Open
 
 Zaza also saves a checkpoint and preview for each game, including games you launch from the command line. Choose Continue to restore the game, pause state and speed. Choose Play game for a fresh start. If the battery file changed since the checkpoint, Zaza refuses to restore it.
 
+Press F6 to see which slots contain saves. Choose Save or Load beside a slot. Quick Save replaces the quick state immediately. For numbered slots, Zaza asks before it replaces or deletes a state. Choose New state to save a named state with a thumbnail.
+
 Zaza keeps states, cheats and playtime under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
 
 For games with a real-time clock, Zaza uses the system clock and saves the cartridge clock settings beside the battery file or in the state directory. Pass `--rtc-start` with a Unix timestamp for a fixed starting time.
 
-The same data directory contains `screenshots/`, `reports/` and `recordings/`. A recording includes a starting state and input transcript. When recording stops, Zaza writes a replay ZIP alongside the recording folder. Rewinding, loading a state or restarting ends the recording. If the emulator stops on a game error, you can save a diagnostic report or load a state.
+To choose a filename and folder, press F1 and choose Save Screenshot, Save Processed Screenshot or Save Diagnostic Report. For automatic filenames, use F12, Shift+F12 or F11, respectively. These shortcuts save PNG images in `screenshots/` and diagnostic ZIP files in `reports/` under the data directory.
+
+Zaza stores input recordings in `recordings/` under the same directory. A recording includes a starting state and input transcript. When recording stops, Zaza writes a replay ZIP alongside the recording folder. Rewinding, loading a state or restarting ends the recording. If the emulator stops on a game error, you can save a diagnostic report or load a state.
 
 Choose Open Replay in the library or F1 → Open Replay during play. Select a replay ZIP. You can also run `./zig-out/bin/zaza recording.zip`. Zaza searches the library for the exact ROM revision, including a matching base ROM and patch. If Zaza cannot find a match, choose Locate ROM and select the playable `.gba` with all patches applied. Choose Play Replay to watch in a separate window. If prompted, select the BIOS used for the recording.
 
-To skip the picker, run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback.
+To skip the picker, run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback. Press F1 to pause or resume the replay, save screenshots, record video, switch players or close the replay. If you close the replay early, Zaza skips the final frame check.
 
 ## macOS player
 

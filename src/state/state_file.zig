@@ -50,21 +50,34 @@ pub fn imageIdentity(rom: []const u8, bios: []const u8, kind: @import("libzaza")
 }
 
 pub fn save(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator) !void {
+    return self.saveSlot(gpa, io, slot, machine, .replace);
+}
+
+pub const SaveMode = enum { exclusive, replace };
+
+pub fn saveSlot(self: *Store, gpa: std.mem.Allocator, io: std.Io, slot: usize, machine: *Emulator, mode: SaveMode) !void {
     const dir = try std.Io.Dir.cwd().createDirPathOpen(io, self.directory, .{});
     defer dir.close(io);
-    try self.writeState(dir, names[slot], gpa, io, machine);
+    try self.writeAtomic(dir, names[slot], gpa, io, machine, mode);
     self.occupied[slot] = true;
 }
 
 pub fn writeState(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator) !void {
+    return self.writeAtomic(dir, name, gpa, io, machine, .replace);
+}
+
+fn writeAtomic(self: *const Store, dir: std.Io.Dir, name: []const u8, gpa: std.mem.Allocator, io: std.Io, machine: *Emulator, mode: SaveMode) !void {
     var data: std.Io.Writer.Allocating = .init(gpa);
     defer data.deinit();
     try encode(&data, self.identity, machine);
-    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
+    var file = try dir.createFileAtomic(io, name, .{ .replace = mode == .replace });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, data.written());
     try file.file.sync(io);
-    try file.replace(io);
+    switch (mode) {
+        .exclusive => try file.link(io),
+        .replace => try file.replace(io),
+    }
 }
 
 pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emulator) !void {
@@ -360,7 +373,10 @@ test "independent players refresh occupied slots after another player saves and 
     var first = try Store.init(a, io, root, &machine, .none);
     defer a.free(first.directory);
     var second = first;
-    try first.save(a, io, 1, &machine);
+    try first.saveSlot(a, io, 1, &machine, .exclusive);
+    try std.testing.expectError(error.PathAlreadyExists, second.saveSlot(a, io, 1, &machine, .exclusive));
+    try first.saveSlot(a, io, 1, &machine, .replace);
+    try std.testing.expect(!second.occupied[1]);
     second.refresh(io);
     try std.testing.expect(second.occupied[1]);
     try second.remove(io, 1);

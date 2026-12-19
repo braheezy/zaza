@@ -11,14 +11,7 @@ button:disabled {{ opacity:.45 }}
 hr {{ border:0; border-top:1px solid var(--border); margin:6px 0 }}
 footer {{ text-align:center; color:var(--muted); font-size:12px; margin-top:12px }}
 </style>
-<button id="done" autofocus value="{s}">{s}</button>
-<button value="save_state">Quick Save</button>
-<button value="load_state" {s}>Quick Load</button>
-<button value="toggle_mute" {s}>{s}</button>
-{s}<hr>
-<button value="library">Game Library…</button>
-<button value="restart_game">Restart Game</button>
-<button value="stop_game">Stop Game</button>
+{s}
 <footer>{s}</footer>
 <script>
 document.addEventListener('click', e => {{

@@ -993,15 +993,12 @@ const App = struct {
                 app.releaseController();
                 app.game_mutex.unlock(io);
             }
-            const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
-                if (paused) @as([]const u8, "toggle_pause") else "cancel",
-                if (paused) @as([]const u8, "Resume") else "Back to Game",
-                if (can_load) @as([]const u8, "") else "disabled",
-                "",
-                if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                "",
-                "↑ ↓ Select　 A Confirm　 B Back",
-            }, 0);
+            const html = try @import("windows/quick_menu.zig").render(a, .{
+                .paused = paused,
+                .can_load = can_load,
+                .muted = muted,
+                .hint = "↑ ↓ Select　 A Confirm　 B Back",
+            });
             defer a.free(html);
             break :menu try @import("windows/web_dialog.zig").runWithAction(null, a, "Quick Menu", .{ .width = 310, .height = 360, .pad = &app.gamepad }, html.ptr, "choose:", {}, null, null);
         };
@@ -1243,9 +1240,9 @@ const App = struct {
             .save_state, .load_state, .delete_state => {
                 const game = if (app.game) |*current| current else return;
                 if (action == .delete_state and !Menu.confirmChange("Delete", slot)) return;
-                if (action == .save_state and slot != 0 and game.session.states.occupied[slot] and
-                    !Menu.confirmChange("Replace", slot)) return;
-                app.stateCommand(action, slot) catch |err| Menu.showError("State operation failed", game.title, err);
+                const replace = action == .save_state and slot != 0 and game.session.states.occupied[slot];
+                if (replace and !Menu.confirmChange("Replace", slot)) return;
+                app.stateCommand(action, slot, replace) catch |err| Menu.showError("State operation failed", game.title, err);
             },
             .quit => app.core.exit(),
             .stop_game => {
@@ -1586,15 +1583,18 @@ const App = struct {
             defer app.game_mutex.unlock(core.io);
             if (app.game == null or !std.mem.eql(u8, &identity, &app.game.?.session.states.identity)) return;
             try game.session.validateChoice(entries, choice);
-            if (choice.action == .create and game.fault != null) return error.LoadStateFirst;
+            if (game.fault != null and choice.action != .load and choice.action != .load_slot) return error.LoadStateFirst;
             if (choice.action == .load or choice.action == .load_slot) try game.stopRecording(core.io);
             try game.session.applyStateChoice(allocator, core.io, entries, choice);
+            if (choice.action == .save_slot or choice.action == .delete_slot) app.menu.updateStates(game.session.states.occupied);
             switch (choice.action) {
                 .load, .load_slot => {
                     app.didLoadState(game);
                     if (choice.action == .load_slot) game.state_notice.show(.{ .kind = .loaded, .slot = choice.row }) else game.state_notice.show(.{ .kind = .loaded });
                     return;
                 },
+                .save_slot => game.state_notice.show(.{ .kind = .saved, .slot = choice.row }),
+                .delete_slot => game.state_notice.show(.{ .kind = .deleted, .slot = choice.row }),
                 .create => game.state_notice.show(.{ .kind = .saved }),
                 .delete => game.state_notice.show(.{ .kind = .deleted }),
                 .rename => {},
@@ -1619,7 +1619,7 @@ const App = struct {
         game.state_notice.show(.{ .kind = .loaded });
     }
 
-    fn stateCommand(app: *App, action: Menu.Action, slot: usize) !void {
+    fn stateCommand(app: *App, action: Menu.Action, slot: usize, replace: bool) !void {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
@@ -1627,7 +1627,7 @@ const App = struct {
         switch (action) {
             .save_state => {
                 if (game.fault != null) return error.LoadStateFirst;
-                try game.session.states.save(core.allocator, core.io, slot, game.session.machine);
+                try game.session.states.saveSlot(core.allocator, core.io, slot, game.session.machine, if (slot == 0 or replace) .replace else .exclusive);
                 game.state_notice.show(.{ .kind = .saved, .slot = slot });
             },
             .load_state => {

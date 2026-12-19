@@ -246,12 +246,13 @@ pub fn preview(self: *Session, keys: Input, pad: Input.Pad, frame: *gba.video.Fr
     try @import("run_ahead.zig").preview(self.run_ahead.?, self.machine, self.cheats.active, self.cheats.patches.image, predicted.sample(pad), predicted.sampleCheatButton(pad), frame);
 }
 
-pub const StateChoice = struct { action: enum { create, load, load_slot, rename, delete }, row: usize, name: []const u8 };
+pub const StateChoice = struct { action: enum { create, load, load_slot, save_slot, delete_slot, rename, delete }, row: usize, name: []const u8, replace: bool = false };
 
 pub fn validateChoice(self: *const Session, entries: []const Named.Entry, choice: StateChoice) !void {
     switch (choice.action) {
         .create => {},
-        .load_slot => if (choice.row >= self.states.occupied.len) return error.InvalidStateSelection,
+        .delete_slot => if (choice.row == 0 or choice.row >= self.states.occupied.len) return error.InvalidStateSelection,
+        .save_slot, .load_slot => if (choice.row >= self.states.occupied.len) return error.InvalidStateSelection,
         else => if (choice.row >= entries.len) return error.InvalidStateSelection,
     }
 }
@@ -263,9 +264,9 @@ pub fn applyStateChoice(self: *Session, arena: Allocator, io: std.Io, entries: [
         .rename => try Named.rename(arena, io, self.states, entries[choice.row], choice.name),
         .delete => try Named.remove(arena, io, self.states, entries[choice.row]),
         .load => try Named.load(arena, io, self.states, entries[choice.row], self.machine),
-        .load_slot => {
-            try self.states.load(arena, io, choice.row, self.machine);
-        },
+        .load_slot => try self.states.load(arena, io, choice.row, self.machine),
+        .save_slot => try self.states.saveSlot(arena, io, choice.row, self.machine, if (choice.row == 0 or choice.replace) .replace else .exclusive),
+        .delete_slot => try self.states.remove(io, choice.row),
     }
 }
 
@@ -279,6 +280,28 @@ fn testSession(a: Allocator, root: []const u8) !*Session {
         .options = .{ .save = .{ .kind = .sram } },
         .paths = .{ .states = root, .cheats = root },
     });
+}
+
+test "desktop session saves, loads and deletes numbered slots independently of named states" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer session.deinit(io);
+    try session.runFrame(0, false);
+    const cycles = session.machine.machine.elapsed_cycles;
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = 2, .name = "" });
+    try session.runFrame(0, false);
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = 2, .name = "" });
+    try std.testing.expectEqual(cycles, session.machine.machine.elapsed_cycles);
+    try std.testing.expectError(error.InvalidStateSelection, session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = session.states.occupied.len, .name = "" }));
+    try std.testing.expectError(error.InvalidStateSelection, session.applyStateChoice(a, io, &.{}, .{ .action = .delete_slot, .row = 0, .name = "" }));
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .delete_slot, .row = 2, .name = "" });
+    session.states.refresh(io);
+    try std.testing.expect(!session.states.occupied[2]);
 }
 
 test "desktop session keeps the original battery lock until a replacement succeeds" {

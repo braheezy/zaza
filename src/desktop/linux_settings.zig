@@ -25,6 +25,20 @@ fn notice(title: [:0]const u8, heading: []const u8, text: []const u8) !void {
 pub fn showError(err: anyerror) !void {
     try notice("Zaza", "Could not complete the request", @errorName(err));
 }
+pub fn confirmReplace(slot: usize) !bool {
+    const a = std.heap.page_allocator;
+    const html = try std.fmt.allocPrintSentinel(a,
+        \\<!doctype html><meta charset=utf-8><style>body{{font:15px system-ui;margin:20px}}button{{font:inherit;padding:4px 12px}}</style>
+        \\<h3>Replace the state in slot {d}?</h3>
+        \\<button autofocus onclick="document.title='cancel'">Cancel</button>
+        \\<button onclick="document.title='confirm:yes'">Replace</button>
+    , .{slot}, 0);
+    defer a.free(html);
+    const reply = try Web.run(a, "Save State", .{ .width = 370, .height = 150 }, html, "confirm:") orelse return false;
+    defer a.free(reply);
+    return std.mem.eql(u8, reply, "yes");
+}
+
 pub const Recovery = enum { states, report, quit };
 
 pub fn recovery(failure: anyerror, pc: u32) !Recovery {

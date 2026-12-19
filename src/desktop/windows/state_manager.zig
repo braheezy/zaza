@@ -10,14 +10,29 @@ pub fn choose(arena: std.mem.Allocator, io: std.Io, store: Store, game: []const 
     try w.writeAll(@embedFile("state_manager.html"));
     try @import("../../library/library_page.zig").escaped(w, game);
     try w.writeAll("</p><section>");
+    var slots = store;
+    slots.refresh(io);
     if (recovering) {
         try w.writeAll("<style>#create,.rename,.delete{display:none}</style>");
-        for (store.occupied, 0..) |occupied, slot| {
+        for (slots.occupied, 0..) |occupied, slot| {
             if (!occupied) continue;
             try w.print("<p><button data-slot='{d}'>", .{slot});
             if (slot == 0) try w.writeAll("Load quick state") else try w.print("Load slot {d}", .{slot});
             try w.writeAll("</button></p>");
         }
+    } else {
+        for (slots.occupied, 0..) |occupied, slot| {
+            try w.print("<div class=slot data-index='{d}'><strong>", .{slot});
+            if (slot == 0) try w.writeAll("Quick state") else try w.print("Slot {d}", .{slot});
+            try w.writeAll("</strong>");
+            try w.writeAll(if (occupied) "<span>Saved</span>" else "<span>Empty</span>");
+            const replace = occupied and slot != 0;
+            try w.writeAll(if (replace) "<button data-replace>Replace…</button>" else "<button data-save>Save</button>");
+            try w.print("<button data-slot='{d}' {s}>Load</button>", .{ slot, if (occupied) @as([]const u8, "") else "disabled" });
+            if (slot != 0) try w.writeAll(if (occupied) "<button data-delete>Delete…</button>" else "<button disabled>Delete…</button>");
+            try w.writeAll("</div>");
+        }
+        try w.writeAll("<h2>Named states</h2>");
     }
     if (entries.len == 0) try w.writeAll("<p>No named states yet.</p>");
     for (entries) |entry| {
