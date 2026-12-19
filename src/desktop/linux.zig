@@ -50,41 +50,63 @@ pub fn settingsWindow(init: std.process.Init) !void {
     try Menu.edit(profile);
 }
 
-pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !void {
+const Sessions = @import("linux_sessions.zig");
+const Start = enum { automatic, library, resume_last };
+const Exit = union(enum) { quit, library, stop, open: Sessions.Request };
+
+pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8, start: Start) !void {
     const profile = try Profile.open(init);
     defer profile.close();
     const root = profile.paths.root;
+    var restore = start == .resume_last or (start == .automatic and direct == null and std.meta.eql(options, cartridge.Options{}) and Prefs.user.resumeOnLaunch());
     while (true) {
         var pool = std.heap.ArenaAllocator.init(init.gpa);
         defer pool.deinit();
         const a = pool.allocator();
-        const game: Library.Game = if (direct) |file| .{ .path = file, .rom = try cartridge.loadRom(init.io, a, file), .hash = "" } else try Library.choose(a, init.io, profile) orelse return;
-        const back = runGame(init, a, root, options, game, volume, audio_stats, replay) catch |err| {
+        const resuming = restore;
+        restore = false;
+        const saved = if (resuming) Library.resumeLast(a, init.io, root, start == .automatic) catch |err| {
+            try Menu.showError(err);
+            continue;
+        } else null;
+        const game = saved orelse if (direct) |file| try Library.direct(a, init.io, file) else try Library.choose(a, init.io, profile) orelse return;
+        const next = runGame(init, a, root, options, game, volume, audio_stats, replay) catch |err| {
             if (direct != null) return err;
             try Menu.showError(err);
             continue;
         };
-        if (game.hash.len != 0 and Prefs.user.trackPlaytime()) {
+        if (replay == null and Prefs.user.trackPlaytime()) {
             try Prefs.user.save(&.{
                 .{ .rom = null, .key = try std.fmt.allocPrint(a, "played.{s}", .{game.hash}), .value = try std.fmt.allocPrint(a, "{d}", .{std.Io.Clock.real.now(init.io).toSeconds()}) },
             });
         }
-        if (!back and direct != null) return;
+        if (next == .quit and (direct != null or saved != null)) return;
         // Mach releases the GPU but keeps the Linux display connection until
         // process exit. Replace this player after flushing saves and preferences
         // so repeated launches never retain an old window or event thread.
         const exe = try std.process.executablePathAlloc(init.io, a);
-        const args = try init.minimal.args.toSlice(a);
-        const argv = try a.dupe([]const u8, if (direct == null) args else &.{exe});
-        argv[0] = exe;
+        // A return to the library must not immediately reopen the game we just closed.
+        const argv: []const []const u8 = switch (next) {
+            .open => |request| switch (request) {
+                .resume_last => &.{ exe, "--resume-last" },
+                .recent => |path| &.{ exe, path },
+            },
+            else => blk: {
+                if (direct != null or start == .resume_last) break :blk &.{ exe, "--new-window" };
+                const args = try init.minimal.args.toSlice(a);
+                const prefix: []const []const u8 = if (start == .library) &.{exe} else &.{ exe, "--new-window" };
+                break :blk try std.mem.concat(a, []const u8, &.{ prefix, args[1..] });
+            },
+        };
         return std.process.replace(init.io, .{ .argv = argv });
     }
 }
 
-fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !bool {
+fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !Exit {
     const path = game.path;
     const rom = game.rom;
     const digest = Session.imageHash(rom);
+    const options = if (game.checkpoint) |saved| saved.meta.cartridge.options else try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, launch_options);
     var settings = Settings.load(digest);
     const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
@@ -99,8 +121,8 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         .rom = rom,
         .digest = digest,
         .rewind_seconds = config.rewind_seconds,
-        .preferences = &Prefs.user,
-        .options = try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, options),
+        .preferences = if (game.checkpoint == null) &Prefs.user else null,
+        .options = options,
         .paths = .{
             .states = try std.fs.path.join(arena, &.{ root, "states" }),
             .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
@@ -120,8 +142,8 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         if (std.Io.Dir.cwd().access(init.io, session.cheat_path, .{})) |_| {
             try session.loadCheats(init.io, null);
         } else |err| if (err != error.FileNotFound) return err;
-        if (game.resume_game) {
-            const checkpoint = try Last.readPath(arena, init.io, try Last.gamePath(arena, root, game.hash, .zaza));
+        if (game.resume_game or game.checkpoint != null) {
+            const checkpoint = game.checkpoint orelse try Last.readPath(arena, init.io, try Last.gamePath(arena, root, game.hash, .zaza));
             try checkpoint.restore(init.gpa, session.states, session.machine, if (session.save) |save| save.exists else false);
             session.speed = checkpoint.meta.speed;
             paused = checkpoint.meta.paused;
@@ -135,6 +157,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     const mmpx = settings.effective(.filtering) == @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx);
     const affine = settings.effective(.affine_2x) != 0 and !mmpx;
     app.* = .{
+        .arena = arena,
         .enhanced = null,
         .affine = null,
         .session = session,
@@ -151,9 +174,14 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         .config = config,
         .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0),
     };
+    const last = game.sources.len - 1;
+    var startup = options;
+    startup.save.kind = session.machine.saveMemory().kind;
+    const recipe = try Last.Cartridge.capture(arena, init.io, game.sources[0..last], game.sources[last], startup);
     if (replay == null) {
+        if (last == 0 and recipe.sources[0].member == null) app.recent_path = recipe.sources[0].path;
         const files: @import("../library/game_files.zig").Location = .{ .root = root, .image = digest };
-        files.rememberGame(init.io, app.capture.manifest.source, session.states.identity, if (session.save) |file| file.path else null, if (game.sources.len > 0) game.sources[0].name() else std.fs.path.basename(path)) catch |err|
+        files.rememberGame(init.io, app.capture.manifest.source, session.states.identity, if (session.save) |file| file.path else null, game.sources[0].name()) catch |err|
             std.log.warn("Could not index game files ({s})", .{@errorName(err)});
     }
     defer if (app.enhanced) |buffer| init.gpa.destroy(buffer);
@@ -169,24 +197,19 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     modules.get(.app).run(.main);
     try app.capture.finishMovie();
     if (app.failure) |err| return err;
-    if (app.faulted) return true;
-    if (replay != null) return false;
+    if (app.faulted) return .library;
+    if (replay != null) return .quit;
     try session.flush(init.io);
     try app.capture.stop(init.io);
-    if (game.sources.len > 0) {
-        const last = game.sources.len - 1;
-        var startup = options;
-        startup.save.kind = session.machine.saveMemory().kind;
-        const cartridge_source = try Last.Cartridge.capture(arena, init.io, game.sources[0..last], game.sources[last], startup);
-        try Last.writeGame(init.gpa, init.io, root, game.hash, .{
-            .cartridge = cartridge_source,
-            .paused = app.paused,
-            .speed = session.speed,
-            .battery_digest = Last.batteryDigest(session.machine, if (session.save) |save| save.exists else false),
-        }, session.states, session.machine, false);
-    }
+    try Last.writeGame(init.gpa, init.io, root, game.hash, .{
+        .cartridge = recipe,
+        .stopped = app.next == .stop,
+        .paused = app.paused,
+        .speed = session.speed,
+        .battery_digest = Last.batteryDigest(session.machine, if (session.save) |save| save.exists else false),
+    }, session.states, session.machine, app.next != .open);
     if (game.hash.len == 40 and Prefs.user.trackPlaytime()) try app.playtime.flush(init.io, root, game.hash[0..40]);
-    return app.back;
+    return app.next;
 }
 
 // Linux libc extends struct tm with the local UTC offset and time zone name.
@@ -199,11 +222,13 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
-    back: bool = false,
+    arena: std.mem.Allocator,
+    next: Exit = .quit,
+    recent_path: ?[]const u8 = null,
     faulted: bool = false,
     playtime: Playtime.Timer = .{},
     session: *Session,
@@ -243,6 +268,8 @@ const App = struct {
         defer core.deinit() catch {};
         const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
         defer if (app.renderer) |r| r.deinit();
+        if (app.recent_path) |path| Sessions.remember(app.arena, path) catch |err|
+            std.log.warn("Could not remember recent game ({s})", .{@errorName(err)});
         var bindings = Keyboard.effective(app.session.rom_hash);
         var keys: GameplayInput = .{};
         var pad: @import("linux_gamepad.zig").Listener = .{};
@@ -624,6 +651,15 @@ const App = struct {
         }
         switch (choice) {
             .cancel, .menu => {},
+            .sessions => {
+                const request = try Sessions.choose(app.arena, io, app.capture.root) orelse return false;
+                // Check ROMs, archives and patches before releasing the running game.
+                var temp = std.heap.ArenaAllocator.init(a);
+                defer temp.deinit();
+                _ = try Library.openRequest(temp.allocator(), io, app.capture.root, request);
+                app.next = .{ .open = request };
+                return true;
+            },
             .settings => try app.editSettings(),
             .new_player => try gtk.newPlayer(io, a),
             .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
@@ -708,7 +744,7 @@ const App = struct {
                 app.session.clearHistory();
             },
             .library, .stop_game => {
-                app.back = choice == .library;
+                app.next = if (choice == .library) .library else .stop;
                 return true;
             },
             .restart_game => {

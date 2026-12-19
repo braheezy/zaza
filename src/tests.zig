@@ -43,6 +43,7 @@ test {
         _ = @import("desktop/linux_gamepad.zig");
         _ = @import("desktop/linux_controller.zig");
         _ = @import("desktop/linux_link.zig");
+        _ = @import("desktop/linux_sessions.zig");
     }
     _ = @import("desktop/motion_tilt.zig");
     _ = @import("desktop/controller_gestures.zig");

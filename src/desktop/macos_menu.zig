@@ -405,7 +405,7 @@ pub fn enableResume(menu: @This(), available: bool) void {
 }
 
 pub fn resumeOnLaunch() bool {
-    return (Prefs.user.number(null, "resume_on_launch") orelse 1) != 0;
+    return Prefs.user.resumeOnLaunch();
 }
 
 pub fn toggleAutoResume(menu: @This()) !void {

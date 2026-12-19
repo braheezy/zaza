@@ -10,6 +10,7 @@ const shelf = @import("shelf.zig");
 const action = @import("library_action.zig");
 const cover = @import("library_cover.zig");
 const Profile = @import("../desktop/linux_backup.zig");
+const Sessions = @import("../desktop/linux_sessions.zig");
 const Last = @import("../desktop/last_session.zig");
 const Source = @import("library_archive.zig").Source;
 const Allocator = std.mem.Allocator;
@@ -19,7 +20,8 @@ pub const Game = struct {
     path: []const u8,
     rom: []const u8,
     hash: []const u8,
-    sources: []const Source = &.{},
+    sources: []const Source,
+    checkpoint: ?Last = null,
     resume_game: bool = false,
 };
 
@@ -36,26 +38,52 @@ fn source(a: Allocator, folder: []const u8, entry: index.Entry) !Source {
 }
 
 fn launch(a: Allocator, io: std.Io, folder: []const u8, entries: []const index.Entry, base: usize, patches: []const usize) !Game {
-    const cart = try source(a, folder, entries[base]);
-    var rom: []const u8 = try cart.read(io, a, gba.max_rom_size);
     const sources = try a.alloc(Source, patches.len + 1);
-    sources[0] = cart;
-    var last = base;
-    for (patches, 1..) |i, position| {
-        const patch = try source(a, folder, entries[i]);
-        sources[position] = patch;
-        const data = try patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024);
-        defer std.heap.page_allocator.free(data);
-        rom = try @import("../desktop/last_session.zig").applyPatch(a, rom, data);
-        last = i;
-    }
-    try gba.validateRom(rom);
-    if (patches.len != 0) try save(try keyFor(a, "base", entries[patches[0]]), entries[base].content_hash);
+    sources[0] = try source(a, folder, entries[base]);
+    for (patches, 1..) |i, position| sources[position] = try source(a, folder, entries[i]);
     for (sources) |*item| {
         if (item.member) |member| item.member = try a.dupe(u8, member);
     }
     const primary = if (patches.len > 0) patches[0] else base;
-    return .{ .path = try a.dupe(u8, entries[last].path), .rom = rom, .hash = try a.dupe(u8, entries[primary].content_hash), .sources = sources };
+    const game = try load(a, io, sources, try a.dupe(u8, entries[primary].content_hash));
+    if (patches.len != 0) try save(try keyFor(a, "base", entries[patches[0]]), entries[base].content_hash);
+    return game;
+}
+
+fn load(a: Allocator, io: std.Io, sources: []const Source, known_hash: ?[]const u8) !Game {
+    var rom: []const u8 = try sources[0].read(io, a, gba.max_rom_size);
+    var hash = known_hash;
+    for (sources[1..]) |patch| {
+        const data = try patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024);
+        defer std.heap.page_allocator.free(data);
+        if (hash == null) hash = index.fingerprint(data, try a.create([40]u8));
+        rom = try Last.applyPatch(a, rom, data);
+    }
+    try gba.validateRom(rom);
+    return .{ .path = sources[sources.len - 1].name(), .rom = rom, .hash = hash orelse index.fingerprint(rom, try a.create([40]u8)), .sources = sources };
+}
+
+pub fn direct(a: Allocator, io: std.Io, path: []const u8) !Game {
+    const rom = try @import("../cartridge/cartridge.zig").loadRom(io, a, path);
+    return .{ .path = path, .rom = rom, .hash = index.fingerprint(rom, try a.create([40]u8)), .sources = try a.dupe(Source, &.{.{ .path = path }}) };
+}
+
+pub fn openRequest(a: Allocator, io: std.Io, root: []const u8, request: Sessions.Request) !Game {
+    return switch (request) {
+        .resume_last => (try resumeLast(a, io, root, false)) orelse unreachable,
+        .recent => |path| try direct(a, io, path),
+    };
+}
+
+pub fn resumeLast(a: Allocator, io: std.Io, root: []const u8, automatic: bool) !?Game {
+    const checkpoint = Last.read(a, io, root) catch |err| {
+        if (automatic and err == error.FileNotFound) return null;
+        return err;
+    };
+    if (automatic and checkpoint.meta.stopped) return null;
+    var game = try load(a, io, checkpoint.meta.cartridge.sources, null);
+    game.checkpoint = checkpoint;
+    return game;
 }
 
 const Art = struct {
@@ -235,6 +263,13 @@ pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
                     folder = try gtk.folder(a, host.window) orelse continue;
                     remember = true;
                     continue :scan;
+                },
+                .sessions => {
+                    const request = try Sessions.choose(a, io, root) orelse continue;
+                    return openRequest(a, io, root, request) catch |err| {
+                        try Settings.showError(err);
+                        continue;
+                    };
                 },
                 .settings => {
                     try Settings.edit(profile);

@@ -24,6 +24,7 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
     try w.writeAll("</h1><p>");
     try escaped(w, if (selecting) |i| entries[i].path else folder);
     try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search library'><nav>");
+    if (@import("builtin").os.tag == .linux and selecting == null) try w.writeAll("<button data-action=sessions>Sessions…</button>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button><button data-action=settings>Settings…</button>");
     try w.writeAll("</nav></header><main>");
     try w.writeAll("<template id=entries");

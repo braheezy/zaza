@@ -2,7 +2,7 @@
 
 ## Linux player
 
-Run `zig build run -Doptimize=ReleaseFast` to open the library. On first launch, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
+Run `zig build run -Doptimize=ReleaseFast` to start Zaza. The first time the library opens, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
 Press Ctrl+N or choose F1 → New Player Window to open the library in a separate process. Choose another game there. Use your desktop’s window switcher to change players. Each player has independent playback and recording controls. Only one player can use a given battery save at a time. For a second copy of the same game, run `zaza --new-window --save second.sav game.gba`.
 
@@ -58,7 +58,11 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 
 Press Escape or close the game window to write battery memory. Zaza returns to the library if you started there. A direct launch exits instead. Press Escape in the library to quit. The player opens a fresh library window on return, so the search and selected row reset.
 
-When you leave a library game, Zaza saves a checkpoint and preview. Choose Continue to restore the game, pause state and speed. Choose Play game for a fresh start. If the battery file changed since the checkpoint, Zaza refuses to restore it.
+When you close a game, Zaza saves the current frame, pause state and speed. Start Zaza without a ROM to resume the last game you closed. Pass a ROM path to start that game normally, or use `zaza --new-window` to open the library.
+
+Choose Sessions in the library or press F1 and choose Sessions during play. Open Recent lists the last ten standalone ROMs, newest first. Turn off Resume on Launch to start in the library. F1 → Stop Game also skips automatic resume for that session. Choose Resume Last Session or run `zaza --resume-last` to restore it. Keep the ROM, archives, patches and custom BIOS at their original paths.
+
+Zaza also saves a checkpoint and preview for each game, including games you launch from the command line. Choose Continue to restore the game, pause state and speed. Choose Play game for a fresh start. If the battery file changed since the checkpoint, Zaza refuses to restore it.
 
 Zaza keeps states, cheats and playtime under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
 
