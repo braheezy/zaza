@@ -1,5 +1,7 @@
 const std = @import("std");
 const Web = @import("windows/web_dialog.zig");
+const Profile = @import("linux_backup.zig");
+const gtk = @import("windows/gtk.zig");
 const Input = @import("windows/input_settings.zig");
 const Layout = @import("controller_layout.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
@@ -40,18 +42,33 @@ pub fn recovery(failure: anyerror, pc: u32) !Recovery {
     return std.meta.stringToEnum(Recovery, answer) orelse .quit;
 }
 
-pub fn details(entry: @import("../library/library.zig").Entry) !void {
-    var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer pool.deinit();
-    try notice("Game details", entry.title, try std.fmt.allocPrint(pool.allocator(), "{s}\n{s}\n\nSHA-1  {s}\nPlay time  {d} min", .{ entry.archive_path orelse "", entry.path, entry.content_hash, entry.playtime_ms / 60000 }));
+fn transfer(a: std.mem.Allocator, profile: Profile, parent: gtk.Object, restoring: bool) !bool {
+    const path = if (restoring)
+        try gtk.choose(a, parent, "Restore backup", .open) orelse return false
+    else
+        try gtk.choose(a, parent, "Export backup as a ZIP file", .save) orelse return false;
+    if (restoring) {
+        const html =
+            \\<!doctype html><meta charset=utf-8><style>body{font:15px system-ui;margin:22px}button{font:inherit;padding:6px}</style>
+            \\<h2>Restore this backup?</h2>
+            \\<p>Zaza will replace matching saves, states, recordings, playtime and settings. Other games will keep their files. Unsaved settings changes will be lost.</p>
+            \\<button autofocus onclick="document.title='cancel'">Cancel</button>
+            \\<button onclick="document.title='restore:yes'">Restore Backup</button>
+        ;
+        const answer = try Web.run(a, "Restore backup", .{ .width = 460, .height = 260 }, html, "restore:") orelse return false;
+        if (!std.mem.eql(u8, answer, "yes")) return false;
+    }
+    try profile.transfer(path, restoring);
+    try notice("Backup", if (restoring) "Backup restored" else "Backup exported", path);
+    return restoring;
 }
 
-pub fn edit() !void {
+pub fn edit(profile: Profile) !void {
     var launch: Settings.Launch = .{};
-    try editGame(null, null, &launch);
+    try editGame(null, null, &launch, profile);
 }
 
-pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch) !void {
+pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, profile: ?Profile) !void {
     var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer pool.deinit();
     const a = pool.allocator();
@@ -88,6 +105,18 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch) !voi
     try w.writeAll("</textarea><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
         \\
         \\for (const el of [outputDevice,themeSelect]) el.closest('.row').hidden = true;
+        \\if (game === null) {
+        \\  const row = document.createElement('div');
+        \\  row.className = 'row';
+        \\  for (const [action, label] of [['export','Export Backup…'],['restore','Restore Backup…']]) {
+        \\    const button = document.createElement('button');
+        \\    button.type = 'button';
+        \\    button.textContent = label;
+        \\    button.onclick = () => document.title = 'backup:' + action;
+        \\    row.append(button);
+        \\  }
+        \\  document.querySelector('#library').append(row);
+        \\}
         \\</script>
     ++ "\x00");
     const Linux = @import("windows/linux_web.zig");
@@ -98,6 +127,14 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch) !voi
     while (host.next()) |msg| {
         defer std.heap.page_allocator.free(msg);
         if (std.mem.eql(u8, msg, "cancel")) return;
+        if (std.mem.eql(u8, msg, "backup:export") or std.mem.eql(u8, msg, "backup:restore")) {
+            const restored = transfer(a, profile orelse continue, host.window, std.mem.eql(u8, msg, "backup:restore")) catch |err| {
+                try showError(err);
+                continue;
+            };
+            if (restored) return;
+            continue;
+        }
         if (std.mem.startsWith(u8, msg, "live:")) {
             host.controller_session = try std.fmt.parseInt(u32, msg[5..], 10);
             host.last_physical = null;

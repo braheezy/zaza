@@ -72,8 +72,12 @@ fn response(_: O, code: c_int, answer: *c_int) callconv(.c) void {
 }
 
 pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
+    return choose(a, parent, "Choose your game folder", .folder);
+}
+
+pub fn choose(a: std.mem.Allocator, parent: ?O, title: Str, mode: enum(c_int) { open = 0, save = 1, folder = 2 }) !?[]const u8 {
     try init();
-    const dialog = api.gtk_file_chooser_native_new("Choose your game folder", parent, 2, "Open", "Cancel");
+    const dialog = api.gtk_file_chooser_native_new(title, parent, @intFromEnum(mode), if (mode == .save) "Save" else "Open", "Cancel");
     defer api.g_object_unref(dialog);
     var answer: c_int = 0;
     _ = connect(dialog, "response", @ptrCast(&response), &answer);

@@ -1,5 +1,6 @@
 //! The file index remembers external destinations and cartridge configurations across launches.
 //! Save states and replay bundles remain authoritative on disk.
+const Layout = @import("../desktop/profile_layout.zig").Layout;
 const std = @import("std");
 const zaza = @import("libzaza");
 const State = @import("../state/state_file.zig");
@@ -55,14 +56,14 @@ pub const Variant = struct {
         });
     }
 
-    fn configuration(self: *Variant, a: std.mem.Allocator, io: std.Io, root: []const u8, state: []const u8, save: []const u8) !void {
+    fn configuration(self: *Variant, a: std.mem.Allocator, io: std.Io, root: []const u8, layout: Layout, state: []const u8, save: []const u8) !void {
         if (save.len != 0) try self.add(a, io, .{ .kind = .save, .name = std.fs.path.basename(save), .path = save });
         for (self.state_ids.items) |seen| if (std.mem.eql(u8, seen, state)) return;
         var id: [32]u8 = undefined;
         if (state.len != 64) return error.InvalidStateIdentity;
         _ = try std.fmt.hexToBytes(&id, state);
         try self.state_ids.append(a, try a.dupe(u8, state));
-        const dir = try std.fs.path.join(a, &.{ root, "States", state });
+        const dir = try std.fs.path.join(a, &.{ root, layout.folder(.States), state });
         const store: State = .{ .identity = id, .directory = dir, .occupied = @splat(false) };
         for (State.names) |name| {
             try self.add(a, io, .{ .kind = .state, .name = name, .path = try std.fs.path.join(a, &.{ dir, name }) });
@@ -104,6 +105,10 @@ fn readImage(gpa: std.mem.Allocator, io: std.Io, base: Source, patch: ?Source, e
 }
 
 pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: []const u8, rom: ?Source, patch: ?Source) !Collection {
+    return collectWithLayout(a, io, root, source_hash, rom, patch, .standard);
+}
+
+pub fn collectWithLayout(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: []const u8, rom: ?Source, patch: ?Source, layout: Layout) !Collection {
     var variants: std.ArrayList(Variant) = .empty;
     const index = try Inventory.read(a, io, root);
     var source_error: ?anyerror = null;
@@ -122,12 +127,12 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: 
         v.peripherals = comptime .initFill(false);
         for (std.meta.tags(zaza.Peripheral)) |device| v.peripherals.?.set(device, device.detected(bytes));
         v.detected_save = zaza.SaveMemory.Kind.detect(bytes);
-        const default_save = try std.fmt.allocPrint(a, "{s}/Saves/{x}.sav", .{ root, &hash });
+        const default_save = try std.fmt.allocPrint(a, "{s}/{s}/{x}.sav", .{ root, layout.folder(.Saves), &hash });
         // An older replay can identify a different save chip than the ROM signature,
         // including EEPROM whose size was discovered while the game was running.
         for (std.enums.values(zaza.SaveMemory.Kind)) |kind| {
             const state = State.imageIdentity(bytes, zaza.bundled_bios, kind);
-            try v.configuration(a, io, root, &std.fmt.bytesToHex(state, .lower), default_save);
+            try v.configuration(a, io, root, layout, &std.fmt.bytesToHex(state, .lower), default_save);
         }
     }
     var images: std.StringHashMapUnmanaged(void) = .empty;
@@ -141,7 +146,7 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: 
         if (g.image.len != 64) return error.InvalidCartridgeIdentity;
         _ = try std.fmt.hexToBytes(&hash, g.image);
         const v = try variant(&variants, a, hash, g.base);
-        try v.configuration(a, io, root, g.state, g.save);
+        try v.configuration(a, io, root, layout, g.state, g.save);
     }
     for (variants.items) |*v| {
         const hex = std.fmt.bytesToHex(v.hash, .lower);
@@ -150,12 +155,12 @@ pub fn collect(a: std.mem.Allocator, io: std.Io, root: []const u8, source_hash: 
             try v.add(a, io, .{ .kind = if (m.kind == .movie) .recording else .screenshot, .name = std.fs.path.basename(m.path), .path = m.path });
         }
     }
-    try findReplays(a, io, root, variants.items);
+    try findReplays(a, io, root, layout, variants.items);
     return .{ .variants = variants.items, .source_error = source_error };
 }
 
-fn findReplays(a: std.mem.Allocator, io: std.Io, root: []const u8, variants: []Variant) !void {
-    const recordings = try std.fs.path.join(a, &.{ root, "Recordings" });
+fn findReplays(a: std.mem.Allocator, io: std.Io, root: []const u8, layout: Layout, variants: []Variant) !void {
+    const recordings = try std.fs.path.join(a, &.{ root, layout.folder(.Recordings) });
     const dir = std.Io.Dir.cwd().openDir(io, recordings, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,

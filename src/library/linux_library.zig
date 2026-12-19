@@ -9,6 +9,7 @@ const Catalog = @import("catalog.zig");
 const shelf = @import("shelf.zig");
 const action = @import("library_action.zig");
 const cover = @import("library_cover.zig");
+const Profile = @import("../desktop/linux_backup.zig");
 const Last = @import("../desktop/last_session.zig");
 const Source = @import("library_archive.zig").Source;
 const Allocator = std.mem.Allocator;
@@ -144,7 +145,8 @@ fn savedFolder(a: Allocator) !?[]const u8 {
     return if (std.fs.path.isAbsolute(path) and std.mem.indexOfScalar(u8, path, 0) == null) path else null;
 }
 
-pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
+pub fn choose(a: Allocator, io: std.Io, profile: Profile) !?Game {
+    const root = profile.paths.root;
     const LinuxWeb = @import("../desktop/windows/linux_web.zig");
     var pad: @import("../desktop/linux_gamepad.zig").Listener = .{};
     pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
@@ -193,8 +195,14 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
                 if (!entry.format.checksBase()) if (Prefs.user.get(null, try keyFor(temp, "base", entry.*))) |hash| {
                     entry.base_row = index.baseByFingerprint(entries, try std.fmt.allocPrint(temp, "{s}\n", .{hash}));
                 };
-                const id = std.fmt.parseInt(usize, Prefs.user.get(null, try keyFor(temp, "cover", entry.*)) orelse "0", 10) catch 0;
-                if (id > 0 and id <= entry.cover_images.len) entry.chosen_cover = id - 1;
+                if (Prefs.user.get(null, try keyFor(temp, "cover", entry.*))) |value| {
+                    if (try Profile.decodeCover(temp, value)) |name| {
+                        entry.setCover(name);
+                    } else {
+                        const id = std.fmt.parseInt(usize, value, 10) catch 0;
+                        if (id > 0 and id <= entry.cover_images.len) entry.chosen_cover = id - 1;
+                    }
+                }
             }
         }
         Art.current = .{ .root = root, .web = host.web, .catalog = catalog, .io = io, .entries = entries };
@@ -229,8 +237,8 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
                     continue :scan;
                 },
                 .settings => {
-                    try Settings.edit();
-                    continue;
+                    try Settings.edit(profile);
+                    continue :scan;
                 },
                 .back => {
                     selecting = null;
@@ -251,12 +259,27 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
                     if (v.row >= entries.len or entries[v.row].kind != .patch) continue;
                     const e = &entries[v.row];
                     if (tag == .choose_cover and v.id > e.cover_images.len) continue;
-                    try save(try keyFor(scratch, if (tag == .choose_cover) "cover" else "rhdn", e.*), try std.fmt.allocPrint(scratch, "{d}", .{v.id}));
-                    if (tag == .choose_cover) e.chosen_cover = if (v.id == 0) null else v.id - 1 else e.rhdn_id = v.id;
+                    if (tag == .choose_cover) {
+                        const name = if (v.id == 0) null else cover.imageName(e.cover_images[v.id - 1]);
+                        try save(try keyFor(scratch, "cover", e.*), if (name) |text| try std.fmt.allocPrint(scratch, "hex:{x}", .{text}) else null);
+                        e.setCover(name);
+                    } else {
+                        try save(try keyFor(scratch, "rhdn", e.*), try std.fmt.allocPrint(scratch, "{d}", .{v.id}));
+                        e.rhdn_id = v.id;
+                    }
                     continue;
                 },
                 .game_details => |i| {
-                    if (i < entries.len) try Settings.details(entries[i]);
+                    if (i >= entries.len) continue;
+                    const entry = entries[i];
+                    const patch = if (entry.kind == .patch) try source(scratch, folder, entry) else null;
+                    const base = if (patch == null) i else entry.base_row;
+                    const rom = if (base) |row_index| try source(scratch, folder, entries[row_index]) else null;
+                    const files = @import("game_files.zig").collectWithLayout(scratch, io, root, entry.content_hash, rom, patch, profile.paths.layout) catch |err| {
+                        try Settings.showError(err);
+                        continue;
+                    };
+                    try @import("../desktop/linux_files.zig").show(scratch, io, entry, files);
                     continue;
                 },
                 .extract_patch => |i| {

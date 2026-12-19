@@ -30,34 +30,34 @@ fn openAudio(playback: *Playback, allocator: std.mem.Allocator, settings: AudioS
     return playback;
 }
 
-fn loadPreferences(init: std.process.Init) !void {
-    Prefs.user = .{ .allocator = init.gpa, .io = init.io, .path = try Prefs.userPath(init) };
-    try Prefs.user.reload();
+const Profile = @import("linux_backup.zig");
+
+pub fn backup(init: std.process.Init, path: []const u8, restoring: bool) !void {
+    const profile = try Profile.open(init);
+    defer profile.close();
+    try profile.transfer(path, restoring);
 }
 
 pub fn settingsWindow(init: std.process.Init) !void {
-    try loadPreferences(init);
-    defer init.gpa.free(Prefs.user.text);
+    const profile = try Profile.open(init);
+    defer profile.close();
     var pad: @import("linux_gamepad.zig").Listener = .{};
     try pad.start();
     defer pad.close();
     LinuxWeb.gamepad = &pad;
     defer LinuxWeb.gamepad = null;
-    try Menu.edit();
+    try Menu.edit(profile);
 }
 
 pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !void {
-    try loadPreferences(init);
-    defer init.gpa.free(Prefs.user.text);
-    const arena = init.arena.allocator();
-    const data = init.environ_map.get("XDG_DATA_HOME") orelse "";
-    const base = if (std.fs.path.isAbsolute(data)) data else try std.fs.path.join(arena, &.{ init.environ_map.get("HOME") orelse return error.MissingHomeDirectory, ".local/share" });
-    const root = try std.fs.path.join(arena, &.{ base, "zaza" });
+    const profile = try Profile.open(init);
+    defer profile.close();
+    const root = profile.paths.root;
     while (true) {
         var pool = std.heap.ArenaAllocator.init(init.gpa);
         defer pool.deinit();
         const a = pool.allocator();
-        const game: Library.Game = if (direct) |file| .{ .path = file, .rom = try cartridge.loadRom(init.io, a, file), .hash = "" } else try Library.choose(a, init.io, root) orelse return;
+        const game: Library.Game = if (direct) |file| .{ .path = file, .rom = try cartridge.loadRom(init.io, a, file), .hash = "" } else try Library.choose(a, init.io, profile) orelse return;
         const back = runGame(init, a, root, options, game, volume, audio_stats, replay) catch |err| {
             if (direct != null) return err;
             try Menu.showError(err);
@@ -146,6 +146,11 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         .config = config,
         .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0),
     };
+    if (replay == null) {
+        const files: @import("../library/game_files.zig").Location = .{ .root = root, .image = digest };
+        files.rememberGame(init.io, app.capture.manifest.source, session.states.identity, if (session.save) |file| file.path else null, if (game.sources.len > 0) game.sources[0].name() else std.fs.path.basename(path)) catch |err|
+            std.log.warn("Could not index game files ({s})", .{@errorName(err)});
+    }
     defer if (app.enhanced) |buffer| init.gpa.destroy(buffer);
     defer if (app.affine) |buffer| init.gpa.destroy(buffer);
     if (mmpx or affine) app.enhanced = try init.gpa.create(Renderer.Enlarged);
@@ -495,7 +500,7 @@ const App = struct {
 
     fn editSettings(app: *App) !void {
         const session = app.session;
-        try Menu.editGame(session.rom_hash, app.title, &app.launch);
+        try Menu.editGame(session.rom_hash, app.title, &app.launch, null);
         const next = Settings.load(session.rom_hash);
         const mmpx = next.effective(.filtering) == @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx);
         const affine = next.effective(.affine_2x) != 0 and !mmpx;

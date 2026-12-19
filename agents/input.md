@@ -410,7 +410,13 @@ Mid-frame states with live affine origins that differ from the values projected 
 
 ## Portable backups
 
-Choose **File → Backup → Export Backup…** to save a ZIP. You can export while playing. Finish any active recording and close other player windows first. Zaza flushes the current cartridge save before writing the archive.
+On Linux, close other Zaza windows and return to the library. Open **Settings → Library** and choose **Export Backup…** or **Restore Backup…**. Use a filename that ends in `.zip`. You can also open these controls with `zaza --settings`. Export uses the settings you last saved. Restore replaces matching files and settings after you confirm.
+
+From a terminal, run `zaza --export-backup backup.zip` to write the archive. This replaces an existing ZIP at that path. Run `zaza --restore-backup backup.zip --replace` to restore without a dialog. The Linux player accepts the same archive format as the Mac player. Linux stores game data under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`.
+
+To copy individual files on Linux, select a game in the library and choose **Actions → Game details…**. Choose **Export Copy…** beside a save, state, screenshot or movie. Choose **Export Replay…** beside a finished input recording to package its starting state and transcript in a ZIP. Zaza can rebuild this ZIP after a restore.
+
+On macOS, choose **File → Backup → Export Backup…** to save a ZIP. You can export while playing. Finish any active recording and close other player windows first. Zaza flushes the current cartridge save before writing the archive.
 
 The ZIP includes battery saves and cartridge clocks, quick and named states, replay bundles, cheats, and global and per-game settings from `zaza.ini`. It also carries favorites, play history, ROM-hack matches, cover selections, patch/base pairings, and available screenshots, movies, and custom saves linked in Game Details. ROMs, patch files, custom BIOS files, and artwork stored beside your ROMs travel with your ROM folder. The automatic last-session checkpoint and rebuildable catalog caches stay on the original machine.
 

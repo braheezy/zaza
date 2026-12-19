@@ -15,7 +15,8 @@ const max_bytes = Archive.max_bytes;
 const Playtime = @import("../library/playtime.zig");
 const max_metadata = 8 * 1024 * 1024;
 
-pub const Profile = struct { root: []const u8, config: []const u8 };
+const Layout = @import("profile_layout.zig").Layout;
+pub const Profile = struct { layout: Layout = .standard, root: []const u8, config: []const u8 };
 pub const Preference = struct {
     game: []const u8,
     kind: enum { favorite, played, rhdn, cover, base },
@@ -80,6 +81,7 @@ const Archive = @import("zip_writer.zig");
 
 const Attachments = struct {
     archive: *Archive,
+    layout: Layout,
     root: []const u8,
     paths: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -103,6 +105,7 @@ const Attachments = struct {
             const rel = try a.dupe(u8, source[self.root.len + 1 ..]);
             std.mem.replaceScalar(u8, rel, std.fs.path.sep, '/');
             if (std.mem.startsWith(u8, rel, "Files/") and managed(rel)) return rel;
+            if (std.mem.eql(u8, std.mem.sliceTo(rel, '/'), self.layout.folder(.Saves))) rel[0] = 'S';
             if (std.mem.startsWith(u8, rel, "Saves/") and managed(rel) and eql(u8, ext, ".sav")) return rel;
         }
         var digest: [32]u8 = undefined;
@@ -159,7 +162,7 @@ pub fn exportZip(a: Allocator, io: Io, profile: Profile, path: []const u8, prefe
     };
     try archive.add(settings, .{ .bytes = ini });
     for ([_][]const u8{ "Saves", "States", "Recordings", "Cheats", "Playtime" }) |folder| {
-        const dir = Dir.cwd().openDir(io, try std.fs.path.join(temp, &.{ profile.root, folder }), .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
+        const dir = Dir.cwd().openDir(io, try std.fs.path.join(temp, &.{ profile.root, try profile.layout.local(temp, folder) }), .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => continue,
             else => return err,
         };
@@ -177,7 +180,7 @@ pub fn exportZip(a: Allocator, io: Io, profile: Profile, path: []const u8, prefe
             try archive.add(name, .{ .file = file });
         }
     }
-    var attachments: Attachments = .{ .root = profile.root, .archive = &archive };
+    var attachments: Attachments = .{ .layout = profile.layout, .root = profile.root, .archive = &archive };
     try attachments.writeInventory(Inventory);
     try archive.finish();
     try output.file.sync(io);
@@ -213,6 +216,51 @@ fn parentDir(root: Dir, io: Io, name: []const u8) !Dir {
 }
 
 pub const Restored = struct { preferences: []Preference, config: @import("desktop_config.zig") };
+
+// macOS stores these keys outside the INI. Merge them into the staged
+// settings before the transaction so a failed restore also rolls them back.
+fn linuxPreferences(a: Allocator, ini: []const u8, rows: []const Preference) ![]const u8 {
+    const Prefs = @import("preferences.zig");
+    var result: std.Io.Writer.Allocating = .init(a);
+    var properties: std.Io.Writer.Allocating = .init(a);
+    for (rows) |row| {
+        const value = switch (row.kind) {
+            .played => try std.fmt.allocPrint(a, "{d}", .{@divTrunc(row.number, std.time.ms_per_s)}),
+            .favorite, .rhdn => try std.fmt.allocPrint(a, "{d}", .{row.number}),
+            .base => blk: {
+                const hash = std.mem.sliceTo(row.text, '\n');
+                if (!isHash(hash, 40)) continue;
+                break :blk hash;
+            },
+            .cover => if (digits(row.text)) row.text else try std.fmt.allocPrint(a, "hex:{x}", .{row.text}),
+        };
+        try properties.writer.print("{s}.{s}={s}\n", .{ @tagName(row.kind), row.game, value });
+        if (properties.written().len > max_metadata) return error.BackupTooLarge;
+    }
+    var defaults = false;
+    var inserted = false;
+    var lines = std.mem.splitScalar(u8, ini, '\n');
+    while (lines.next()) |line| {
+        switch (Prefs.Line.parse(line)) {
+            .section => |section| defaults = eql(u8, section, "defaults"),
+            .property => |kv| if (defaults) {
+                if (std.mem.indexOfScalar(u8, kv.key, '.')) |dot| {
+                    if (isHash(kv.key[dot + 1 ..], 40) and std.meta.stringToEnum(@FieldType(Preference, "kind"), kv.key[0..dot]) != null) continue;
+                }
+            },
+            .other => {},
+        }
+        try result.writer.writeAll(line);
+        if (lines.peek() != null or (defaults and !inserted)) try result.writer.writeByte('\n');
+        if (defaults and !inserted) {
+            try result.writer.writeAll(properties.written());
+            inserted = true;
+        }
+    }
+    if (!inserted) try result.writer.print("\n[defaults]\n{s}", .{properties.written()});
+    if (result.written().len > max_metadata) return error.BackupTooLarge;
+    return result.written();
+}
 
 /// The caller owns the result arena and holds the profile lock through the metadata merge.
 pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comptime Inventory: type) !Restored {
@@ -290,16 +338,23 @@ pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comp
     defer config_dir.close(io);
     const lock = try config_dir.createFile(io, "zaza.ini.lock", .{ .truncate = false, .lock = .exclusive });
     defer lock.close(io);
-    const ini = try stage.readFileAlloc(io, settings, a, .limited(max_metadata));
+    var ini: []const u8 = try stage.readFileAlloc(io, settings, a, .limited(max_metadata));
+    if (profile.layout == .xdg and preferences.len != 0) {
+        ini = try linuxPreferences(a, ini, preferences);
+        try stage.writeFile(io, .{ .sub_path = settings, .data = ini });
+    }
     const restored_config = try @import("desktop_config.zig").load(io, a, ini);
 
     // Preserve all original files before publishing. A failed write can then be rolled back,
     // including when the user's settings directory is on a different volume.
+    const destinations = try a.alloc([]const u8, files.items.len);
+    for (files.items, destinations) |name, *dest| dest.* = try profile.layout.local(a, name);
+    for (index.games) |*game| game.save = try profile.layout.local(a, game.save);
     const existed = try a.alloc(bool, files.items.len);
     try stage.createDir(io, "originals", .default_dir);
     const originals = try stage.openDir(io, "originals", .{});
     defer originals.close(io);
-    for (files.items, existed) |name, *existing| {
+    for (destinations, existed) |name, *existing| {
         const config = eql(u8, name, settings);
         const parent = if (config) config_dir else try parentDir(root, io, name);
         defer if (!config) parent.close(io);
@@ -318,7 +373,7 @@ pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comp
     var done: usize = 0;
     errdefer while (done > 0) {
         done -= 1;
-        const name = files.items[done];
+        const name = destinations[done];
         const dest = if (eql(u8, name, settings)) profile.config else name;
         const dir = if (eql(u8, name, settings)) Dir.cwd() else root;
         if (existed[done]) originals.copyFile(name, dir, dest, io, .{}) catch {
@@ -328,11 +383,11 @@ pub fn restoreZip(a: Allocator, io: Io, profile: Profile, path: []const u8, comp
         };
         if (keep_recovery) std.log.err("Restore recovery files in {s}/{s}/originals", .{ profile.root, temp });
     };
-    for (files.items) |name| {
+    for (files.items, destinations) |member, name| {
         const config = eql(u8, name, settings);
         const parent = if (config) config_dir else try parentDir(root, io, name);
         defer if (!config) parent.close(io);
-        try stage.copyFile(name, parent, std.fs.path.basename(if (config) profile.config else name), io, .{});
+        try stage.copyFile(member, parent, std.fs.path.basename(if (config) profile.config else name), io, .{});
         done += 1;
     }
     try index.merge(a, io, profile.root);
@@ -404,6 +459,27 @@ test "portable backup relocates a profile and its indexed captures and merges in
     const repeated = try Inventory.read(a, io, to.root);
     try std.testing.expectEqual(@as(usize, 1), repeated.media.len);
     try std.testing.expectEqual(@as(usize, 1), repeated.games.len);
+    // The same archive must work on case-sensitive Linux installations,
+    // and a second export must retain the canonical names for macOS.
+    const linux_profile: Profile = .{
+        .root = try std.fs.path.join(a, &.{ base, "linux" }),
+        .config = try std.fs.path.join(a, &.{ base, "linux-conf", "zaza.ini" }),
+        .layout = .xdg,
+    };
+    _ = try restoreZip(a, io, linux_profile, path, Inventory);
+    for (inputs) |rel| {
+        const local = try Layout.xdg.local(a, rel);
+        try std.testing.expectEqualStrings(rel, try tmp.dir.readFileAlloc(io, try std.fs.path.join(a, &.{ "linux", local }), a, .limited(1024)));
+    }
+    var linux_prefs: Prefs = .{ .io = io, .allocator = a, .path = linux_profile.config };
+    try linux_prefs.reload();
+    try std.testing.expectEqualStrings("1", linux_prefs.get(null, "favorite." ++ sha).?);
+    try std.testing.expectEqualStrings("11", linux_prefs.get(null, "volume").?);
+    const linux_zip = try std.fs.path.join(a, &.{ base, "linux.zip" });
+    try exportZip(std.testing.allocator, io, linux_profile, linux_zip, result.preferences, Inventory);
+    const back: Profile = .{ .root = try std.fs.path.join(a, &.{ base, "back" }), .config = try std.fs.path.join(a, &.{ base, "back-conf", "zaza.ini" }) };
+    _ = try restoreZip(a, io, back, linux_zip, Inventory);
+    for (inputs) |rel| try std.testing.expectEqualStrings(rel, try tmp.dir.readFileAlloc(io, try std.fs.path.join(a, &.{ "back", rel }), a, .limited(1024)));
     // A failed index merge happens after publication of the files. Restore the
     // earlier settings and save, and remove a newly published replay.
     try tmp.dir.writeFile(io, .{ .sub_path = "to/Game Files.json", .data = "damaged index" });
@@ -444,4 +520,20 @@ test "portable backup rejects damage, traversal and duplicate members before rep
         try std.testing.expectError(if (eql(u8, bad, library)) error.DamagedBackup else error.InvalidBackupEntry, restoreZip(a, io, profile, path, @import("../library/game_files.zig").Inventory));
         try std.testing.expectEqualStrings("original", try tmp.dir.readFileAlloc(io, settings, a, .limited(128)));
     }
+}
+
+test "portable backup translates library timestamps, base pairs and cover names for Linux" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = "b" ** 40;
+    const ini = try linuxPreferences(a, "[defaults]\nplayed." ++ id ++ "=9\n[other]\nx=y\n", &.{
+        .{ .game = id, .kind = .played, .number = 123456 },
+        .{ .game = id, .kind = .base, .text = id ++ "\nGame.gba" },
+        .{ .game = id, .kind = .cover, .text = "Art/#2;front.png" },
+    });
+    const prefs: @import("preferences.zig") = .{ .allocator = a, .io = std.testing.io, .path = "", .text = ini };
+    try std.testing.expectEqualStrings("123", prefs.get(null, "played." ++ id).?);
+    try std.testing.expectEqualStrings(id, prefs.get(null, "base." ++ id).?);
+    try std.testing.expectEqualStrings("hex:4172742f23323b66726f6e742e706e67", prefs.get(null, "cover." ++ id).?);
 }
