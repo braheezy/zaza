@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (macOS ARM64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the project's Mach Zig toolchain
+        run: |
+          version=$(sed -n 's/.*\.minimum_zig_version = "\([^"]*\)".*/\1/p' build.zig.zon)
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl -fsSL --retry 3 "https://pkg.hexops.org/zig/zig-aarch64-macos-$version.tar.xz" -o "$archive"
+          echo "0ab967ed551814e7450ce9b6dc11853c96697e9307b8f9bb4283669d3a9860a8  $archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/zig"
+          tar -xf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Build desktop, CLI, WebAssembly and libretro
+        run: zig build desktop cli web libretro
+
+      - name: Run unit and differential tests
+        run: zig build test --summary all
