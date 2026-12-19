@@ -1,5 +1,6 @@
 const api = @import("lib.zig");
 pub const video = api.video;
+pub const LinkCable = api.LinkCable;
 pub const input = api.input;
 pub const AudioCapture = api.AudioCapture;
 pub const sample_rate = api.sample_rate;
@@ -24,6 +25,7 @@ test {
     _ = @import("tests/machine_tests.zig");
     _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
+    _ = @import("desktop/link_session.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("desktop/desktop_movie.zig");
     _ = @import("desktop/desktop_config.zig");
     _ = @import("desktop/idle.zig");

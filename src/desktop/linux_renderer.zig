@@ -74,8 +74,27 @@ const Overlay = struct { meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, n
 pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, affine: ?*const video.AffineFrame, overlay: Overlay) void {
     const target = window.swap_chain.getCurrentTextureView() orelse return;
     defer target.release();
-    var pixels: [video.height][video.width][4]u8 = undefined;
     const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, self.settings.effective(.scaling) != 0);
+    self.drawIn(window, target, view, true, frame, affine, overlay);
+}
+
+pub fn drawLinked(self: Renderer, window: anytype, frames: []const video.Frame) void {
+    const target = window.swap_chain.getCurrentTextureView() orelse return;
+    defer target.release();
+    const width = window.framebuffer_width / 2;
+    const height = window.framebuffer_height / @as(u32, if (frames.len == 2) 1 else 2);
+    if (width == 0 or height == 0) return;
+    for (frames, 0..) |*frame, i| {
+        var view = Viewport.fit(width, height, self.settings.effective(.scaling) != 0);
+        if (i % 2 != 0) view.x += @floatFromInt(width);
+        // Mach Vulkan measures viewport Y from the bottom of the framebuffer.
+        if (frames.len > 2 and i < 2) view.y += @floatFromInt(height);
+        self.drawIn(window, target, view, i == 0, frame, null, .{ .meters = null, .fps = null, .capture = .{}, .notice = null });
+    }
+}
+
+fn drawIn(self: Renderer, window: anytype, target: *gpu.TextureView, view: Viewport, clear: bool, frame: *const video.Frame, affine: ?*const video.AffineFrame, overlay: Overlay) void {
+    var pixels: [video.height][video.width][4]u8 = undefined;
     const selected: Filter = @enumFromInt(self.settings.effective(.filtering));
     const filter = selected.atViewport(view.width, view.height);
     var sharpened: video.Frame = undefined;
@@ -106,7 +125,7 @@ pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, affine: 
     const encoder = window.device.createCommandEncoder(null);
     defer encoder.release();
     const pass = encoder.beginRenderPass(&gpu.RenderPassDescriptor.init(.{
-        .color_attachments = &.{.{ .view = target, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .load_op = .clear, .store_op = .store }},
+        .color_attachments = &.{.{ .view = target, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .load_op = if (clear) .clear else .load, .store_op = .store }},
     }));
     defer pass.release();
 

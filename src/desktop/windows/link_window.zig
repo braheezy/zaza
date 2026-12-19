@@ -4,9 +4,8 @@ const objc = @import("objc");
 const zaza = @import("libzaza");
 const Menu = @import("../macos_menu.zig");
 const cartridge = @import("../../cartridge/cartridge.zig");
-const saves = @import("../../state/save_file.zig");
+const Link = @import("../link_session.zig");
 const Playback = @import("../desktop_audio.zig");
-const Playtime = @import("../../library/playtime.zig").Timer;
 const Id = objc.objc.Id;
 const Class = objc.objc.Class;
 const Rect = objc.core_graphics.Rect;
@@ -80,83 +79,28 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: ca
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const directory = try std.fs.path.join(a, &.{ profile, "Saves" });
     const setup = Menu.chooseLinkSession() orelse return;
     const count = setup.count;
     var paths: [capacity]?[]const u8 = @splat(null);
     inline for (.{ .link_parent, .link_child, .link_third, .link_fourth }, 0..) |kind, i| {
         if (i < count and (i == 0 or !setup.single_pak)) paths[i] = try a.dupe(u8, Menu.chooseFile(kind) orelse return);
     }
-    var slots: [capacity]*zaza.Emulator = undefined;
-    const players = slots[0..count];
-    var host_bios: *const zaza.Bios = zaza.bundled_bios;
-    var files: [capacity]?saves.Session = @splat(null);
-    defer for (files) |f| {
-        if (f) |session| session.close(io);
-    };
-    for (players, paths[0..count], 0..) |*slot_player, path, i| {
-        const p = try a.create(zaza.Emulator);
-        slot_player.* = p;
-        const rom_path = path orelse {
-            p.initMultibootGuest(host_bios);
-            continue;
-        };
-        const rom = try cartridge.loadRom(io, a, rom_path);
-        var hash: [32]u8 = undefined;
-        std.crypto.hash.Blake3.hash(rom, &hash, .{});
-        const startup = try @import("../bios_settings.zig").resolve(a, profile, &@import("../preferences.zig").user, hash, options);
-        const config = try startup.emulatorOptions(io, a);
-        try p.init(rom, config);
-        if (i == 0) host_bios = config.bios;
-        if (p.saveMemory().kind == .none) continue;
-        try std.Io.Dir.cwd().createDirPath(io, directory);
-        const slot = try std.fmt.allocPrint(a, "{s}/{x}.link{d}.sav", .{ directory, &hash, i + 1 });
-        files[i] = try (saves.Options{ .path = slot }).open(io, a, p.saveMemory());
-        if (!files[i].?.exists) {
-            const original = try std.fmt.allocPrint(a, "{s}/{x}.sav", .{ directory, &hash });
-            if ((saves.Options{ .path = original }).loadInitial(io, a, p.saveMemory())) {
-                p.saveMemory().dirty = true;
-            } else |err| if (err != error.FileNotFound) return err;
-        }
+    var roms: [capacity]?[]const u8 = @splat(null);
+    for (paths[0..count], 0..) |path, i| {
+        if (path) |file| roms[i] = try cartridge.loadRom(io, a, file);
     }
-    var cable = try zaza.LinkCable.connectPlayers(players);
-    defer cable.disconnect();
+    var link = try Link.open(a, io, profile, options, &@import("../preferences.zig").user, roms[0..count]);
     var audio: Playback = undefined;
     const live = if (audio.init(gpa, audio_settings)) |_| true else |_| false;
     defer if (live) audio.deinit();
-    if (live) players[0].setAudioCapture(&audio.capture);
-    const result = play(io, &cable, if (live) &audio else null, profile);
-    var save_error: ?anyerror = null;
-    for (files[0..count], players) |*f, p| if (f.*) |*s| {
-        s.flush(io, p.saveMemory()) catch |err| {
-            save_error = err;
-        };
-    };
-    if (save_error) |err| return err;
+    if (live) link.players()[0].setAudioCapture(&audio.capture);
+    const result = play(io, &link, if (live) &audio else null);
+    try link.close();
     try result;
 }
 
-fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback, profile: []const u8) !void {
-    const tracking = @import("../preferences.zig").user.trackPlaytime();
-    const players = cable.players[0..cable.count];
-    var hashes: [capacity][40]u8 = undefined;
-    var games: usize = 0;
-    if (tracking) for (players) |player| {
-        if (player.machine.bus.rom.len == 0) continue;
-        var hash: [40]u8 = undefined;
-        _ = @import("../../library/library.zig").fingerprint(player.machine.bus.rom, &hash);
-        for (hashes[0..games]) |*known| {
-            if (std.mem.eql(u8, known, &hash)) break;
-        } else {
-            hashes[games] = hash;
-            games += 1;
-        }
-    };
-    var timers: [capacity]Playtime = @splat(.{});
-    defer for (timers[0..games], hashes[0..games]) |*timer, *hash| {
-        timer.flush(io, profile, hash) catch |err| std.log.warn("saving link playtime: {s}", .{@errorName(err)});
-    };
-    var next_flush = std.Io.Clock.awake.now(io).nanoseconds + std.time.ns_per_min;
+fn play(io: std.Io, link: *Link, audio: ?*Playback) !void {
+    const players = link.players();
     const rows: usize = (players.len + 1) / 2;
     const rect = Rect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 960, .height = @floatFromInt(rows * 344) } };
     const panel = send(send(objc_getClass("NSPanel").?, "alloc", *Id, .{}), "initWithContentRect:styleMask:backing:defer:", *Id, .{ rect, @as(usize, 3), @as(usize, 2), false });
@@ -213,7 +157,7 @@ fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback, profile: []const 
         had_focus = focused;
         var buttons: [capacity]zaza.input.Buttons = undefined;
         for (keys[0..players.len], buttons[0..players.len]) |*key, *bits| bits.* = key.sample();
-        try cable.runPlayersFrame(buttons[0..players.len]);
+        try link.cable.runPlayersFrame(buttons[0..players.len]);
         if (audio) |p| p.publish();
         const tx = objc_getClass("CATransaction").?;
         send(tx, "begin", void, .{});
@@ -223,14 +167,7 @@ fn play(io: std.Io, cable: *zaza.LinkCable, audio: ?*Playback, profile: []const 
             for (layers, players) |layer, p| try draw(layer, space, p);
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
-        if (tracking) {
-            for (timers[0..games], hashes[0..games]) |*timer, *hash| {
-                timer.sample(now, focused);
-                if (now >= next_flush) timer.flush(io, profile, hash) catch |err|
-                    std.log.warn("saving link playtime: {s}", .{@errorName(err)});
-            }
-            if (now >= next_flush) next_flush = now + std.time.ns_per_min;
-        }
+        link.sample(now, focused);
         deadline = @max(now, deadline + zaza.frame_period_ns);
         const date = send(objc_getClass("NSDate").?, "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, @floatFromInt(deadline - now)) / 1e9});
         send(send(objc_getClass("NSRunLoop").?, "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{date});

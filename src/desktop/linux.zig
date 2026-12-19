@@ -138,6 +138,8 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         .affine = null,
         .session = session,
         .viewer = viewer,
+        .rom = rom,
+        .options = options,
         .paused = paused,
         .capture = try Capture.init(arena, root, game, session, settings),
         .launch = .fromFlag(volume),
@@ -196,7 +198,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { settings, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { settings, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -205,6 +207,9 @@ const App = struct {
     playtime: Playtime.Timer = .{},
     session: *Session,
     viewer: ?Replay.Player,
+    rom: []const u8,
+    options: cartridge.Options,
+    link_frames: []const gba.video.Frame = &.{},
     capture: Capture,
     mix: AudioSettings,
     launch: Settings.Launch,
@@ -324,6 +329,10 @@ const App = struct {
                                 continue;
                             },
                         };
+                        if (mods.control and physical == .l) {
+                            cmd = .link;
+                            continue;
+                        }
                         if (mods.control and physical == .v) {
                             cmd = .movie;
                             continue;
@@ -400,11 +409,12 @@ const App = struct {
                     audio.buffer.discardQueued();
                     if (!app.paused) audio.player.pause() catch {};
                 }
-                const done = app.perform(io, command) catch |err| blk: {
+                const done = app.perform(core, cm, window, command) catch |err| blk: {
                     Menu.showError(err) catch std.log.err("Player command failed ({s})", .{@errorName(err)});
                     break :blk false;
                 };
                 if (done) return;
+                shown_speed = null;
                 bindings = Keyboard.effective(session.rom_hash);
                 layout = Layout.effective(session.rom_hash);
                 const mode: mach.Core.VSyncMode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput;
@@ -563,7 +573,8 @@ const App = struct {
         }
     }
 
-    fn perform(app: *App, io: std.Io, command: Command) !bool {
+    fn perform(app: *App, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.ObjectID, command: Command) !bool {
+        const io = core.io;
         const a = std.heap.page_allocator;
         const muted = if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else true;
         var choice = command;
@@ -575,7 +586,7 @@ const App = struct {
                 if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=record>{s} Input Recording</button><button value=movie>{s} Video Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.capture.movie == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
+                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=link>Local Link Cable…</button><button value=record>{s} Input Recording</button><button value=movie>{s} Video Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.capture.movie == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
                 "↑ ↓ Select　 Enter Confirm　 Esc Back",
             }, 0);
             defer a.free(html);
@@ -590,6 +601,7 @@ const App = struct {
                 try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
                 app.pause_unfocused = !app.pause_unfocused;
             },
+            .link => return @import("linux_link.zig").run(app, core, cm, window),
             .movie => try app.capture.toggleMovie(io),
             .record => if (app.capture.recording != null) try app.capture.stop(io) else try app.capture.start(io, app.context()),
             .report => {
@@ -728,6 +740,7 @@ const App = struct {
         const window = core.windows.getValue(core.window);
         app.viewport = @import("viewport.zig").fit(window.framebuffer_width, window.framebuffer_height, app.settings.effective(.scaling) != 0);
         if (app.renderer == null) app.renderer = Renderer.init(window.device, window.framebuffer_format, app.settings, app.enhanced);
+        if (app.link_frames.len != 0) return app.renderer.?.drawLinked(window, app.link_frames);
         const now = std.Io.Clock.awake.now(core.io).nanoseconds;
         app.renderer.?.draw(window, &app.frame, app.affine, .{
             .meters = if (app.audio) |audio| if (audio.capture.peaks) |peaks| .{ .peaks = peaks, .muted = audio.capture.muted_channels } else null else null,

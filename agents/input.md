@@ -799,7 +799,11 @@ build-mode diagnostics are visible. Embedders retain their own root
 
 ## Local link cable
 
-Choose **File → New Link Cable Session…**. For Multi-Pak play, select two, three, or four players and choose a ROM for each player in order. You can use the same cartridge for multiple players. Player 1 is at the top left, Player 2 at the top right, and additional players appear on the second row. The window plays Player 1’s audio. Use the game’s multiplayer menu on each screen to connect. Closing the window saves each cartridge and resumes the original player.
+On Linux, open the game for Player 1. Press Ctrl+L or choose F1 → Local Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.
+
+The Linux player pauses your original game and uses the same window for link play. Press Space to pause or resume all players. Press Esc to save the linked games and return to your original session. Use Backspace for Player 1’s Select button. The other keys match the table below.
+
+On macOS, choose **File → New Link Cable Session…**. For Multi-Pak play, select two, three, or four players and choose a ROM for each player in order. You can use the same cartridge for multiple players. Player 1 is at the top left, Player 2 at the top right, and additional players appear on the second row. The window plays Player 1’s audio. Use the game’s multiplayer menu on each screen to connect. Closing the window saves each cartridge and resumes the original player.
 
 | Control | Player 1 | Player 2 | Player 3 | Player 4 |
 | --- | --- | --- | --- | --- |
@@ -810,7 +814,9 @@ Choose **File → New Link Cable Session…**. For Multi-Pak play, select two, t
 
 Each player has a battery save per ROM in Zaza’s usual Saves folder, named with the ROM hash and a suffix from `.link1.sav` through `.link4.sav`. On first use each slot starts from the ordinary battery save on disk if one exists. Later sessions resume the same player slots.
 
-For **Single-Pak** play, check **Single-Pak · download from Player 1** before choosing the player count. Open the host ROM once. The other GBAs start with empty cartridge slots, use Player 1’s BIOS selection, and wait for a download. Start the Single-Pak mode from Player 1’s in-game menu. Only Player 1 uses a cartridge save.
+For **Single-Pak** play on macOS, select **Single-Pak · download from Player 1** before choosing the player count. Open the host ROM once.
+
+On both platforms, the other GBAs start with empty cartridge slots, use Player 1’s BIOS selection, and wait for a download. Start the Single-Pak mode from Player 1’s in-game menu. Only Player 1 uses a cartridge save.
 
 For example, in *Kirby: Nightmare in Dream Land*, open a save file, choose **Sub-Games → Bomb Rally → Multiplayer**, and press **A** when the linked systems appear. Wait for the download, then choose the level on Player 1 to begin the round.
 

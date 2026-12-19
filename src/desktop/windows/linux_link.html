@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset=utf-8>
+<style>
+body{background:var(--background);color:var(--text);font:14px system-ui;margin:20px}
+h2{font-size:17px;margin:0 0 14px}
+label{display:flex;align-items:center;justify-content:space-between;margin:10px 0}
+select,button{font:inherit;padding:4px 10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--border)}
+th,p{color:var(--muted)}
+footer{text-align:right}
+</style>
+<h2>Local Link Cable</h2>
+<label>Players<select id="count" onchange="refresh()"><option>2</option><option>3</option><option>4</option></select></label>
+<label>Cartridges<select id="mode" onchange="refresh()">
+<option value="same">Same game for all players</option>
+<option value="choose">Choose other players’ ROMs…</option>
+<option value="single">Single-Pak download from Player 1</option>
+</select></label>
+<p id="hint"></p>
+<table>
+<thead><tr><th></th><th>Up / Left / Down / Right</th><th>A / B</th><th>L / R</th><th>Start / Select</th></tr></thead>
+<tbody>
+<tr><td>P1</td><td>Arrow keys</td><td>Z / X</td><td>A / S</td><td>Enter / Backspace</td></tr>
+<tr><td>P2</td><td>T / F / G / H</td><td>J / K</td><td>P / O</td><td>I / U</td></tr>
+<tr><td>P3</td><td>8 / 4 / 5 / 6</td><td>C / V</td><td>R / W</td><td>2 / 1</td></tr>
+<tr><td>P4</td><td>[ / ; / ' / \</td><td>N / M</td><td>, / .</td><td>= / -</td></tr>
+</tbody></table>
+<p>Each player has a separate save. Press Space to pause or Esc to return to your current game.</p>
+<footer><button onclick="document.title='cancel'">Cancel</button>
+<button id="start" autofocus onclick="document.title='link:'+JSON.stringify({count:Number(players.value),mode:mode.value})">Start Link Session</button></footer>
+<script>
+const players=document.getElementById('count'), mode=document.getElementById('mode');
+function refresh(){
+ document.querySelectorAll('tbody tr').forEach((row,i)=>row.hidden=i>=Number(players.value));
+ document.getElementById('hint').textContent={
+ same:'Each player starts a fresh copy of the current game.',
+ choose:'Player 1 uses the current game. Choose a GBA file for each other player.',
+ single:'Start a Single-Pak game on Player 1. The other systems wait for the download.'
+ }[mode.value];
+}
+refresh();
+</script>
