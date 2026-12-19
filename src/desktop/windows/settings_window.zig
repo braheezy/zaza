@@ -9,9 +9,9 @@ const Gamepad = @import("../gamepad.zig");
 const Keyboard = @import("keyboard_window.zig");
 const Config = @import("../desktop_config.zig");
 const objc = @import("objc");
-const Layouts = struct { defaults: []const u8, overrides: ?[]const u8 };
-
-const ControllerLayouts = struct { defaults: Gamepad.Layout.Masks, overrides: ?Gamepad.Layout.Masks };
+const Input = @import("input_settings.zig");
+const Layouts = Input.Layouts;
+const ControllerLayouts = Input.ControllerLayouts;
 const Web = @import("web_dialog.zig");
 fn Context(comptime Player: type) type {
     return struct {
@@ -105,13 +105,6 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     const parsed = try std.json.parseFromSlice(struct { appearance: []const u8, settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8, track_playtime: bool }, a, reply, .{});
     defer parsed.deinit();
     const after = parsed.value;
-    _ = try Keyboard.Bindings.decode(after.layouts.defaults);
-    const new_local = if (after.layouts.overrides) |encoded| try Keyboard.Bindings.decode(encoded) else null;
-    const next = after.controllers;
-    if (!(Gamepad.Layout{ .masks = next.defaults }).valid()) return error.InvalidControllerLayout;
-    if (next.overrides) |masks| {
-        if (!(Gamepad.Layout{ .masks = masks }).valid()) return error.InvalidControllerLayout;
-    }
     var changes: std.ArrayList(Prefs.Change) = .empty;
     if (!themes.contains(after.appearance)) return error.UnknownTheme;
     if (!std.mem.eql(u8, theme, after.appearance))
@@ -120,18 +113,7 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
         try changes.append(a, .{ .rom = null, .key = "track_playtime", .value = if (after.track_playtime) "1" else "0" });
     var new_launch = launch.*;
     try before.appendChanges(after.settings, rom, a, &changes, &new_launch);
-    if (!std.meta.eql(controllers.defaults, next.defaults)) {
-        try changes.append(a, .{ .rom = null, .key = "controller", .value = try std.json.Stringify.valueAlloc(a, next.defaults, .{}) });
-    }
-    if (rom != null and !std.meta.eql(controllers.overrides, next.overrides)) {
-        try changes.append(a, .{ .rom = rom, .key = "controller", .value = if (next.overrides) |masks| try std.json.Stringify.valueAlloc(a, masks, .{}) else null });
-    }
-    if (!std.mem.eql(u8, layouts.defaults, after.layouts.defaults)) {
-        try changes.append(a, .{ .rom = null, .key = "keyboard", .value = after.layouts.defaults });
-    }
-    if (rom != null and !std.meta.eql(local, new_local)) {
-        try changes.append(a, .{ .rom = rom, .key = "keyboard", .value = after.layouts.overrides });
-    }
+    try Input.appendChanges(a, rom, layouts, controllers, after.layouts, after.controllers, &changes);
     const route_changed = !std.mem.eql(u8, output_key, after.output_key);
     if (route_changed) {
         try changes.append(a, .{ .rom = null, .key = "audio_output", .value = if (after.output_key.len == 0) null else after.output_key });

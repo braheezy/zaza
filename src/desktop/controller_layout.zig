@@ -145,3 +145,13 @@ test "cheat button controller binding preserves old layouts and maps independent
     try std.testing.expectEqual(Button.a.mask(), held.buttons);
     try std.testing.expect(!layout.map(face(1)).cheat_button);
 }
+
+pub fn load(rom: ?[32]u8) ?Layout {
+    const value = @import("preferences.zig").user.get(rom, "controller") orelse return null;
+    return Layout.decode(value) catch null;
+}
+
+pub fn effective(rom: ?[32]u8) Layout {
+    if (rom != null) if (load(rom)) |local| return local;
+    return load(null) orelse .{};
+}

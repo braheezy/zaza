@@ -16,6 +16,8 @@ pub const Host = struct {
     termination_handler: c_ulong = 0,
     timer: c_uint = 0,
     shelf: bool = false,
+    controller_session: ?u32 = null,
+    last_physical: ?u64 = null,
     previous_buttons: u10 = 0,
     previous: ?O,
 
@@ -81,7 +83,21 @@ pub const Host = struct {
         const buttons = pad.sample();
         const pressed = buttons & ~self.previous_buttons;
         self.previous_buttons = buttons;
-        if (parent != self.window or gtk.api.gtk_window_is_active(self.window) == 0) return 1;
+        const focused = parent == self.window and gtk.api.gtk_window_is_active(self.window) != 0;
+        if (self.controller_session) |session| {
+            const held = if (focused) pad.physical.load(.acquire) else 0;
+            const connected = pad.connected.load(.acquire);
+            const state = @as(u64, held) | (@as(u64, @intFromBool(connected)) << 32) | (@as(u64, @intFromBool(focused)) << 33);
+            if (self.last_physical != state) {
+                var buffer: [256]u8 = undefined;
+                const name: ?[]const u8 = if (connected) "Linux game controller" else null;
+                const js = std.fmt.bufPrintZ(&buffer, "updateController({f})", .{std.json.fmt(.{ .session = session, .held = held, .focused = focused, .name = name, .apple = false }, .{})}) catch return 1;
+                self.evalPage(js);
+                self.last_physical = state;
+            }
+            return 1;
+        }
+        if (!focused) return 1;
         const Button = @import("libzaza").input.Button;
         inline for (comptime std.enums.values(Button)) |button| {
             if (pressed & button.mask() != 0) {

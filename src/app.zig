@@ -6,11 +6,15 @@ pub fn main(init: std.process.Init) !void {
     var args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     var options: cartridge.Options = .{};
     var volume: ?u8 = null;
+    var replay: ?[]const u8 = null;
     var audio_stats = false;
     var new_window = false;
     while (args.len != 0) {
         if (try options.take(&args)) continue;
-        if (@import("builtin").os.tag == .linux and std.mem.eql(u8, args[0], "--audio-stats")) {
+        if (@import("builtin").os.tag == .linux and std.mem.eql(u8, args[0], "--replay") and args.len >= 2) {
+            replay = args[1];
+            args = args[2..];
+        } else if (@import("builtin").os.tag == .linux and std.mem.eql(u8, args[0], "--audio-stats")) {
             audio_stats = true;
             args = args[1..];
         } else if (std.mem.eql(u8, args[0], "--new-window")) {
@@ -28,13 +32,13 @@ pub fn main(init: std.process.Init) !void {
     if (@import("builtin").os.tag == .linux) {
         const linux = @import("desktop/linux.zig");
         if (args.len == 1 and std.mem.eql(u8, args[0], "--settings")) return linux.settingsWindow(init);
-        if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-")) or (args.len == 0 and options.save.path != null)) {
-            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba]\n       zaza --settings\n", .{});
+        if ((replay != null and (args.len != 1 or options.save.path != null)) or args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-")) or (args.len == 0 and options.save.path != null)) {
+            std.debug.print("Usage: zaza [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba]\n       zaza --replay replay.zip game.gba\n       zaza --settings\n", .{});
             if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
             if (args.len == 0) std.debug.print("--save requires a game path. Each library game uses its own save.\n", .{});
             return error.InvalidArguments;
         }
-        return linux.play(init, options, if (args.len == 0) null else args[0], volume, audio_stats);
+        return linux.play(init, options, if (args.len == 0) null else args[0], volume, audio_stats, replay);
     }
     if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
         std.debug.print("Usage: zaza [--new-window] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip]\n", .{});

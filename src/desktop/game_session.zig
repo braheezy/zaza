@@ -22,6 +22,8 @@ boot: gba.Options,
 rom_hash: [32]u8,
 states: @import("../state/state_file.zig"),
 save: ?Battery.Session = null,
+clock_path: ?[]const u8 = null,
+saved_clock: ?gba.Rtc.Data = null,
 cheats: Cheats,
 cheat_path: []const u8,
 catalog_loaded: bool = false,
@@ -94,7 +96,56 @@ pub fn openBattery(self: *Session, arena: Allocator, io: std.Io, directory: []co
     return null;
 }
 
+pub fn openClock(self: *Session, allocator: Allocator, io: std.Io, reused: ?Battery.Session, use_wall_clock: bool, comptime localOffset: fn (std.Io) i64) !void {
+    const machine = self.machine;
+    if (machine.machine.bus.rtc) |*rtc| {
+        if (use_wall_clock) {
+            self.syncWallClock(io);
+            self.clock_path = if (reused orelse self.save) |file|
+                try std.fmt.allocPrint(allocator, "{s}.rtc", .{file.path})
+            else
+                try std.fs.path.join(allocator, &.{ self.states.directory, "clock.json" });
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, self.clock_path.?, allocator, .limited(512)) catch |err| switch (err) {
+                error.FileNotFound => null,
+                else => return err,
+            };
+            if (bytes) |data| {
+                const saved = try std.json.parseFromSliceLeaky(gba.Rtc.Data, allocator, data, .{});
+                if (saved.weekday_adjust >= 7) return error.InvalidClockData;
+                self.saved_clock = saved;
+                rtc.battery = saved;
+            } else rtc.battery.offset = localOffset(io);
+        }
+    }
+}
+
+pub fn syncWallClock(self: *Session, io: std.Io) void {
+    const machine = self.machine;
+    const rtc = &machine.machine.bus.rtc.?;
+    rtc.host_driven = true;
+    const ns = std.Io.Clock.real.now(io).nanoseconds;
+    if (rtc.setSeconds(@intCast(@divFloor(ns, std.time.ns_per_s)))) machine.machine.bus.requestInterrupt(1 << 13);
+    rtc.phase = @intCast(@divFloor(@mod(ns, std.time.ns_per_s) * (1 << 24), std.time.ns_per_s));
+}
+
 pub fn flush(self: *Session, io: std.Io) !void {
+    if (self.clock_path) |path| {
+        const battery = self.machine.machine.bus.rtc.?.battery;
+        if (self.saved_clock == null or !std.meta.eql(battery, self.saved_clock.?)) {
+            const dir = try std.Io.Dir.cwd().createDirPathOpen(io, std.fs.path.dirname(path) orelse ".", .{});
+            defer dir.close(io);
+            var file = try dir.createFileAtomic(io, std.fs.path.basename(path), .{ .replace = true });
+            defer file.deinit(io);
+            var buffer: [256]u8 = undefined;
+            var writer = file.file.writer(io, &buffer);
+            try std.json.Stringify.value(battery, .{}, &writer.interface);
+            try writer.interface.flush();
+            try file.file.sync(io);
+            try file.replace(io);
+            self.saved_clock = battery;
+        }
+    }
+
     if (self.save) |*file| try file.flush(io, self.machine.saveMemory());
 }
 
@@ -327,4 +378,43 @@ test "desktop session rewinds automatically until manual selection and branches 
     try session.runFrame(0, false);
     session.clearHistory();
     try std.testing.expect(!session.canRewind());
+}
+
+test "desktop session persists wall clock settings and ignores them for fixed time" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const offset = struct {
+        fn local(_: std.Io) i64 {
+            return -3600;
+        }
+    }.local;
+    const rom = &[_]u8{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 };
+    const startup: Startup = .{
+        .rom = rom,
+        .digest = imageHash(rom),
+        .preferences = null,
+        .options = .{ .rtc_enabled = true },
+        .paths = .{ .states = root, .cheats = root },
+    };
+    for (0..3) |pass| {
+        const session = try create(std.testing.allocator, a, io, startup);
+        defer session.deinit(io);
+        try session.openClock(a, io, null, pass != 2, offset);
+        const clock = &session.machine.machine.bus.rtc.?;
+        if (pass == 2) {
+            try std.testing.expect(session.clock_path == null and !clock.host_driven);
+        } else if (pass == 0) {
+            try std.testing.expectEqual(-3600, clock.battery.offset);
+            clock.battery.offset = 7200;
+            try session.flush(io);
+        } else {
+            try std.testing.expectEqual(7200, clock.battery.offset);
+            try std.testing.expect(clock.host_driven);
+        }
+    }
 }

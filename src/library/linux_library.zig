@@ -9,6 +9,7 @@ const Catalog = @import("catalog.zig");
 const shelf = @import("shelf.zig");
 const action = @import("library_action.zig");
 const cover = @import("library_cover.zig");
+const Last = @import("../desktop/last_session.zig");
 const Source = @import("library_archive.zig").Source;
 const Allocator = std.mem.Allocator;
 const gba = @import("libzaza");
@@ -17,6 +18,8 @@ pub const Game = struct {
     path: []const u8,
     rom: []const u8,
     hash: []const u8,
+    sources: []const Source = &.{},
+    resume_game: bool = false,
 };
 
 fn save(key: []const u8, value: ?[]const u8) !void {
@@ -34,9 +37,12 @@ fn source(a: Allocator, folder: []const u8, entry: index.Entry) !Source {
 fn launch(a: Allocator, io: std.Io, folder: []const u8, entries: []const index.Entry, base: usize, patches: []const usize) !Game {
     const cart = try source(a, folder, entries[base]);
     var rom: []const u8 = try cart.read(io, a, gba.max_rom_size);
+    const sources = try a.alloc(Source, patches.len + 1);
+    sources[0] = cart;
     var last = base;
-    for (patches) |i| {
+    for (patches, 1..) |i, position| {
         const patch = try source(a, folder, entries[i]);
+        sources[position] = patch;
         const data = try patch.read(io, std.heap.page_allocator, 64 * 1024 * 1024);
         defer std.heap.page_allocator.free(data);
         rom = try @import("../desktop/last_session.zig").applyPatch(a, rom, data);
@@ -44,10 +50,15 @@ fn launch(a: Allocator, io: std.Io, folder: []const u8, entries: []const index.E
     }
     try gba.validateRom(rom);
     if (patches.len != 0) try save(try keyFor(a, "base", entries[patches[0]]), entries[base].content_hash);
-    return .{ .path = try a.dupe(u8, entries[last].path), .rom = rom, .hash = try a.dupe(u8, entries[last].content_hash) };
+    for (sources) |*item| {
+        if (item.member) |member| item.member = try a.dupe(u8, member);
+    }
+    const primary = if (patches.len > 0) patches[0] else base;
+    return .{ .path = try a.dupe(u8, entries[last].path), .rom = rom, .hash = try a.dupe(u8, entries[primary].content_hash), .sources = sources };
 }
 
 const Art = struct {
+    root: []const u8,
     web: gtk.Object,
     catalog: Catalog,
     entries: []const index.Entry,
@@ -69,6 +80,10 @@ const Art = struct {
         if (row >= self.entries.len) return error.InvalidAddress;
         const e = self.entries[row];
         const key = route[slash + 1 ..];
+        if (e.can_continue and std.mem.eql(u8, key, "session")) {
+            const path = try Last.gamePath(a, self.root, e.content_hash, .png);
+            return .{ .mime = "image/png", .data = try std.Io.Dir.cwd().readFileAlloc(self.io, path, a, .limited(256 * 1024)) };
+        }
         const src: Source = if (std.mem.startsWith(u8, key, "cover-")) blk: {
             const i = try std.fmt.parseInt(usize, key[6..], 10);
             if (i >= e.cover_images.len) return error.MissingArt;
@@ -165,8 +180,10 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
             try save("library_folder", try std.fmt.allocPrint(temp, "{x}", .{folder}));
             remember = false;
         }
+        const sessions = try Last.games(temp, io, root);
         const totals = try @import("playtime.zig").load(temp, io, root);
         for (entries) |*entry| {
+            entry.can_continue = sessions.contains(entry.content_hash);
             entry.favorite = Prefs.user.number(null, try keyFor(temp, "favorite", entry.*)) == 1;
             entry.last_played = std.fmt.parseInt(i64, Prefs.user.get(null, try keyFor(temp, "played", entry.*)) orelse "0", 10) catch 0;
             entry.playtime_ms = totals.get(entry.content_hash) orelse 0;
@@ -180,7 +197,7 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
                 if (id > 0 and id <= entry.cover_images.len) entry.chosen_cover = id - 1;
             }
         }
-        Art.current = .{ .web = host.web, .catalog = catalog, .io = io, .entries = entries };
+        Art.current = .{ .root = root, .web = host.web, .catalog = catalog, .io = io, .entries = entries };
         defer Art.current = null;
         var selecting: ?usize = null;
         var order: action.PatchOrder = .{};
@@ -274,10 +291,12 @@ pub fn choose(a: Allocator, io: std.Io, root: []const u8) !?Game {
                 }
                 base = entry.base_row.?;
             } else if (selecting == null) order.len = 0;
-            return launch(a, io, folder, entries, base, order.rows[0..order.len]) catch |err| {
+            var game = launch(a, io, folder, entries, base, order.rows[0..order.len]) catch |err| {
                 try Settings.showError(err);
                 continue;
             };
+            game.resume_game = act == .continue_game;
+            return game;
         }
     }
 }

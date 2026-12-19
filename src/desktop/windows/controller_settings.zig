@@ -7,15 +7,8 @@ const Id = objc.objc.Id;
 const send = objc.objc.msgSend;
 const string = objc.foundation.String.stringWithUTF8String;
 
-pub fn load(rom: ?[32]u8) ?Layout {
-    const value = @import("../preferences.zig").user.get(rom, "controller") orelse return null;
-    return Layout.decode(value) catch null;
-}
-
-pub fn effective(rom: ?[32]u8) Layout {
-    if (rom != null) if (load(rom)) |local| return local;
-    return load(null) orelse .{};
-}
+pub const load = Layout.load;
+pub const effective = Layout.effective;
 
 pub const Live = struct {
     pad: *const Gamepad,

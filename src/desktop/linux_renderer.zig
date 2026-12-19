@@ -3,14 +3,24 @@ const gpu = @import("mach").gpu;
 const video = @import("libzaza").video;
 const Viewport = @import("viewport.zig");
 const Renderer = @This();
-const size = gpu.Extent3D{ .width = video.width, .height = video.height };
+const Settings = @import("scoped_settings.zig");
+const Filter = @import("../media/processed_screenshot.zig").Filter;
+const Mmpx = @import("../media/mmpx.zig");
+pub const Enlarged = struct {
+    image: Mmpx.Frame,
+    pixels: [video.height * 2][video.width * 2][4]u8,
+};
+
+enhanced: ?*Enlarged,
+settings: Settings,
 texture: *gpu.Texture,
 bind_group: *gpu.BindGroup,
 pipeline: *gpu.RenderPipeline,
 
-pub fn init(device: *gpu.Device, format: gpu.Texture.Format) Renderer {
+pub fn init(device: *gpu.Device, format: gpu.Texture.Format, settings: Settings, enhanced: ?*Enlarged) Renderer {
+    const scale: u32 = if (enhanced == null) 1 else 2;
     const texture = device.createTexture(&.{
-        .size = size,
+        .size = .{ .width = @intCast(video.width * scale), .height = @intCast(video.height * scale) },
         .format = .rgba8_unorm,
         .usage = .{ .copy_dst = true, .texture_binding = true },
     });
@@ -36,7 +46,7 @@ pub fn init(device: *gpu.Device, format: gpu.Texture.Format) Renderer {
         .bind_group_layouts = &.{bind_layout},
     }));
     defer layout.release();
-    const shader = device.createShaderModuleWGSL("linux.wgsl", @embedFile("linux.wgsl"));
+    const shader = device.createShaderModuleWGSL("framebuffer.wgsl", @embedFile("framebuffer.wgsl"));
     defer shader.release();
     const fragment = gpu.FragmentState.init(.{
         .module = shader,
@@ -49,7 +59,7 @@ pub fn init(device: *gpu.Device, format: gpu.Texture.Format) Renderer {
         .fragment = &fragment,
     });
 
-    return .{ .pipeline = pipeline, .texture = texture, .bind_group = bind_group };
+    return .{ .settings = settings, .enhanced = enhanced, .pipeline = pipeline, .texture = texture, .bind_group = bind_group };
 }
 
 pub fn deinit(self: Renderer) void {
@@ -58,27 +68,62 @@ pub fn deinit(self: Renderer) void {
     self.texture.release();
 }
 
-pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, fractional: bool) void {
+const Fps = @import("fps.zig");
+const Overlay = struct { meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, notice: ?Fps.StateNotice };
+
+pub fn draw(self: Renderer, window: anytype, frame: *const video.Frame, affine: ?*const video.AffineFrame, overlay: Overlay) void {
     const target = window.swap_chain.getCurrentTextureView() orelse return;
     defer target.release();
     var pixels: [video.height][video.width][4]u8 = undefined;
-    for (&pixels, frame) |*row, *source| {
-        for (row, source) |*dst, rgb| dst.* = .{ rgb.red, rgb.green, rgb.blue, 255 };
+    const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, self.settings.effective(.scaling) != 0);
+    const selected: Filter = @enumFromInt(self.settings.effective(.filtering));
+    const filter = selected.atViewport(view.width, view.height);
+    var sharpened: video.Frame = undefined;
+    const source = @import("../media/sharpness.zig").apply(frame, self.settings.effective(.sharpness), &sharpened);
+    for (&pixels, source) |*row, *source_row| {
+        for (row, source_row) |*dst, rgb| dst.* = .{ rgb.red, rgb.green, rgb.blue, 255 };
     }
-    window.queue.writeTexture(&.{ .texture = self.texture }, &.{ .bytes_per_row = video.width * 4, .rows_per_image = video.height }, &size, std.mem.asBytes(&pixels));
+    if (overlay.meters) |meters| meters.draw(&pixels);
+    if (overlay.fps) |fps| fps.draw(&pixels);
+    overlay.capture.draw(&pixels, overlay.fps != null);
+    if (overlay.notice) |notice| notice.draw(&pixels, 28);
+    if (self.enhanced) |out| {
+        if (filter == .mmpx) Mmpx.magnify(source, &out.image);
+        for (&out.pixels, 0..) |*row, y| {
+            for (row, 0..) |*dst, x| {
+                const raw = source[y / 2][x / 2];
+                const pixel = pixels[y / 2][x / 2];
+                if (pixel[0] != raw.red or pixel[1] != raw.green or pixel[2] != raw.blue) {
+                    dst.* = pixel;
+                    continue;
+                }
+                const rgb = if (filter == .mmpx) out.image[y][x] else if (affine) |samples| samples.pixel(x, y, frame[y / 2][x / 2], raw) else raw;
+                dst.* = .{ rgb.red, rgb.green, rgb.blue, 255 };
+            }
+        }
+        upload(window.queue, self.texture, &out.pixels);
+    } else upload(window.queue, self.texture, &pixels);
     const encoder = window.device.createCommandEncoder(null);
     defer encoder.release();
     const pass = encoder.beginRenderPass(&gpu.RenderPassDescriptor.init(.{
         .color_attachments = &.{.{ .view = target, .clear_value = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .load_op = .clear, .store_op = .store }},
     }));
     defer pass.release();
-    const view = Viewport.fit(window.framebuffer_width, window.framebuffer_height, fractional);
+
     pass.setViewport(view.x, view.y, view.width, view.height, 0, 1);
     pass.setPipeline(self.pipeline);
     pass.setBindGroup(0, self.bind_group, &.{});
-    pass.draw(3, 1, 0, 0);
+    const bicubic: u32 = @intFromBool(filter == .bicubic);
+    const grid = @import("../media/processed_screenshot.zig").gridStrength(view.width, view.height, self.settings.effective(.pixel_grid));
+    pass.draw(3, 1, 0, self.settings.effective(.profile) | (bicubic << 2) | (grid << 3));
     pass.end();
     const command = encoder.finish(null);
     defer command.release();
     window.queue.submit(&.{command});
+}
+
+fn upload(queue: anytype, texture: *gpu.Texture, pixels: anytype) void {
+    const width = pixels[0].len;
+    const height = pixels.len;
+    queue.writeTexture(&.{ .texture = texture }, &.{ .bytes_per_row = width * 4, .rows_per_image = height }, &.{ .width = width, .height = height }, std.mem.asBytes(pixels));
 }

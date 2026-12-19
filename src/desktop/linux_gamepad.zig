@@ -3,6 +3,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const input = @import("libzaza").input;
+const Layout = @import("controller_layout.zig");
 const Gamepad = @This();
 
 const Event = extern struct { time: u32, value: i16, kind: u8, number: u8 };
@@ -11,14 +12,16 @@ const Buttons = [512]u16;
 fd: ?linux.fd_t = null,
 axes: Axes = undefined,
 buttons: Buttons = undefined,
-held: input.Buttons = 0,
+held: u32 = 0,
+triggers: u32 = 0,
 stick: input.Buttons = 0,
 hat: input.Buttons = 0,
 
 /// Like the macOS controller callbacks, publish a single coherent sample.
 /// Only the worker touches the device, including during hotplug and removal.
 pub const Listener = struct {
-    buttons: std.atomic.Value(u16) = .init(0),
+    physical: std.atomic.Value(u32) = .init(0),
+    connected: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
     stop_fd: linux.fd_t = undefined,
 
@@ -40,16 +43,17 @@ pub const Listener = struct {
     }
 
     pub fn sample(self: *const Listener) input.Buttons {
-        return @intCast(self.buttons.load(.acquire));
+        return (Layout{}).map(self.physical.load(.acquire)).buttons;
     }
 
     fn listen(self: *Listener, stop: linux.fd_t) void {
         defer _ = linux.close(stop);
         var pad: Gamepad = .{};
         defer pad.close();
-        defer self.buttons.store(0, .release);
+        defer self.physical.store(0, .release);
         while (true) {
             if (pad.fd == null) pad.connect();
+            self.connected.store(pad.fd != null, .release);
             if (!self.wait(stop, &pad)) return;
         }
     }
@@ -68,7 +72,7 @@ pub const Listener = struct {
         if (fds[0].revents != 0) return false;
         if (fds[1].revents != 0) {
             if (fds[1].revents & linux.POLL.IN != 0) pad.read() else pad.close();
-            self.buttons.store(pad.held | pad.stick | pad.hat, .release);
+            self.physical.store(pad.held | pad.triggers | Layout.directionBits(pad.stick, true) | Layout.directionBits(pad.hat, false), .release);
         }
         return true;
     }
@@ -113,24 +117,28 @@ fn update(self: *Gamepad, event: Event) void {
     // Initial state events have bit 7 set.
     switch (event.kind & 0x7f) {
         1 => {
-            const button: input.Button = switch (self.buttons[event.number]) {
-                0x130 => .a, // BTN_SOUTH
-                0x131 => .b, // BTN_EAST
-                0x136 => .l,
-                0x137 => .r,
-                0x13a => .select,
-                0x13b => .start,
-                0x220 => .up,
-                0x221 => .down,
-                0x222 => .left,
-                0x223 => .right,
+            const mask = switch (self.buttons[event.number]) {
+                0x130 => Layout.face(1), // South
+                0x131 => Layout.face(2), // East
+                0x133 => Layout.face(3), // North
+                0x134 => Layout.face(4), // West
+                0x136...0x13e => |code| Layout.face(code - 0x136 + 5),
+                0x220 => Layout.directionBits(input.Button.up.mask(), false),
+                0x221 => Layout.directionBits(input.Button.down.mask(), false),
+                0x222 => Layout.directionBits(input.Button.left.mask(), false),
+                0x223 => Layout.directionBits(input.Button.right.mask(), false),
                 else => return,
             };
-            if (event.value != 0) self.held |= button.mask() else self.held &= ~button.mask();
+            if (event.value != 0) self.held |= mask else self.held &= ~mask;
         },
         2 => {
             if (event.number >= self.axes.len) return;
             const axis = self.axes[event.number];
+            if (axis == 2 or axis == 5) {
+                const mask = Layout.face(if (axis == 2) 7 else 8);
+                if (event.value > 0) self.triggers |= mask else self.triggers &= ~mask;
+                return;
+            }
             const bits = switch (axis) {
                 0, 1 => &self.stick,
                 16, 17 => &self.hat,
@@ -184,4 +192,17 @@ test "Linux gamepad listener publishes input, clears it on unplug and accepts a 
     }
     _ = linux.close(stop[1]);
     try std.testing.expect(!listener.wait(stop[0], &pad));
+}
+
+test "Linux gamepad maps trigger axes and left stick click to shortcuts" {
+    var pad: Gamepad = .{};
+    pad.axes[1] = 2;
+    pad.axes[2] = 5;
+    pad.buttons[0] = 0x13d;
+    pad.update(.{ .time = 0, .value = 32767, .kind = 2, .number = 1 });
+    pad.update(.{ .time = 0, .value = 32767, .kind = 2, .number = 2 });
+    pad.update(.{ .time = 0, .value = 1, .kind = 1, .number = 0 });
+    const state = (Layout{}).map(pad.held | pad.triggers);
+    try std.testing.expect(state.fast and state.save);
+    try std.testing.expect(state.load);
 }

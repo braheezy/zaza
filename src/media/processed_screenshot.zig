@@ -28,6 +28,51 @@ sampling: Sampling,
 profile: u32,
 pixel_grid: u32,
 
+pub const Options = struct {
+    width: f32,
+    height: f32,
+    filter: Filter,
+    profile: u32,
+    pixel_grid: u32,
+    sharpness: u8,
+};
+
+pub fn write(allocator: std.mem.Allocator, io: std.Io, path: []const u8, frame: *const video.Frame, affine: ?*const video.AffineFrame, options: Options) !void {
+    const filter = options.filter;
+    var sharpened: video.Frame = undefined;
+    const source = @import("sharpness.zig").apply(frame, options.sharpness, &sharpened);
+    const enlarged = if (filter == .mmpx or affine != null) try allocator.create(Mmpx.Frame) else null;
+    defer if (enlarged) |pixels| allocator.destroy(pixels);
+    const image: Image = .{
+        .frame = source,
+        .affine = if (affine != null) enlarged else null,
+        .width = @intFromFloat(@round(options.width)),
+        .height = @intFromFloat(@round(options.height)),
+        .viewport_width = options.width,
+        .viewport_height = options.height,
+        .pixel_grid = options.pixel_grid,
+        .profile = options.profile,
+        .sampling = switch (filter) {
+            .nearest => .nearest,
+            .bicubic => .bicubic,
+            .mmpx => .{ .mmpx = enlarged.? },
+        },
+    };
+    if (image.width == 0 or image.height == 0) return error.EmptyViewport;
+    if (affine) |samples| {
+        for (enlarged.?, 0..) |*line, y| {
+            for (line, 0..) |*pixel, x| pixel.* = samples.pixel(x, y, frame[y / 2][x / 2], source[y / 2][x / 2]);
+        }
+    } else if (enlarged) |pixels| Mmpx.magnify(source, pixels);
+    var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer file.deinit(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.file.writer(io, &buffer);
+    try @import("png.zig").writeRows(&writer.interface, allocator, image);
+    try writer.interface.flush();
+    try file.replace(io);
+}
+
 const Axis = struct {
     indices: [4]usize,
     weights: [4]f32,

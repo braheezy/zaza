@@ -15,6 +15,11 @@ const Session = @import("game_session.zig");
 const GameplayInput = @import("gameplay_input.zig");
 const LinuxWeb = @import("windows/linux_web.zig");
 const Playtime = @import("../library/playtime.zig");
+const Last = @import("last_session.zig");
+const Layout = @import("controller_layout.zig");
+const Replay = @import("shared_replay.zig");
+const Capture = @import("linux_capture.zig");
+const Fps = @import("fps.zig");
 const Modules = mach.Modules(.{ mach.Core, App });
 
 fn openAudio(playback: *Playback, allocator: std.mem.Allocator, settings: AudioSettings) ?*Playback {
@@ -33,10 +38,15 @@ fn loadPreferences(init: std.process.Init) !void {
 pub fn settingsWindow(init: std.process.Init) !void {
     try loadPreferences(init);
     defer init.gpa.free(Prefs.user.text);
+    var pad: @import("linux_gamepad.zig").Listener = .{};
+    try pad.start();
+    defer pad.close();
+    LinuxWeb.gamepad = &pad;
+    defer LinuxWeb.gamepad = null;
     try Menu.edit();
 }
 
-pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !void {
     try loadPreferences(init);
     defer init.gpa.free(Prefs.user.text);
     const arena = init.arena.allocator();
@@ -48,7 +58,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
         defer pool.deinit();
         const a = pool.allocator();
         const game: Library.Game = if (direct) |file| .{ .path = file, .rom = try cartridge.loadRom(init.io, a, file), .hash = "" } else try Library.choose(a, init.io, root) orelse return;
-        const back = runGame(init, a, root, options, game, volume, audio_stats) catch |err| {
+        const back = runGame(init, a, root, options, game, volume, audio_stats, replay) catch |err| {
             if (direct != null) return err;
             try Menu.showError(err);
             continue;
@@ -70,11 +80,11 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
     }
 }
 
-fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool) !bool {
+fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?[]const u8) !bool {
     const path = game.path;
     const rom = game.rom;
     const digest = Session.imageHash(rom);
-    const settings = Settings.load(digest);
+    var settings = Settings.load(digest);
     const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
     // Playback must stay at a stable address for the entire callback lifetime.
@@ -95,26 +105,54 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         },
     });
     defer session.deinit(init.io);
-    const saves = try std.fs.path.join(arena, &.{ root, "saves" });
-    _ = try session.openBattery(arena, init.io, saves, options.save.path, null);
-    if (std.Io.Dir.cwd().access(init.io, session.cheat_path, .{})) |_| {
-        try session.loadCheats(init.io, null);
-    } else |err| if (err != error.FileNotFound) return err;
-    try session.setRunAhead(settings.effective(.run_ahead) == 1);
+    var viewer: ?Replay.Player = null;
+    var paused = false;
+    if (replay) |file| {
+        const bundle = try Replay.Bundle.open(arena, init.io, file);
+        viewer = try Replay.Player.init(arena, bundle, rom, session.boot);
+        if (bundle.manifest.display) |display| try display.apply(&settings);
+    } else {
+        const saves = try std.fs.path.join(arena, &.{ root, "saves" });
+        _ = try session.openBattery(arena, init.io, saves, options.save.path, null);
+        try session.openClock(arena, init.io, null, options.rtc_start == null, localOffset);
+        if (std.Io.Dir.cwd().access(init.io, session.cheat_path, .{})) |_| {
+            try session.loadCheats(init.io, null);
+        } else |err| if (err != error.FileNotFound) return err;
+        if (game.resume_game) {
+            const checkpoint = try Last.readPath(arena, init.io, try Last.gamePath(arena, root, game.hash, .zaza));
+            try checkpoint.restore(init.gpa, session.states, session.machine, if (session.save) |save| save.exists else false);
+            session.speed = checkpoint.meta.speed;
+            paused = checkpoint.meta.paused;
+        }
+        try session.setRunAhead(settings.effective(.run_ahead) == 1);
+    }
     var modules: Modules = undefined;
     try modules.init(arena, init.io);
     defer modules.deinit(arena);
     const app = &modules.mods.app;
+    const mmpx = settings.effective(.filtering) == @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx);
+    const affine = settings.effective(.affine_2x) != 0 and !mmpx;
     app.* = .{
+        .enhanced = null,
+        .affine = null,
         .session = session,
+        .viewer = viewer,
+        .paused = paused,
+        .capture = try Capture.init(arena, root, game, session, settings),
+        .launch = .fromFlag(volume),
+        .mix = settings.playback(.fromFlag(volume)),
+        .pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0,
         .settings = settings,
         .config = config,
         .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0),
     };
+    defer if (app.enhanced) |buffer| init.gpa.destroy(buffer);
+    defer if (app.affine) |buffer| init.gpa.destroy(buffer);
+    if (mmpx or affine) app.enhanced = try init.gpa.create(Renderer.Enlarged);
+    if (affine) app.affine = try init.gpa.create(gba.video.AffineFrame);
     if (opening) |*task| {
         app.audio = task.await(init.io);
         opening = null;
-        if (app.audio) |audio| session.machine.setAudioCapture(&audio.capture);
     }
     defer if (app.audio) |audio| {
         audio.deinit();
@@ -126,20 +164,57 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
             });
         }
     };
+    defer app.capture.close(init.io);
     modules.get(.app).run(.main);
-    try session.flush(init.io);
-    if (game.hash.len == 40 and Prefs.user.trackPlaytime()) try app.playtime.flush(init.io, root, game.hash[0..40]);
     if (app.failure) |err| return err;
+    if (app.faulted) return true;
+    if (replay != null) return false;
+    try session.flush(init.io);
+    try app.capture.stop(init.io);
+    if (game.sources.len > 0) {
+        const last = game.sources.len - 1;
+        var startup = options;
+        startup.save.kind = session.machine.saveMemory().kind;
+        const cartridge_source = try Last.Cartridge.capture(arena, init.io, game.sources[0..last], game.sources[last], startup);
+        try Last.writeGame(init.gpa, init.io, root, game.hash, .{
+            .cartridge = cartridge_source,
+            .paused = app.paused,
+            .speed = session.speed,
+            .battery_digest = Last.batteryDigest(session.machine, if (session.save) |save| save.exists else false),
+        }, session.states, session.machine, false);
+    }
+    if (game.hash.len == 40 and Prefs.user.trackPlaytime()) try app.playtime.flush(init.io, root, game.hash[0..40]);
     return app.back;
 }
 
-const Command = enum { menu, cancel, toggle_pause, save_state, load_state, states, cheats, toggle_mute, library, restart_game, stop_game };
+// Linux libc extends struct tm with the local UTC offset and time zone name.
+const LocalTime = extern struct { calendar: [9]c_int, offset: c_long, zone: ?[*:0]const u8 };
+extern "c" fn localtime_r(seconds: *const std.c.time_t, result: *LocalTime) ?*LocalTime;
+
+fn localOffset(io: std.Io) i64 {
+    const now: std.c.time_t = @intCast(std.Io.Clock.real.now(io).toSeconds());
+    var result: LocalTime = undefined;
+    return if (localtime_r(&now, &result)) |local| local.offset else 0;
+}
+
+const Command = enum { settings, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
     back: bool = false,
+    faulted: bool = false,
     playtime: Playtime.Timer = .{},
     session: *Session,
+    viewer: ?Replay.Player,
+    capture: Capture,
+    mix: AudioSettings,
+    launch: Settings.Launch,
+    pause_unfocused: bool,
+    fps: Fps = .{},
+    meters: bool = false,
+    viewport: @import("viewport.zig") = .{ .x = 0, .y = 0, .width = gba.video.width, .height = gba.video.height },
+    notice: Fps.StateNotice.Timer = .{},
+    slot: usize = 0,
     paused: bool = false,
     settings: Settings,
     config: Config,
@@ -147,6 +222,8 @@ const App = struct {
     failure: ?anyerror = null,
     audio: ?*Playback = null,
     renderer: ?Renderer = null,
+    enhanced: ?*Renderer.Enlarged,
+    affine: ?*gba.video.AffineFrame,
     frame: gba.video.Frame = undefined,
     pub fn main(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) void {
         app.run(core, mod, cm, io) catch |err| {
@@ -158,7 +235,7 @@ const App = struct {
         defer core.deinit() catch {};
         const window = try core.windows.new(.{ .title = app.title, .vsync_mode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput, .width = 960, .height = 640, .on_render = mod.id.render });
         defer if (app.renderer) |r| r.deinit();
-        const bindings = Keyboard.effective(app.session.rom_hash);
+        var bindings = Keyboard.effective(app.session.rom_hash);
         var keys: GameplayInput = .{};
         var pad: @import("linux_gamepad.zig").Listener = .{};
         pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
@@ -166,9 +243,13 @@ const App = struct {
         LinuxWeb.gamepad = &pad;
         defer LinuxWeb.gamepad = null;
         const session = app.session;
+        const machine = if (app.viewer) |viewer| viewer.machine else session.machine;
         var fast_key: ?Config.Key = null;
         var rewind_key: ?Config.Key = null;
         var shown_speed: ?Config.Speed = .normal;
+        var layout = Layout.effective(session.rom_hash);
+        var gestures: @import("controller_gestures.zig") = .{};
+        var controller_rewind = false;
         var focused = true;
         // The first tick also creates the window and Vulkan pipeline. Allow one
         // extra frame of catch-up so audio can prime without a sleep between
@@ -176,6 +257,7 @@ const App = struct {
         var starting = app.audio != null;
         var deadline = std.Io.Clock.awake.now(io).nanoseconds;
         while (true) {
+            app.slot = 0;
             var cmd: ?Command = null;
             var step = false;
             var redraw_strip = false;
@@ -189,10 +271,12 @@ const App = struct {
                     fast_key = null;
                     rewind_key = null;
                     session.finishRewind();
+                    controller_rewind = false;
+                    gestures = .{ .mode = .wait_for_release };
                 },
                 .key_press, .key_release, .key_repeat => |key| {
                     const pressed = event == .key_press;
-                    if (pressed and key.key == .escape) return;
+
                     const physical: Config.Key = switch (key.key) {
                         inline else => |k| @field(Config.Key, @tagName(k)),
                     };
@@ -203,6 +287,7 @@ const App = struct {
                             session.finishRewind();
                         }
                     }
+                    if (controller_rewind) continue;
                     if (rewind_key != null) {
                         if (event != .key_release and (physical == .left or physical == .right)) {
                             redraw_strip = session.moveRewind(if (physical == .left) .older else .newer) or redraw_strip;
@@ -213,6 +298,15 @@ const App = struct {
                     if (pressed) {
                         const mods = key.mods;
                         if (app.config.action(physical, .{ .ctrl = mods.control, .shift = mods.shift, .alt = mods.alt, .meta = mods.super })) |action| switch (action) {
+                            .quit => return,
+                            .showFps => {
+                                app.config.show_fps = !app.config.show_fps;
+                                continue;
+                            },
+                            .recordSession => {
+                                cmd = .record;
+                                continue;
+                            },
                             .fastForward => {
                                 fast_key = physical;
                                 continue;
@@ -221,14 +315,23 @@ const App = struct {
                                 if (cmd == null and session.canRewind()) {
                                     keys = .{};
                                     step = false;
+                                    try app.capture.stop(io);
                                     rewind_key = physical;
                                     session.beginRewind(std.Io.Clock.awake.now(io).nanoseconds);
                                     redraw_strip = true;
                                 }
                                 continue;
                             },
-                            else => {},
                         };
+                        if (mods.control and physical == .m) {
+                            app.meters = !app.meters;
+                            continue;
+                        }
+                        if (mods.control and (physical == .one or physical == .two or physical == .three)) {
+                            app.slot = if (physical == .one) 1 else if (physical == .two) 2 else 3;
+                            cmd = if (mods.shift) .save_state else .load_state;
+                            continue;
+                        }
                     }
                     if (bindings.button(physical)) |button| {
                         if (pressed) keys.buttons.press(button) else keys.buttons.release(button);
@@ -237,9 +340,16 @@ const App = struct {
                     } else if (bindings.optional_keys[2] == physical) {
                         keys.cheat_held = pressed;
                         if (pressed) keys.cheat_pending = true;
+                    } else if (physical == .left_bracket) {
+                        keys.gyro_left = pressed;
+                    } else if (physical == .right_bracket) {
+                        keys.gyro_right = pressed;
                     } else if (pressed) switch (physical) {
                         .f1 => cmd = .menu,
                         .f2 => session.speed = session.speed.cycleFastForward(),
+                        .f4 => session.speed = if (session.speed == .half) .normal else .half,
+                        .f11 => cmd = .report,
+                        .f12 => cmd = if (key.mods.shift) .processed else .screenshot,
                         .f5 => cmd = .save_state,
                         .f8 => cmd = .load_state,
                         .f6 => cmd = .states,
@@ -252,6 +362,31 @@ const App = struct {
                 },
                 else => {},
             };
+            const physical = if (focused) pad.physical.load(.acquire) else 0;
+            const state = layout.map(physical);
+            const gesture = gestures.sample(state, std.Io.Clock.awake.now(io).nanoseconds);
+            if (rewind_key == null and cmd == null) switch (gesture.action) {
+                .none => {},
+                .save => cmd = .save_state,
+                .load => cmd = .load_state,
+                .library => cmd = .library,
+                .quick_menu => cmd = .menu,
+                .begin => if (session.canRewind()) {
+                    try app.capture.stop(io);
+                    keys = .{};
+                    controller_rewind = true;
+                    session.beginRewind(null);
+                    redraw_strip = true;
+                },
+                .older, .newer => if (controller_rewind) {
+                    redraw_strip = session.moveRewind(if (gesture.action == .older) .older else .newer);
+                },
+                .finish => if (controller_rewind) {
+                    controller_rewind = false;
+                    session.finishRewind();
+                },
+            };
+            if (app.viewer != null and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
             if (cmd) |command| {
                 fast_key = null;
                 keys = .{};
@@ -265,48 +400,88 @@ const App = struct {
                     break :blk false;
                 };
                 if (done) return;
+                bindings = Keyboard.effective(session.rom_hash);
+                layout = Layout.effective(session.rom_hash);
+                const mode: mach.Core.VSyncMode = if (app.settings.effective(.vsync) == 1) .triple else .none_max_throughput;
+                if (core.windows.get(window, .vsync_mode) != mode) core.windows.set(window, .vsync_mode, mode);
                 if (!app.paused) if (app.audio) |audio| {
                     audio.player.play() catch {};
                 };
                 deadline = std.Io.Clock.awake.now(io).nanoseconds;
             }
-            const rewinding = rewind_key != null;
-            const speed = session.speed.effective(fast_key != null, app.paused or rewinding);
+            const rewinding = rewind_key != null or controller_rewind;
+            const paused = app.paused or (!focused and app.pause_unfocused);
+            const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
             if (!rewinding and speed != shown_speed) {
                 try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
                 shown_speed = speed;
             }
             if (app.audio) |audio| {
-                const rate = if (rewinding) 0 else speed.audioRate();
+                const rate = if (rewinding or paused) 0 else speed.audioRate();
                 audio.buffer.setSourceRate(rate);
-                session.machine.setAudioCapture(if (rate == 0) null else &audio.capture);
+                audio.capture.peaks = if (app.meters) @splat(0) else null;
+                machine.setAudioCapture(if (rate == 0) null else &audio.capture);
             }
+            if (app.affine) |samples| samples.rows = .initEmpty();
             if (rewinding) {
                 if (session.advanceRewind(std.Io.Clock.awake.now(io).nanoseconds) or redraw_strip) {
-                    try session.machine.snapshotFrame(&app.frame);
+                    try machine.snapshotFrame(&app.frame);
                     _ = session.history.drawStrip(&app.frame);
                     try core.fmtTitle(window, "{s} · Rewind {d}/{d}", .{ app.title, session.history.cursor.? + 1, session.history.count + 1 });
                     shown_speed = null;
                 }
             } else {
-                const controller: GameplayInput.Pad = .{ .buttons = if (focused) pad.sample() else 0 };
-                if (!app.paused or step) {
-                    for (0..speed.framesPerTick()) |_| {
-                        try session.runFrame(keys.sample(controller), keys.sampleCheatButton(controller));
+                const controller: GameplayInput.Pad = if (gesture.capture_input or cmd != null) .{} else .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
+                if (!paused or step) {
+                    if (session.clock_path != null and app.capture.recording == null) session.syncWallClock(io);
+                    const predict = !paused and speed == .normal and session.run_ahead != null;
+                    for (0..speed.framesPerTick()) |index| {
+                        machine.machine.affine_output = if (!predict and index + 1 == speed.framesPerTick()) app.affine else null;
+                        defer machine.machine.affine_output = null;
+                        if (app.viewer) |*viewer| {
+                            if (!try viewer.next()) {
+                                std.log.info("Replay verified after {d} frames", .{viewer.frame});
+                                return;
+                            }
+                        } else {
+                            if (machine.machine.bus.gyro) |*gyro| {
+                                const rate = @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28;
+                                if (gyro.rate != rate) {
+                                    gyro.rate = rate;
+                                    if (app.capture.recording) |*rec| rec.pending_gyro = rate;
+                                }
+                            }
+                            const buttons = keys.sample(controller);
+                            const cheat = keys.sampleCheatButton(controller);
+                            session.runFrame(buttons, cheat) catch |err| {
+                                try app.recover(io, err);
+                                if (app.faulted) return;
+                                break;
+                            };
+                            if (app.capture.recording) |*rec| rec.frame(io, buttons, cheat, session.cheats.active, machine.machine.bus.serial.selection()) catch |err| {
+                                std.log.err("Input recording failed ({s})", .{@errorName(err)});
+                                app.capture.close(io);
+                                app.capture.indicator.set(.failed);
+                            };
+                        }
                         if (app.audio) |audio| {
-                            if (speed.audioRate() != 0) audio.publish();
+                            if (!paused and speed.audioRate() != 0) audio.publish();
                         }
                     }
                 }
-                if (!app.paused and speed == .normal and session.run_ahead != null) {
+                if (!paused and speed == .normal and session.run_ahead != null) {
+                    machine.machine.affine_output = app.affine;
+                    defer machine.machine.affine_output = null;
                     session.preview(keys, controller, &app.frame) catch {
-                        try session.machine.snapshotFrame(&app.frame);
+                        if (app.affine) |samples| samples.rows = .initEmpty();
+                        try machine.snapshotFrame(&app.frame);
                     };
-                } else try session.machine.snapshotFrame(&app.frame);
+                } else try machine.snapshotFrame(&app.frame);
             }
+            app.fps.tick(std.Io.Clock.awake.now(io).nanoseconds, !paused and !rewinding);
             try core.tick(cm, io);
             app.playtime.sample(std.Io.Clock.awake.now(io).nanoseconds, focused and !app.paused and !rewinding);
-            deadline += gba.frame_period_ns;
+            deadline += if (speed == .half) 2 * gba.frame_period_ns else gba.frame_period_ns;
             const now = std.Io.Clock.awake.now(io).nanoseconds;
             if (deadline > now) try io.sleep(.fromNanoseconds(deadline - now), .awake) else if (now - deadline > gba.frame_period_ns) {
                 deadline = if (starting) now - gba.frame_period_ns else now;
@@ -314,41 +489,112 @@ const App = struct {
             starting = false;
         }
     }
+    fn context(app: *App) @import("diagnostic.zig").Context {
+        return .{ .revision = @import("build_info").revision, .display = Replay.Display.from(app.settings), .audio = app.mix, .speed = app.session.speed, .paused = app.paused };
+    }
+
+    fn editSettings(app: *App) !void {
+        const session = app.session;
+        try Menu.editGame(session.rom_hash, app.title, &app.launch);
+        const next = Settings.load(session.rom_hash);
+        const mmpx = next.effective(.filtering) == @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx);
+        const affine = next.effective(.affine_2x) != 0 and !mmpx;
+        try session.setRunAhead(next.effective(.run_ahead) == 1);
+        if (app.renderer) |renderer| renderer.deinit();
+        app.renderer = null;
+        if (mmpx or affine) {
+            if (app.enhanced == null) app.enhanced = try session.gpa.create(Renderer.Enlarged);
+        } else if (app.enhanced) |buffer| {
+            session.gpa.destroy(buffer);
+            app.enhanced = null;
+        }
+        if (affine) {
+            if (app.affine == null) app.affine = try session.gpa.create(gba.video.AffineFrame);
+        } else if (app.affine) |buffer| {
+            session.gpa.destroy(buffer);
+            app.affine = null;
+        }
+        app.settings = next;
+        app.capture.manifest.display = Replay.Display.from(next);
+        app.mix = next.playback(app.launch);
+        if (app.audio) |audio| {
+            audio.buffer.volume.store(app.mix.volume, .monotonic);
+            audio.buffer.filter.store(app.mix.filter, .monotonic);
+            audio.buffer.muted.store(app.mix.muted, .monotonic);
+            audio.capture.muted_channels = app.mix.muted_channels;
+        }
+    }
+
     fn perform(app: *App, io: std.Io, command: Command) !bool {
         const a = std.heap.page_allocator;
         const muted = if (app.audio) |audio| audio.buffer.muted.load(.monotonic) else true;
         var choice = command;
         if (choice == .menu) {
+            var menu_buttons: [512]u8 = undefined;
             const html = try std.fmt.allocPrintSentinel(a, @embedFile("windows/quick_menu.html"), .{
                 if (app.paused) @as([]const u8, "toggle_pause") else "cancel",
                 if (app.paused) @as([]const u8, "Resume") else "Back to Game",
                 if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                "<button value=states>Manage Save States…</button><button value=cheats>Cheats…</button>",
+                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=record>{s} Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
                 "↑ ↓ Select　 Enter Confirm　 Esc Back",
             }, 0);
             defer a.free(html);
-            const reply = try @import("windows/web_dialog.zig").run(a, "Quick Menu", .{ .width = 330, .height = 450 }, html.ptr, "choose:") orelse return false;
+            const reply = try @import("windows/web_dialog.zig").run(a, "Quick Menu", .{ .width = 330, .height = 600 }, html.ptr, "choose:") orelse return false;
             defer a.free(reply);
             choice = std.meta.stringToEnum(Command, reply) orelse return false;
         }
         switch (choice) {
             .cancel, .menu => {},
+            .settings => try app.editSettings(),
+            .pause_unfocused => {
+                try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
+                app.pause_unfocused = !app.pause_unfocused;
+            },
+            .record => if (app.capture.recording != null) try app.capture.stop(io) else try app.capture.start(io, app.context()),
+            .report => {
+                try app.capture.report(io, app.context());
+                app.notice.show(.{ .kind = .diagnostic });
+            },
+            .screenshot, .processed => {
+                const Image = @import("../media/processed_screenshot.zig");
+                const filter: Image.Filter = @enumFromInt(app.settings.effective(.filtering));
+                const view = app.viewport;
+                const options: ?Image.Options = if (choice == .processed) .{
+                    .width = view.width,
+                    .height = view.height,
+                    .filter = filter.atViewport(view.width, view.height),
+                    .profile = app.settings.effective(.profile),
+                    .pixel_grid = app.settings.effective(.pixel_grid),
+                    .sharpness = app.settings.effective(.sharpness),
+                } else null;
+                const samples = if (app.session.run_ahead == null and view.width >= 480 and view.height >= 320) app.affine else null;
+                try app.capture.screenshot(io, if (app.viewer) |viewer| viewer.machine else app.session.machine, options, samples);
+            },
             .toggle_pause => app.paused = !app.paused,
-            .save_state => try app.session.states.save(a, io, 0, app.session.machine),
+            .save_state => {
+                try app.session.states.save(a, io, app.slot, app.session.machine);
+                app.notice.show(.{ .kind = .saved, .slot = app.slot });
+            },
             .load_state => {
-                try app.session.states.load(a, io, 0, app.session.machine);
+                try app.capture.stop(io);
+                try app.session.states.load(a, io, app.slot, app.session.machine);
+                app.notice.show(.{ .kind = .loaded, .slot = app.slot });
                 app.session.clearHistory();
             },
             .toggle_mute => if (app.audio) |audio| {
+                try app.settings.storeEffective(.muted, app.session.rom_hash, @intFromBool(!muted));
+                app.launch.muted = null;
+                app.mix.muted = !muted;
                 audio.buffer.muted.store(!muted, .monotonic);
             } else return error.AudioDisabledAtLaunch,
-            .states => try app.manageStates(io),
+            .states => try app.manageStates(io, false),
             .cheats => {
                 try app.session.loadCheats(io, null);
                 var edited = try @import("windows/cheat_window.zig").edit(a, app.title, app.session.cheats.entries, app.session.cheatGameId()) orelse return false;
                 errdefer edited.deinit();
+                if (app.capture.recording) |*rec| rec.cheats_changed = true;
                 try app.session.replaceCheats(io, &edited);
                 app.session.clearHistory();
             },
@@ -357,11 +603,16 @@ const App = struct {
                 return true;
             },
             .restart_game => {
+                try app.capture.stop(io);
+                const rtc = app.session.machine.machine.bus.rtc;
                 const battery = try a.create(gba.SaveMemory);
                 defer a.destroy(battery);
                 battery.* = app.session.machine.saveMemory().*;
                 try app.session.machine.init(app.session.machine.machine.bus.rom, app.session.boot);
                 app.session.machine.saveMemory().* = battery.*;
+                if (rtc) |previous| {
+                    if (app.session.machine.machine.bus.rtc) |*clock| clock.battery = previous.battery;
+                }
                 if (app.audio) |audio| app.session.machine.setAudioCapture(&audio.capture);
                 app.session.clearHistory();
                 app.paused = false;
@@ -370,17 +621,51 @@ const App = struct {
         return false;
     }
 
-    fn manageStates(app: *App, io: std.Io) !void {
+    fn recover(app: *App, io: std.Io, failure: anyerror) !void {
+        const session = app.session;
+        const machine = session.machine;
+        var diagnostic = app.context();
+        diagnostic.fault = .{ .reason = @errorName(failure), .pc = machine.instructionAddress(), .cycles = machine.machine.elapsed_cycles, .input = session.history.sample(session.history.elapsed - 1).* };
+        if (app.audio) |audio| {
+            audio.buffer.discardQueued();
+            audio.pcm.clearRetainingCapacity();
+            audio.capture.bytes = 0;
+            audio.buffer.setSourceRate(0);
+        }
+        if (app.capture.recording) |*rec| {
+            rec.diagnostic.?.context.fault = diagnostic.fault;
+            app.capture.stop(io) catch |err| std.log.warn("Could not finish recording ({s})", .{@errorName(err)});
+        }
+        app.faulted = true;
+        while (true) switch (try Menu.recovery(failure, diagnostic.fault.?.pc)) {
+            .quit => return,
+            .report => app.capture.report(io, diagnostic) catch |err| try Menu.showError(err),
+            .states => {
+                app.manageStates(io, true) catch |err| {
+                    try Menu.showError(err);
+                    continue;
+                };
+                if (session.history.elapsed == 0) {
+                    app.faulted = false;
+                    app.paused = false;
+                    return;
+                }
+            },
+        };
+    }
+
+    fn manageStates(app: *App, io: std.Io, recovering: bool) !void {
         const Named = @import("../state/named_states.zig");
         while (true) {
             var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer pool.deinit();
             const a = pool.allocator();
             const entries = try Named.list(a, io, app.session.states);
-            const choice = try @import("windows/state_manager.zig").choose(a, io, app.session.states, app.title, entries, false) orelse return;
-            if (choice.action == .load_slot) return error.InvalidStateSelection;
+            const choice = try @import("windows/state_manager.zig").choose(a, io, app.session.states, app.title, entries, recovering) orelse return;
+            if (recovering and choice.action != .load and choice.action != .load_slot) return error.InvalidStateSelection;
+            if (choice.action == .load or choice.action == .load_slot) try app.capture.stop(io);
             try app.session.applyStateChoice(a, io, entries, choice);
-            if (choice.action == .load) {
+            if (choice.action == .load or choice.action == .load_slot) {
                 app.session.clearHistory();
                 return;
             }
@@ -388,7 +673,14 @@ const App = struct {
     }
     pub fn render(app: *App, core: *mach.Core) void {
         const window = core.windows.getValue(core.window);
-        if (app.renderer == null) app.renderer = Renderer.init(window.device, window.framebuffer_format);
-        app.renderer.?.draw(window, &app.frame, app.settings.effective(.scaling) != 0);
+        app.viewport = @import("viewport.zig").fit(window.framebuffer_width, window.framebuffer_height, app.settings.effective(.scaling) != 0);
+        if (app.renderer == null) app.renderer = Renderer.init(window.device, window.framebuffer_format, app.settings, app.enhanced);
+        const now = std.Io.Clock.awake.now(core.io).nanoseconds;
+        app.renderer.?.draw(window, &app.frame, app.affine, .{
+            .meters = if (app.audio) |audio| if (audio.capture.peaks) |peaks| .{ .peaks = peaks, .muted = audio.capture.muted_channels } else null else null,
+            .fps = if (app.config.show_fps) app.fps else null,
+            .capture = .{ .input = app.capture.indicator.visible(now) },
+            .notice = app.notice.visible(now),
+        });
     }
 };

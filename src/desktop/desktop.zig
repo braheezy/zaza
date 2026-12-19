@@ -28,7 +28,6 @@ const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
 const Players = @import("player_windows.zig");
 const Menu = @import("macos_menu.zig");
-const Rtc = @import("libzaza").Rtc;
 const SaveFile = @import("../state/save_file.zig");
 const SaveSession = SaveFile.Session;
 const Fps = @import("fps.zig");
@@ -37,7 +36,6 @@ const Movie = @import("desktop_movie.zig");
 const LastSession = @import("last_session.zig");
 const Recording = @import("desktop_recording.zig");
 const ProcessedImage = @import("../media/processed_screenshot.zig");
-const Mmpx = @import("../media/mmpx.zig");
 const MmpxPass = @import("mmpx_pass.zig");
 const Sharpness = @import("../media/sharpness.zig");
 const screenshot = @import("../media/screenshot.zig");
@@ -113,8 +111,6 @@ const Game = struct {
     title: [:0]const u8,
     rom_name: []const u8,
     cartridge_source: LastSession.Cartridge,
-    clock_path: ?[]const u8 = null,
-    saved_clock: ?Rtc.Data = null,
     paused: bool = false,
 
     speed_notice_until_ns: i96 = 0,
@@ -208,35 +204,13 @@ const Game = struct {
         // A resumed checkpoint must reopen its original chip, even after a preference edit.
         game.cartridge_source.options.save.kind = machine.saveMemory().kind;
         const reused = try session.openBattery(allocator, io, storage.saves, game.cartridge_source.options.save.path, previous_save);
-        if (machine.machine.bus.rtc) |*rtc| {
-            if (options.rtc_start == null) {
-                syncWallClock(machine, io);
-                game.clock_path = if (reused orelse session.save) |file|
-                    try std.fmt.allocPrint(allocator, "{s}.rtc", .{file.path})
-                else
-                    try std.fs.path.join(allocator, &.{ session.states.directory, "clock.json" });
-                const bytes = std.Io.Dir.cwd().readFileAlloc(io, game.clock_path.?, allocator, .limited(512)) catch |err| switch (err) {
-                    error.FileNotFound => null,
-                    else => return err,
-                };
-                if (bytes) |data| {
-                    const saved = try std.json.parseFromSliceLeaky(Rtc.Data, allocator, data, .{});
-                    if (saved.weekday_adjust >= 7) return error.InvalidClockData;
-                    game.saved_clock = saved;
-                    rtc.battery = saved;
-                } else rtc.battery.offset = Menu.localClockOffset();
-            }
-        }
+        try session.openClock(allocator, io, reused, options.rtc_start == null, localClockOffset);
         game.arena = arena;
         return .{ .game = game, .reused_save = reused };
     }
 
-    fn syncWallClock(machine: *Machine, io: std.Io) void {
-        const rtc = &machine.machine.bus.rtc.?;
-        rtc.host_driven = true;
-        const ns = std.Io.Clock.real.now(io).nanoseconds;
-        if (rtc.setSeconds(@intCast(@divFloor(ns, std.time.ns_per_s)))) machine.machine.bus.requestInterrupt(1 << 13);
-        rtc.phase = @intCast(@divFloor(@mod(ns, std.time.ns_per_s) * (1 << 24), std.time.ns_per_s));
+    fn localClockOffset(_: std.Io) i64 {
+        return Menu.localClockOffset();
     }
 
     fn togglePause(self: *Game) void {
@@ -247,22 +221,6 @@ const Game = struct {
 
     fn flush(self: *Game, io: std.Io) !void {
         if (self.fault != null) return;
-        if (self.clock_path) |path| {
-            const battery = self.session.machine.machine.bus.rtc.?.battery;
-            if (self.saved_clock == null or !std.meta.eql(battery, self.saved_clock.?)) {
-                const dir = try std.Io.Dir.cwd().createDirPathOpen(io, std.fs.path.dirname(path) orelse ".", .{});
-                defer dir.close(io);
-                var file = try dir.createFileAtomic(io, std.fs.path.basename(path), .{ .replace = true });
-                defer file.deinit(io);
-                var buffer: [256]u8 = undefined;
-                var writer = file.file.writer(io, &buffer);
-                try std.json.Stringify.value(battery, .{}, &writer.interface);
-                try writer.interface.flush();
-                try file.file.sync(io);
-                try file.replace(io);
-                self.saved_clock = battery;
-            }
-        }
         try self.session.flush(io);
     }
 
@@ -1530,39 +1488,15 @@ const App = struct {
             if (affine == null) try game.session.machine.snapshotFrame(&frame);
             break :blk game.files(app.storage);
         };
-        var sharpened: video.Frame = undefined;
-        const source = Sharpness.apply(&frame, app.sharpness.load(.monotonic), &sharpened);
-        const enlarged = if (filter == .mmpx or affine != null) try app.core.allocator.create(Mmpx.Frame) else null;
-        defer if (enlarged) |pixels| app.core.allocator.destroy(pixels);
-        const image: ProcessedImage = .{
-            .frame = source,
-            .affine = if (affine != null) enlarged else null,
-            .width = @intFromFloat(@round(viewport.width)),
-            .height = @intFromFloat(@round(viewport.height)),
-            .viewport_width = viewport.width,
-            .viewport_height = viewport.height,
-            .pixel_grid = app.pixel_grid.load(.monotonic),
-            .profile = app.display_profile.load(.monotonic),
-            .sampling = switch (filter) {
-                .nearest => .nearest,
-                .bicubic => .bicubic,
-                .mmpx => .{ .mmpx = enlarged.? },
-            },
-        };
-        if (image.width == 0 or image.height == 0) return error.EmptyViewport;
         const path = Menu.chooseCapturePath(.processed) orelse return;
-        if (affine) |samples| {
-            for (enlarged.?, 0..) |*row, y| {
-                for (row, 0..) |*pixel, x| pixel.* = samples.pixel(x, y, frame[y / 2][x / 2], source[y / 2][x / 2]);
-            }
-        } else if (enlarged) |pixels| Mmpx.magnify(source, pixels);
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
-        defer file.deinit(io);
-        var buffer: [4096]u8 = undefined;
-        var writer = file.file.writer(io, &buffer);
-        try @import("../media/png.zig").writeRows(&writer.interface, app.core.allocator, image);
-        try writer.interface.flush();
-        try file.replace(io);
+        try ProcessedImage.write(app.core.allocator, io, path, &frame, affine, .{
+            .width = viewport.width,
+            .height = viewport.height,
+            .filter = filter,
+            .profile = app.display_profile.load(.monotonic),
+            .pixel_grid = app.pixel_grid.load(.monotonic),
+            .sharpness = app.sharpness.load(.monotonic),
+        });
         files.rememberCapture(io, .screenshot, path);
     }
 
@@ -1897,7 +1831,7 @@ const App = struct {
             const directory = try std.fmt.allocPrint(game.arena.allocator(), "{s}/{d}", .{
                 app.storage.recordings, std.Io.Clock.real.now(core.io).nanoseconds,
             });
-            if (game.clock_path != null) Game.syncWallClock(game.session.machine, core.io);
+            if (game.session.clock_path != null) game.session.syncWallClock(core.io);
             game.recording = try Recording.start(core.allocator, core.io, directory, game.session.machine);
             game.recording.?.diagnostic = .{
                 .context = app.diagnosticContext(game),
@@ -2241,7 +2175,7 @@ const App = struct {
             game.first_frame = false;
         }
         const machine = game.session.machine;
-        if (game.clock_path != null and game.recording == null) Game.syncWallClock(machine, io);
+        if (game.session.clock_path != null and game.recording == null) game.session.syncWallClock(io);
         if (!game.paused) app.pending_period_ns = if (speed == .half) 2 * frame_period_ns else frame_period_ns;
         const frames = speed.framesPerTick();
         if (app.audio) |audio| audio.buffer.setSourceRate(speed.audioRate());

@@ -2,11 +2,11 @@
 
 ## Linux player
 
-Run `zig build run -Doptimize=ReleaseFast` to open the library. On first launch, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit scaling, VSync, one-frame run-ahead, keyboard controls, audio and playtime tracking. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
+Run `zig build run -Doptimize=ReleaseFast` to open the library. On first launch, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.
 
 To skip the library, run `zig build run -Doptimize=ReleaseFast -- path/to/game.gba`. Mach tries Wayland first. To select X11, set `MACH_FORCE_BACKEND=x11`. Both use Vulkan.
 
-Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B.
+Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B. Tap the west button to open the library or hold it for the quick menu. Hold the left trigger to fast-forward. Hold the right trigger for half a second to save. Click the left stick to load. Hold both triggers and press Left or Right to browse rewind checkpoints. Release the triggers to resume.
 
 The player saves a checkpoint every 1.5 seconds of game time. The default rewind window is about 10 seconds. Set `rewindSeconds` under `[ports.qt]` in `zaza.ini` to a value from 0 to 60. Zero disables rewind. To change the hold keys, set `fastForward` and `rewind` under `[shortcutKey]`.
 
@@ -20,6 +20,15 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 | --- | --- |
 | F1 | Open the quick menu |
 | F2 | Cycle through 2×, 4× and normal speed |
+| F3 | Toggle the FPS counter |
+| F4 | Toggle half speed |
+| Ctrl+M | Toggle audio channel meters |
+| [ / ] | Rotate left or right in games with a gyroscope |
+| Grave accent | Start or stop an input recording |
+| F11 | Save a diagnostic replay of recent gameplay |
+| F12 / Shift+F12 | Save a native or processed PNG screenshot |
+| Ctrl+Shift+1 through 3 | Save to a numbered slot |
+| Ctrl+1 through 3 | Load a numbered slot |
 | Hold Tab | Play at 4× until you release Tab |
 | Hold Backspace | Rewind. Use Left and Right to select a checkpoint. Release Backspace to resume from it |
 | Space | Pause or resume |
@@ -31,7 +40,15 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 
 Press Escape or close the game window to write battery memory. Zaza returns to the library if you started there. A direct launch exits instead. Press Escape in the library to quit. The player opens a fresh library window on return, so the search and selected row reset.
 
+When you leave a library game, Zaza saves a checkpoint and preview. Choose Continue to restore the game, pause state and speed. Choose Play game for a fresh start. If the battery file changed since the checkpoint, Zaza refuses to restore it.
+
 Zaza keeps states, cheats and playtime under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Saves use the ROM digest as the filename under `$XDG_DATA_HOME/zaza/saves`. The default directory is `~/.local/share/zaza/saves`. To use a specific file, pass `--save path/to/game.sav` before the ROM path.
+
+For games with a real-time clock, Zaza uses the system clock and saves the cartridge clock settings beside the battery file or in the state directory. Pass `--rtc-start` with a Unix timestamp for a fixed starting time.
+
+The same data directory contains `screenshots/`, `reports/` and `recordings/`. A recording includes a starting state and input transcript. When recording stops, Zaza writes a replay ZIP alongside the recording folder. Rewinding, loading a state or restarting ends the recording. If the emulator stops on a game error, you can save a diagnostic report or load a state.
+
+Run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback.
 
 ## macOS player
 
