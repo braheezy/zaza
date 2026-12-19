@@ -1,4 +1,5 @@
 const std = @import("std");
+const Theme = @import("../palette.zig");
 const gtk = @import("gtk.zig");
 const O = gtk.Object;
 const world = "zaza";
@@ -16,6 +17,7 @@ pub const Host = struct {
     termination_handler: c_ulong = 0,
     timer: c_uint = 0,
     shelf: bool = false,
+    outputs: ?*@import("../linux_audio_outputs.zig") = null,
     controller_session: ?u32 = null,
     last_physical: ?u64 = null,
     previous_buttons: u10 = 0,
@@ -75,10 +77,38 @@ pub const Host = struct {
     pub fn load(self: *Host, html: [*:0]const u8, origin: ?[*:0]const u8) void {
         self.shelf = origin != null;
         if (self.timer == 0 and gamepad != null) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
-        gtk.api.webkit_web_view_load_html(self.web, html, origin);
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const styled = style(a, html) catch html;
+        gtk.api.webkit_web_view_load_html(self.web, styled, origin);
         gtk.api.gtk_window_present(self.window);
     }
+    fn style(a: std.mem.Allocator, html: [*:0]const u8) ![*:0]const u8 {
+        const themes = try Theme.catalog(a);
+        const css = try Theme.css(a, themes.get(Theme.preference()) orelse .{});
+        return (try std.fmt.allocPrintSentinel(a, "{s}<style id=zaza-appearance>{s}</style>", .{ std.mem.span(html), css }, 0)).ptr;
+    }
+
+    pub fn theme(self: *Host, palette: Theme.Palette) !void {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+        self.evalPage(try std.fmt.allocPrintSentinel(a, "document.getElementById('zaza-appearance')?.replaceChildren({f})", .{std.json.fmt(try Theme.css(a, palette), .{})}, 0));
+    }
+
+    fn updateOutputs(self: *Host) !void {
+        const outputs = self.outputs orelse return;
+        if (!outputs.changed.load(.acquire)) return;
+        try outputs.refresh();
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+        self.evalPage(try std.fmt.allocPrintSentinel(a, "updateOutputs({f})", .{std.json.fmt(try outputs.items(a), .{})}, 0));
+    }
+
     fn poll(self: *Host) callconv(.c) c_int {
+        self.updateOutputs() catch |err| std.log.warn("Refreshing audio outputs ({s})", .{@errorName(err)});
         const pad = gamepad orelse return 1;
         const buttons = pad.sample();
         const pressed = buttons & ~self.previous_buttons;

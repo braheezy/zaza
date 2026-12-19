@@ -8,13 +8,19 @@ To skip the library, run `zig build run -Doptimize=ReleaseFast -- path/to/game.g
 
 Use the arrow keys for the D-pad, X and Z for A and B, A and S for L and R, Enter for Start, and left Shift for Select. The player also reads the first accessible Linux joystick with a gamepad south button among `/dev/input/js0` through `js15`. Use the left stick or D-pad to move. The south and east buttons map to A and B. Tap the west button to open the library or hold it for the quick menu. Hold the left trigger to fast-forward. Hold the right trigger for half a second to save. Click the left stick to load. Hold both triggers and press Left or Right to browse rewind checkpoints. Release the triggers to resume.
 
+In Settings → Library, use App appearance to preview the system, light, dark, or custom themes. Select Save Changes to apply the theme to the library and dialogs.
+
+Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progress Chip Gate, or Beast Link Gate. Select a chip or an empty slot. For games with a solar sensor, set the sunlight level here. Zaza saves that level for each game.
+
+For tilt games, set the two sliders in Cartridge Accessories or move the right stick. When you release the stick, the sliders control tilt again. For gyroscope games, move the right stick horizontally or use the bracket keys. Recordings include these inputs.
+
 The player saves a checkpoint every 1.5 seconds of game time. The default rewind window is about 10 seconds. Set `rewindSeconds` under `[ports.qt]` in `zaza.ini` to a value from 0 to 60. Zero disables rewind. To change the hold keys, set `fastForward` and `rewind` under `[shortcutKey]`.
 
-The player mutes audio during rewind and at 4× speed. The player uses the default audio output. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
+The player mutes audio during rewind and at 4× speed. In Settings → Audio, choose a device for all games or follow the system default. If the selected device disconnects, Zaza uses the default device until the selected device returns. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
 
 Linux playback adjusts the resampling rate by up to about 0.25% to keep roughly 34 ms of audio in the queue after each callback. The emulator keeps its normal frame rate.
 
-To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close the window normally. The player prints a summary on exit if it opened an audio stream. The mean queue depth covers completed audio requests. An underrun starts when the queue runs out during playback. Missing output frames include the silence while the queue refills. The count excludes initial buffering and silence from the game. Dropped source frames are samples that did not fit in the queue. These numbers cover the emulator queue only. The audio server and hardware can add latency or lose samples separately.
+To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close the window normally. The player prints a summary each time an audio stream closes, including when you switch devices. The mean queue depth covers completed audio requests. An underrun starts when the queue runs out during playback. Missing output frames include the silence while the queue refills. The count excludes initial buffering and silence from the game. Dropped source frames are samples that did not fit in the queue. These numbers cover the emulator queue only. The audio server and hardware can add latency or lose samples separately.
 
 | Key | Action |
 | --- | --- |

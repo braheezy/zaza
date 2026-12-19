@@ -18,13 +18,6 @@ idle: @import("idle.zig").Audio = .{},
 
 // The callback retains this address until player.deinit stops the stream.
 pub fn init(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig")) !void {
-    if (@import("builtin").os.tag == .linux) {
-        const context = try sysaudio.Context.init(null, allocator, .{ .app_name = "Zaza" });
-        errdefer context.deinit();
-        try context.refresh();
-        const device = context.defaultDevice(.playback) orelse return error.NoPlaybackDevice;
-        return self.start(allocator, settings, context, device, .{ .object = 0, .channels = @intCast(device.channels.len), .rate = device.sample_rate.clamp(48000) });
-    }
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const outputs = try Outputs.scan(arena.allocator());
@@ -50,7 +43,7 @@ pub fn open(self: *Playback, allocator: std.mem.Allocator, settings: @import("au
     try self.start(allocator, settings, context, device, format);
 }
 
-fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig"), context: sysaudio.Context, device: sysaudio.Device, format: Outputs.Format) !void {
+pub fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio_settings.zig"), context: sysaudio.Context, device: sysaudio.Device, format: Outputs.Format) !void {
     var player = try context.createPlayer(device, Buffer.render, .{
         .format = .i16,
         .sample_rate = format.rate,
@@ -79,7 +72,8 @@ fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("audio
 
 pub fn deinit(self: *Playback) void {
     self.player.deinit();
-    self.context.deinit();
+    // Linux keeps its device watcher alive across stream replacements.
+    if (@import("builtin").os.tag != .linux) self.context.deinit();
     self.pcm.deinit();
 }
 

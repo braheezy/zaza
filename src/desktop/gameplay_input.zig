@@ -19,6 +19,14 @@ cheat_held: bool = false,
 cheat_pending: bool = false,
 phase: [2]u8 = .{ 0, 0 },
 
+/// Map a normalized stick axis to the cartridge sensor range.
+pub fn stickAxis(value: f32) i8 {
+    const magnitude = @min(@abs(value), 1);
+    if (!(magnitude > 0.12)) return 0;
+    const percent: i8 = @intFromFloat(@round((magnitude - 0.12) * (100.0 / 0.88)));
+    return if (value < 0) -percent else percent;
+}
+
 pub fn discardPending(self: *GameplayInput) void {
     self.cheat_pending = false;
     self.buttons.pressed_since_sample = 0;

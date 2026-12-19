@@ -1,5 +1,7 @@
 const std = @import("std");
 const Web = @import("windows/web_dialog.zig");
+const Theme = @import("palette.zig");
+const Outputs = @import("linux_audio_outputs.zig");
 const Profile = @import("linux_backup.zig");
 const gtk = @import("windows/gtk.zig");
 const Input = @import("windows/input_settings.zig");
@@ -65,13 +67,19 @@ fn transfer(a: std.mem.Allocator, profile: Profile, parent: gtk.Object, restorin
 
 pub fn edit(profile: Profile) !void {
     var launch: Settings.Launch = .{};
-    try editGame(null, null, &launch, profile);
+    var outputs: Outputs = .{ .allocator = Prefs.user.allocator };
+    defer outputs.deinit();
+    try editGame(null, null, &launch, profile, &outputs);
 }
 
-pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, profile: ?Profile) !void {
+pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, profile: ?Profile, outputs: *Outputs) !void {
     var pool = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer pool.deinit();
     const a = pool.allocator();
+    const themes = try Theme.catalog(a);
+    const theme = try a.dupe(u8, if (themes.contains(Theme.preference())) Theme.preference() else "system");
+    const output_key = try a.dupe(u8, Outputs.preference());
+    outputs.refresh() catch |err| std.log.warn("Audio outputs unavailable ({s})", .{@errorName(err)});
     const controller = Layout.effective(null);
     const before = Settings.load(rom);
     var layout: [512]u8 = undefined;
@@ -82,8 +90,8 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     const local_controller = if (rom != null) Layout.load(rom) else null;
     const controllers: Input.ControllerLayouts = .{ .defaults = controller.masks, .overrides = if (local_controller) |pad| pad.masks else null };
     const data = try std.json.Stringify.valueAlloc(a, .{
-        .appearance = "system",
-        .themes = .{"system"},
+        .appearance = theme,
+        .themes = themes.keys(),
         .hosted = false,
         .track_playtime = Prefs.user.trackPlaytime(),
         .settings = before,
@@ -94,8 +102,8 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         .game = title,
         .audio_available = true,
         .audio_pane = false,
-        .outputs = [_]u8{},
-        .output_key = "",
+        .outputs = try outputs.items(a),
+        .output_key = output_key,
         .launch = launch.*,
     }, .{});
     var html: std.Io.Writer.Allocating = .init(a);
@@ -104,7 +112,6 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     try page.escaped(w, data);
     try w.writeAll("</textarea><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
         \\
-        \\for (const el of [outputDevice,themeSelect]) el.closest('.row').hidden = true;
         \\if (game === null) {
         \\  const row = document.createElement('div');
         \\  row.className = 'row';
@@ -123,6 +130,7 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     var host: Web.Host = undefined;
     try host.init("Settings", 600, 615, Linux.dialog_script);
     defer host.deinit();
+    host.outputs = outputs;
     host.load(@ptrCast(html.written().ptr), null);
     while (host.next()) |msg| {
         defer std.heap.page_allocator.free(msg);
@@ -143,6 +151,11 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         host.controller_session = null;
         if (std.mem.startsWith(u8, msg, "action:")) {
             const colon = std.mem.indexOfScalarPos(u8, msg, 7, ':') orelse continue;
+            const payload = msg[colon + 1 ..];
+            if (std.mem.startsWith(u8, payload, "appearance:")) {
+                if (themes.get(payload["appearance:".len..])) |palette| try host.theme(palette);
+                continue;
+            }
             const current = Keyboard.Bindings.decode(msg[colon + 1 ..]) catch continue;
             const config = try @import("desktop_config.zig").load(Prefs.user.io, a, Prefs.user.text);
             if (try Keyboard.edit(null, current, &config, true)) |next| {
@@ -154,9 +167,15 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         }
         const prefix = "settings:";
         if (!std.mem.startsWith(u8, msg, prefix)) continue;
-        const Draft = struct { settings: Settings, controllers: Input.ControllerLayouts, layouts: Input.Layouts, track_playtime: bool };
+        const Draft = struct { appearance: []const u8, output_key: []const u8, settings: Settings, controllers: Input.ControllerLayouts, layouts: Input.Layouts, track_playtime: bool };
         const draft = try std.json.parseFromSliceLeaky(Draft, a, msg[prefix.len..], .{ .ignore_unknown_fields = true });
         var changes: std.ArrayList(Prefs.Change) = .empty;
+        if (!themes.contains(draft.appearance)) return error.UnknownTheme;
+        if (!std.mem.eql(u8, theme, draft.appearance)) try changes.append(a, .{ .rom = null, .key = "appearance", .value = draft.appearance });
+        if (!std.mem.eql(u8, output_key, draft.output_key)) {
+            for (draft.output_key) |c| if (!std.ascii.isHex(c)) return error.InvalidOutput;
+            try changes.append(a, .{ .rom = null, .key = Outputs.setting, .value = if (draft.output_key.len == 0) null else draft.output_key });
+        }
         try Input.appendChanges(a, rom, layouts, controllers, draft.layouts, draft.controllers, &changes);
         var next_launch = launch.*;
         try before.appendChanges(draft.settings, rom, a, &changes, &next_launch);

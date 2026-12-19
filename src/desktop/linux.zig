@@ -3,6 +3,7 @@ const mach = @import("mach");
 const gba = @import("libzaza");
 const cartridge = @import("../cartridge/cartridge.zig");
 const Renderer = @import("linux_renderer.zig");
+const Outputs = @import("linux_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
 const Prefs = @import("preferences.zig");
@@ -22,12 +23,11 @@ const Capture = @import("linux_capture.zig");
 const Fps = @import("fps.zig");
 const Modules = mach.Modules(.{ mach.Core, App });
 
-fn openAudio(playback: *Playback, allocator: std.mem.Allocator, settings: AudioSettings) ?*Playback {
-    playback.init(allocator, settings) catch |err| {
+fn openAudio(outputs: *Outputs, settings: AudioSettings) ?*Playback {
+    return outputs.sync(settings) catch |err| {
         std.log.warn("Playing without audio because the output failed to open ({s})", .{@errorName(err)});
         return null;
     };
-    return playback;
 }
 
 const Profile = @import("linux_backup.zig");
@@ -88,10 +88,11 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
     const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
     // Playback must stay at a stable address for the entire callback lifetime.
-    var playback: Playback = undefined;
-    var opening = if (volume != 0) init.io.async(openAudio, .{ &playback, init.gpa, settings.playback(.fromFlag(volume)) }) else null;
+    var outputs: Outputs = .{ .allocator = init.gpa, .enabled = volume != 0, .audio_stats = audio_stats };
+    defer outputs.deinit();
+    var opening = if (outputs.enabled) init.io.async(openAudio, .{ &outputs, settings.playback(.fromFlag(volume)) }) else null;
     errdefer if (opening) |*task| {
-        if (task.await(init.io)) |audio| audio.deinit();
+        _ = task.await(init.io);
     };
     const session = try Session.create(init.gpa, arena, init.io, .{
         .rom = rom,
@@ -140,6 +141,7 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         .paused = paused,
         .capture = try Capture.init(arena, root, game, session, settings),
         .launch = .fromFlag(volume),
+        .outputs = &outputs,
         .mix = settings.playback(.fromFlag(volume)),
         .pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0,
         .settings = settings,
@@ -159,16 +161,6 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         app.audio = task.await(init.io);
         opening = null;
     }
-    defer if (app.audio) |audio| {
-        audio.deinit();
-        if (audio_stats) {
-            const stats = audio.buffer.pacing.?;
-            const queued_ms = stats.queued_total * 1000 / @max(1, stats.callbacks) / gba.sample_rate;
-            std.debug.print("Audio {d} Hz, {d} complete callbacks, mean queue {d} ms, {d} underruns, {d} missing output frames, {d} dropped source frames\n", .{
-                audio.buffer.rate, stats.callbacks, queued_ms, stats.underruns, stats.missing_frames, audio.dropped,
-            });
-        }
-    };
     defer app.capture.close(init.io);
     modules.get(.app).run(.main);
     if (app.failure) |err| return err;
@@ -202,7 +194,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { settings, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { settings, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -225,6 +217,8 @@ const App = struct {
     config: Config,
     title: [:0]const u8,
     failure: ?anyerror = null,
+    outputs: *Outputs,
+    manual_tilt: gba.Tilt.Axes = .{},
     audio: ?*Playback = null,
     renderer: ?Renderer = null,
     enhanced: ?*Renderer.Enlarged,
@@ -414,6 +408,9 @@ const App = struct {
                 };
                 deadline = std.Io.Clock.awake.now(io).nanoseconds;
             }
+            if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {
+                app.switchOutput() catch |err| std.log.warn("Audio output change failed ({s})", .{@errorName(err)});
+            }
             const rewinding = rewind_key != null or controller_rewind;
             const paused = app.paused or (!focused and app.pause_unfocused);
             const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
@@ -436,6 +433,7 @@ const App = struct {
                     shown_speed = null;
                 }
             } else {
+                const motion: gba.Tilt.Axes = if (focused and !gesture.capture_input and cmd == null) @bitCast(pad.motion.load(.acquire)) else .{};
                 const controller: GameplayInput.Pad = if (gesture.capture_input or cmd != null) .{} else .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
                 if (!paused or step) {
                     if (session.clock_path != null and app.capture.recording == null) session.syncWallClock(io);
@@ -449,8 +447,15 @@ const App = struct {
                                 return;
                             }
                         } else {
+                            if (machine.machine.bus.tilt) |*tilt| {
+                                const axes = if (motion.x != 0 or motion.y != 0) motion else app.manual_tilt;
+                                if (tilt.input != axes) {
+                                    tilt.input = axes;
+                                    if (app.capture.recording) |*rec| rec.pending_tilt = axes;
+                                }
+                            }
                             if (machine.machine.bus.gyro) |*gyro| {
-                                const rate = @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28;
+                                const rate = if (keys.gyro_left or keys.gyro_right) @as(i8, @intFromBool(keys.gyro_right)) * 28 - @as(i8, @intFromBool(keys.gyro_left)) * 28 else motion.x;
                                 if (gyro.rate != rate) {
                                     gyro.rate = rate;
                                     if (app.capture.recording) |*rec| rec.pending_gyro = rate;
@@ -498,9 +503,19 @@ const App = struct {
         return .{ .revision = @import("build_info").revision, .display = Replay.Display.from(app.settings), .audio = app.mix, .speed = app.session.speed, .paused = app.paused };
     }
 
+    fn switchOutput(app: *App) !void {
+        const machine = if (app.viewer) |viewer| viewer.machine else app.session.machine;
+        machine.setAudioCapture(null);
+        const previous = app.audio;
+        app.audio = try app.outputs.sync(app.mix);
+        if (app.paused and app.audio != previous) {
+            if (app.audio) |audio| try audio.player.pause();
+        }
+    }
+
     fn editSettings(app: *App) !void {
         const session = app.session;
-        try Menu.editGame(session.rom_hash, app.title, &app.launch, null);
+        try Menu.editGame(session.rom_hash, app.title, &app.launch, null, app.outputs);
         const next = Settings.load(session.rom_hash);
         const mmpx = next.effective(.filtering) == @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx);
         const affine = next.effective(.affine_2x) != 0 and !mmpx;
@@ -522,6 +537,7 @@ const App = struct {
         app.settings = next;
         app.capture.manifest.display = Replay.Display.from(next);
         app.mix = next.playback(app.launch);
+        try app.switchOutput();
         if (app.audio) |audio| {
             audio.buffer.volume.store(app.mix.volume, .monotonic);
             audio.buffer.filter.store(app.mix.filter, .monotonic);
@@ -542,7 +558,7 @@ const App = struct {
                 if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=record>{s} Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
+                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=record>{s} Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
                 "↑ ↓ Select　 Enter Confirm　 Esc Back",
             }, 0);
             defer a.free(html);
@@ -595,6 +611,20 @@ const App = struct {
                 audio.buffer.muted.store(!muted, .monotonic);
             } else return error.AudioDisabledAtLaunch,
             .states => try app.manageStates(io, false),
+            .accessories => {
+                const bus = &app.session.machine.machine.bus;
+                const current = bus.serial.selection();
+                const draft = try @import("linux_accessories.zig").edit(bus.rom, current, if (bus.solar) |solar| solar.level else null, if (bus.tilt != null) app.manual_tilt else null, bus.gyro != null) orelse return false;
+                if (bus.solar) |*solar| {
+                    if (solar.level != draft.level) {
+                        try Prefs.saveNumber(app.session.rom_hash, "sunlight", draft.level);
+                        solar.level = draft.level;
+                        if (app.capture.recording) |*rec| rec.pending_sunlight = draft.level;
+                    }
+                }
+                app.manual_tilt = draft.tilt;
+                if (!std.meta.eql(current, draft.chip)) bus.serial.selectGate(draft.chip);
+            },
             .cheats => {
                 try app.session.loadCheats(io, null);
                 var edited = try @import("windows/cheat_window.zig").edit(a, app.title, app.session.cheats.entries, app.session.cheatGameId()) orelse return false;

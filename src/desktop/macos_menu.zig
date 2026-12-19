@@ -784,11 +784,7 @@ pub fn chooseBattleChip(kind: Gate.Kind, connected: ?Gate.Selection) ?Gate.Selec
         "Choose a chip to insert. Eject leaves the Gate connected and its slot empty.")});
     const picker = send(send(class("NSPopUpButton"), "alloc", *Id, .{}), "initWithFrame:pullsDown:", *Id, .{ PercentControl.frame(0, 0, 300, 28), false });
     defer picker.release();
-    var names = std.mem.splitScalar(u8, switch (kind) {
-        .original => @embedFile("battle_chip_names.txt"),
-        .progress => @embedFile("progress_chip_names.txt"),
-        .beast, .beast_international => @embedFile("beast_chip_names.txt"),
-    }, '\n');
+    var names = std.mem.splitScalar(u8, @import("chip_names.zig").list(kind), '\n');
     var id: u16 = 0;
     while (names.next()) |name| {
         id += 1;

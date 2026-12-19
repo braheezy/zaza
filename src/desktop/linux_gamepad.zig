@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const input = @import("libzaza").input;
 const Layout = @import("controller_layout.zig");
+const Motion = @import("libzaza").Tilt.Axes;
 const Gamepad = @This();
 
 const Event = extern struct { time: u32, value: i16, kind: u8, number: u8 };
@@ -16,10 +17,12 @@ held: u32 = 0,
 triggers: u32 = 0,
 stick: input.Buttons = 0,
 hat: input.Buttons = 0,
+right_stick: Motion = .{},
 
 /// Like the macOS controller callbacks, publish a single coherent sample.
 /// Only the worker touches the device, including during hotplug and removal.
 pub const Listener = struct {
+    motion: std.atomic.Value(u16) = .init(0),
     physical: std.atomic.Value(u32) = .init(0),
     connected: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
@@ -72,6 +75,7 @@ pub const Listener = struct {
         if (fds[0].revents != 0) return false;
         if (fds[1].revents != 0) {
             if (fds[1].revents & linux.POLL.IN != 0) pad.read() else pad.close();
+            self.motion.store(@bitCast(pad.right_stick), .release);
             self.physical.store(pad.held | pad.triggers | Layout.directionBits(pad.stick, true) | Layout.directionBits(pad.hat, false), .release);
         }
         return true;
@@ -134,6 +138,11 @@ fn update(self: *Gamepad, event: Event) void {
         2 => {
             if (event.number >= self.axes.len) return;
             const axis = self.axes[event.number];
+            if (axis == 3 or axis == 4) {
+                const value = @import("gameplay_input.zig").stickAxis(@as(f32, @floatFromInt(event.value)) / 32767.0);
+                if (axis == 3) self.right_stick.x = value else self.right_stick.y = value;
+                return;
+            }
             if (axis == 2 or axis == 5) {
                 const mask = Layout.face(if (axis == 2) 7 else 8);
                 if (event.value > 0) self.triggers |= mask else self.triggers &= ~mask;
@@ -205,4 +214,17 @@ test "Linux gamepad maps trigger axes and left stick click to shortcuts" {
     const state = (Layout{}).map(pad.held | pad.triggers);
     try std.testing.expect(state.fast and state.save);
     try std.testing.expect(state.load);
+}
+
+test "Linux gamepad right stick applies the shared sensor dead zone and resets on unplug" {
+    var pad: Gamepad = .{};
+    pad.axes[0] = 3;
+    pad.axes[1] = 4;
+    pad.update(.{ .time = 0, .kind = 0x82, .number = 0, .value = -32768 });
+    pad.update(.{ .time = 0, .kind = 2, .number = 1, .value = 32767 });
+    try std.testing.expectEqual(Motion{ .x = -100, .y = 100 }, pad.right_stick);
+    pad.update(.{ .time = 0, .kind = 2, .number = 0, .value = 3000 });
+    try std.testing.expectEqual(0, pad.right_stick.x);
+    pad.close();
+    try std.testing.expectEqual(Motion{}, pad.right_stick);
 }

@@ -99,10 +99,7 @@ fn profileButtons(profile: *Id) u32 {
 
 fn stickAxis(stick: *Id, comptime axis: [:0]const u8) i8 {
     const value = send(send(stick, axis, *Id, .{}), "value", f32, .{});
-    const magnitude = @min(@abs(value), 1);
-    if (!(magnitude > 0.12)) return 0;
-    const percent: i8 = @intFromFloat(@round((magnitude - 0.12) * (100.0 / 0.88)));
-    return if (value < 0) -percent else percent;
+    return @import("gameplay_input.zig").stickAxis(value);
 }
 
 pub fn physical(self: *const @This()) Physical {
