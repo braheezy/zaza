@@ -22,7 +22,7 @@ The player saves a checkpoint every 1.5 seconds of game time. The default rewind
 
 The player mutes audio during rewind and at 4× speed. In Settings → Audio, choose a device for all games or follow the system default. If the selected device disconnects, Zaza uses the default device until the selected device returns. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
 
-Linux playback adjusts the resampling rate by up to about 0.25% to keep roughly 34 ms of audio in the queue after each callback. The emulator keeps its normal frame rate.
+Linux playback adjusts the resampling rate by up to about 0.25%. The target queue depth after each callback is 34 ms for one or two players. Link sessions with three or four players reserve one extra frame of audio for a total of about 50 ms. The emulator keeps its normal frame rate.
 
 To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close the window normally. The player prints a summary each time an audio stream closes, including when you switch devices. The mean queue depth covers completed audio requests. An underrun starts when the queue runs out during playback. Missing output frames include the silence while the queue refills. The count excludes initial buffering and silence from the game. Dropped source frames are samples that did not fit in the queue. These numbers cover the emulator queue only. The audio server and hardware can add latency or lose samples separately.
 
@@ -800,6 +800,8 @@ build-mode diagnostics are visible. Embedders retain their own root
 ## Local link cable
 
 On Linux, open the game for Player 1. Press Ctrl+L or choose F1 → Local Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.
+
+With `--audio-stats`, Zaza prints the active frame count, mean and peak emulation time, peak draw time, and number of skipped draws when you leave link play. If a frame runs a full frame period late, Zaza can skip one draw to catch up. Each system still runs every emulated frame and Player 1 still supplies audio.
 
 The Linux player pauses your original game and uses the same window for link play. Press Space to pause or resume all players. Press Esc to save the linked games and return to your original session. Use Backspace for Player 1’s Select button. The other keys match the table below.
 

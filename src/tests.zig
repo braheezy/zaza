@@ -39,7 +39,10 @@ test {
     _ = @import("media/sharpness.zig");
     _ = @import("desktop/hid_gamepad.zig");
     _ = @import("desktop/controller_layout.zig");
-    if (@import("builtin").os.tag == .linux) _ = @import("desktop/linux_gamepad.zig");
+    if (@import("builtin").os.tag == .linux) {
+        _ = @import("desktop/linux_gamepad.zig");
+        _ = @import("desktop/linux_link.zig");
+    }
     _ = @import("desktop/motion_tilt.zig");
     _ = @import("desktop/controller_gestures.zig");
     _ = @import("desktop/gameplay_input.zig");

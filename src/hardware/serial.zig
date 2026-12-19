@@ -8,7 +8,7 @@ pub const rcnt_address: u32 = base + 0x14;
 remaining: u32 = 0,
 gate: ?Gate = null,
 // Cable-owned line levels and player identity, excluded from single-machine states.
-link: ?struct { child: bool, status: u8 = 0 } = null,
+link: ?struct { child: bool, status: u8 = 0, changed: bool = false } = null,
 registers: [0x16]u8 = @splat(0),
 joy_control: u8 = 0,
 joy_status: u8 = 0,
@@ -65,7 +65,8 @@ pub fn write(self: *Serial, comptime T: type, address: u32, value: T) void {
     // Reserved control bits do not retain writes (GBATEK SIO register map).
     self.registers[9] &= 0x7F;
     self.registers[0x15] &= 0xC1;
-    if (self.link) |lines| {
+    if (self.link) |*lines| {
+        lines.changed = true;
         if (lines.child and self.mode() == 2 and self.registers[0x15] & 0x80 == 0)
             self.registers[8] = (self.registers[8] & 0x7f) | @as(u8, if (was_busy) 0x80 else 0);
     }

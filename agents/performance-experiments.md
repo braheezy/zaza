@@ -16,6 +16,19 @@ Island Xtreme’s writable IRQ wrapper can now replay its flag tests and branche
 
 Trace Zaza’s handling of the WarioWare RAM poll at `0x08000F62` in frames 11–50. Switching off mGBA idle detection more than erased its 6.30 ms advantage across frames 2–100. [Window timings and host samples](performance-experiments-archive.md#warioware-idle-detection-during-frames-2100)
 
+## Local link cable on x86-64 Linux
+
+The cable now updates its lines at frame entry, after serial writes, and when a transfer ends. It still steps the station with the earliest clock first. This removes repeated scans of all stations during CPU instructions that cannot change the cable.
+
+In a ReleaseFast run of Zeleste, all stations used the same ROM. Player 1 pressed A on zero-based frames 240, 285, 335 and 370. Each run timed 420 calls to `LinkCable.runPlayersFrame` plus snapshots of all displays. The table gives the median of three runs for each build. It excludes window presentation and audio playback. The last station’s frame data and Player 1’s audio produced the same combined hash before and after the change.
+
+| Players | Mean frame time before | Mean frame time after | 95th percentile before | 95th percentile after |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 0.565 ms | 0.456 ms | 2.403 ms | 1.883 ms |
+| 4 | 1.406 ms | 1.035 ms | 3.536 ms | 2.442 ms |
+
+In a separate desktop test, four copies of Zeleste ran in a 60 Hz Gamescope session with X11, Vulkan and two virtual PipeWire outputs at 48 kHz. Switching to the second output isolated about 12 seconds of link play in the audio statistics. The baseline recorded nine underruns and 17,503 missing output frames. The cable and scheduling changes reduced that to one underrun and 144 missing frames. With one extra frame of audio reserve, the final run recorded no underruns or missing frames and a mean queue depth of 49 ms. Zaza skipped three draws across the full 944-frame link session. Each desktop result comes from one run.
+
 ## Recent results on ARM64 macOS
 
 | Opening | Finding |

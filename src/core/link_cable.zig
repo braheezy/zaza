@@ -164,16 +164,29 @@ pub fn runPlayersFrame(self: *Cable, buttons: []const Buttons) !void {
     defer for (self.players[0..self.count]) |p| {
         p.machine.bus.oam_latch = .untracked;
     };
+    // Service once on entry, then only after register writes or at the
+    // transfer deadline. Keep the same instruction ordering across stations.
+    var next_service: u64 = 0;
     while (true) {
         var i: usize = 0;
         for (self.clocks[1..self.count], 1..) |clock, n| {
             if (clock < self.clocks[i]) i = n;
         }
-        self.service(self.clocks[i]);
+        if (self.clocks[i] >= next_service) {
+            const busy = self.transfer != null;
+            self.service(self.clocks[i]);
+            // After completion or cancellation another parent may be waiting.
+            next_service = if (self.transfer) |t| t.end else if (busy) 0 else std.math.maxInt(u64);
+        }
         if (self.clocks[i] >= self.target) break;
         const m = &self.players[i].machine;
         const before = m.elapsed_cycles;
         try m.stepTimed();
+        const port = &m.bus.serial.link.?;
+        if (port.changed) {
+            port.changed = false;
+            next_service = 0;
+        }
         const elapsed = m.elapsed_cycles - before;
         // STOP freezes the guest oscillator while the other endpoint keeps running.
         self.clocks[i] += if (elapsed != 0) elapsed else @min(64, self.target - self.clocks[i]);

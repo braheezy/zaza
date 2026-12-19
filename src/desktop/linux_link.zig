@@ -66,6 +66,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         app.link_frames = &.{};
         host.setAudioCapture(null);
         if (app.audio) |audio| {
+            audio.buffer.extra_frame.store(false, .monotonic);
             audio.buffer.discardQueued();
             audio.player.pause() catch {};
         }
@@ -75,7 +76,8 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     var keys: Keys = @splat(.{});
     var focused = true;
     var paused = false;
-    var deadline = std.Io.Clock.awake.now(io).nanoseconds;
+    var pacing: Pacing = .{ .deadline = std.Io.Clock.awake.now(io).nanoseconds };
+    defer if (app.outputs.audio_stats) pacing.report(players.len);
     while (true) {
         var events = core.events(.poll);
         while (events.next()) |event| switch (event) {
@@ -105,21 +107,79 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             };
         }
         if (app.audio) |audio| {
+            // Cover bursts of CPU work across several stations, including
+            // after the user switches devices mid-session.
+            audio.buffer.extra_frame.store(players.len > 2, .monotonic);
             audio.buffer.setSourceRate(if (stopped) 0 else gba.sample_rate);
             host.setAudioCapture(&audio.capture);
         }
+        const start = std.Io.Clock.awake.now(io).nanoseconds;
         if (!stopped) {
             var buttons: [capacity]gba.input.Buttons = undefined;
             for (&keys, &buttons) |*key, *bits| bits.* = key.sample();
             try link.cable.runPlayersFrame(buttons[0..players.len]);
             if (app.audio) |audio| audio.publish();
         }
-        for (players, frames) |player, *frame| try player.snapshotFrame(frame);
-        app.link_frames = frames;
-        try core.tick(cm, io);
+        const ready = std.Io.Clock.awake.now(io).nanoseconds;
+        if (pacing.present(ready, stopped)) {
+            for (players, frames) |player, *frame| try player.snapshotFrame(frame);
+            app.link_frames = frames;
+            try core.tick(cm, io);
+        }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
+        if (!stopped and app.outputs.audio_stats) pacing.record(ready - start, now - ready);
         link.sample(now, focused and !stopped);
-        deadline = @max(now, deadline + gba.frame_period_ns);
-        if (deadline > now) try io.sleep(.fromNanoseconds(deadline - now), .awake);
+        if (pacing.deadline > now) try io.sleep(.fromNanoseconds(pacing.deadline - now), .awake);
     }
+}
+
+// Keep the emulation clock independent of presentation stalls. If an entire
+// frame is late, run the next frame before presenting. Never skip two draws
+// in a row because Mach also pumps window events during tick.
+const Pacing = struct {
+    const period = gba.frame_period_ns;
+    deadline: i96,
+    skipped: bool = false,
+    skipped_count: u64 = 0,
+    frames: u64 = 0,
+    emulation_ns: i96 = 0,
+    peak_emulation_ns: i96 = 0,
+    peak_draw_ns: i96 = 0,
+
+    fn present(self: *Pacing, ready: i96, paused: bool) bool {
+        self.deadline += period;
+        if (paused and self.deadline < ready) self.deadline = ready;
+        // Bound catch-up after a long stall or system suspend.
+        self.deadline = @max(self.deadline, ready - 2 * period);
+        self.skipped = !self.skipped and ready >= self.deadline + period;
+        if (self.skipped) self.skipped_count += 1;
+        return !self.skipped;
+    }
+
+    fn record(self: *Pacing, emulation: i96, draw: i96) void {
+        self.frames += 1;
+        self.emulation_ns += emulation;
+        self.peak_emulation_ns = @max(self.peak_emulation_ns, emulation);
+        self.peak_draw_ns = @max(self.peak_draw_ns, draw);
+    }
+
+    fn report(self: Pacing, players: usize) void {
+        if (self.frames == 0) return;
+        std.debug.print("Link {d} players, {d} frames, emulation mean {d} us, peak {d} us, peak draw {d} us, {d} skipped draws\n", .{
+            players, self.frames, @divTrunc(self.emulation_ns, self.frames * 1000), @divTrunc(self.peak_emulation_ns, 1000), @divTrunc(self.peak_draw_ns, 1000), self.skipped_count,
+        });
+    }
+};
+
+test "desktop link pacing retains short delays and bounds catch-up without starving input" {
+    const period = Pacing.period;
+    var clock: Pacing = .{ .deadline = 0 };
+    try std.testing.expect(clock.present(period + 100, false));
+    try std.testing.expectEqual(period, clock.deadline);
+    try std.testing.expect(!clock.present(period * 100, false));
+    try std.testing.expectEqual(period * 98, clock.deadline);
+    try std.testing.expect(clock.present(period * 100, false));
+    try std.testing.expect(clock.present(period * 200, true));
+    try std.testing.expectEqual(period * 200, clock.deadline);
+    try std.testing.expectEqual(1, clock.skipped_count);
 }
