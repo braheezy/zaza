@@ -24,6 +24,7 @@ test {
     _ = @import("tests/machine_tests.zig");
     _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
+    if (@import("builtin").os.tag == .linux) _ = @import("desktop/desktop_movie.zig");
     _ = @import("desktop/desktop_config.zig");
     _ = @import("desktop/idle.zig");
     _ = @import("desktop/macos_audio_outputs.zig");

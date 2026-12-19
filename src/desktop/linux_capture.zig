@@ -6,12 +6,15 @@ const Recording = @import("desktop_recording.zig");
 const Diagnostic = @import("diagnostic.zig");
 const Fps = @import("fps.zig");
 const Capture = @This();
+const Movie = @import("desktop_movie.zig");
 
 root: []const u8,
 session: *Session,
 manifest: Replay.Manifest,
 recording: ?Recording = null,
 indicator: Fps.Capture.Indicator = .{},
+movie: ?*Movie = null,
+video_indicator: Fps.Capture.Indicator = .{},
 
 pub fn init(a: std.mem.Allocator, root: []const u8, game: @import("../library/linux_library.zig").Game, session: *Session, settings: @import("scoped_settings.zig")) !Capture {
     const hash = @import("../library/library.zig").fingerprint(game.rom, try a.create([40]u8));
@@ -30,6 +33,23 @@ fn destination(self: *Capture, a: std.mem.Allocator, io: std.Io, kind: []const u
     defer a.free(dir);
     try std.Io.Dir.cwd().createDirPath(io, dir);
     return std.fmt.allocPrint(a, "{s}/{d}{s}", .{ dir, std.Io.Clock.real.now(io).nanoseconds, extension });
+}
+
+pub fn toggleMovie(self: *Capture, io: std.Io) !void {
+    if (self.movie != null) return self.finishMovie();
+    const a = self.session.gpa;
+    const path = try self.destination(a, io, "movies", ".mov");
+    defer a.free(path);
+    self.movie = try Movie.start(io, a, path, .{ .root = self.root, .image = self.session.rom_hash });
+    self.video_indicator.set(.active);
+}
+
+pub fn finishMovie(self: *Capture) !void {
+    const movie = self.movie orelse return;
+    self.movie = null;
+    errdefer self.video_indicator.set(.failed);
+    try movie.stop();
+    self.video_indicator.set(.saved);
 }
 
 const Image = @import("../media/processed_screenshot.zig");

@@ -162,7 +162,9 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, o
         opening = null;
     }
     defer app.capture.close(init.io);
+    defer app.capture.finishMovie() catch |err| std.log.err("Could not finish movie ({s})", .{@errorName(err)});
     modules.get(.app).run(.main);
+    try app.capture.finishMovie();
     if (app.failure) |err| return err;
     if (app.faulted) return true;
     if (replay != null) return false;
@@ -194,7 +196,7 @@ fn localOffset(io: std.Io) i64 {
     return if (localtime_r(&now, &result)) |local| local.offset else 0;
 }
 
-const Command = enum { settings, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { settings, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 const App = struct {
     pub const mach_module = .app;
     pub const mach_systems = .{ .main, .render };
@@ -322,6 +324,10 @@ const App = struct {
                                 continue;
                             },
                         };
+                        if (mods.control and physical == .v) {
+                            cmd = .movie;
+                            continue;
+                        }
                         if (mods.control and physical == .m) {
                             app.meters = !app.meters;
                             continue;
@@ -385,7 +391,7 @@ const App = struct {
                     session.finishRewind();
                 },
             };
-            if (app.viewer != null and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
+            if (app.viewer != null and cmd != .movie and cmd != .toggle_pause and cmd != .screenshot and cmd != .processed) cmd = null;
             if (cmd) |command| {
                 fast_key = null;
                 keys = .{};
@@ -441,6 +447,13 @@ const App = struct {
                     for (0..speed.framesPerTick()) |index| {
                         machine.machine.affine_output = if (!predict and index + 1 == speed.framesPerTick()) app.affine else null;
                         defer machine.machine.affine_output = null;
+                        const live = if (!paused and speed.audioRate() != 0) app.audio else null;
+                        var storage: [4096]u8 = undefined;
+                        var pcm: std.Io.Writer = .fixed(&storage);
+                        var offline: gba.AudioCapture = .{ .writer = &pcm, .muted_channels = app.mix.muted_channels };
+                        const offline_movie = live == null and app.capture.movie != null;
+                        if (offline_movie) machine.setAudioCapture(&offline);
+                        defer if (offline_movie) machine.setAudioCapture(null);
                         if (app.viewer) |*viewer| {
                             if (!try viewer.next()) {
                                 std.log.info("Replay verified after {d} frames", .{viewer.frame});
@@ -474,9 +487,13 @@ const App = struct {
                                 app.capture.indicator.set(.failed);
                             };
                         }
-                        if (app.audio) |audio| {
-                            if (!paused and speed.audioRate() != 0) audio.publish();
+                        if (app.capture.movie) |movie| {
+                            try machine.snapshotFrame(&app.frame);
+                            movie.submit(&app.frame, if (live) |audio| audio.pcm.written() else pcm.buffered()) catch {
+                                app.capture.finishMovie() catch |err| std.log.err("Video recording failed ({s})", .{@errorName(err)});
+                            };
                         }
+                        if (live) |audio| audio.publish();
                     }
                 }
                 if (!paused and speed == .normal and session.run_ahead != null) {
@@ -558,11 +575,11 @@ const App = struct {
                 if (app.session.states.occupied[0]) @as([]const u8, "") else "disabled",
                 if (app.audio != null) @as([]const u8, "") else "disabled",
                 if (muted) @as([]const u8, "Unmute Audio") else "Mute Audio",
-                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=record>{s} Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
+                try std.fmt.bufPrint(&menu_buttons, "<button value=settings>Settings…</button><button value=states>Manage Save States…</button><button value=cheats>Cheats…</button><button value=accessories>Cartridge Accessories…</button><button value=record>{s} Input Recording</button><button value=movie>{s} Video Recording</button><button value=screenshot>Save Screenshot</button><button value=report>Save Diagnostic Report</button><button value=pause_unfocused>{s} Pause on Focus Loss</button>", .{ if (app.capture.recording == null) @as([]const u8, "Start") else "Stop", if (app.capture.movie == null) @as([]const u8, "Start") else "Stop", if (app.pause_unfocused) @as([]const u8, "Disable") else "Enable" }),
                 "↑ ↓ Select　 Enter Confirm　 Esc Back",
             }, 0);
             defer a.free(html);
-            const reply = try @import("windows/web_dialog.zig").run(a, "Quick Menu", .{ .width = 330, .height = 600 }, html.ptr, "choose:") orelse return false;
+            const reply = try @import("windows/web_dialog.zig").run(a, "Quick Menu", .{ .width = 330, .height = 635 }, html.ptr, "choose:") orelse return false;
             defer a.free(reply);
             choice = std.meta.stringToEnum(Command, reply) orelse return false;
         }
@@ -573,6 +590,7 @@ const App = struct {
                 try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
                 app.pause_unfocused = !app.pause_unfocused;
             },
+            .movie => try app.capture.toggleMovie(io),
             .record => if (app.capture.recording != null) try app.capture.stop(io) else try app.capture.start(io, app.context()),
             .report => {
                 try app.capture.report(io, app.context());
@@ -714,7 +732,7 @@ const App = struct {
         app.renderer.?.draw(window, &app.frame, app.affine, .{
             .meters = if (app.audio) |audio| if (audio.capture.peaks) |peaks| .{ .peaks = peaks, .muted = audio.capture.muted_channels } else null else null,
             .fps = if (app.config.show_fps) app.fps else null,
-            .capture = .{ .input = app.capture.indicator.visible(now) },
+            .capture = .{ .input = app.capture.indicator.visible(now), .video = app.capture.video_indicator.visible(now) },
             .notice = app.notice.visible(now),
         });
     }

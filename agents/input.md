@@ -14,6 +14,10 @@ Press F1 and choose Cartridge Accessories to connect a Battle Chip Gate, Progres
 
 For tilt games, set the two sliders in Cartridge Accessories or move the right stick. When you release the stick, the sliders control tilt again. For gyroscope games, move the right stick horizontally or use the bracket keys. Recordings include these inputs.
 
+Press Ctrl+V to start or stop video recording. During gameplay you can also press F1 and choose Start Video Recording or Stop Video Recording. Ctrl+V also works during replay playback. Zaza finishes the movie when you close the game. To export a copy, open Game details in the library and choose Export Copy beside the movie.
+
+Zaza writes uncompressed QuickTime movies to the `movies` folder under `$XDG_DATA_HOME/zaza` or `~/.local/share/zaza`. Allow about 420 MB per minute of game time. The movie contains the original 240×160 frames and 32,768 Hz stereo audio. It uses the selected audio channels even when playback is muted. Pauses add no time. Fast-forward records every frame at normal speed.
+
 The player saves a checkpoint every 1.5 seconds of game time. The default rewind window is about 10 seconds. Set `rewindSeconds` under `[ports.qt]` in `zaza.ini` to a value from 0 to 60. Zero disables rewind. To change the hold keys, set `fastForward` and `rewind` under `[shortcutKey]`.
 
 The player mutes audio during rewind and at 4× speed. In Settings → Audio, choose a device for all games or follow the system default. If the selected device disconnects, Zaza uses the default device until the selected device returns. Pass `--mute` or `--volume 0..100` before the ROM path to change playback.
