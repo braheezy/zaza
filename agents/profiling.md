@@ -80,6 +80,21 @@ A Zeleste prologue trial compared revision `0429f91` with Linux audio pacing ena
 
 All four runs sustained 59.73 FPS with zero queue underruns and zero dropped source frames during gameplay. The initial queue depth varied with startup timing. These single runs measure queue stability, not a consistent latency difference between display servers. Frame intervals use the time between returns from Mach's presentation call. The measurements exclude physical display and audio output latency.
 
+### Linux startup
+
+The Linux player opens the audio device while it prepares the cartridge and save file. If the first presentation runs more than one frame late, the player can run one extra frame before it sleeps. The audio buffer still needs the same number of samples before playback starts.
+
+On the same hardware and Gamescope setup, we alternated the previous player (`e3751d3`) and the updated player. Each cell shows the median time across four Zeleste launches per build and display. The timer stopped when the audio callback first took samples from the game. Zeleste starts with silence, so these times exclude the wait for audible sound.
+
+| Display | Timer start | Previous | Updated |
+| --- | --- | ---: | ---: |
+| Wayland | Process launch | 247 ms | 196 ms |
+| Wayland | First presentation returned | 24 ms | 9 ms |
+| Xwayland | Process launch | 196 ms | 171 ms |
+| Xwayland | First presentation returned | 22 ms | 12 ms |
+
+All 16 runs matched the headless image at frame 120. No callback ran short of samples between the start of playback and the last frame. The Direct Sound test ROM produces sound immediately. In two trials per build and display, its median delay after presentation also fell on both displays. Total launch time varied more, especially on Xwayland.
+
 ## Local cartridges
 
 Paths beginning with `../` assume the command runs from the Zaza checkout.

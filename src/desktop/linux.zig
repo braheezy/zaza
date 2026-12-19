@@ -7,9 +7,24 @@ const Playback = @import("desktop_audio.zig");
 const Bindings = @import("windows/keyboard_window.zig").Bindings;
 const Modules = mach.Modules(.{ mach.Core, App });
 
+fn openAudio(playback: *Playback, allocator: std.mem.Allocator, volume: u8) ?*Playback {
+    playback.init(allocator, .{ .volume = volume }) catch |err| {
+        std.log.warn("Playing without audio because the output failed to open ({s})", .{@errorName(err)});
+        return null;
+    };
+    return playback;
+}
+
 pub fn play(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
     const arena = init.arena.allocator();
     const rom = try cartridge.loadRom(init.io, arena, path);
+    // Open the sound device while the main thread prepares the cartridge and save file.
+    // Playback must stay at a stable address for the entire callback lifetime.
+    var playback: Playback = undefined;
+    var opening = if (volume != 0) init.io.async(openAudio, .{ &playback, init.gpa, volume orelse 30 }) else null;
+    errdefer if (opening) |*task| {
+        if (task.await(init.io)) |audio| audio.deinit();
+    };
     const emu = try arena.create(gba.Emulator);
     try emu.init(rom, try options.emulatorOptions(init.io, arena));
     var storage = options.save;
@@ -29,12 +44,10 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: []const u8
     defer modules.deinit(arena);
     const app = &modules.mods.app;
     app.* = .{ .emu = emu, .title = try std.fmt.allocPrintSentinel(arena, "Zaza - {s}", .{std.fs.path.basename(path)}, 0) };
-    var playback: Playback = undefined;
-    if (volume != 0) {
-        if (playback.init(init.gpa, .{ .volume = volume orelse 30 })) |_| {
-            app.audio = &playback;
-            emu.setAudioCapture(&playback.capture);
-        } else |err| std.log.warn("Playing without audio because the output failed to open ({s})", .{@errorName(err)});
+    if (opening) |*task| {
+        app.audio = task.await(init.io);
+        opening = null;
+        if (app.audio) |audio| emu.setAudioCapture(&audio.capture);
     }
     defer if (app.audio) |audio| {
         audio.deinit();
@@ -76,6 +89,10 @@ const App = struct {
         pad.start() catch |err| std.log.warn("Gamepad unavailable ({s})", .{@errorName(err)});
         defer pad.close();
         var focused = true;
+        // The first tick also creates the window and Vulkan pipeline. Allow one
+        // extra frame of catch-up so audio can prime without a sleep between
+        // the second and third frames. Keep normal stall recovery after that.
+        var starting = app.audio != null;
         var deadline = std.Io.Clock.awake.now(io).nanoseconds;
         while (true) {
             var events = core.events(.poll);
@@ -106,8 +123,9 @@ const App = struct {
             deadline += gba.frame_period_ns;
             const now = std.Io.Clock.awake.now(io).nanoseconds;
             if (deadline > now) try io.sleep(.fromNanoseconds(deadline - now), .awake) else if (now - deadline > gba.frame_period_ns) {
-                deadline = now;
+                deadline = if (starting) now - gba.frame_period_ns else now;
             }
+            starting = false;
         }
     }
     pub fn render(app: *App, core: *mach.Core) void {
