@@ -55,8 +55,41 @@ jobs:
           path: dist/*.bottle.tar.gz
           if-no-files-found: error
 
+  linux:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+      - name: Install the project's Mach Zig toolchain
+        run: bash .github/scripts/setup-zig.sh
+      - name: Build and package Linux binaries
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          zig build desktop cli libretro -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
+          "$RUNNER_TEMP/zaza/bin/zaza-cli" --help
+          mkdir dist
+          tar -czf "dist/zaza-$GITHUB_REF_NAME-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP" zaza
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   release:
-    needs: bottle
+    needs: [bottle, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,12 +100,17 @@ jobs:
         with:
           name: homebrew
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          path: dist
+          merge-multiple: true
       - name: Create GitHub release
         id: create
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.bottle.tar.gz \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "Zaza $GITHUB_REF_NAME" --draft="$DRAFT"
           if [[ $DRAFT == false ]]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi

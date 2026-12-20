@@ -21,6 +21,15 @@ brew install braheezy/tap/zaza
 zaza
 ```
 
+On 64-bit Linux, download the archive for your architecture (`x86_64` or
+`aarch64`) from the [latest release](https://github.com/braheezy/zaza/releases/latest).
+Extract it and run `./zaza/bin/zaza`. The archive also includes the headless CLI,
+libretro core, desktop launcher, icon, and license notices.
+
+Use a Vulkan driver and a Wayland or X11 session, with the GTK 4 and
+WebKitGTK 6.0 runtime libraries installed. On Wayland, install the Cairo plugin
+for libdecor.
+
 [Desktop controls and save states](agents/input.md) · [Report a bug](https://github.com/braheezy/zaza/issues/new)
 
 ## Build from source
