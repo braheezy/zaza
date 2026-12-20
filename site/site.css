@@ -1,0 +1,56 @@
+:root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif }
+* { box-sizing: border-box }
+body { width: min(92%, 1120px); margin: auto }
+header, header strong, nav, footer, .actions, .command, #bar, #touch > div {
+  display: flex; align-items: center; gap: .7rem
+}
+[hidden] { display: none !important }
+header, section { border-bottom: 1px solid var(--border) }
+header, .command, #touch > div { justify-content: space-between }
+header, footer { padding: 1.2rem 0 }
+header strong { font-size: 1.8rem; letter-spacing: -.055em; line-height: 1 }
+nav, footer { gap: 1.4rem; font-size: .9rem; flex-wrap: wrap }
+a { color: var(--accent); text-underline-offset: .2em }
+nav a, footer a { color: var(--text); text-decoration: none }
+a:hover { text-decoration: underline }
+section { display: grid; grid-template-columns: 1fr 1.8fr; gap: 5%; padding: 3rem 0 }
+#player { grid-template-columns: 1.8fr 1fr; align-items: center }
+section > div { min-width: 0 }
+canvas { width: 100%; height: auto; display: block; image-rendering: pixelated; border: 8px solid #211f29; border-radius: 12px }
+canvas.drag { outline: 4px solid var(--accent) }
+h1, h2 { margin: 0 0 .8rem; font-size: 1.65rem; line-height: 1.15; letter-spacing: -.04em }
+#player h2 { font-size: 1rem; letter-spacing: -.01em; margin-top: 1.8rem }
+p { margin: 0 0 1.2rem; color: var(--muted) }
+button { font: inherit; font-weight: 600; font-size: .9rem; padding: .55rem .8rem; cursor: pointer; border: none; border-radius: 7px }
+button:hover, button:active { background: var(--selection); color: var(--on_selection) }
+button:disabled { opacity: .6 }
+.actions button { flex: 1; padding: .8rem .25rem }
+#open { background: var(--accent); color: var(--on_accent) }
+#open:hover { filter: brightness(1.12) }
+#bar, #credit, #status:not(:empty) { margin: .65rem 0 0; font-size: .9rem }
+#title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+dl { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .55rem; font-size: .92rem; margin: 0 }
+dd { text-align: right; margin: 0 }
+kbd { display: inline-block; min-width: 1.75rem; text-align: center; font: 500 .82rem/1.7 system-ui; border: 1px solid var(--border); border-bottom-width: 2px; background: var(--surface); border-radius: 5px; padding: 0 .35rem }
+.command { background: var(--surface); padding: .5rem .5rem .5rem 1rem; border-radius: 8px }
+code { font-size: .92em }
+ul { padding-left: 1.2rem; line-height: 1.9 }
+#touch { display: none; touch-action: none; user-select: none; -webkit-user-select: none; margin-top: .5rem }
+#touch button { min-width: 46px; height: 46px }
+#touch div:last-child { justify-content: center }
+.pad { display: grid; grid-template-columns: repeat(3, 46px); margin-right: auto }
+[data-key=UP], [data-key=DOWN] { grid-column: 2 }
+[data-key=LEFT] { grid-column: 1 }
+[data-key=RIGHT] { grid-column: 3 }
+[data-key=A], [data-key=B] { border-radius: 50% }
+[data-key=B] { margin-top: 2rem }
+@media (any-pointer: coarse) { #touch { display: block } }
+@media (max-width: 840px) {
+  :root { font-size: 16px }
+  body { max-width: 640px }
+  section, #player { grid-template-columns: 1fr; gap: 1rem; padding: 1.4rem 0 }
+  nav, footer { gap: .8rem; font-size: .82rem }
+  .command { font-size: .88rem; padding-left: .6rem }
+}
+
+#credit { overflow-wrap: anywhere }

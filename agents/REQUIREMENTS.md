@@ -401,6 +401,8 @@ The application shall support both Wayland and X11 environments.
 
 The UI shall follow modern platform conventions for typography, window behavior, controls, menus, keyboard shortcuts, and visual layout without requiring native widget frameworks.
 
+- [ ] **Desktop design and logo refresh** — Explore the [Pages player](../site/player.mjs) title screen’s sunset palette, pixel lettering and mountain silhouette for the app icon, wordmark and library. Review light and dark appearances together and keep the game screen unobstructed.
+
 - [x] **REQ-076 — Custom Zig GUI**
 
 The user interface shall be implemented in Zig using the project's permitted rendering and platform abstractions.

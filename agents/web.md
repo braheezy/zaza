@@ -6,6 +6,24 @@ The output at `zig-out/web/` contains a stock player, `zaza.wasm`,
 `wasm32-freestanding` and links the same libzaza core used by the desktop and CLI.
 The package runs without Emscripten, WASI, a JS bundler, or an emulator CDN.
 
+## Preview the Zaza Pages site
+
+```sh
+sh site/build.sh
+python3 -m http.server --bind 127.0.0.1 --directory zig-out/pages/web
+```
+
+Open http://127.0.0.1:8000/. The site uses the desktop appearance tokens
+and the WebAssembly package. Its saves are keyed by ROM contents.
+
+Select **GitHub Actions** under **Settings → Pages → Source** once. CI
+publishes the site after a successful main build. Each **Surprise me** click
+has a 10% chance of fetching the bundled Zeleste prologue build
+(`site/zeleste.gba`, built with the Zeleste start override `-- 0 -1`).
+Otherwise the browser samples the live [Homebrew Hub GBA database](https://github.com/gbadev-org/games)
+and downloads the chosen game directly. Zeleste is a separate fan project.
+The Zaza license does not cover its ROM or assets.
+
 ## Play a ROM with the stock page
 
 Put your built ROM at `zig-out/web/game.gba` and serve the directory:
