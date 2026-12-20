@@ -74,18 +74,20 @@ jobs:
           persist-credentials: false
       - name: Install the project's Mach Zig toolchain
         run: bash .github/scripts/setup-zig.sh
-      - name: Build and package Linux binaries
+      - name: Build Linux binaries
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           zig build desktop cli libretro -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
-          "$RUNNER_TEMP/zaza/bin/zaza-cli" --help
-          mkdir dist
-          tar -czf "dist/zaza-$GITHUB_REF_NAME-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP" zaza
+      - name: Build and check Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm cpio desktop-file-utils
+          bash .github/scripts/package-linux.sh "$RUNNER_TEMP/zaza" "$GITHUB_REF_NAME" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: dist/
           if-no-files-found: error
 
   release:
@@ -110,7 +112,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.rpm \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "Zaza $GITHUB_REF_NAME" --draft="$DRAFT"
           if [[ $DRAFT == false ]]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi

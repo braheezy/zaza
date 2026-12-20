@@ -11,8 +11,7 @@ https://github.com/user-attachments/assets/ee416915-b9ce-4e69-a9cd-52ba708f8d24
 ## Play
 
 [Open Zaza in your browser](https://braheezy.github.io/zaza/) and choose a local
-`.gba` file, or try **Surprise me** for a homebrew game. Browser saves stay
-in that browser profile.
+`.gba` file, or try **Surprise me** for a homebrew game.
 
 On an Apple silicon Mac, install with [Homebrew](https://brew.sh/):
 
@@ -21,14 +20,14 @@ brew install braheezy/tap/zaza
 zaza
 ```
 
-On 64-bit Linux, download the archive for your architecture (`x86_64` or
-`aarch64`) from the [latest release](https://github.com/braheezy/zaza/releases/latest).
-Extract it and run `./zaza/bin/zaza`. The archive also includes the headless CLI,
-libretro core, desktop launcher, icon, and license notices.
+On 64-bit Linux, download the [latest release](https://github.com/braheezy/zaza/releases/latest)
+for your architecture. Install the `.deb` on Debian or Ubuntu, or the `.rpm` on
+Fedora, then open **Zaza** from your applications menu. You'll need a Vulkan
+driver and a Wayland or X11 session.
 
-Use a Vulkan driver and a Wayland or X11 session, with the GTK 4 and
-WebKitGTK 6.0 runtime libraries installed. On Wayland, install the Cairo plugin
-for libdecor.
+For a portable install, extract `zaza-<version>-linux-<arch>.tar.gz` and run
+`./zaza/bin/zaza`. See the [Linux runtime requirements](#build-from-source).
+The libretro core is a separate `zaza-libretro` download.
 
 [Desktop controls and save states](agents/input.md) · [Report a bug](https://github.com/braheezy/zaza/issues/new)
 

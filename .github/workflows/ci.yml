@@ -39,6 +39,13 @@ jobs:
       - name: Build desktop, CLI and libretro
         run: zig build desktop cli libretro
 
+      - name: Build and check Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm cpio desktop-file-utils
+          bash .github/scripts/package-linux.sh zig-out v0.0.0-ci "$RUNNER_TEMP/dist"
+
       - name: Build Pages site and WebAssembly player
         if: runner.os == 'macOS'
         run: sh site/build.sh
