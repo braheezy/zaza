@@ -4,7 +4,7 @@
 
 - **performant**: run many instances of `zaza` on the same machine, and as fast as possible
 - **accurate**: all commercial and homebrew games play without issue
-- **embeddable**: `libzaza` holds all emulation logic and thin clients can be created in hundreds of lines of code.
+- **embeddable**: `libzaza` holds all emulation logic and thin clients can be created in hundreds of lines of code
 
 https://github.com/user-attachments/assets/ee416915-b9ce-4e69-a9cd-52ba708f8d24
 
@@ -21,15 +21,10 @@ zaza
 ```
 
 On 64-bit Linux, download the [latest release](https://github.com/braheezy/zaza/releases/latest)
-for your architecture. Install the `.deb` on Debian or Ubuntu, or the `.rpm` on
-Fedora, then open **Zaza** from your applications menu. You'll need a Vulkan
+for your architecture. You'll need a Vulkan
 driver and a Wayland or X11 session.
 
-For a portable install, extract `zaza-<version>-linux-<arch>.tar.gz` and run
-`./zaza/bin/zaza`. See the [Linux runtime requirements](#build-from-source).
-The libretro core is a separate `zaza-libretro` download.
-
-[Desktop controls and save states](agents/input.md) · [Report a bug](https://github.com/braheezy/zaza/issues/new)
+[Report a bug](https://github.com/braheezy/zaza/issues/new)
 
 ## Build from source
 
@@ -40,32 +35,14 @@ cd zaza
 
 Use the Zig version that [Mach](https://machengine.org/) nominates for this project. [`anyzig`](https://marler8997.github.io/anyzig/) selects it for you. The build also uses `patch`.
 
-On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and dialogs use the GTK 4 and WebKitGTK 6.0 runtime libraries. On Wayland, install the Cairo plugin for libdecor for window borders. Its GTK 3 plugin conflicts with GTK 4 dialogs. Start Zaza and choose a folder of games.
+On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and dialogs use the GTK 4 and WebKitGTK 6.0 runtime libraries. On Wayland, install the Cairo plugin for libdecor for window borders.
 
 ```sh
 zig build desktop -Doptimize=ReleaseFast
 ./zig-out/bin/zaza
 ```
 
-To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. This path loads GTK and WebKit only when you open a dialog. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
-
-To open replay ZIPs with Zaza from your file manager, refresh the file type and application databases after the local install.
-
-```sh
-update-mime-database "$HOME/.local/share/mime"
-update-desktop-database "$HOME/.local/share/applications"
-```
-
-You can also run `./zig-out/bin/zaza recording.zip` or choose Open Replay in the library.
-
-See [Linux controls and saves](agents/input.md#linux-player). The separate `zaza-cli` executable runs headless commands.
-
-On macOS, open the app bundle.
-
-```
-zig build desktop
-open zig-out/Zaza.app
-```
+To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
 
 ## External tests
 
