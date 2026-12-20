@@ -222,7 +222,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
         patchMach(b, dep, mach, &.{ "core/linux/X11.zig", "core/linux/Wayland.zig", "sysgpu/vulkan.zig", "sysaudio/pulseaudio.zig" });
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza-replay.xml"), "share/mime/packages/zaza-replay.xml").step);
         desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/zaza.desktop"), "share/applications/zaza.desktop").step);
-        desktop.dependOn(&b.addInstallFile(b.path("src/desktop/branding/cobalt.svg"), "share/icons/hicolor/scalable/apps/zaza.svg").step);
+        desktop.dependOn(&b.addInstallFile(b.path("site/favicon.svg"), "share/icons/hicolor/scalable/apps/zaza.svg").step);
         const player = installFrontend(b, desktop, "zaza", app, check);
         runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
         return;

@@ -88,7 +88,7 @@ focus_item: *Id,
 top_item: *Id,
 quick_item: *Id,
 interface_size_items: [InterfaceSize.percentages.len]*Id,
-icon_items: [3]*Id,
+icon_items: [4]*Id,
 gate_item: *Id,
 progress_gate_item: *Id,
 beast_gate_item: *Id,
@@ -165,8 +165,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         _ = addCommand(application_menu, target, action, .default_rom_app, "Set as Default for GBA ROMs…", "");
     }
     const icons = addSubmenu(application_menu, "Dock Icon");
-    var icon_items: [3]*Id = undefined;
-    for (&icon_items, [_][:0]const u8{ "Cobalt", "Onyx", "Platinum" }, 0..) |*item, title, i| {
+    var icon_items: [4]*Id = undefined;
+    for (&icon_items, [_][:0]const u8{ "Cobalt", "Onyx", "Platinum", "Sunset" }, 0..) |*item, title, i| {
         item.* = addCommand(icons, target, action, .dock_icon, title, "");
         send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
     }
@@ -362,7 +362,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .meters_item = meters_item,
         .channel_items = channel_items,
     };
-    const saved = Prefs.user.number(null, "dock_icon") orelse 0;
+    const saved = Prefs.user.number(null, "dock_icon") orelse 3;
     menu.checkInterfaceSize();
     menu.applyIcon(if (saved < icon_items.len) @intCast(saved) else 0);
     menu.refreshRecent();
@@ -386,7 +386,7 @@ pub fn selectIcon(menu: @This(), index: usize) !void {
 }
 
 fn applyIcon(menu: @This(), index: usize) void {
-    const assets = [_][]const u8{ @embedFile("branding/cobalt.svg"), @embedFile("branding/onyx.svg"), @embedFile("branding/platinum.svg") };
+    const assets = [_][]const u8{ @embedFile("branding/cobalt.svg"), @embedFile("branding/onyx.svg"), @embedFile("branding/platinum.svg"), @embedFile("branding/Zaza.icns") };
     const bytes = assets[index];
     const data = send(class("NSData"), "dataWithBytes:length:", *Id, .{ bytes.ptr, bytes.len });
     const image = send(send(class("NSImage"), "alloc", *Id, .{}), "initWithData:", ?*Id, .{data}) orelse return;

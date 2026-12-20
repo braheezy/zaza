@@ -3,7 +3,7 @@ body {max-width:none;min-height:100vh;margin:0;padding:0;display:flex;flex-direc
 body>header,body>footer {margin:0;padding:12px 24px;background:var(--surface)}
 body>header {border-bottom:1px solid var(--border);min-height:66px}
 .settings-location {display:flex;align-items:center;gap:22px;min-width:0}
-body>header h1 {font:500 22px Georgia,serif}
+body>header h1 {font:700 22px system-ui,sans-serif;letter-spacing:-.04em}
 button {color:inherit;background:var(--control);border:1px solid var(--border);border-radius:5px;padding:5px 12px;cursor:pointer}
 button:disabled {opacity:.45;cursor:default}
 #settings-back {padding:4px 0;color:var(--accent);background:transparent;border:0}
@@ -13,7 +13,7 @@ button:disabled {opacity:.45;cursor:default}
 .workspace nav label {flex:none;text-align:left;padding:8px 14px;color:var(--muted)}
 .workspace nav label:has(:checked) {background:var(--selection);color:var(--on_selection);box-shadow:none}
 main {width:100%;max-width:780px;min-width:0;padding:24px clamp(18px,4vw,52px)}
-#pane-title {font:500 21px Georgia,serif;margin:0 0 16px}
+#pane-title {font:700 21px system-ui,sans-serif;letter-spacing:-.04em;margin:0 0 16px}
 main>.card,#audio-controls {margin:0;border-color:var(--border)}
 .row {min-height:45px}
 #input .row p {margin:4px 0 0}

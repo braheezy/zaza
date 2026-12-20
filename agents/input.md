@@ -502,7 +502,7 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B, Cheat button order. Use `none` for an unassigned optional key. Ten- and twelve-key layouts retain their bindings. |
 | `controller` | A bracketed list of seventeen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, Turbo B, and Cheat button. A zero mask leaves an optional control unassigned. Eleven-, fourteen-, and sixteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `pause_unfocused` | Global only. 0 keeps playing in the background (default), 1 pauses on focus loss. |
-| `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum. Resume 0 off, 1 on. |
+| `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum, 3 Sunset (default). Resume 0 off, 1 on. |
 
 Use the input editors to generate binding lists. Desktop shortcuts, FPS, rewind and logging can also be specified in the user file. At launch, entries in the working directory’s `[ports.qt]` and `[shortcutKey]` sections override the corresponding user entries. Saved games, library history, and recent file paths are separate from these settings.
 
