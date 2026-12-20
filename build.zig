@@ -33,7 +33,7 @@ pub fn build(b: *Build) void {
     // For lsp feedback
     const check = b.step("check", "Compile the frontends without installing them");
     const retro_module = frontendModule(b, target, optimize, "src/libretro.zig", &.{.{ .name = "libzaza", .module = lib }});
-    const retro = b.addLibrary(.{ .name = "zaza_libretro", .linkage = .dynamic, .root_module = retro_module });
+    const retro = b.addLibrary(.{ .name = "zaza_libretro", .linkage = .dynamic, .root_module = retro_module, .use_llvm = emulatorLlvm(retro_module) });
     const retro_step = b.step("libretro", "Install the Zaza libretro core");
     retro_step.dependOn(notices);
     retro_step.dependOn(&b.addInstallArtifact(retro, .{}).step);
@@ -51,7 +51,7 @@ pub fn build(b: *Build) void {
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
     const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
-    const branches = b.addExecutable(.{ .name = "zaza-bench-branches", .root_module = branch_module });
+    const branches = emulatorExecutable(b, "zaza-bench-branches", branch_module);
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
 
     const audio_buffer = frontendModule(b, target, optimize, "src/desktop/playback_buffer.zig", &.{.{ .name = "libzaza", .module = lib }});
@@ -59,11 +59,11 @@ pub fn build(b: *Build) void {
         .{ .name = "playback_buffer", .module = audio_buffer },
         .{ .name = "libzaza", .module = lib },
     });
-    const audio = b.addExecutable(.{ .name = "zaza-bench-audio", .root_module = audio_bench });
+    const audio = emulatorExecutable(b, "zaza-bench-audio", audio_bench);
     runStep(b, "bench-audio", "Measure desktop audio buffering and resampling without an output device", b.addRunArtifact(audio));
 
     const navigation = frontendModule(b, target, optimize, "src/pallet_town_example.zig", &.{.{ .name = "libzaza", .module = lib }});
-    const example = b.addExecutable(.{ .name = "pallet-town", .root_module = navigation });
+    const example = emulatorExecutable(b, "pallet-town", navigation);
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
 
     // Tests
@@ -136,8 +136,21 @@ fn frontendModule(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin
     return b.createModule(.{ .root_source_file = b.path(path), .target = target, .optimize = optimize, .imports = imports });
 }
 
+// The pinned Zig x86 backend miscompiles indexed display effects and ARM
+// bit-buffer flags in Debug. Keep the emulator and its differential tests on
+// the same backend until both paths pass with a newer toolchain.
+fn emulatorLlvm(module: *Module) ?bool {
+    const target = module.resolved_target.?.result;
+    if (module.optimize == .Debug and target.os.tag == .linux and target.cpu.arch == .x86_64) return true;
+    return null;
+}
+
+fn emulatorExecutable(b: *Build, name: []const u8, module: *Module) *Build.Step.Compile {
+    return b.addExecutable(.{ .name = name, .root_module = module, .use_llvm = emulatorLlvm(module) });
+}
+
 fn installFrontend(b: *Build, step: *Build.Step, name: []const u8, module: *Module, check: *Build.Step) *Build.Step.Compile {
-    const exe = b.addExecutable(.{ .name = name, .root_module = module });
+    const exe = emulatorExecutable(b, name, module);
     check.dependOn(&exe.step);
     step.dependOn(&b.addInstallArtifact(exe, .{}).step);
     b.getInstallStep().dependOn(step);
@@ -282,7 +295,11 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     module.addOptions("test_options", options);
     module.addOptions("build_info", build_info);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });
-    const unit_tests = b.addTest(.{ .root_module = module, .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{} });
+    const unit_tests = b.addTest(.{
+        .root_module = module,
+        .use_llvm = emulatorLlvm(module),
+        .filters = if (b.option([]const u8, "test-filter", "Run matching unit tests")) |filter| &.{filter} else &.{},
+    });
     // The IRQ replay test keeps multiple machines live in a ~35 MiB debug frame.
     unit_tests.stack_size = 48 * 1024 * 1024;
     b.step("test", "Run unit tests").dependOn(&b.addRunArtifact(unit_tests).step);
@@ -303,7 +320,7 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
     const module = b.createModule(.{ .root_source_file = b.path("test/cputest.zig"), .target = b.graph.host, .optimize = optimize });
     module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/core/cpu.zig") }));
     module.addImport("chameleon", styling.module("chameleon"));
-    const exe = b.addExecutable(.{ .name = "cputest", .root_module = module });
+    const exe = emulatorExecutable(b, "cputest", module);
     const run = b.addRunArtifact(exe);
     run.addDirectoryArg(vectors.path("v1"));
     runStep(b, "cputest", description, run);
