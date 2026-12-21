@@ -114,7 +114,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.rpm \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --title "Zaza $GITHUB_REF_NAME" --draft="$DRAFT"
+            --title "$GITHUB_REF_NAME" --draft="$DRAFT"
           if [[ $DRAFT == false ]]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi
 
   tap:
