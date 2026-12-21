@@ -11,7 +11,32 @@ function draw(t) {
     }
     const ink = "#231f39", cream = "#fff1c9";
     const bands = ["#383054","#493862","#674770","#895377","#b56679","#db8075","#f49e73","#ffc580"];
-    bands.forEach((color, i) => paint(color, 0, i*13, 240, 160));
+    // Interlock adjacent inks in short horizontal stitches. Leave a few rows
+    // of solid color between transitions so the sky still reads in bands.
+    const stitches = [
+        "#...............",
+        "....#.......#...",
+        "#.......#.......",
+        "..#...#...#...#.",
+        "#...#.#.#...#.#.",
+        ".#.#.#.#.#.#.#.#",
+        "#.#.#.#.#.#.#.#.",
+        "##.#.#.###.#.#.#",
+        "#.###.###.###.##",
+        "###.#######.####",
+        "#####.#######.##",
+        "###########.####",
+    ];
+    paint(bands[0],0,0,240,110);
+    for (let i=1; i<bands.length; i++) {
+        const edge = i*13;
+        paint(bands[i],0,edge+6,240,110-edge-6);
+        stitches.forEach((row,y) => {
+            for (let x=0; x<240; x++) {
+                if (row[(x+i*5)%16] === "#") paint(bands[i],x,edge-6+y,1,1);
+            }
+        });
+    }
     let seed = 123;
     const random = n => {
         seed = (seed*16807)%2147483647;

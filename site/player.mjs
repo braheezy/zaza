@@ -2,6 +2,13 @@ import { randomGame } from "./hub.mjs";
 import { Buttons, createZaza } from "./zaza.mjs";
 
 const $ = selector => document.querySelector(selector);
+const home = $("#home");
+function updateHeader() {
+    home.classList.toggle("compact", scrollY > 64);
+}
+addEventListener("scroll", updateHeader, { passive:true });
+updateHeader();
+
 const canvas = $("canvas");
 const screen = canvas.getContext("2d");
 const status = $("#status");
@@ -146,7 +153,6 @@ async function startDemo() {
     muted = true;
     session = { demo:true, emu, deadline:performance.now(), audioEnd:0 };
     $("#bar").hidden = false;
-    $("#title").textContent = "Sunset · Zaza demo";
     $("#mute").hidden = !window.AudioContext;
     $("#mute").textContent = "Unmute";
     $("#soundtrack").hidden = false;
@@ -206,6 +212,7 @@ async function load(file, chooseGame) {
         session?.audio?.close();
         session = { game, emu, audio, gain, audioEnd:0, saved, saveKey };
         $("#bar").hidden = $("#touch").hidden = false;
+        $("#title").hidden = false;
         $("#title").textContent = game?.title ?? file.name;
         $("#credit").hidden = !game;
         if (game) {
