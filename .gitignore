@@ -10,3 +10,6 @@ PLAN.md
 zaza.ini
 roms
 .bench-wins.jsonl
+
+!/site/sunset.gba
+/demo/woodsong.s3m

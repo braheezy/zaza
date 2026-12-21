@@ -6,66 +6,6 @@ const canvas = $("canvas");
 const screen = canvas.getContext("2d");
 const status = $("#status");
 
-// Draw the idle screen at native resolution so it scales like a GBA frame.
-function titleScreen() {
-    function paint(color, x, y, width, height) {
-        screen.fillStyle = color;
-        screen.fillRect(x, y, width, height);
-    }
-    const ink = "#231f39", cream = "#fff1c9";
-    const bands = ["#383054","#493862","#674770","#895377","#b56679","#db8075","#f49e73","#ffc580"];
-    bands.forEach((color, i) => paint(color, 0, i*13, 240, 160));
-    let seed = 123;
-    const random = n => {
-        seed = (seed*16807)%2147483647;
-        return Math.floor(n*seed/2147483647);
-    };
-    for (let i=0; i<68; i++) {
-        const x=random(240), y=random(66);
-        paint(cream,x,y,1,1);
-        if (i%9 === 0) {
-            paint(cream,x-1,y,3,1);
-            paint(cream,x,y-2,1,5);
-        }
-    }
-    for (let y=-19; y<17; y++) {
-        const w=Math.round(Math.sqrt(19*19-y*y));
-        paint(cream,120-w,94+y,w*2,1);
-    }
-    for (const [color, base, phase] of [["#986080",86,14],["#604568",95,0],["#393052",106,8]]) {
-        for (let x=0; x<240; x++) {
-            const y=base+Math.round(22-Math.abs(120-x)*.33+5*Math.sin((x+phase)/9))+random(2);
-            paint(color,x,y,1,110-y);
-        }
-    }
-    paint("#71527a",0,110,240,50);
-    for (let i=0; i<210; i++) {
-        const y=random(50);
-        paint("#493862",random(240),110+y,random(21),1);
-        paint(y<12 ? cream : "#f49e73",106+random(22),110+y,random(10),1);
-    }
-    for (const side of [0,1]) {
-        for (let x=0; x<110; x++) {
-            const col=side ? 239-x : x;
-            const ground=Math.floor(109+x*.53)+random(3);
-            paint(ink,col,ground,1,60);
-            if (x%7) continue;
-            const h=random(33)+39-Math.floor(x*.6);
-            for (let j=0; j<h; j++) {
-                const w=Math.floor(j*.17*(1-(j%9)/22));
-                paint(ink,col-w,ground-h+j,w*2+1,1);
-            }
-        }
-    }
-    const glyphs = {z:[127,127,7,14,28,56,112,127,127],a:[62,127,3,63,127,99,99,127,59]};
-    for (const [offset,color] of [[4,ink],[0,cream]]) {
-        [..."zaza"].forEach((letter,i) => glyphs[letter].forEach((bits,y) => {
-            for (let x=0; x<7; x++) if (bits & (64>>x)) paint(color,58+32*i+x*4,25+y*4+offset,4,4);
-        }));
-    }
-}
-titleScreen();
-
 const zeleste = {
     file: "zeleste.gba",
     title: "Zeleste",
@@ -80,7 +20,7 @@ let session, loading = false, paused = false, muted = false;
 const held = new Map();
 for (const type of ["keydown","keyup"]) {
     addEventListener(type, event => {
-        if (!session || !keys[event.code]) return;
+        if (!session || session.demo || !keys[event.code]) return;
         if (type === "keyup") held.delete(event.code);
         if (paused || event.metaKey || event.ctrlKey || event.altKey ||
             (event.code === "Enter" && event.target.closest("button"))) return;
@@ -115,6 +55,14 @@ function persist() {
 setInterval(persist, 2000);
 addEventListener("pagehide", persist);
 document.addEventListener("visibilitychange", () => {
+    if (session?.demo) {
+        if (document.hidden) session.audio?.suspend();
+        else if (!paused) {
+            session.deadline = performance.now();
+            session.audio?.resume();
+        }
+        return;
+    }
     if (document.hidden && session) {
         persist();
         setPaused(true);
@@ -129,11 +77,18 @@ function setPaused(value) {
     else {
         session.deadline = performance.now();
         session.audio?.resume();
-        canvas.focus({preventScroll:true});
+        if (!session.demo) canvas.focus({preventScroll:true});
     }
 }
 $("#pause").onclick = () => setPaused(!paused);
 $("#mute").onclick = () => {
+    if (session.demo && !session.audio) {
+        session.audio = new AudioContext();
+        session.gain = session.audio.createGain();
+        session.gain.connect(session.audio.destination);
+        session.audio.resume();
+        if (paused) setPaused(false);
+    }
     muted = !muted;
     $("#mute").textContent = muted ? "Unmute" : "Mute";
     session.gain.gain.value = muted ? 0 : .6;
@@ -160,7 +115,7 @@ function queueAudio(pcm) {
 
 function update(now) {
     requestAnimationFrame(update);
-    if (!session || paused) return;
+    if (!session || paused || document.hidden) return;
     const { emu } = session;
     let mask = 0;
     for (const button of held.values()) mask |= button;
@@ -179,6 +134,32 @@ function update(now) {
     }
 }
 requestAnimationFrame(update);
+
+// A player-selected ROM always takes priority, even if the demo fetch finishes last.
+async function startDemo() {
+    const response = await fetch("sunset.gba");
+    if (!response.ok) throw new Error("Demo unavailable");
+    const rom = new Uint8Array(await response.arrayBuffer());
+    if (session) return;
+    const emu = await createZaza(rom);
+    if (session) return;
+    muted = true;
+    session = { demo:true, emu, deadline:performance.now(), audioEnd:0 };
+    $("#bar").hidden = false;
+    $("#title").textContent = "Sunset · Zaza demo";
+    $("#mute").hidden = !window.AudioContext;
+    $("#mute").textContent = "Unmute";
+    $("#soundtrack").hidden = false;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let frame;
+        for (let i=0; i<12; i++) frame = emu.step();
+        screen.putImageData(new ImageData(frame.rgba, emu.width, emu.height),0,0);
+        setPaused(true);
+    }
+}
+startDemo().catch(() => {
+    if (!session && !loading) status.textContent = "Demo unavailable. You can still open a game.";
+});
 
 async function load(file, chooseGame) {
     if (loading) return;
@@ -204,7 +185,7 @@ async function load(file, chooseGame) {
         const emu = await createZaza(rom);
         const gain = audio?.createGain();
         if (gain) {
-            gain.gain.value = muted ? 0 : .6;
+            gain.gain.value = !session?.demo && muted ? 0 : .6;
             gain.connect(audio.destination);
         }
         const digest = await crypto.subtle.digest("SHA-256",rom);
@@ -219,6 +200,9 @@ async function load(file, chooseGame) {
             saveKey = null;
             status.textContent = "Save unavailable. Progress won’t be stored for this session.";
         }
+        if (session?.demo) muted = false;
+        $("#soundtrack").hidden = true;
+        $("#mute").textContent = muted ? "Unmute" : "Mute";
         session?.audio?.close();
         session = { game, emu, audio, gain, audioEnd:0, saved, saveKey };
         $("#bar").hidden = $("#touch").hidden = false;
