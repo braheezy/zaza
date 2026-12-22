@@ -38,7 +38,7 @@ pub const Action = enum(isize) {
     link_session,
     library,
     settings,
-    configure_keyboard,
+    configure_input,
     dock_icon,
     interface_size,
     graphics_preset,
@@ -271,15 +271,13 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     for (Settings.presets, &preset_labels) |preset, *label| label.* = preset.label;
     const preset_items = addChoices(display_menu, target, action, .graphics_preset, "Graphics Preset", preset_labels);
     const fps_item = addCommand(display_menu, target, action, .toggle_fps, "Show FPS", "");
-    separator(display_menu);
-    const audio = addSubmenu(display_menu, "Audio");
+    const meters_item = addCommand(display_menu, target, action, .toggle_meters, "Show Channel Meters", "");
+
+    const audio = addSubmenu(bar, "Audio");
     send(audio, "setAutoenablesItems:", void, .{false});
     send(audio, "setDelegate:", void, .{audio_delegate});
     const volume = PercentControl.add(audio, target, action, "Volume", .preview_volume);
-    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
-    _ = addCommand(audio, target, action, .retry_audio, "Retry Audio Output", "");
     const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
-    const meters_item = addCommand(display_menu, target, action, .toggle_meters, "Show Channel Meters", "");
     const channels = addSubmenu(audio, "Mute Channels");
     send(channels, "setAutoenablesItems:", void, .{false});
     var channel_items: [6]*Id = undefined;
@@ -287,6 +285,10 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         item.* = addCommand(channels, target, action, .toggle_channel, label, "");
         send(item.*, "setRepresentedObject:", void, .{send(class("NSNumber"), "numberWithUnsignedInteger:", *Id, .{i})});
     }
+    separator(audio);
+    _ = addCommand(audio, target, action, .audio_settings, "Output Device…", "");
+    _ = addCommand(audio, target, action, .retry_audio, "Retry Audio Output", "");
+
     const capture = addSubmenu(bar, "Capture");
     send(capture, "setAutoenablesItems:", void, .{false});
     const screenshot_item = addCommand(
@@ -304,7 +306,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
     const help = addSubmenu(bar, "Help");
     send(help, "setAutoenablesItems:", void, .{false});
-    _ = addCommand(help, target, action, .configure_keyboard, "Keyboard Controls…", "");
+    _ = addCommand(help, target, action, .configure_input, "Configure Input…", "");
     _ = addCommand(help, target, action, .player_guide, "Player Guide Online…", "");
     separator(help);
     const diagnostic_item = addCommand(help, target, action, .save_diagnostic, "Save Last 30 Seconds for Bug Report…", "");
@@ -601,7 +603,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
 }
 
 pub fn openGuide() void {
-    const url = send(class("NSURL"), "URLWithString:", *Id, .{string("https://github.com/braheezy/zaza/blob/main/agents/input.md")});
+    const url = send(class("NSURL"), "URLWithString:", *Id, .{string("https://braheezy.github.io/zaza/guide.html")});
     _ = send(send(class("NSWorkspace"), "sharedWorkspace", *Id, .{}), "openURL:", bool, .{url});
 }
 

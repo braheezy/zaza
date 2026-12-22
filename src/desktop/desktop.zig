@@ -653,7 +653,7 @@ const App = struct {
         if (audio_failed) {
             app.audio_suspended = true;
             app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch_audio)) catch unreachable;
-            if (detail == null and Menu.replayPrompt("Audio output stopped", "Gameplay can continue silently. You can also retry later from View → Audio.", "Retry Audio"))
+            if (detail == null and Menu.replayPrompt("Audio output stopped", "Gameplay can continue silently. To reconnect later, choose Audio → Retry Audio Output.", "Retry Audio"))
                 app.performCommand(.retry_audio, 0);
         }
         if (detail) |message| {
@@ -820,24 +820,6 @@ const App = struct {
             current.overrides = Settings.load(app.settingsRom()).overrides;
         }
         app.applyDisplayLocked(current);
-    }
-
-    fn configureKeyboard(app: *App) void {
-        const rom = app.settingsRom();
-        const target = if (rom != null and Keyboard.load(rom) != null) rom else null;
-        const edited = Keyboard.edit(null, Keyboard.effective(rom), &app.config, false) catch |err| {
-            Menu.showError("Couldn’t configure the keyboard", "Keyboard", err);
-            return;
-        };
-        if (edited) |layout| {
-            Keyboard.store(target, layout) catch |err| {
-                Menu.showError("Couldn’t save keyboard layout", "zaza.ini", err);
-                return;
-            };
-            app.game_mutex.lockUncancelable(app.core.io);
-            defer app.game_mutex.unlock(app.core.io);
-            app.syncSettingsLocked();
-        }
     }
 
     // Device enumeration and stream startup run on the UI thread. Only the capture
@@ -1276,10 +1258,10 @@ const App = struct {
                 if (game.paused and game.session.history.cursor == null) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
-            .settings, .audio_settings => {
+            .settings, .audio_settings, .configure_input => {
                 app.releaseController();
                 defer app.releaseController();
-                app.editSettingsPane(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, action == .audio_settings) catch |err|
+                app.editSettingsPane(null, app.settingsRom(), if (app.game) |*g| g.title["Zaza — ".len..] else null, action) catch |err|
                     Menu.showError("Couldn’t save settings", "Settings", err);
             },
             .player_guide => Menu.openGuide(),
@@ -1329,7 +1311,6 @@ const App = struct {
                 app.menu.checkInterfaceSize();
             },
             .dock_icon => try app.menu.selectIcon(slot),
-            .configure_keyboard => app.configureKeyboard(),
             .library => app.openLibrary(.desktop),
             .open_rom, .open_recent => {
                 const path = if (action == .open_recent) app.menu.recentPath(slot) else Menu.chooseFile(.rom) orelse return;
@@ -1360,16 +1341,16 @@ const App = struct {
     }
 
     fn editSettings(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8) !void {
-        try app.editSettingsPane(host, rom, title, false);
+        try app.editSettingsPane(host, rom, title, .settings);
     }
 
-    fn editSettingsPane(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8, audio_pane: bool) !void {
+    fn editSettingsPane(app: *App, host: ?*DialogHost, rom: ?[32]u8, title: ?[]const u8, pane: Menu.Action) !void {
         defer {
             app.game_mutex.lockUncancelable(app.core.io);
             defer app.game_mutex.unlock(app.core.io);
             app.syncSettingsLocked();
         }
-        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, audio_pane, &app.launch_audio, &app.config, &app.gamepad, app);
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, pane == .audio_settings, pane == .configure_input, &app.launch_audio, &app.config, &app.gamepad, app);
     }
 
     fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {

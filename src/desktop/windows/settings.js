@@ -1,4 +1,4 @@
-const {appearance, themes, hosted, linux, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
+const {appearance, themes, hosted, linux, track_playtime, settings, presets, layouts, controllers, factory_controller, game, audio_available, audio_pane, input_pane, outputs, output_key, launch} = JSON.parse(document.querySelector('#initial').value);
 const scope = document.querySelector('#scope');
 if (game !== null) {
   scope.add(new Option('This game — ' + game, 'overrides'));
@@ -134,11 +134,6 @@ function render() {
       render();
     };
   }
-  layoutMode.hidden = !perGame;
-  layoutMode.value = layouts.overrides === null ? '' : 'custom';
-  keyboard.disabled = perGame && layouts.overrides === null;
-  controllerMode.hidden = !perGame;
-  controllerMode.value = controllers.overrides === null ? '' : 'custom';
   volume.value = effective('volume');
   document.querySelector('#level').value = volume.value + '%';
   volume.disabled = perGame && settings.overrides.volume === null;
@@ -181,18 +176,6 @@ if (flags.length && audio_available) {
   note.textContent = 'Launch override: ' + flags.join(', ') + '.';
   note.hidden = false;
 }
-const layoutMode = document.querySelector('#layout-mode');
-const keyboard = document.querySelector('#keyboard');
-layoutMode.onchange = () => {
-  layouts.overrides = layoutMode.value === '' ? null : layouts.defaults;
-  render();
-};
-const controllerMode = document.querySelector('#controller-mode');
-const controllerButton = document.querySelector('#controller');
-controllerMode.onchange = () => {
-  controllers.overrides = controllerMode.value === '' ? null : controllers.defaults.slice();
-  render();
-};
 scope.onchange = render;
 render();
 const trackPlaytime = document.querySelector('#track-playtime');
@@ -244,18 +227,10 @@ for (const pane of document.querySelectorAll('[name=pane]')) {
     if (reviewing) renderOverrides();
   };
 }
-let editingScope;
-keyboard.onclick = () => {
-  editingScope = scope.value;
-  document.title = 'action:' + ++editorRequests + ':' + layouts[editingScope];
-};
-function acceptKeyboardLayout(encoded) {
-  layouts[editingScope] = encoded;
+if (audio_pane) {
+  document.querySelector('[name=pane][value=audio]').click();
+  outputDevice.focus();
 }
-
-if (audio_pane) document.querySelector('[name=pane][value=audio]').click();
-if (audio_pane) outputDevice.focus();
-else document.querySelector('[name=pane]:checked').focus();
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.defaultPrevented) return;
   if (event.altKey || event.shiftKey) return;

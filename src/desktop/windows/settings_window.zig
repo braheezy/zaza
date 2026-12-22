@@ -17,8 +17,6 @@ fn Context(comptime Player: type) type {
     return struct {
         player: Player,
         rom: ?[32]u8,
-        host: ?*Web.Host,
-        config: *const Config,
         live: Controller.Live,
         output_revision: u32,
         themes: Appearance.Catalog,
@@ -35,7 +33,7 @@ fn Context(comptime Player: type) type {
             const script = try std.fmt.allocPrintSentinel(a, "updateOutputs({f})", .{std.json.fmt(outputs.items, .{})}, 0);
             objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(script), @as(?*objc.objc.Id, null) });
         }
-        fn action(self: *@This(), request: []const u8, web: *objc.objc.Id) !void {
+        fn action(self: *@This(), request: []const u8, _: *objc.objc.Id) !void {
             if (std.mem.startsWith(u8, request, "appearance:")) {
                 try Appearance.apply(self.themes.get(request["appearance:".len..]) orelse return error.UnknownTheme);
                 return;
@@ -49,22 +47,11 @@ fn Context(comptime Player: type) type {
                 self.player.previewDisplay(self.rom, draft);
                 return;
             }
-            try self.configureKeyboard(request, web);
-        }
-
-        fn configureKeyboard(context: *@This(), request: []const u8, web: *objc.objc.Id) !void {
-            const original = try Keyboard.Bindings.decode(request);
-            const edited = try Keyboard.edit(context.host, original, context.config, true) orelse return;
-            var buf: [512]u8 = undefined;
-            var script: [560]u8 = undefined;
-            // The encoded values are validated Key enum names.
-            const js = try std.fmt.bufPrintZ(&script, "acceptKeyboardLayout('{s}')", .{edited.encode(&buf)});
-            objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(js), @as(?*anyopaque, null) });
         }
     };
 }
 
-pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, audio_pane: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad, player: anytype) !void {
+pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title: ?[]const u8, audio_available: bool, audio_pane: bool, input_pane: bool, launch: *Settings.Launch, config: *const Config, gamepad: *const Gamepad, player: anytype) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -91,15 +78,16 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     const controllers: ControllerLayouts = .{ .defaults = global_controller.masks, .overrides = if (local_controller) |v| v.masks else null };
     var html: std.Io.Writer.Allocating = .init(a);
     defer html.deinit();
-    try html.writer.writeAll(@embedFile("settings.html"));
+    try html.writer.writeAll(@embedFile("settings.html") ++ @embedFile("bindings.html"));
+    try Keyboard.writeKeyboardConfig(&html.writer, config);
     if (host != null) try html.writer.writeAll("<style>" ++ @embedFile("library_settings.css") ++ "</style>");
     try html.writer.writeAll("<textarea hidden id='initial'>");
-    const json = try std.json.Stringify.valueAlloc(a, .{ .hosted = host != null, .appearance = theme, .themes = themes.keys(), .track_playtime = track_playtime, .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .hosted = host != null, .appearance = theme, .themes = themes.keys(), .track_playtime = track_playtime, .output_key = output_key, .outputs = outputs.items, .audio_pane = audio_pane, .input_pane = input_pane, .settings = before, .presets = Settings.presets, .layouts = layouts, .controllers = controllers, .factory_controller = (Gamepad.Layout{}).masks, .game = title, .audio_available = audio_available, .launch = launch.* }, .{});
     defer a.free(json);
     try @import("../../library/library_page.zig").escaped(&html.writer, json);
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
     const Editor = Context(@TypeOf(player));
-    var context = Editor{ .themes = themes, .player = player, .rom = rom, .host = host, .config = config, .output_revision = revision, .live = .{ .pad = gamepad } };
+    var context = Editor{ .themes = themes, .player = player, .rom = rom, .output_revision = revision, .live = .{ .pad = gamepad } };
     const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
     defer a.free(reply);
     const parsed = try std.json.parseFromSlice(struct { appearance: []const u8, settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8, track_playtime: bool }, a, reply, .{});

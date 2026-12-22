@@ -83,64 +83,17 @@ pub fn effective(rom: ?[32]u8) Bindings {
     return load(null) orelse .{};
 }
 
-pub fn store(rom: ?[32]u8, layout: Bindings) !void {
+pub fn writeKeyboardConfig(w: *std.Io.Writer, config: *const Config) !void {
     var buf: [512]u8 = undefined;
-    try Prefs.user.save(&.{.{ .rom = rom, .key = "keyboard", .value = layout.encode(&buf) }});
-}
-
-const Web = @import("web_dialog.zig");
-
-pub fn edit(host: ?*Web.Host, current: Bindings, config: *const Config, nested: bool) !?Bindings {
-    var html: std.Io.Writer.Allocating = .init(std.heap.page_allocator);
-    defer html.deinit();
-    try html.writer.writeAll(@embedFile("keyboard.html"));
-    const original: Bindings = .{};
-    for (buttons) |tag| {
-        try html.writer.print("<button class='control {s}' data-name='{s}' data-key='{s}' data-default='{s}'></button>", .{
-            @tagName(tag), @tagName(tag), @tagName(current.keys.get(tag)), @tagName(original.keys.get(tag)),
-        });
-    }
-    try html.writer.writeAll("</div><div class='turbo-keys' role='group' aria-label='Optional controls'>");
-    for (current.optional_keys, [_][]const u8{ "Turbo A", "Turbo B", "Cheat button" }) |key, name| {
-        try html.writer.print("<button class='control' data-optional data-name='{s}' data-key='{s}' data-default='none'></button>", .{
-            name, if (key) |assigned| @tagName(assigned) else "none",
-        });
-    }
-    try html.writer.writeAll("</div>");
-    if (host != null) try html.writer.writeAll(
-        \\<style>
-        \\body {background:var(--background);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
-        \\header {margin:0;padding:14px 24px;justify-content:flex-start;gap:22px;background:var(--surface);border-bottom:1px solid var(--border)}
-        \\header h1 {font:500 22px Georgia,serif}
-        \\#cancel {color:var(--accent);background:transparent;border:0;padding:4px 0}
-        \\footer {position:sticky;bottom:0;order:1;margin:auto 0 0;padding:12px 24px;background:var(--surface);border-top:1px solid var(--border)}
-        \\footer button {background:var(--control);color:var(--text);border-color:var(--border)}
-        \\#save {background:var(--accent);color:var(--on_accent)}
-        \\.console {flex-shrink:0}
-        \\</style><script>
-        \\const backToInput = document.querySelector('#cancel');
-        \\backToInput.textContent = '← Input settings';
-        \\document.querySelector('header').prepend(backToInput);
-        \\</script>
-    );
-    try html.writer.writeAll("<script>const reserved = new Set([");
+    try w.print("<script>const factoryKeys = '{s}'.split(','); const reserved = new Set([", .{(Bindings{}).encode(&buf)});
     for (std.enums.values(Key)) |key| {
         const reserved = if (@import("builtin").os.tag == .linux) switch (key) {
             .escape, .space, .f1, .f2, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12 => true,
             else => config.action(key, .{}) != null,
         } else config.action(key, .{}) != null;
-        if (reserved) try html.writer.print("'{s}',", .{@tagName(key)});
+        if (reserved) try w.print("'{s}',", .{@tagName(key)});
     }
-    try html.writer.writeAll("]);\n");
-    if (nested) try html.writer.writeAll("document.querySelector('#save').textContent='Done';\n");
-    try html.writer.writeAll("" ++ @embedFile("keyboard.js") ++ "</script>\x00");
-    const allocator = std.heap.page_allocator;
-    const value = (if (@import("builtin").os.tag == .linux)
-        try Web.run(allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:")
-    else
-        try Web.runWithAction(host, allocator, "Configure Keyboard", .{ .width = 660, .height = 420 }, @ptrCast(html.written().ptr), "save:", {}, null, null)) orelse return null;
-    defer allocator.free(value);
-    return try Bindings.decode(value);
+    try w.writeAll("]);</script>");
 }
 
 test "turbo keyboard layout accepts legacy and unassigned bindings and saves distinct keys" {

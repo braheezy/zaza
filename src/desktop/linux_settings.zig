@@ -152,7 +152,8 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     }, .{});
     var html: std.Io.Writer.Allocating = .init(a);
     const w = &html.writer;
-    try w.writeAll(@embedFile("windows/settings.html") ++ "<textarea hidden id=initial>");
+    const config = try @import("desktop_config.zig").load(Prefs.user.io, a, Prefs.user.text);
+    try w.writeAll(@embedFile("windows/settings.html") ++ @embedFile("windows/bindings.html") ++ "<textarea hidden id=initial>");
     try page.escaped(w, data);
     if (preview != null) try w.writeAll(
         \\</textarea><details id=preview><summary>Preview paused frame at 2×</summary>
@@ -161,6 +162,7 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         \\document.querySelector('#display').prepend(previewPanel);
         \\previewPanel.ontoggle=()=>previewDisplay()</script>
     ) else try w.writeAll("</textarea>");
+    try Keyboard.writeKeyboardConfig(w, &config);
     try w.writeAll("<style>body>footer{position:sticky;bottom:0;background:var(--background);padding:8px 0}.row select{max-width:60%}.row{overflow-wrap:anywhere}nav{flex-wrap:wrap}</style><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
         \\
         \\if (game === null) {
@@ -213,13 +215,6 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
             if (std.mem.startsWith(u8, payload, "display:")) {
                 if (preview) |image| try image.update(&host, payload["display:".len..]);
                 continue;
-            }
-            const current = Keyboard.Bindings.decode(payload) catch continue;
-            const config = try @import("desktop_config.zig").load(Prefs.user.io, a, Prefs.user.text);
-            if (try Keyboard.edit(null, current, &config, true)) |next| {
-                var buf: [512]u8 = undefined;
-                const js = try std.fmt.allocPrintSentinel(a, "acceptKeyboardLayout({f})", .{std.json.fmt(next.encode(&buf), .{})}, 0);
-                host.evalPage(js);
             }
             continue;
         }

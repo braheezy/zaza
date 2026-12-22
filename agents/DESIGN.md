@@ -84,3 +84,15 @@ Before completing UI work, evaluate:
 Correct structural problems before polishing colors, borders, or animations.
 
 Do not introduce unrelated redesigns when making targeted changes.
+
+## Documentation screenshots
+
+Capture actual Zaza desktop windows using the computer-use screenshot tool. Choose representative content, let artwork and animations settle, and save publication candidates in `site/screenshots/`.
+
+Trim OS-specific window chrome, including the macOS title bar, traffic lights, and screen-sharing indicator, so screenshots of shared UI apply to macOS and Linux. Keep the entire application content visible. For example, a 1080×752 macOS capture with a 33-pixel title bar can be trimmed with ImageMagick:
+
+```sh
+magick capture.jpg -crop 1080x719+0+33 +repage screenshot.png
+```
+
+Inspect each capture to determine the actual content bounds before cropping, especially at different display scales. Review the resulting image for clipped controls, transient overlays, and personal filesystem paths before publishing.
