@@ -170,7 +170,13 @@ pub fn requestInterrupt(self: *Bus, sources: u14) void {
 pub fn setPressedButtons(self: *Bus, pressed: u10) void {
     const previous_match = self.keypadIrqCondition();
     self.pressed_buttons = pressed;
-    if (!previous_match and self.keypadIrqCondition()) self.requestInterrupt(keypad_irq);
+    if (previous_match or !self.keypadIrqCondition()) return;
+    // With the system clock stopped the keypad can wake the CPU without latching IF.
+    if (self.power_mode == .stop) {
+        if (self.irq_enable & keypad_irq != 0) self.power_mode = .running;
+        return;
+    }
+    self.requestInterrupt(keypad_irq);
 }
 
 fn keypadIrqCondition(self: *const Bus) bool {

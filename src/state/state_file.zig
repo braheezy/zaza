@@ -560,7 +560,8 @@ test "STOP preserves suspended clocks across input and a disk round trip" {
         try emu.runFrame(chord);
         try std.testing.expectEqual(.running, bus.power_mode);
         try std.testing.expectEqual(@as(u32, 42), emu.machine.cpu.registers[4]);
-        try std.testing.expect(bus.irq_flags & keypad != 0); // IME is off, so IF remains visible.
+        // keys.gba observed clear keypad IF after wake. Preserve the pending VBlank.
+        try std.testing.expectEqual(@as(u16, 1), bus.irq_flags);
         try store.load(gpa, io, 0, emu);
         try std.testing.expectEqual(.stop, bus.power_mode);
     }
@@ -568,6 +569,7 @@ test "STOP preserves suspended clocks across input and a disk round trip" {
     try emu.runFrame(chord);
     try std.testing.expectEqual(cycle, emu.machine.elapsed_cycles);
     try std.testing.expectEqual(.stop, bus.power_mode);
+    try std.testing.expectEqual(@as(u16, 1), bus.irq_flags);
 }
 
 test "RTC cartridge serial calendar, minute IRQ and mid-command state round trip" {
