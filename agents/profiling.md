@@ -138,34 +138,58 @@ the first 3,000 display frames to cover the tour with a short results-screen
 tail. Compare the ROM's frame-hit and quality results alongside emulator
 throughput.
 
-## Repeat the site comparison
+## Licensed game catalog
 
-Use the upstream source releases for mGBA 0.10.5, ares v148 and NanoBoyAdvance
+[licensed-games.txt](../scripts/bench/licensed-games.txt) lists one title per
+licensed release entry, excluding GBA Video. Regional names share a line under
+the first listed title. The source is Wikipedia contributors’ [List of Game Boy
+Advance games](https://en.wikipedia.org/w/index.php?title=List_of_Game_Boy_Advance_games&oldid=1392226376)
+([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), reduced to
+the 1,538 primary titles with formatting removed. The same source provides
+the region codes and alternate titles in `scripts/bench/regions.tsv`.
+
+Run `task missing` to scan `~/Games/gba` or `task missing -- /path/to/roms`
+for another directory. The scan matches SHA-1 hashes against the library
+database, then matches release names to catalog titles using regional names
+and `aliases.tsv`. Unknown dumps and unmatched names can leave games listed
+as missing. ZIP, RAR and 7z contents count toward ownership (RAR and 7z
+require `7z` on PATH).
+
+The task refreshes `zig-out/bench/missing.txt`, its North American subset
+`missing-na.txt`, and `available-roms.txt` for `--rom-list`. The benchmark list
+uses one loose cartridge per title, preferring USA releases.
+
+## Benchmark multiple emulators
+
+Use the upstream source releases for mGBA 0.10.5 and NanoBoyAdvance
 1.8.3. The Mac helper expects Apple Clang, CMake, Homebrew fmt 12.1 or later
-and SDL2. It builds mgba-perf and two small hosts for the stock emulator cores.
+and SDL2. It builds mgba-perf and a headless NanoBoyAdvance host.
 Pass paths to unpacked sources in this order.
 
 ```bash
-bash scripts/bench/macos.sh ../mgba-0.10.5 ../ares-148 ../NanoBoyAdvance-1.8.3
-d=.zig-cache/bench
-python3 scripts/bench.py --emulator mGBA="$d/mgba-release/mgba-perf" \
-  --emulator ares="$d/ares-run" --emulator NanoBoyAdvance="$d/nba-run" \
-  --rom-list scripts/bench/games.txt
+bash scripts/bench/macos.sh ../mgba-0.10.5 ../NanoBoyAdvance-1.8.3
+python3 scripts/bench.py --all --rom-list scripts/bench/games.txt
+python3 scripts/bench.py --emulators zaza,mgba ~/Games/gba
 ```
 
-With `--emulator`, Zaza and all named runners boot through the same BIOS
+`--all` selects Zaza, mGBA and NanoBoyAdvance. `--emulators` runs only
+the listed names in order, ignoring case. `nba` is short for NanoBoyAdvance.
+Zaza builds automatically when selected. Use repeated `--emulator NAME=PATH`
+arguments to compare custom runners against Zaza.
+
+In these CSV modes, all selected runners boot through the same BIOS
 (emibios 0.2.2 by default). Each process starts with an isolated copy of
 the ROM. Timing excludes the copy and includes startup and shutdown.
 The middle trial reverses the runner order. CSV columns contain frames
 per second for the median elapsed time over three trials.
 The site uses the arithmetic mean of those scores across games.
 The comparison covers startup and unattended title sequences only.
-Save hardware detection in the ares host covers the five listed games.
+The published five-game comparison also includes historical ares v148 results.
 
 Use the name `mGBA` for mgba-perf. Other runners take positional BIOS path,
 ROM path and frame count arguments, then print `ok FRAME_COUNT` on the last
 line after running the requested number of frames. Named comparisons ignore
-recorded wins. Omit `--emulator` for the usual cartridge-entry comparison.
+recorded wins. Omit all selection flags for the usual cartridge-entry comparison.
 
 ## Repeat the fresh-start comparison
 

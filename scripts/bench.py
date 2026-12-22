@@ -18,6 +18,12 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".zig-cache" / "bench"
+# Paths installed by scripts/bench/macos.sh. Zaza is built on demand.
+RUNNERS = {
+    "Zaza": None,
+    "mGBA": CACHE / "mgba-release/mgba-perf",
+    "NanoBoyAdvance": CACHE / "nba-run",
+}
 WIN_RECORD = ROOT / ".bench-wins.jsonl"
 SLOW_ROM_SNAPSHOT = ROOT / "scripts" / "bench-slow-roms.csv"
 
@@ -185,22 +191,41 @@ def main():
     parser.add_argument("--baseline", type=Path, help="compare against an existing zaza-cli build")
     parser.add_argument("--zaza", type=Path, help="measure this zaza-cli executable")
     parser.add_argument("--bios", type=Path, help="use the same BIOS image in every emulator")
-    parser.add_argument("--emulator", action="append", metavar="NAME=PATH",
-                        help="cold-boot comparison with Zaza, repeat for each runner (mGBA uses mgba-perf)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--all", action="store_true", help="cold-boot all built-in emulators and print CSV")
+    selection.add_argument("--emulators", metavar="LIST",
+                           help="comma-separated selection of zaza,mgba,nanoboyadvance (CSV)")
+    selection.add_argument("--emulator", action="append", metavar="NAME=PATH",
+                           help="cold-boot comparison with Zaza, repeat for each runner (mGBA uses mgba-perf)")
     parser.add_argument("--plain", action="store_true", help="print plain output even in an interactive terminal")
     args = parser.parse_args()
     runners = {}
-    if args.emulator:
-        if args.baseline or args.record:
-            parser.error("--emulator cannot be combined with --baseline or --record")
+    if args.all:
+        runners = RUNNERS.copy()
+    elif args.emulators is not None:
+        names = {name.lower(): name for name in RUNNERS}
+        names["nba"] = "NanoBoyAdvance"
+        for item in args.emulators.split(","):
+            name = names.get(item.strip().lower())
+            if not name or name in runners:
+                parser.error(f"unknown or repeated emulator {item!r}; choose from {', '.join(RUNNERS)}")
+            runners[name] = RUNNERS[name]
+    elif args.emulator:
+        runners["Zaza"] = None
         for item in args.emulator:
             name, sep, path = item.partition("=")
-            if not sep or not name or not path or name in ("Zaza", "baseline") or name in runners:
+            if not sep or not name or not path or name == "baseline" or name in runners:
                 parser.error("expected a unique --emulator NAME=PATH")
-            runner = Path(path).expanduser()
-            if not runner.is_file() or not os.access(runner, os.X_OK):
-                parser.error(f"not an executable runner: {runner}")
-            runners[name] = runner.resolve()
+            runners[name] = Path(path).expanduser().resolve()
+    if runners:
+        if args.baseline or args.record:
+            parser.error("emulator selection cannot be combined with --baseline or --record")
+        if args.zaza and "Zaza" not in runners:
+            parser.error("--zaza requires Zaza in --emulators")
+        for name, runner in runners.items():
+            if runner is not None and (not runner.is_file() or not os.access(runner, os.X_OK)):
+                hint = "" if args.emulator else " (build with scripts/bench/macos.sh)"
+                parser.error(f"missing or non-executable {name} runner: {runner}{hint}")
     frames = args.frames
     if not 1 <= frames <= 2**31 - 1:
         parser.error("frames must be between 1 and 2147483647")
@@ -275,7 +300,9 @@ def main():
         roms = roms[:args.count]
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None
     if runners:
-        binaries = {"Zaza": build_zaza(args.zaza), **runners}
+        binaries = runners
+        if "Zaza" in binaries:
+            binaries["Zaza"] = build_zaza(args.zaza)
     else:
         binaries = build(args.baseline, args.zaza)
     if bios is None:
