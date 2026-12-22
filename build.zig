@@ -33,10 +33,30 @@ pub fn build(b: *Build) void {
     // For lsp feedback
     const check = b.step("check", "Compile the frontends without installing them");
     const retro_module = frontendModule(b, target, optimize, "src/libretro.zig", &.{.{ .name = "libzaza", .module = lib }});
+    // The interpreter runs synchronously. Avoid ELF TLS on pre-Q Android.
+    if (target.result.abi.isAndroid() and !@import("src/core/jit/target.zig").supports(target.result)) {
+        retro_module.single_threaded = true;
+        // Zig's page allocator calls getauxval. Android resolves it only when
+        // the core declares libc.so as a dependency. This link-only stub
+        // supplies the symbol without requiring an NDK or shipping a libc.
+        const android_libc = b.createModule(.{ .target = target, .optimize = optimize });
+        android_libc.addAssemblyFile(b.addWriteFiles().add("android-libc.s",
+            \\.text
+            \\.global getauxval
+            \\.type getauxval, %function
+            \\getauxval:
+            \\.long 0
+        ));
+        const stub = b.addLibrary(.{ .name = "c", .linkage = .dynamic, .root_module = android_libc });
+        // Pass the file directly so the build cache never enters DT_RUNPATH.
+        retro_module.addObjectFile(stub.getEmittedBin());
+    }
     const retro = b.addLibrary(.{ .name = "zaza_libretro", .linkage = .dynamic, .root_module = retro_module, .use_llvm = emulatorLlvm(retro_module) });
     const retro_step = b.step("libretro", "Install the Zaza libretro core");
     retro_step.dependOn(notices);
     retro_step.dependOn(&b.addInstallArtifact(retro, .{}).step);
+    const core_info = b.path("assets/libzaza_libretro.info");
+    retro_step.dependOn(&b.addInstallFile(core_info, "lib/libzaza_libretro.info").step);
     // Headless usage
     const cli_step = b.step("cli", "Install the headless CLI");
     cli_step.dependOn(notices);

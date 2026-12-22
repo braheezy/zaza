@@ -3,6 +3,8 @@ const std = @import("std");
 pub const Backend = enum { interpreter, aarch64, x86_64 };
 
 pub fn select(target: std.Target) Backend {
+    // The native arena uses pthreads and mmap through libc, which requires the Android NDK.
+    if (target.cpu.arch == .aarch64 and target.abi.isAndroid()) return .interpreter;
     return switch (target.cpu.arch) {
         .aarch64 => if (target.os.tag == .macos or target.os.tag == .linux) .aarch64 else .interpreter,
         .x86_64 => if (target.os.tag == .linux) .x86_64 else .interpreter,

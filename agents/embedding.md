@@ -91,6 +91,38 @@ The frontend handles controller bindings, pacing, audio playback, cartridge
 save files and state slots. EEPROM save buffers occupy 8 KiB even for games
 with 512-byte EEPROM so the frontend can restore them before the first access.
 
+Match the Android core to the RetroArch process architecture. Both commands
+write the same filename and use the interpreter.
+
+- Retroid Pocket 2+ with 64-bit RetroArch — `zig build libretro -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast`
+- Original Retroid Pocket 2 with 32-bit RetroArch — `zig build libretro -Dtarget=arm-linux-androideabi -Dcpu=cortex_a7 -Doptimize=ReleaseFast`
+
+Transfer `zig-out/lib/libzaza_libretro.so` to Android's Download folder and
+use **Load Core → Install or Restore a Core**. Copy `libzaza_libretro.info`
+from the same build directory into the folder shown under **Settings →
+Directory → Core Info**. Restart RetroArch
+and look for **Nintendo - Game Boy Advance (Zaza)** when opening a `.gba` file.
+
+Android resolves the page allocator's `getauxval` through the core's
+`DT_NEEDED` entry for `libc.so`. The build uses a link-only stub to declare
+this dependency. Android supplies the real library at runtime. Deploy only
+the Zaza core and its metadata.
+
+### ARM32 libretro smoke test
+
+From the project root, run `python3 test/libretro/run.py roms/homebrew/zeleste.gba`.
+This builds the Cortex-A7 Android core in `zig-out/lib` and runs 120 frames
+in headless `qemu-system-arm`. Use `--core path/to/libzaza_libretro.so` to
+test an existing build. Choose a raw ROM that shows something within 120
+frames. The test requires 120 valid 240×160 XRGB8888 frames, at least one
+nonblack frame and audio samples (silence is valid).
+
+The bare-metal guest uses QEMU semihosting, so run trusted builds only.
+The runner maps the core's ELF segments and supplies page size and a
+single-run anonymous allocator. This exercises ARM32 execution and libretro
+callbacks. Android loader compatibility, RetroArch rendering and device
+speed still require device testing.
+
 ## Benchmarking agent branches
 
 From the repository root, supply a ROM and the frame where exploration should start.

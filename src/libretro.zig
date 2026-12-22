@@ -14,6 +14,26 @@ const Audio = *const fn (i16, i16) callconv(.c) void;
 const Batch = *const fn ([*]const i16, usize) callconv(.c) usize;
 const Poll = *const fn () callconv(.c) void;
 const Input = *const fn (c_uint, c_uint, c_uint, c_uint) callconv(.c) i16;
+const LogLevel = enum(c_int) { info = 1, err = 3 };
+const LogCallback = extern struct {
+    log: ?*const fn (LogLevel, [*:0]const u8, ...) callconv(.c) void = null,
+};
+var logger: LogCallback = .{};
+var frame_number: u32 = 0;
+var snapshot_error_logged = false;
+
+fn log(level: LogLevel, comptime format: []const u8, args: anytype) void {
+    const callback = logger.log orelse return;
+    var buffer: [256]u8 = undefined;
+    const message = std.fmt.bufPrintZ(&buffer, "[Zaza] " ++ format ++ "\n", args) catch return;
+    callback(level, "%s", message.ptr);
+}
+
+fn loadError(comptime format: []const u8, args: anytype) bool {
+    log(.err, format, args);
+    return false;
+}
+
 var environment: ?Environment = null;
 var video: ?Video = null;
 var audio: ?Audio = null;
@@ -53,9 +73,15 @@ export fn retro_set_controller_port_device(port: c_uint, device: c_uint) void {
 }
 export fn retro_init() void {
     joypad = true;
+    logger = .{};
+    if (environment) |env| {
+        if (!env(27, &logger)) logger = .{}; // GET_LOG_INTERFACE
+    }
+    log(.info, "retro_init {s}-{s}", .{ @tagName(@import("builtin").cpu.arch), @tagName(@import("builtin").abi) });
 }
 export fn retro_deinit() void {
     retro_unload_game();
+    logger = .{};
 }
 export fn retro_get_system_info(info: *System) void {
     info.* = .{ .name = "Zaza", .version = "0.0.1", .extensions = "gba", .fullpath = false, .block_extract = false };
@@ -64,22 +90,28 @@ export fn retro_get_system_av_info(info: *AV) void {
     info.* = .{ .geometry = .{ .width = 240, .height = 160, .max_width = 240, .max_height = 160, .aspect = 1.5 }, .timing = .{ .fps = @as(f64, 16777216) / gba.cycles_per_frame, .sample_rate = gba.sample_rate } };
 }
 export fn retro_load_game(game: ?*const Game) bool {
-    const info = game orelse return false;
-    const data = info.data orelse return false;
-    if (info.size > gba.max_rom_size) return false;
+    const info = game orelse return loadError("Missing game", .{});
+    log(.info, "retro_load_game {d} bytes", .{info.size});
+    const data = info.data orelse return loadError("Missing ROM data", .{});
+    if (info.size > gba.max_rom_size) return loadError("ROM too large", .{});
     const bytes = data[0..info.size];
-    gba.validateRom(bytes) catch return false;
+    gba.validateRom(bytes) catch |err| return loadError("ROM validation: {s}", .{@errorName(err)});
     var xrgb8888: c_uint = 1;
     const env = environment orelse return false;
-    if (!env(10, &xrgb8888)) return false; // SET_PIXEL_FORMAT
-    const owned = allocator.dupe(u8, bytes) catch return false;
+    if (!env(10, &xrgb8888)) return loadError("Frontend rejected XRGB8888", .{});
+    log(.info, "XRGB8888 accepted, copying ROM", .{});
+    const owned = allocator.dupe(u8, bytes) catch |err| return loadError("ROM allocation: {s}", .{@errorName(err)});
     retro_unload_game();
-    emu.init(owned, .{}) catch {
+    log(.info, "Initializing emulator", .{});
+    emu.init(owned, .{}) catch |err| {
         allocator.free(owned);
-        return false;
+        return loadError("Emulator init: {s}", .{@errorName(err)});
     };
+    frame_number = 0;
+    snapshot_error_logged = false;
     cartridge = owned;
     identity = State.cartridgeIdentity(&emu, emu.saveMemory().kind);
+    log(.info, "Game ready", .{});
     return true;
 }
 export fn retro_unload_game() void {
@@ -96,6 +128,8 @@ export fn retro_reset() void {
 
 export fn retro_run() void {
     if (cartridge == null) return;
+    frame_number +|= 1;
+    if (frame_number == 1) log(.info, "First retro_run", .{});
     if (poll) |cb| cb();
     var buttons: gba.input.Buttons = 0;
     // libretro joypad IDs in gba.input.Button order.
@@ -110,11 +144,13 @@ export fn retro_run() void {
     var capture: gba.AudioCapture = .{ .writer = &writer };
     emu.setAudioCapture(&capture);
     defer emu.setAudioCapture(null);
-    emu.runFrame(buttons) catch {
+    emu.runFrame(buttons) catch |err| {
+        log(.err, "Frame {d} failed: {s}", .{ frame_number, @errorName(err) });
         if (environment) |env| _ = env(7, null); // SHUTDOWN
         return;
     };
     const count = capture.bytes / 2;
+    if (frame_number == 1) log(.info, "First frame emulated, {d} stereo samples", .{count / 2});
     if (@import("builtin").cpu.arch.endian() == .big) for (pcm[0..count]) |*v| {
         v.* = @byteSwap(v.*);
     };
@@ -124,12 +160,25 @@ export fn retro_run() void {
         for (0..count / 2) |i| cb(pcm[2 * i], pcm[2 * i + 1]);
     }
     if (video) |cb| {
-        emu.snapshotFrame(&frame) catch return;
+        emu.snapshotFrame(&frame) catch |err| {
+            if (!snapshot_error_logged) log(.err, "Snapshot failed: {s}", .{@errorName(err)});
+            snapshot_error_logged = true;
+            return;
+        };
         for (&frame, &pixels) |*src, *dst| for (src, dst) |p, *out| {
             out.* = @as(u32, p.red) << 16 | @as(u32, p.green) << 8 | p.blue;
         };
+        const diagnostic = logger.log != null and (frame_number == 1 or frame_number == 60 or frame_number == 120);
+        if (diagnostic) {
+            var lit: usize = 0;
+            for (&pixels) |*row| {
+                for (row) |pixel| lit += @intFromBool(pixel != 0);
+            }
+            log(.info, "Frame {d}: {d}/38400 nonblack pixels, PC={X:0>8}", .{ frame_number, lit, emu.instructionAddress() });
+        }
         cb(&pixels, 240, 160, @sizeOf(@TypeOf(pixels[0])));
-    }
+        if (diagnostic) log(.info, "Video callback returned for frame {d}", .{frame_number});
+    } else if (frame_number == 1) log(.err, "Missing video callback", .{});
 }
 
 export fn retro_get_memory_size(id: c_uint) usize {
