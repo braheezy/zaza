@@ -245,14 +245,16 @@ canvas.ondrop = event => {
     canvas.classList.remove("drag");
     load(event.dataTransfer.files[0]);
 };
-$("#copy").onclick = async event => {
-    const button = event.currentTarget;
-    try {
-        await navigator.clipboard.writeText($(".command code").textContent);
-        button.textContent = "Copied";
-    } catch {
-        getSelection().selectAllChildren($(".command code"));
-        button.textContent = "Selected";
-    }
-    setTimeout(() => button.textContent = "Copy", 1800);
-};
+for (const button of document.querySelectorAll(".command button")) {
+    const code = button.parentElement.querySelector("code");
+    button.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(code.textContent);
+            button.textContent = "Copied";
+        } catch {
+            getSelection().selectAllChildren(code);
+            button.textContent = "Selected";
+        }
+        setTimeout(() => button.textContent = "Copy", 1800);
+    };
+}

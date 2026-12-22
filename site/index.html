@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>zaza: a modern GBA emulator</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<meta name="description" content="Play a Game Boy Advance game in your browser or install Zaza on your Mac.">
+<meta name="description" content="Play a Game Boy Advance game in your browser or install Zaza on macOS or Linux.">
 <link rel="stylesheet" href="appearance.css">
 <link rel="stylesheet" href="site.css">
 <script type="module" src="player.mjs"></script>
@@ -13,7 +13,7 @@
 <body>
 <header>
   <a id="home" href="#" aria-label="Zaza home"><strong>zaza</strong><img src="favicon.svg" width="32" height="32" alt=""></a>
-  <nav><a href="#mac">Get Zaza</a><a href="#help">Help</a><a href="https://github.com/braheezy/zaza">GitHub ↗</a></nav>
+  <nav><a href="#install">Install</a><a href="guide.html">Guide</a><a href="#help">Help</a><a href="https://github.com/braheezy/zaza">GitHub ↗</a></nav>
 </header>
 <main>
   <section id="player">
@@ -47,20 +47,108 @@
       </dl>
     </div>
   </section>
-  <section id="mac">
-    <h2>Get Zaza for Mac</h2>
+  <section id="features">
+    <h2>Features</h2>
+    <figure id="speed">
+      <figcaption>
+        <h3>Speed</h3>
+        Uncapped frames per second · Apple M3 Pro
+      </figcaption>
+      <table aria-label="Emulator speed in frames per second">
+        <thead><tr>
+          <th scope="col">Game</th>
+          <th scope="col">Zaza <small>8680125</small></th>
+          <th scope="col">mGBA <small>0.10.5</small></th>
+          <th scope="col">NanoBoyAdvance <small>1.8.3</small></th>
+          <th scope="col">ares <small>v148</small></th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">Pokémon Ruby</th><td>3112.06</td><td>3323.48</td><td>477.90</td><td>147.90</td></tr>
+          <tr><th scope="row">Pokémon FireRed</th><td>3002.63</td><td>3189.05</td><td>359.37</td><td>131.85</td></tr>
+          <tr><th scope="row">Pokémon Emerald</th><td>2867.63</td><td>3145.98</td><td>359.11</td><td>132.24</td></tr>
+          <tr><th scope="row">Mario Kart: Super Circuit</th><td>4086.22</td><td>4600.97</td><td>507.93</td><td>155.88</td></tr>
+          <tr><th scope="row">Super Mario Advance 2</th><td>3009.26</td><td>3732.64</td><td>388.59</td><td>141.46</td></tr>
+        </tbody>
+      </table>
+      <details>
+        <summary>How we tested</summary>
+        <p>We timed 3,000 frames from a fresh start with no saves or button presses. All four emulators ran without a window or frame limit, using the same BIOS (<a href="https://github.com/coolbho3k/emibios/releases/tag/0.2.2">emibios 0.2.2</a>).</p>
+        <p>Each bar shows the median of three runs for one of the <a href="https://en.wikipedia.org/wiki/List_of_best-selling_Game_Boy_Advance_video_games">five best-selling GBA games</a>.</p>
+      </details>
+    </figure>
     <div>
-      <p>On Apple silicon, install with <a href="https://brew.sh/">Homebrew</a>, then run <code>zaza</code> in Terminal.</p>
-      <div class="command"><code>brew install braheezy/tap/zaza</code><button id="copy">Copy</button></div>
-      <a href="https://github.com/braheezy/zaza/blob/main/agents/input.md">Desktop controls and shortcuts ↗</a>
+      <h3>Accuracy</h3>
+      <p>We run automated tests to check how Zaza handles graphics, sound and timing. We also run some of these tests on an original Game Boy Advance and compare the results.</p>
+    </div>
+  </section>
+  <section id="install">
+    <div>
+      <h2>Install</h2>
+      <label hidden>Operating system
+        <select id="platform"></select>
+      </label>
+    </div>
+    <div>
+      <div id="mac">
+        <h3>macOS</h3>
+        <p>On a Mac with Apple silicon, install <a href="https://brew.sh/">Homebrew</a> first. Then open Terminal and run this command.</p>
+        <div class="command"><code>brew install braheezy/tap/zaza</code><button>Copy</button></div>
+        <p>To open Zaza, type <code>zaza</code> in Terminal and press Return.</p>
+      </div>
+      <div id="linux">
+        <h3>Linux</h3>
+        <strong>Debian-based</strong>
+        <div class="command"><code>curl -fsSLO https://github.com/braheezy/zaza/releases/latest/download/zaza-$(dpkg --print-architecture).deb &amp;&amp; sudo apt install ./zaza-$(dpkg --print-architecture).deb</code><button>Copy</button></div>
+        <strong>Fedora-based</strong>
+        <div class="command"><code>sudo dnf install https://github.com/braheezy/zaza/releases/latest/download/zaza-$(uname -m).rpm</code><button>Copy</button></div>
+        <strong>Other</strong>
+        <div class="command"><code>curl -fsSL https://github.com/braheezy/zaza/releases/latest/download/zaza-linux-$(uname -m).tar.gz | tar -xz</code><button>Copy</button></div>
+        <a href="https://github.com/braheezy/zaza/releases/latest">Latest release ↗</a>
+      </div>
     </div>
   </section>
   <section id="help">
     <h2>Something look off?</h2>
-    <div><p>If a game freezes, sounds wrong or draws a glitch, please <a href="https://github.com/braheezy/zaza/issues/new">report a bug</a>. Include the game title, your browser or Mac version and how to reproduce it. Leave the ROM out of the report.</p>
+    <div><p>If a game freezes, sounds wrong or draws a glitch, please <a href="https://github.com/braheezy/zaza/issues/new">report a bug</a>. Include the game title, your browser or operating system version and how to reproduce it. Leave the ROM out of the report.</p>
     <a href="https://github.com/braheezy/zaza/issues">Browse known issues ↗</a></div>
   </section>
 </main>
-<footer><a href="LICENSE">License</a><a href="THIRD_PARTY_NOTICES">Third-party notices</a><a href="https://github.com/braheezy/zaza/blob/main/agents/web.md">Embed Zaza</a></footer>
+<footer><a href="LICENSE">License</a><a href="THIRD_PARTY_NOTICES">Third-party notices</a></footer>
+<script>
+  const chart = document.querySelector("#speed table");
+  const cells = [...chart.querySelectorAll("td")];
+  const scale = Math.ceil(Math.max(...cells.map(cell => Number(cell.textContent))) / 500) * 500;
+  for (const cell of cells) {
+    const fps = Number(cell.textContent);
+    cell.title = chart.tHead.rows[0].cells[cell.cellIndex].textContent + " · " + fps + " FPS";
+    cell.style.setProperty("--width", fps / scale * 100 + "%");
+    cell.textContent = Math.round(fps).toLocaleString("en-US");
+  }
+
+  const platform = document.querySelector("#platform");
+  const guides = document.querySelectorAll("#install h3");
+  for (const heading of guides) {
+    platform.add(new Option(heading.textContent, heading.parentElement.id));
+    heading.hidden = true;
+  }
+  platform.parentElement.hidden = false;
+
+  function showGuide() {
+    const requested = location.hash.slice(1);
+    const linked = [...platform.options].some(option => option.value === requested);
+    if (linked) platform.value = requested;
+    for (const heading of guides) {
+      heading.parentElement.hidden = heading.parentElement.id !== platform.value;
+    }
+    if (linked) document.querySelector("#install").scrollIntoView();
+  }
+  if (/Linux/.test(navigator.platform) && !/Android/.test(navigator.userAgent)) platform.value = "linux";
+  platform.onchange = () => {
+    history.replaceState(null, "", "#" + platform.value);
+    showGuide();
+  };
+  addEventListener("hashchange", showGuide);
+  showGuide();
+</script>
 </body>
 </html>

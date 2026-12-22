@@ -1,0 +1,32 @@
+#guide { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: clamp(2rem, 6vw, 5rem); align-items: start; padding: 2.5rem 0 4rem }
+aside { position: sticky; top: 6.5rem; max-height: calc(100vh - 7.5rem); overflow: auto }
+#topics { display: grid; gap: .12rem }
+#topics h2 { font-size: .92rem; letter-spacing: -.01em; margin: 1.4rem .65rem .3rem }
+#topics h2:first-child { margin-top: 0 }
+#topics a { padding: .35rem .65rem; color: var(--muted); border-radius: .35rem }
+#topics a:hover { background: var(--surface); text-decoration: none }
+#topics [aria-current] { background: var(--selection); color: var(--on_selection); font-weight: 600 }
+article { max-width: 46rem; min-width: 0; overflow-wrap: anywhere }
+article h1 { font-size: 2rem; margin-bottom: 1.15rem }
+article h2 { margin: 2rem 0 .7rem; font-size: 1.2rem; letter-spacing: -.025em }
+article p { color: var(--text); margin-bottom: 1rem }
+article li { margin-bottom: .5rem }
+article ol { padding-left: 1.4rem }
+article img { display: block; width: 100%; height: auto; margin: 1.4rem 0; border-radius: .45rem }
+article pre { padding: 1rem; background: var(--surface); border-radius: .4rem; overflow: auto; font-size: .9rem }
+.pager { margin-top: 2.2rem; border-top: 1px solid var(--border); padding-top: 1rem; align-items: start }
+.pager a { color: var(--accent) }
+.pager [rel=next] { margin-left: auto }
+aside button { display: none }
+@media (max-width: 840px) {
+  #guide { display: block; padding-top: 0 }
+  aside { position: static; max-height: none; border-bottom: 1px solid var(--border); margin-bottom: 1.6rem }
+  aside button:not([hidden]) { display: flex; justify-content: space-between; width: 100%; background: none; padding: .85rem 0 }
+  aside button::after { content: "−" }
+  aside button[aria-expanded=false]::after { content: "+" }
+  aside button:not([hidden])[aria-expanded=false] + #topics { display: none }
+  #topics { margin: .6rem 0 1rem; font-size: 1rem }
+  #topics a { padding-block: .6rem }
+  article h1 { font-size: 1.65rem }
+  #guide table { font-size: .9rem }
+}

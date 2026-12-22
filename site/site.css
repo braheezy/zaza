@@ -25,6 +25,33 @@ canvas { width: 100%; height: auto; display: block; image-rendering: pixelated; 
 canvas.drag { outline: 4px solid var(--accent) }
 h1, h2 { margin: 0 0 .8rem; font-size: 1.65rem; line-height: 1.15; letter-spacing: -.04em }
 #player h2 { font-size: 1rem; letter-spacing: -.01em; margin-top: 1.8rem }
+#features h3 { margin: 0 0 .2rem; font-size: 1rem }
+#features p:last-child { margin-bottom: 0 }
+#features { grid-template-columns: 1fr; row-gap: 1.5rem }
+#features > div { max-width: 70ch }
+#speed { margin: 0 }
+#speed figcaption, #speed details { color: var(--muted); font-size: .84rem }
+#speed h3 { color: var(--text) }
+#speed table, #speed thead, #speed tbody, #speed tbody tr { display: block }
+#speed table { margin: 1rem 0; text-align: left; font-size: .86rem; font-variant-numeric: tabular-nums }
+#speed tr > :nth-child(2) { --bar: light-dark(#ad7318,#e4c796) }
+#speed tr > :nth-child(3) { --bar: light-dark(#8064a5,#b19ada) }
+#speed tr > :nth-child(4) { --bar: light-dark(#367f7b,#81c5ba) }
+#speed tr > :nth-child(5) { --bar: light-dark(#b85954,#ea9687) }
+#speed thead tr { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem }
+#speed thead th:first-child { position: absolute; clip-path: inset(50%) }
+#speed thead th { font-weight: 600; white-space: nowrap }
+#speed small { color: var(--muted); font-weight: 400 }
+#speed thead th:not(:first-child)::before { content: ""; display: inline-block; width: .7rem; height: .7rem; background: var(--bar); margin-right: .4rem; border-radius: 2px }
+#speed tbody tr { margin-top: 1.2rem }
+#speed tbody th { display: block; padding: 0 0 .25rem; font-weight: 400; font-style: italic }
+#speed td { display: flex; align-items: center; gap: .55rem; padding: 0; width: calc(100% - 3.5rem); font-size: .8rem }
+#speed td::before { content: ""; flex: 0 0 var(--width); height: .65rem; background: var(--bar); border-radius: 0 2px 2px 0 }
+#speed summary { cursor: pointer; width: fit-content }
+#speed details p { margin: .6rem 0 0 }
+@media (max-width: 620px) {
+  #speed thead tr { display: grid; grid-template-columns: auto 1fr; column-gap: .85rem; font-size: .8rem }
+}
 p { margin: 0 0 1.2rem; color: var(--muted) }
 button { font: inherit; font-weight: 600; font-size: .9rem; padding: .55rem .8rem; cursor: pointer; border: none; border-radius: 7px }
 button:hover, button:active { background: var(--selection); color: var(--on_selection) }
@@ -40,7 +67,10 @@ dd { text-align: right; margin: 0 }
 kbd { display: inline-block; min-width: 1.75rem; text-align: center; font: 500 .82rem/1.7 system-ui; border: 1px solid var(--border); border-bottom-width: 2px; background: var(--surface); border-radius: 5px; padding: 0 .35rem }
 .command { background: var(--surface); padding: .5rem .5rem .5rem 1rem; border-radius: 8px }
 code { font-size: .92em }
-.command { margin-bottom: 1rem }
+#install label { display: grid; gap: .35rem; font-size: .9rem; color: var(--muted) }
+#platform { width: min(100%, 15rem); font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: .55rem }
+.command code { min-width: 0; overflow-wrap: anywhere }
+.command { margin: .4rem 0 1rem }
 #touch { display: none; touch-action: none; user-select: none; -webkit-user-select: none; margin-top: .5rem }
 #touch button { min-width: 46px; height: 46px }
 #touch div:last-child { justify-content: center }
@@ -60,3 +90,7 @@ code { font-size: .92em }
 }
 
 #credit { overflow-wrap: anywhere }
+
+#guide table { width: 100%; margin-bottom: 1.2rem; border-collapse: collapse; text-align: left }
+#guide th, #guide td { padding: .45rem 0; border-bottom: 1px solid var(--border) }
+#guide tbody th { font-weight: normal }

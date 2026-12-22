@@ -1,0 +1,22 @@
+<p>Use <code>libzaza</code> when your program needs to control the emulator one frame at a time. Your program supplies the button presses and decides when to draw each frame.</p>
+<h2>Add the module</h2>
+<p>For a local checkout, put the <a href="https://github.com/braheezy/zaza">Zaza repository</a> beside your project. Use the Zig version listed in Zaza’s <code>build.zig.zon</code>. Add this entry inside your project’s <code>.dependencies</code> block.</p>
+<pre><code>.zaza = .{ .path = "../zaza" },</code></pre>
+<p>In <code>build.zig</code>, import the module after creating your executable.</p>
+<pre><code>const zaza = b.dependency("zaza", .{
+    .target = target,
+    .optimize = optimize,
+});
+exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
+<h2>Run a frame</h2>
+<p>This example assumes an allocator and a <code>rom</code> slice containing the game bytes. Keep those bytes alive and unchanged for the lifetime of the emulator and its checkpoints.</p>
+<pre><code>const gba = @import("libzaza");
+const emu = try allocator.create(gba.Emulator);
+defer allocator.destroy(emu);
+try emu.init(rom, .{});
+
+var pixels: gba.video.Frame = undefined;
+try emu.runFrame(gba.input.Button.a.mask());
+try emu.snapshotFrame(&amp;pixels);</code></pre>
+<p>Pass the full set of held buttons on every frame. Combine masks with <code>|</code> or pass <code>0</code> to release everything. Read the red, green and blue fields of <code>pixels[y][x]</code> to draw the 240 × 160 image.</p>
+<p>For real-time playback, pace calls using <code>gba.frame_period_ns</code>. See the <a href="https://github.com/braheezy/zaza/blob/main/src/lib.zig">public Zig API</a> for audio, save memory and checkpoints.</p>
