@@ -35,8 +35,9 @@ nav label:has(input:focus-visible){outline:2px solid var(--focus)}nav input{posi
 #controller-editor footer{gap:6px}
 #controller-editor #layout-mode{max-width:50%}
 #controller-editor #controller-restore{margin-right:auto}
-#controller-name,#capture-status{margin:6px 0 12px;font-size:13px}
-#controller-bindings .screen{display:grid;place-content:center;padding:10px;text-align:center;color:#232231;font-weight:600}
+#controller-editor header:focus{outline:none}
+#capture-status{margin:6px 0 12px;font-size:13px;line-height:1.3;min-height:2.6em}
+#controller-bindings .screen{display:grid;place-content:center;overflow-wrap:anywhere;overflow:hidden;padding:10px;text-align:center;color:#232231;font-weight:600}
 #controller-bindings .console .binding{font-size:11px}
 #controller-bindings .held{background:var(--accent);color:var(--on_accent)}
 #controller-bindings .held small{color:inherit}
@@ -57,9 +58,9 @@ nav label:has(input:focus-visible){outline:2px solid var(--focus)}nav input{posi
 <label class="row">Sharpness<select data-field="sharpness"></select></label></section>
 <section id="input" class="card" hidden><label class="row">Run-ahead<select data-field="run_ahead"></select></label><div class="row">Keyboard and controller<button id="configure-input">Configure Input…</button></div></section>
 <dialog id="controller-editor" aria-label="Configure input">
-<header><div id="devices" role="group" aria-label="Input device"><button aria-pressed="true">Keyboard</button><button aria-pressed="false">Controller</button></div>
+<header tabindex="-1" autofocus><div id="devices" role="group" aria-label="Input device"><button aria-pressed="true">Keyboard</button><button aria-pressed="false">Controller</button></div>
 <select id="layout-mode" aria-label="Layout inheritance"><option value="">Use default layout</option><option value="custom">Customize for this game</option></select></header>
-<p id="controller-name" role="status"></p><div id="controller-bindings">
+<div id="controller-bindings">
   <div class="console" role="group" aria-label="Game Boy Advance buttons"><div class="screen"></div></div>
   <div class="extras" role="group" aria-label="Extra actions"></div>
 </div>

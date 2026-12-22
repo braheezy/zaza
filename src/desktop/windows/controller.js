@@ -22,7 +22,6 @@ const padConsole = padGrid.querySelector('.console');
 const padExtras = padGrid.querySelector('.extras');
 const padScreen = padConsole.querySelector('.screen');
 const padButtons = [];
-const padName = document.querySelector('#controller-name');
 const padStatus = document.querySelector('#capture-status');
 const swapButton = document.querySelector('#controller-swap');
 const clearButton = document.querySelector('#controller-clear');
@@ -63,7 +62,7 @@ function drawPad() {
     button.classList.toggle('held', Boolean(latest?.held & padDraft[i]));
     button.setAttribute('aria-pressed', String(i === selected));
   });
-  padScreen.textContent = selected >= 0 ? padButtons[selected].dataset.action : detail;
+  padScreen.textContent = selected >= 0 ? padButtons[selected].dataset.action : detail || latest?.name || '';
   clearButton.hidden = selected < (keyboardMode ? 10 : 11) || !padDraft[selected] || padDraft[selected] === 'none';
   swapButton.hidden = !conflict;
   padDone.disabled = selected >= 0;
@@ -76,6 +75,10 @@ const bindingHints = {
 };
 function showBindingHint(button) {
   if (selected >= 0) return;
+  if (!keyboardMode && !latest?.name) {
+    padStatus.textContent = latest ? 'Connect a controller to test or change a binding.' : 'Checking for a controller…';
+    return;
+  }
   padStatus.textContent = bindingHints[button?.dataset?.action] ??
     (keyboardMode ? 'Select a button, then press its new key.' : 'Select a binding to change it. Press buttons to test the layout.');
 }
@@ -92,8 +95,6 @@ function showDevice(keyboard) {
   layoutMode.hidden = padScope === 'defaults';
   layoutMode.value = custom[Number(keyboard)] ? 'custom' : '';
   latest = null;
-  padName.hidden = keyboard;
-  padName.textContent = 'Checking for a controller…';
   padButtons.length = 0;
   padConsole.replaceChildren(padScreen);
   padExtras.replaceChildren();
@@ -111,6 +112,7 @@ function showDevice(keyboard) {
     };
     button.onblur = () => showBindingHint(null);
     button.onclick = () => {
+      if (!keyboardMode && !latest?.name) return;
       selected = i;
       conflict = null;
       neutral = false;
@@ -186,7 +188,7 @@ function updateController(sample) {
   if (keyboardMode || !controllerEditor.open || sample.session !== padSession) return;
   const previous = latest;
   latest = sample;
-  padName.textContent = sample.name ?? 'Connect a controller to test or change a binding.';
+  if (previous?.name !== sample.name || !previous) showBindingHint(document.activeElement);
   if (selected >= 0 && (!sample.name || !sample.focused || (previous && previous.name !== sample.name))) {
     stopCapture();
     return;
