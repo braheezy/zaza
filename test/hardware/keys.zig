@@ -24,9 +24,15 @@ pub export fn main() void {
     ui.line(2, "IF after ACK  {X:0>4}", .{immediate});
     ui.line(3, "IF 30 frames  {X:0>4}", .{later});
     ui.line(4, "{s}", .{if (held) "Held" else "Released early - retry"});
-    ui.line(6, "Release A to sleep", .{});
+    if (!held) ui.finish();
+    ui.line(5, "Release A. Results stay.", .{});
+    ui.line(6, "START: sleep (blank screen)", .{});
     ui.line(7, "Wake L + R + Select", .{});
     while (keys.* & 1 == 0) {}
+    // Require a fresh Start press and release before blanking the LCD.
+    while (keys.* & 8 == 0) {}
+    while (keys.* & 8 != 0) {}
+    while (keys.* & 0x30c != 0x30c) {}
     gba.display.ctrl.force_blank = true;
     flags.* = 0x3fff;
     control.* = 0xc304;

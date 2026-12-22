@@ -1,11 +1,20 @@
 const std = @import("std");
 pub fn build(b: *std.Build) void {
     const sdk = @import("ziggba").GbaBuild.create(b);
+    const archive = b.option(bool, "archive", "Include past probes and SDK examples") orelse false;
+    const sweep = sdk.addExecutable(.{
+        .name = "sweep",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("sweep.zig"),
+    });
+    sweep.step.root_module.addAssemblyFile(b.path("sweep.s"));
+    if (!archive) return;
+
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {
         _ = sdk.addExecutable(.{ .name = name, .build_options = .{ .text_charsets = .{ .latin = true } }, .root_source_file = sdk.ziggbaPath(b.fmt("examples/{s}/{s}.zig", .{ name, name })) });
     }
-    for ([_][]const u8{ "dma", "branch", "keys", "tiles", "fifo" }) |name| {
+    for ([_][]const u8{ "dma", "trace", "branch", "keys", "tiles", "fifo" }) |name| {
         const rom = sdk.addExecutable(.{ .name = name, .build_options = .{ .text_charsets = .{ .latin = true } }, .root_source_file = b.path(b.fmt("{s}.zig", .{name})) });
-        if (std.mem.eql(u8, name, "branch") or std.mem.eql(u8, name, "fifo")) rom.step.root_module.addAssemblyFile(b.path(b.fmt("{s}.s", .{name})));
+        if (std.mem.eql(u8, name, "trace") or std.mem.eql(u8, name, "branch") or std.mem.eql(u8, name, "fifo")) rom.step.root_module.addAssemblyFile(b.path(b.fmt("{s}.s", .{name})));
     }
 }

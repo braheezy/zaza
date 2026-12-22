@@ -1,17 +1,30 @@
 # GBA hardware probes
 
-From Zaza's root run `sh test/hardware/build.sh` with Zig 0.17.0, clang and the sibling ziggba checkout. The script builds five probes and two SDK examples, assembles the existing VBlank probe and includes the local sm64-gba benchmark when available.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. Only `zig-out/pending/sweep.gba` is pending. It checks the extension of the DE01 fix across all reserved Thumb branch encodings.
 
-Copy the .gba files in zig-out to microSD. Keep SHA256SUMS with the photos. Use Write to NOR Clean and Direct Boot. Record console model, boot path, cart firmware and any hangs or resets in the [checklist](../../agents/hardware-verification.md). Photograph the entire screen. These comparison values came from Zaza with its default BIOS.
+For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
 | ROM | Action and Zaza comparison |
 | --- | --- |
+| sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
 | dma | Immediate DMA3, two halfwords. RAM modes 2 and 3 repeat 1234. RAM mode 0 and all ROM rows give 1234 ABCD. |
-| branch | Each row seeds NZCV as one hex digit. All eight DE01 cases jump and preserve the digit. |
-| keys | Hold A until Held appears. Release to sleep. Hold L and R for a second then add Select. Record any early wake. Zaza shows 0000 twice then 1000. |
-| stopWake | Original SDK control. Tap A, hold L and R, then add Select. Look for Awake. |
+| branch | Each row seeds NZCV as one hex digit. Before the exception fix Zaza jumped and preserved all eight digits. [Hardware shows only the header](branch.jpg). |
+| trace | Automatic E001 then DE01 with NZCV clear. Photograph the whole screen, even if the second section stops at RUN. Zaza with emibios matches [hardware](trace.jpg) with JUMP / ZERO for E001 and EARLY / MATCH for DE01. |
+| control | Ordinary E001 branch to the same target. [Hardware](control.jpg) and Zaza show JUMP and unchanged NZCV for all eight rows. |
+| keys | Hold A until Held appears. Release A to keep both readings visible. Tap Start to sleep (blank LCD). Hold L and R for a second then add Select. [Hardware](keys.jpg) showed 0000 for all three IF reads in the original release-to-sleep version. |
+| stopWake | SDK wake control passed on hardware. |
 | tiles | Photograph the middle 160 pixels and side controls. BG1 requests tile 512 from block 3. BG0 and BG2 swap patterns halfway down. Zaza shows red vertical stripes above cyan horizontal stripes. |
-| tileDemo | Original SDK scene. Photograph the full background including the corners. |
-| fifo | PH 0 disables DMA. PH 1–26 set timer 0 to overflow after 13 + PH ticks, then change the reload to zero. Timer 1 measures the Thumb sequences in fifo.s. Zaza ADD drops from 80 to 22 at 15 and LDM from 90 to 32 at 25. Repeat after reboot to check stability. |
+| tileDemo | Original SDK scene that prompted the tiles test. Already checked visually. |
+| fifo | PH 0 disables DMA. PH 1–26 set timer 0 to overflow after 13 + PH ticks, then change the reload to zero. Timer 1 measures the Thumb sequences in fifo.s. Zaza ADD drops from 80 to 22 at 15 and LDM from 90 to 32 at 25. Hardware readings are in the checklist. |
 | vblank | Capture all eight binary rows. The checklist explains the two bytes per row. |
-| sm64bench | Wait for BENCH DONE. Zaza displayed 1200 frames and 99.7% at 30 FPS. |
+| sm64bench | Wait for BENCH DONE. Zaza displayed 1228 frames and 99.7% at 30 FPS. |
+
+## Reading trace.gba
+
+Each run clears the undefined-mode link register. MATCH means the register holds the address immediately after the sample, evidence of an undefined instruction exception. Check UND SPSR bit 5 for the saved Thumb state. ZERO means the register was still zero when sampled. OTHER shows an unexpected address.
+
+EARLY, NEXT, MID and JUMP mark execution at offsets −2, +2, +4 and +6 bytes from the opcode. A RUN line alone means no result was displayed. The probe can read exception state only if execution reaches a marker and returns to the recorder.
+
+## Reading sweep.gba
+
+The RUN line shows the opcode, byte offset within a word and NZCV digit. The 32 controls use E001 and DD01 and check for preserved flags, zero LR_und and no early return. Zaza with emibios passes all controls and all 8,192 reserved cases. Each reserved case checks LR_und against the next halfword, SPSR_und against the seeded flags and Thumb System state, return to the preceding halfword, and restored NZCV. DE FAIL counts cases missing any check. FIRST identifies the first mismatch and shows the captured state.
