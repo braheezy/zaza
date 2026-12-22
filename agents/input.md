@@ -194,9 +194,9 @@ Choose **Capture → Record Video…** to save a QuickTime movie. **Capture → 
 
 For headless automation, build with `zig build cli` and run `zaza-cli`.
 
-Live mode starts at 30% volume and follows the system output by default. Choose **View → Audio → Output Device…** or **Settings → Audio → Output device (all games)**, select your speakers or headphones, and choose **Save Changes** to switch during play. If the saved device disconnects, the player uses the system default and returns to the saved device when it reconnects. Choose **System default** to follow macOS output changes. Drag **View → Audio → Volume** to hear the change immediately. Closing the menu saves the level to the active game’s volume override if it has one, or to the global default. **Mute Audio** keeps its own setting. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. **Low-pass filter** softens high frequencies during playback. Choose **Light** for a subtle effect, **Strong** for a softer sound, or **Off** (the default) for unfiltered playback. Choose **Save Changes** to apply it. The filter leaves recordings and channel meters unchanged. Volume, filter, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
+Live mode starts at 30% volume and follows the system output by default. Choose **Audio → Output Device…** or **Settings → Audio → Output device (all games)**, select your speakers or headphones, and choose **Save Changes** to switch during play. If the saved device disconnects, the player uses the system default and returns to the saved device when it reconnects. Choose **System default** to follow macOS output changes. Drag **Audio → Volume** to hear the change immediately. Closing the menu saves the level to the active game’s volume override if it has one, or to the global default. **Mute Audio** keeps its own setting. In **Zaza → Settings… → Audio**, adjust the volume, mute playback, or mute individual channels. Choose **Defaults for all games** or **This game** before editing. **Low-pass filter** softens high frequencies during playback. Choose **Light** for a subtle effect, **Strong** for a softer sound, or **Off** (the default) for unfiltered playback. Choose **Save Changes** to apply it. The filter leaves recordings and channel meters unchanged. Volume, filter, master mute, and the six-channel mix each inherit independently. For a game-specific slider or mix, choose **Customize for this game**. **Use default** removes that override. Put
 `--volume 5` before the ROM path for a quiet sound test, or `--mute` to start
-muted. Choose **View → Audio → Mute Audio** to toggle sound during play. Unmuting
+muted. Choose **Audio → Mute Audio** to toggle sound during play. Unmuting
 restores the configured volume, or 30% when launched with `--mute` or `--volume 0`. Launch flags override the saved playback level for that run.
 
 | GBA button | Keyboard |
@@ -208,9 +208,9 @@ restores the configured volume, or 30% when launched with `--mute` or `--volume 
 
 In **Zaza → Settings… → Input**, choose **Defaults for all games** to edit the shared keyboard layout. For the loaded ROM, choose **This game → Customize for this game** to start with a copy of the default layout. **Use default layout** restores inheritance, including future changes to the default.
 
-Choose **Help → Keyboard Controls…** to see the current keys on a GBA diagram. Click a button, or use Tab and Return, then press its new key. If another button uses the key, choose **Swap keys** or press Escape. **Restore Defaults** puts the factory keys shown above back on the diagram. **Done** returns to Settings with the draft intact. Choose **Save Changes** to apply it, or **Cancel** to discard it. The direct **Zaza → Configure Keyboard…** command saves immediately to the active override, or to the shared layout when the game inherits it.
+Choose **Settings → Input → Configure Input…** or **Help → Configure Input…** on macOS. Select **Keyboard** to see the current keys on a GBA diagram. Click a button, or use Tab and Return, then press its new key. If another button uses the key, choose **Swap keys** or press Escape. **Restore Defaults** puts the factory keys shown above back on the diagram. **Done** returns to Settings with the draft intact. Choose **Save Changes** to apply it, or **Cancel** to discard it. Switching devices preserves edits to both layouts until you choose Done or Cancel.
 
-**Turbo A** and **Turbo B** start unassigned in both editors. Assign a spare key or controller button, then hold it for about ten presses per second at normal speed. Each press lasts three emulated frames with three frames between presses. Regular A and B still work for taps and holds. To remove a turbo binding, select it and press Delete in the keyboard editor or choose **Clear binding** in the controller editor.
+**Turbo A** and **Turbo B** start unassigned for both devices. Assign a spare key or controller button, then hold it for about ten presses per second at normal speed. Each press lasts three emulated frames with three frames between presses. Regular A and B still work for taps and holds. To remove a turbo binding, select it and press Delete in the keyboard editor or choose **Clear binding** in the controller editor.
 
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
@@ -227,7 +227,7 @@ Connect a controller before or during play. Its buttons work alongside the
 keyboard and are included in gameplay input recordings. The player reads
 one controller. Unplugging it releases its buttons.
 
-Choose **Zaza → Settings… → Input → Configure Controller…** to see the
+Choose **Zaza → Settings… → Input → Configure Input… → Controller** to see the
 connected controller and test its bindings. Pressing a physical button
 highlights its assigned action. To remap it, select the GBA action, release
 the controls, then press the desired button or direction. Confirm a swap
@@ -237,7 +237,7 @@ the layout in the table below.
 Choose **Defaults for all games** or **This game** before editing. A game
 inherits the default layout until you customize it. **Done** returns the
 draft to Settings. **Save Changes** applies it, and **Cancel** discards it.
-Choose **Use default layout** in the Controller row to resume inheritance.
+Choose **Use default layout** for the selected device to resume inheritance.
 The carousel uses its default browse and confirm controls across games.
 
 | Action | Apple extended gamepad | Generic USB gamepad (HID) |
@@ -296,7 +296,7 @@ the labels printed on the pad.
 
 Press **⌘⇧L** to open the game library. Use **Left/Right** to browse and **Return** to play the displayed game or select a patch’s base. Press **/** to focus search, type a title, and press **Return** to launch the displayed match. While editing a search, the arrow keys move the caret and **Escape** clears the query. **Escape** also dismisses an open picker, returns from base selection, or closes the shelf.
 
-Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a focused button. In **Settings** (**⌘,**), the selected pane starts focused. Use the arrow keys to switch panes, then Tab to edit their controls. **⌘Return** saves changes. **Escape** goes back in the library and offers to discard pending edits. In standalone Settings it cancels immediately. In the keyboard editor, Escape cancels a binding in progress before it dismisses the editor.
+Use **Tab** and **Shift-Tab** to move between controls. Press **Space** on a focused button. In **Settings** (**⌘,**), the selected pane starts focused. Use the arrow keys to switch panes, then Tab to edit their controls. **⌘Return** saves changes. **Escape** goes back in the library and offers to discard pending edits. In standalone Settings it cancels immediately. In the input editor, Escape cancels a binding in progress before it dismisses the editor.
 
 ## Game library
 
@@ -569,7 +569,7 @@ Choose **Play Replay** to watch in a separate player window. Space pauses and re
 
 If a game fails during a frame, the player holds the last displayed frame and shows **Game stopped** with the error and program counter. **Load State…** opens the available quick, numbered, and named states. **Open Library…** lets you start another game. **Export Bug Report…** captures the lead-up through the last completed frame and includes the failing input, clock, error, and program counter in `diagnostic.json`. After dismissing the alert you can still use the States and File menus.
 
-While stopped, the player protects the battery save, cartridge clock, and automatic resume checkpoint on disk. Loading a state or opening a cartridge restores normal play. If audio capture fails during playback, the game continues silently. Choose **View → Audio → Retry Audio Output** to reconnect.
+While stopped, the player protects the battery save, cartridge clock, and automatic resume checkpoint on disk. Loading a state or opening a cartridge restores normal play. If audio capture fails during playback, the game continues silently. Choose **Audio → Retry Audio Output** to reconnect.
 
 If the graphics device fails during play, emulation stops and the player keeps the game in memory. Use the States menu to save your position, then close and reopen the player to restore video. If only MMPX fails to initialize, the game continues with nearest filtering.
 
@@ -928,7 +928,7 @@ A desktop recording captures the current clock, then advances it using emulated 
 
 ## Audio channels
 
-Choose **View → Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The channel menu edits this game’s mix when it has a mix override and the global mix otherwise. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
+Choose **Audio → Mute Channels** to toggle either square channel, Wave, Noise, or Direct Sound A or B. A checkmark means muted. The channel menu edits this game’s mix when it has a mix override and the global mix otherwise. **Mute Audio** controls overall playback independently. Headless WAV captures use the full game mix.
 
 Enable **View → Show Channel Meters** to see the peak level of each routed channel in the lower-left corner of the player. Each bar uses its channel’s own maximum. From left to right the meters show Square 1, Square 2, Wave, Noise, Direct Sound A, and Direct Sound B. Muted channels still show activity in gray. The meters go idle when playback pauses or 4× fast-forward skips audio.
 
@@ -951,7 +951,7 @@ For **GameShark / Action Replay v1–2** and **Pro Action Replay v3**, paste two
 
 Both formats support 8-, 16-, and 32-bit RAM writes, comparisons, and instruction hooks. V1–2 also supports address lists and conditional ranges. V3 supports fills, incrementing slides, pointer writes, addition, and IF/ELSE blocks. A master group can also include ROM patches. Paste a v1–2 type 6 line as published. For v3, keep both lines of each numbered patch together. Zaza applies unconditional patches when the enabled group next runs, including v1–2 patches that a physical device can delay until its hook. Disabling the group restores the cartridge bytes on the next frame. The source ROM and save identity stay the same. Recordings capture patch changes automatically.
 
-For codes that say “press the GS/AR button,” open **Settings → Input → Configure Keyboard…** or **Configure Controller…**, select **Cheat button**, assign an input, and save. It starts unassigned. With the cheat group enabled, hold the binding to run its button writes and release it to stop further writes. Keyboard and controller bindings work together. Input recordings and diagnostic bundles include the sampled cheat button on each frame.
+For codes that say “press the GS/AR button,” open **Settings → Input → Configure Input…**, choose a device, select **Cheat button**, assign an input, and save. It starts unassigned. With the cheat group enabled, hold the binding to run its button writes and release it to stop further writes. Keyboard and controller bindings work together. Input recordings and diagnostic bundles include the sampled cheat button on each frame.
 
 Slowdown and device-disable commands are unsupported. Saving a group with an unsupported command keeps the draft open and identifies its line.
 

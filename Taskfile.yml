@@ -1,0 +1,10 @@
+version: '3'
+
+tasks:
+  site:
+    desc: Build and preview GitHub Pages locally
+    vars:
+      PORT: '{{.PORT | default "8000"}}'
+    cmds:
+      - sh site/build.sh
+      - python3 -u -m http.server {{.PORT | shellQuote}} --bind 127.0.0.1 --directory zig-out/pages/web

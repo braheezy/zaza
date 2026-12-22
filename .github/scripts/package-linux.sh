@@ -26,10 +26,10 @@ mkdir "$work/zaza" "$work/zaza-libretro"
 cp -a "$prefix/bin" "$prefix/share" "$work/zaza/"
 cp -a "$prefix/lib/libzaza_libretro.so" "$prefix/share/licenses" "$work/zaza-libretro/"
 strip --strip-debug "$work/zaza/bin/"{zaza,zaza-cli} "$work/zaza-libretro/libzaza_libretro.so"
-tar -czf "$out/zaza-$tag-linux-$arch.tar.gz" -C "$work" zaza
+tar -czf "$out/zaza-linux-$arch.tar.gz" -C "$work" zaza
 tar -czf "$out/zaza-libretro-$tag-linux-$arch.tar.gz" -C "$work" zaza-libretro
 
-deb="$out/zaza_${version}-1_${deb_arch}.deb"
+deb="$out/zaza-$deb_arch.deb"
 mkdir -p "$work/deb/DEBIAN" "$work/deb/usr/share/doc"
 cp -a "$work/zaza/." "$work/deb/usr/"
 mv "$work/deb/usr/share/licenses" "$work/deb/usr/share/doc/zaza"
@@ -51,7 +51,7 @@ dpkg-deb --root-owner-group --build "$work/deb" "$deb"
 
 rpmbuild -bb --define "_topdir $work" --define "zaza_version $version" \
   "$(dirname "$0")/../linux/zaza.spec"
-rpm="$out/zaza-$version-1.$arch.rpm"
+rpm="$out/zaza-$arch.rpm"
 mv "$work/RPMS/$arch/zaza-$version-1.$arch.rpm" "$rpm"
 
 # Check the actual payloads rather than the staging directory.
