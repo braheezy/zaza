@@ -1,0 +1,26 @@
+{
+  "desktop": {
+    "label": "Desktop",
+    "pages": {
+      "guide": "Open a game",
+      "controls": "Keyboard and controller",
+      "saves": "Save and load",
+      "settings": "Display and sound"
+    }
+  },
+  "web": {
+    "label": "Web player",
+    "pages": {
+      "play-online": "Play in your browser",
+      "browser-saves": "Browser saves"
+    }
+  },
+  "development": {
+    "label": "Development",
+    "pages": {
+      "libzaza": "Use libzaza in Zig",
+      "webassembly": "Embed the web player",
+      "cli": "Command line"
+    }
+  }
+}

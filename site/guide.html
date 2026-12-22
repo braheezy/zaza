@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · Zaza guide</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="appearance.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header>
+  <a id="home" href="./"><strong>zaza</strong></a>
+  <nav aria-label="Site"><a href="./#install">Install</a><a href="./">Play online</a><a href="./#help">Help</a></nav>
+</header>
+<main id="guide">
+  <aside>
+    <button hidden aria-expanded="false" aria-controls="topics">Guide contents</button>
+    <nav id="topics" aria-label="Guide contents">
+$topics
+    </nav>
+  </aside>
+  <article>
+    <h1>$heading</h1>
+$content
+    <nav class="pager" aria-label="Related pages">$pager</nav>
+  </article>
+</main>
+<script>
+  const menu = document.querySelector("aside button");
+  menu.hidden = false;
+  menu.onclick = () => menu.setAttribute("aria-expanded", menu.getAttribute("aria-expanded") !== "true");
+</script>
+</body>
+</html>
