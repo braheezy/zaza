@@ -46,8 +46,17 @@ To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. The desktop
 
 ## External tests
 
-- [SingleStepTests ARM7TDMI](https://github.com/SingleStepTests/ARM7TDMI) — **100%**
+- [SingleStepTests ARM7TDMI](https://github.com/SingleStepTests/ARM7TDMI) — **97.78%** (2,200,000/2,250,000). All discrepancies are in [reserved Thumb branches](test/CPU-TEST-RESOURCES.md#arm7tdmi-instruction-vectors-singlesteptestsarm7tdmi).
 - [FuzzARM](https://github.com/DenSinH/FuzzARM) — **100%**
 - [Armwrestler GBA fixed](https://github.com/destoer/armwrestler-gba-fixed) — **100%**
 - [gba-tests](https://github.com/jsmolka/gba-tests) — **92.3%**
 - [mGBA test suite](https://github.com/mgba-emu/suite) — **99.9%**
+
+## Screenshots
+
+- Configure controller and keyboard bindings
+  ![controller-bindings](./site/screenshots/controller-bindings.png)
+- General settings
+  ![display-settings](./site/screenshots/display-settings.png)
+- Library management
+  ![library](./site/screenshots/library.png)

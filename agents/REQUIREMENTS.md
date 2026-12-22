@@ -97,7 +97,7 @@ Manually review changes to foreign symbol imports, dynamic library loading, and 
 
 The emulator shall accurately implement the GBA's ARM7TDMI processor, including ARM and Thumb instruction sets.
 
-The ARM and Thumb execution paths pass the reported SingleStepTests ARM7TDMI, FuzzARM, and Armwrestler suites. Hardware timing has separate acceptance criteria. [CPU test results](../README.md)
+The ARM and Thumb execution paths pass FuzzARM, Armwrestler and all SingleStepTests ARM7TDMI families except `thumb_undefined_bcc`. The [DE01 hardware trace](../test/hardware/trace.jpg) supports undefined exception entry. Hardware timing has separate acceptance criteria. [CPU test results](../README.md)
 
 - [ ] **REQ-015 — CPU execution correctness**
 

@@ -324,7 +324,7 @@ fn RomThumbDispatch(comptime BusPtr: type) type {
 inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u16) ThumbStep {
     // The runner checks its deadline after the complete instruction.
     const budget = std.math.maxInt(u8);
-    if (opcode >= 0xD000 and opcode < 0xDF00 or opcode == 0xE000) {
+    if (opcode >= 0xD000 and opcode < 0xDE00 or opcode == 0xE000) {
         if (opcode != 0xE000 and !evaluateCondition(@truncate(opcode >> 8), self.readFlags())) return .{};
         const target = thumbBranchTarget(self.instruction_address + 4, op, opcode == 0xE000);
         var branch = branchRomThumb(self, bus, target);
@@ -1496,6 +1496,12 @@ pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, i
     const software_interrupt = opcode >> 8 == 0xDF;
     // BX consumes only the source register field in the Thumb high-register format.
     const exchange = opcode >> 8 == 0x47;
+    // The DE01 hardware trace records LR_und at the next Thumb halfword.
+    if (opcode == 0xDE00) {
+        advanceThumbPipeline(self, bus, pc);
+        self.enterException(bus, .undefined_instruction, 0x04, self.instruction_address);
+        return;
+    }
     if (software_interrupt) {
         // Exception entry runs after the sequential Thumb fetch.
     } else if (exchange) {
@@ -1505,7 +1511,6 @@ pub inline fn stepThumbDecoded(self: *Cpu, bus: anytype, comptime opcode: u16, i
         target = executeThumbHighAlu(self, opcode, instruction);
     } else if (opcode >> 12 == 0xD) {
         const condition: u4 = @truncate(opcode >> 8);
-        // The pinned ARM7TDMI vectors take the reserved 0xE condition as AL.
         if (conditionPassed(condition, self.readFlags())) {
             target = thumbBranchTarget(pc, instruction, false);
         }

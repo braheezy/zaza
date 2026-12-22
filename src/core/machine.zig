@@ -4076,30 +4076,35 @@ test "ARM condition gates undefined instructions and MOV ignores Rn" {
 
 test "Thumb undefined exception preserves timing of earlier instructions in the batch" {
     const std = @import("std");
-    const rom = [_]u8{
-        0x01, 0x20, // MOVS r0, #1
-        0x08, 0x60, // STR r0, [r1]
-        0x00, 0xB1, // Unsupported on ARM7TDMI
-        0x00, 0x00,
-    };
-    var batched: Machine = undefined;
-    batched.initCartridgeWithBios(&rom, &([_]u8{0} ** Bus.bios_size_bytes));
-    batched.cpu.registers[1] = Bus.ewram_base;
-    const pc = Bus.rom_base + 0x0200_0000;
-    batched.cpu.cpsr |= 1 << 5;
-    batched.cpu.instruction_address = pc;
-    batched.cpu.pipeline = .{ batched.bus.fetch16(pc, .nonsequential), batched.bus.fetch16(pc + 2, .sequential) };
-    var reference = batched;
-    try reference.stepTimed();
-    try reference.stepTimed();
-    try reference.stepTimed();
-    try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(3));
-    try std.testing.expectEqual(.undefined_instruction, reference.cpu.mode());
-    try std.testing.expectEqual(@as(u32, 4), reference.cpu.instruction_address);
-    try std.testing.expectEqual(pc + 6, reference.cpu.readRegister(14));
-    try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
-    try std.testing.expectEqualDeep(reference.bus, batched.bus);
-    try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    // Unsupported B100 and the hardware-probed DE01 use different decode paths.
+    for ([_][2]u8{ .{ 0x00, 0xB1 }, .{ 0x01, 0xDE } }) |instruction| {
+        const rom = [_]u8{
+            0x01, 0x20, // MOVS r0, #1
+            0x08, 0x60, // STR r0, [r1]
+            instruction[0], instruction[1],
+            0x00, 0x00,
+        };
+        var batched: Machine = undefined;
+        batched.initCartridgeWithBios(&rom, &([_]u8{0} ** Bus.bios_size_bytes));
+        batched.cpu.registers[1] = Bus.ewram_base;
+        const pc = Bus.rom_base + 0x0200_0000;
+        batched.cpu.cpsr |= 1 << 5;
+        batched.cpu.instruction_address = pc;
+        batched.cpu.pipeline = .{ batched.bus.fetch16(pc, .nonsequential), batched.bus.fetch16(pc + 2, .sequential) };
+        var reference = batched;
+        try reference.stepTimed();
+        try reference.stepTimed();
+        const saved_status = reference.cpu.cpsr;
+        try reference.stepTimed();
+        try std.testing.expectEqual(saved_status, reference.cpu.readSpsr());
+        try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(3));
+        try std.testing.expectEqual(.undefined_instruction, reference.cpu.mode());
+        try std.testing.expectEqual(@as(u32, 4), reference.cpu.instruction_address);
+        try std.testing.expectEqual(pc + 6, reference.cpu.readRegister(14));
+        try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batched.bus);
+        try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+    }
 }
 
 test "Thumb arithmetic spans hand off to timed MMIO without losing the pipeline" {
