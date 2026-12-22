@@ -318,7 +318,7 @@ fn addCpuTests(b: *Build, optimize: std.builtin.OptimizeMode) void {
     const vectors = b.lazyDependency("arm7tdmi_vectors", .{}) orelse return;
     const styling = b.lazyDependency("chameleon", .{ .target = b.graph.host, .optimize = optimize }) orelse return;
     const module = b.createModule(.{ .root_source_file = b.path("test/cputest.zig"), .target = b.graph.host, .optimize = optimize });
-    module.addImport("cpu", b.createModule(.{ .root_source_file = b.path("src/core/cpu.zig") }));
+    module.addImport("test_api", b.createModule(.{ .root_source_file = b.path("src/tests.zig") }));
     module.addImport("chameleon", styling.module("chameleon"));
     const exe = emulatorExecutable(b, "cputest", module);
     const run = b.addRunArtifact(exe);

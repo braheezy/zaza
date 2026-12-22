@@ -1,5 +1,5 @@
 const std = @import("std");
-const Cpu = @import("cpu");
+const Cpu = @import("test_api").Cpu;
 const chameleon = @import("chameleon");
 const suffix = ".json.bin";
 

@@ -1,3 +1,4 @@
+pub const Cpu = @import("core/cpu.zig");
 const api = @import("lib.zig");
 pub const video = api.video;
 pub const LinkCable = api.LinkCable;
