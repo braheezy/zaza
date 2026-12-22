@@ -490,10 +490,10 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
-        // Treat reserved source mode 3 as incrementing.
-        0, 3 => @sizeOf(T),
+        0 => @sizeOf(T),
         1 => -%@as(u32, @sizeOf(T)),
-        2 => 0,
+        // DMA3 mode 3 repeats IWRAM on hardware. ROM advances independently below.
+        2, 3 => 0,
     };
     const destination_step = switch ((channel.control >> 5) & 3) {
         1 => -%@as(u32, @sizeOf(T)),
@@ -1940,7 +1940,7 @@ test "HBlank DMA repeats with a running source and a reloaded destination" {
     try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
 }
 
-test "VBlank DMA3 with reserved source mode increments and completes" {
+test "VBlank DMA3 with reserved source mode repeats IWRAM and increments ROM" {
     inline for (.{ u16, u32 }) |T| {
         const rom = [_]u8{ 0x34, 0x12, 0x78, 0x56, 0xcd, 0xab, 0x01, 0xef };
         for ([_]u32{ rom_base, iwram_base }) |source| {
@@ -1962,8 +1962,9 @@ test "VBlank DMA3 with reserved source mode increments and completes" {
             try std.testing.expectEqual(@as(T, 0), bus.readData(T, destination));
             bus.advanceDevices(timing.vblank_start - 1, 1);
             try std.testing.expectEqual(first, bus.readData(T, destination));
-            try std.testing.expectEqual(second, bus.readData(T, destination + @sizeOf(T)));
-            try std.testing.expectEqual(source + 2 * @sizeOf(T), bus.dma.channels[3].next_source);
+            try std.testing.expectEqual(if (source == rom_base) second else first, bus.readData(T, destination + @sizeOf(T)));
+            const next_source = if (source == rom_base) source + 2 * @sizeOf(T) else source;
+            try std.testing.expectEqual(next_source, bus.dma.channels[3].next_source);
             try std.testing.expectEqual(destination, bus.dma.channels[3].next_destination);
             try std.testing.expectEqual(control & ~DMA.enable, bus.readData(u16, channel + 10));
             try std.testing.expectEqual(@as(u16, 1 << 11), bus.irq_flags);

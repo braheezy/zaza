@@ -1,0 +1,11 @@
+const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const sdk = @import("ziggba").GbaBuild.create(b);
+    for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {
+        _ = sdk.addExecutable(.{ .name = name, .build_options = .{ .text_charsets = .{ .latin = true } }, .root_source_file = sdk.ziggbaPath(b.fmt("examples/{s}/{s}.zig", .{ name, name })) });
+    }
+    for ([_][]const u8{ "dma", "branch", "keys", "tiles", "fifo" }) |name| {
+        const rom = sdk.addExecutable(.{ .name = name, .build_options = .{ .text_charsets = .{ .latin = true } }, .root_source_file = b.path(b.fmt("{s}.zig", .{name})) });
+        if (std.mem.eql(u8, name, "branch") or std.mem.eql(u8, name, "fifo")) rom.step.root_module.addAssemblyFile(b.path(b.fmt("{s}.s", .{name})));
+    }
+}

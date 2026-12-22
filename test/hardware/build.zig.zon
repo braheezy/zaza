@@ -1,0 +1,8 @@
+.{
+    .fingerprint = 0xc06258b2ea13f128,
+    .name = .probes,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{ .ziggba = .{ .path = "../../../ziggba" } },
+    .paths = .{""},
+}
