@@ -138,6 +138,35 @@ the first 3,000 display frames to cover the tour with a short results-screen
 tail. Compare the ROM's frame-hit and quality results alongside emulator
 throughput.
 
+## Repeat the site comparison
+
+Use the upstream source releases for mGBA 0.10.5, ares v148 and NanoBoyAdvance
+1.8.3. The Mac helper expects Apple Clang, CMake, Homebrew fmt 12.1 or later
+and SDL2. It builds mgba-perf and two small hosts for the stock emulator cores.
+Pass paths to unpacked sources in this order.
+
+```bash
+bash scripts/bench/macos.sh ../mgba-0.10.5 ../ares-148 ../NanoBoyAdvance-1.8.3
+d=.zig-cache/bench
+python3 scripts/bench.py --emulator mGBA="$d/mgba-release/mgba-perf" \
+  --emulator ares="$d/ares-run" --emulator NanoBoyAdvance="$d/nba-run" \
+  --rom-list scripts/bench/games.txt
+```
+
+With `--emulator`, Zaza and all named runners boot through the same BIOS
+(emibios 0.2.2 by default). Each process starts with an isolated copy of
+the ROM. Timing excludes the copy and includes startup and shutdown.
+The middle trial reverses the runner order. CSV columns contain frames
+per second for the median elapsed time over three trials.
+The site uses the arithmetic mean of those scores across games.
+The comparison covers startup and unattended title sequences only.
+Save hardware detection in the ares host covers the five listed games.
+
+Use the name `mGBA` for mgba-perf. Other runners take positional BIOS path,
+ROM path and frame count arguments, then print `ok FRAME_COUNT` on the last
+line after running the requested number of frames. Named comparisons ignore
+recorded wins. Omit `--emulator` for the usual cartridge-entry comparison.
+
 ## Repeat the fresh-start comparison
 
 Pass any number of ROM paths. The script builds each emulator once and

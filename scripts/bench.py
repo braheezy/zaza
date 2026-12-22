@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark GBA ROMs against mGBA or a Zaza baseline."""
+"""Benchmark GBA ROMs against mGBA, a Zaza baseline or named headless runners."""
 import argparse
 import csv
 import fcntl
@@ -92,7 +92,7 @@ def run_cmake(*args):
             raise
 
 
-def build(baseline, zaza=None):
+def build_zaza(zaza):
     if zaza is None:
         subprocess.run(["zig", "build", "cli", "-Doptimize=ReleaseFast",
                         "-Dbuild-revision=benchmark", "-p", CACHE / "zaza"],
@@ -100,6 +100,11 @@ def build(baseline, zaza=None):
         zaza = CACHE / "zaza/bin/zaza-cli"
     else:
         zaza = zaza.expanduser().resolve(strict=True)
+    return zaza
+
+
+def build(baseline, zaza=None):
+    zaza = build_zaza(zaza)
     if baseline:
         return {"Zaza": zaza, "baseline": baseline.resolve(strict=True)}
     mgba = CACHE / "mgba"
@@ -126,27 +131,38 @@ def measure(argv, cwd, commands=b"", *, env=None):
         return out.read().decode().splitlines(), elapsed
 
 
-def benchmark(rom, frames, bios, binaries):
+def benchmark(rom, frames, bios, binaries, *, cold_boot=False):
     results = {name: [] for name in binaries}
-    with tempfile.TemporaryDirectory() as cwd:
-        env = dict(os.environ, XDG_CONFIG_HOME=cwd)
-        for pair in range(3):
-            for name in (list(results) if pair % 2 == 0 else list(reversed(results))):
-                if name != "mGBA":
-                    output, elapsed = measure([binaries[name], "--bios", bios, "session", rom], cwd,
+    for trial in range(3):
+        order = list(results)
+        if trial % 2:
+            order.reverse()
+        for name in order:
+            with tempfile.TemporaryDirectory() as cwd:
+                env = dict(os.environ, XDG_CONFIG_HOME=cwd)
+                # Avoid picking up a player's saves or the previous runner's files.
+                game = Path(cwd) / "game.gba"
+                shutil.copyfile(rom, game)
+                if name in ("Zaza", "baseline"):
+                    boot = ["--boot"] if cold_boot else []
+                    output, elapsed = measure([binaries[name], "--bios", bios, *boot, "session", game], cwd,
                                               f"step {frames} none\nquit\n".encode(), env=env)
                     if output != [f"ok {frames}"]:
                         raise ValueError(f"Unexpected session reply: {output}")
-                else:
+                elif name == "mGBA":
                     output, elapsed = measure([binaries[name], "-P", "-F", str(frames),
-                                               "-s", "0", "-C", "skipBios=1", "-C", "audioSync=0",
+                                               "-s", "0", "-C", f"skipBios={int(not cold_boot)}", "-C", "audioSync=0",
                                                "-C", "videoSync=0", "-C", "idleOptimization=detect",
-                                               "-b", bios, rom], cwd, env=env)
+                                               "-C", "useBios=1", "-b", bios, game], cwd, env=env)
                     row, = csv.DictReader(output)
                     if int(row["frames"]) != frames or row["renderer"] != "software":
                         raise ValueError(f"Unexpected mGBA result: {row}")
+                else:
+                    output, elapsed = measure([binaries[name], bios, game, str(frames)], cwd, env=env)
+                    if not output or output[-1] != f"ok {frames}":
+                        raise ValueError(f"Unexpected {name} reply: {output}")
                 results[name].append(elapsed)
-                print(f"  Pair {pair + 1}/3 · {name} {elapsed:.3f} s", file=sys.stderr, flush=True)
+                print(f"  Run {trial + 1}/3 · {name} {elapsed:.3f} s", file=sys.stderr, flush=True)
     return {name: frames / median(times) for name, times in results.items()}
 
 
@@ -168,9 +184,23 @@ def main():
                         help="display frames per run (default: 3000)")
     parser.add_argument("--baseline", type=Path, help="compare against an existing zaza-cli build")
     parser.add_argument("--zaza", type=Path, help="measure this zaza-cli executable")
-    parser.add_argument("--bios", type=Path, help="use the same BIOS image in both emulators")
+    parser.add_argument("--bios", type=Path, help="use the same BIOS image in every emulator")
+    parser.add_argument("--emulator", action="append", metavar="NAME=PATH",
+                        help="cold-boot comparison with Zaza, repeat for each runner (mGBA uses mgba-perf)")
     parser.add_argument("--plain", action="store_true", help="print plain output even in an interactive terminal")
     args = parser.parse_args()
+    runners = {}
+    if args.emulator:
+        if args.baseline or args.record:
+            parser.error("--emulator cannot be combined with --baseline or --record")
+        for item in args.emulator:
+            name, sep, path = item.partition("=")
+            if not sep or not name or not path or name in ("Zaza", "baseline") or name in runners:
+                parser.error("expected a unique --emulator NAME=PATH")
+            runner = Path(path).expanduser()
+            if not runner.is_file() or not os.access(runner, os.X_OK):
+                parser.error(f"not an executable runner: {runner}")
+            runners[name] = runner.resolve()
     frames = args.frames
     if not 1 <= frames <= 2**31 - 1:
         parser.error("frames must be between 1 and 2147483647")
@@ -219,7 +249,7 @@ def main():
     if args.random:
         roms = list(dict.fromkeys(rom.resolve() for rom in roms))
     digests = {}
-    if not args.baseline and (args.record or args.random or ranked_limit is not None):
+    if not args.baseline and not runners and (args.record or args.random or ranked_limit is not None):
         try:
             wins = recorded_wins()
             if wins or args.record:
@@ -244,12 +274,25 @@ def main():
     elif args.count is not None:
         roms = roms[:args.count]
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None
-    binaries = build(args.baseline, args.zaza)
+    if runners:
+        binaries = {"Zaza": build_zaza(args.zaza), **runners}
+    else:
+        binaries = build(args.baseline, args.zaza)
     if bios is None:
         bundled = list((ROOT / "zig-pkg").glob("emibios_artifacts-*/gba_bios.bin"))
         if len(bundled) != 1:
             parser.error("pass --bios when the bundled emibios image is missing or ambiguous")
         bios, = bundled
+
+    if runners:
+        writer = csv.writer(sys.stdout)
+        writer.writerow(["rom", *binaries])
+        for rom in roms:
+            print(rom.name, file=sys.stderr, flush=True)
+            fps = benchmark(rom, frames, bios, binaries, cold_boot=True)
+            writer.writerow([rom.stem, *(f"{fps[name]:.2f}" for name in binaries)])
+            sys.stdout.flush()
+        return
 
     glow = None if args.plain else interactive_glow()
     reference = next(name for name in binaries if name != "Zaza")

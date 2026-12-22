@@ -1,0 +1,5 @@
+~/Games/gba/Pokemon - Ruby Version (USA, Europe) (Rev 2).gba
+~/Games/gba/Pokemon - FireRed Version (USA, Europe) (Rev 1).gba
+~/Games/gba/Pokemon - Emerald Version (USA, Europe).gba
+~/Games/gba/Mario Kart - Super Circuit (USA).gba
+~/Games/gba/Super Mario Advance 2 - Super Mario World (USA, Australia).gba
