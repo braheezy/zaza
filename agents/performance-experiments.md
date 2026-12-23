@@ -4,6 +4,27 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 The last 85 commits repeatedly extended the same interpreter path by one instruction width or code bank. The first five bootable workloads measure those combinations directly. The signed ARM poll ran 5.20× faster, mixed ARM transfers 1.70× and the EWRAM Thumb loop 2.22×. Across the previous random ten commercial openings, aggregate throughput moved from 5,518 to 5,512 FPS. [Fixtures, tradeoffs and game results](performance-experiments-archive.md#interpreter-coverage-across-instruction-widths-and-work-ram-banks)
 
+## Shared BIOS display wait on ARM64 macOS
+
+GameShark GBA (USA, Alt) and CodeBreaker (USA) both show emibios 0.2.2’s “LOGO BAD” screen at frame 3,000. Both reach their own screens from cartridge entry. Their cold-boot scores measure the BIOS error screen. At frame 100, both utilities and five commercial openings were polling VCOUNT at `0x35a6`. The BIOS Thumb runner now batches stable display reads followed by an immediate comparison and a conditional branch back to the load.
+
+Median FPS from three alternating ReleaseFast runs per build over 3,000 cold-boot frames, using the site benchmark’s Zaza runner. Final framebuffers and full WAV files matched for all ten inputs.
+
+| Opening | Before | After |
+| --- | ---: | ---: |
+| GameShark GBA (BIOS error) | 847 | 18,223 |
+| CodeBreaker (BIOS error) | 832 | 18,445 |
+| Paperboy + Rampage | 8,589 | 51,723 |
+| Monopoly | 6,840 | 21,445 |
+| Bionicle | 7,403 | 26,484 |
+| Ms. Pac-Man – Maze Madness | 6,513 | 19,648 |
+| 007 – Everything or Nothing | 6,486 | 17,978 |
+| Advance Wars | 3,257 | 4,744 |
+| Drome Racers | 1,935 | 2,396 |
+| Pokémon Emerald | 2,942 | 4,215 |
+
+The eight games saved roughly 0.3 seconds each. Use cartridge-entry profiles to isolate the remaining game-specific costs. The desktop app skips BIOS startup by default.
+
 ## Where to profile next
 
 Measure hot IWRAM loops that the ARM JIT declines across a fixed ROM panel. Use their execution counts to choose which address modes and conditions to lower next. Register-indexed RAM reads and conditional stores recur in the audio and texture batches. [Mixed-width native loop experiment](performance-experiments-archive.md#general-mixed-width-ram-loops-in-the-arm64-jit)

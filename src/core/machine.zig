@@ -483,6 +483,15 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
             self.elapsed_cycles += run.cycles;
             bus.deferred_cycles += run.cycles;
             count += run.steps;
+            if (self.cpu.pipeline) |queue| {
+                if (queue[0] & 0xf800 == 0x8800 and queue[1] & 0xf800 == 0x2800) {
+                    const steps = try self.repeatBiosDisplayPoll(queue, limit - count, remaining - run.cycles);
+                    if (steps != 0) {
+                        count += steps;
+                        continue;
+                    }
+                }
+            }
         }
         if (count == limit) break;
         if (mapping == .rom) {
@@ -521,6 +530,35 @@ fn runThumbInterval(self: *Machine, comptime mapping: Bus.CodeRegion, limit: usi
         } else if (self.cpu.instruction_address >= Bus.bios_size_bytes) break;
     }
     return count;
+}
+
+/// BIOS Thumb LDRH, CMP immediate, and a conditional branch back to the load.
+/// A taken iteration costs five BIOS fetches, one I/O read, and one internal cycle.
+noinline fn repeatBiosDisplayPoll(self: *Machine, queue: [2]u32, limit: usize, remaining: u64) !usize {
+    const std = @import("std");
+    const bus = &self.bus;
+    const bios = bus.bios orelse return 0;
+    const pc = self.cpu.instruction_address;
+    if (limit < 6 or remaining <= 14 or pc > bios.len - 10 or bus.dma_active or bus.observed_read != null) return 0;
+    const base = (queue[0] >> 3) & 7;
+    const dest = queue[0] & 7;
+    if (base == dest or (queue[1] >> 8) & 7 != dest) return 0;
+    const address = self.cpu.registers[base] +% ((queue[0] >> 6) & 31) * 2;
+    if (address != Bus.vcount_address and address != Bus.dispstat_address) return 0;
+    const branch = std.mem.readInt(u16, bios[pc + 4 ..][0..2], .little);
+    if (branch & 0xf0ff != 0xd0fc or branch >= 0xde00) return 0;
+
+    // Execute once to establish flags, fetch latches, and the branch outcome.
+    // Both the display value and the instruction bytes stay fixed until the deadline.
+    try self.stepPollIteration(.thumb, 3);
+    if (self.cpu.instruction_address != pc or !std.meta.eql(self.cpu.pipeline.?, queue)) return 3;
+    const extra = @min(limit / 3, (remaining - 1) / 7) - 1;
+    self.cpu.internal_cycles += extra;
+    bus.cpu_internal_cycles += extra;
+    bus.bus_cycles += extra * 6;
+    self.elapsed_cycles += extra * 7;
+    bus.deferred_cycles += extra * 7;
+    return @intCast(3 * (1 + extra));
 }
 
 /// Batch waits on ((timer - baseline) & 0xffff) >> 3 before the next device event.
@@ -2278,6 +2316,28 @@ test "BIOS CpuSet halfword fills match timed execution through a display edge" {
             if (machine.cpu.instruction_address == Bus.rom_base + 4) break;
         } else return error.BiosDidNotReturn;
     }
+}
+
+test "BIOS Thumb display polls match single steps across scanlines and branch exits" {
+    const std = @import("std");
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    // LDRH r3, [r2, #2]; CMP r3, #1; BNE back; B .
+    bios[0x102..0x10a].* = .{ 0x53, 0x88, 1, 0x2b, 0xfc, 0xd1, 0xfe, 0xe7 };
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    machine.cpu.cpsr = 0x3f;
+    machine.cpu.registers[2] = Bus.dispstat_address;
+    machine.cpu.instruction_address = 0x102;
+    machine.cpu.refillThumbPipeline(&machine.bus);
+    var reference = machine;
+    for ([_]usize{ 6, 19, 1000, 1000, 17 }) |limit| {
+        const count = try machine.stepBatch(limit);
+        for (0..count) |_| try reference.stepTimed();
+        try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+        try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    }
+    try std.testing.expectEqual(0x108, machine.cpu.instruction_address);
 }
 
 test "BIOS Thumb VRAM run-length decoding matches timed steps at device edges" {
