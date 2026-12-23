@@ -2,6 +2,10 @@
 
 For static sites, see [Embedding Zaza on a static site](./web.md).
 
+For a complete native event loop, see the [standalone SDL3 player](../examples/sdl3/README.md).
+It uses the public module for emulation and imports the desktop state codec
+separately for persistent quick and named saves.
+
 Add Zaza as a Zig package dependency named `zaza` using the Zig version in its
 manifest. In your build, import the public module into your host executable.
 
