@@ -13,6 +13,9 @@ https://github.com/user-attachments/assets/ee416915-b9ce-4e69-a9cd-52ba708f8d24
 [Open Zaza in your browser](https://braheezy.github.io/zaza/) and choose a local
 `.gba` file, or try **Surprise me** for a homebrew game.
 
+To [publish a game on a static site](https://braheezy.github.io/zaza/publish.html),
+run `zaza-cli web mygame.gba --serve` or download the player and add your ROM.
+
 On an Apple silicon Mac, install with [Homebrew](https://brew.sh/):
 
 ```sh

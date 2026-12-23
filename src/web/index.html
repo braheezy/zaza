@@ -1,132 +1,337 @@
 <!doctype html>
 <html lang="en">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Game Boy Advance Player</title>
-    <style>
-        :root { color-scheme: dark; font: 1rem system-ui; }
-        body { margin: 2rem auto; padding: 0 1rem; max-width: 45rem; text-align: center; }
-        canvas { display: block; width: 100%; height: auto; background: #151515; image-rendering: pixelated; }
-        button { font: inherit; margin-top: 1rem; padding: .5rem 1.5rem; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Boy Advance Player</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.4 system-ui, sans-serif; color: #f7f3ed; background: #14141d }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center;
+    background: radial-gradient(ellipse at top, #302942, transparent 75%) }
+  main { width: min(100%, 48rem); padding: clamp(.6rem, 3vw, 1.5rem); min-width: 0 }
+  header, footer, .tools, .pad, .middle { display: flex; align-items: center; gap: .5rem }
+  header, footer, .pad { justify-content: space-between }
+  header { margin-bottom: 1rem }
+  h1 { font-size: clamp(1.1rem, 4vw, 1.6rem); margin: 0; letter-spacing: -.035em; overflow-wrap: anywhere }
+  strong { font-size: .85rem; color: #eac588; letter-spacing: .06em }
+  .display { position: relative; border-radius: .6rem; overflow: hidden; background: #0e0d19; box-shadow: 0 0 0 1px #ffffff24, 0 16px 48px #0003 }
+  canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; outline: none }
+  #cover, .sky { position: absolute; inset: 0; width: 100%; height: 100% }
+  #cover { display: grid; place-items: center; background: #15132199 }
+  button { cursor: pointer; font: 600 .9rem system-ui; border: 1px solid #ffffff24; color: inherit;
+    border-radius: .65rem; background: #363443; min-height: 2.6rem; padding: .5rem .9rem }
+  button:hover { background: #4b475e }
+  button:focus-visible { outline: 3px solid #ffe0a7; outline-offset: 2px }
+  #play { position: relative; border: 0; border-radius: 2rem; padding: .85rem 2rem; font-size: 1.1rem;
+    background: #ffdc98; box-shadow: 0 4px 0 #b76752, 0 7px 24px #20142b88; color: #2b1b24 }
+  #play:hover { background: #ffe9b8 }
+  #play:active { transform: translateY(2px) }
+  footer { margin: 1rem 0; flex-wrap: wrap }
+  .tools { margin-left: auto }
+  #status { color: #ffd198; margin: .75rem 0; font-size: .9rem }
+  #status:empty { display: none }
+  details { font-size: .9rem; color: #d4cee0 }
+  summary { cursor: pointer; padding: .5rem 0 }
+  kbd { font: inherit; color: white }
+  .pad { display: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; gap: 0 }
+  .pad button { padding: 0; min-width: 2.7rem; min-height: 2.7rem; box-shadow: 0 3px 0 #0a0912 }
+  .pad .down { transform: translateY(2px); filter: brightness(1.45) }
+  .dpad { display: grid; grid-template-columns: repeat(3, 1fr) }
+  [data-key=UP], [data-key=DOWN] { grid-column: 2 }
+  [data-key=LEFT] { grid-column: 1 }
+  [data-key=RIGHT] { grid-column: 3 }
+  .face { display: flex; gap: .4rem; transform: rotate(-22deg) }
+  .face button { width: 3.1rem; height: 3.1rem; border-radius: 50%; background: #874969; transform: rotate(22deg) }
+  .middle button { font-size: .76rem; padding: .4rem }
+  .shoulders button { width: 26% }
+  @media (any-pointer: coarse), (max-width: 640px) {
+    .pad { display: flex }
+    .middle { flex-direction: column }
+    .tools button { font-size: .8rem; padding: .4rem .55rem }
+    main { padding: .55rem }
+    footer, header { margin: .6rem 0 }
+    .dpad button { min-width: min(12vw, 3rem) }
+    .face button { min-width: min(13vw, 3.1rem); width: min(13vw, 3.1rem); height: min(13vw, 3.1rem) }
+    details { display: none }
+  }
+  main:fullscreen { width: 100%; background: #14141d; display: grid; place-content: center; grid-template-columns: min(100%, 135dvh) }
+  main:fullscreen header, main:fullscreen details { display: none }
+  @media (any-pointer: coarse), (max-width: 640px) {
+    main:fullscreen { grid-template-columns: min(100%, max(10rem, calc(150dvh - 25rem))) }
+  }
+  @media (max-height: 550px) and (orientation: landscape) {
+    main, main:fullscreen { width: 100%; padding: 0; display: block }
+    header, details, footer strong { display: none }
+    .display { width: min(100%, 129dvh); margin: auto }
+    footer { margin: .25rem auto; justify-content: center }
+    .tools { margin: auto }
+    .tools button { min-height: 1.8rem; padding: .2rem .55rem }
+  }
+  @media (any-pointer: coarse) and (orientation: landscape) and (max-height: 550px) {
+    .display { width: min(60vw, 127dvh) }
+    .pad { position: fixed; inset: 45% .4rem auto; pointer-events: none }
+    .pad button { pointer-events: auto }
+    .shoulders { top: 5% }
+    .shoulders button { width: 16% }
+    .middle { position: fixed; bottom: 3%; right: .4rem; flex-direction: row }
+    .dpad button { min-width: 6vw }
+  }
+</style>
 </head>
 <body>
-    <main>
-        <canvas id="screen" width="240" height="160" aria-label="Game Boy Advance screen"></canvas>
-        <button id="play" type="button">Play</button>
-        <p id="status" role="status"></p>
-        <p>Arrows: D-pad · Z/X: A/B · Q/E: L/R · Enter: Start · Backspace: Select</p>
-    </main>
-    <script type="module">
-        import { Buttons, createZaza } from "./zaza.mjs";
+<main>
+  <header><h1></h1><strong>zaza</strong></header>
+  <div class="display">
+    <canvas id="screen" width="240" height="160" tabindex="-1" aria-label="Game Boy Advance screen"></canvas>
+    <div id="cover">
+      <svg class="sky" viewBox="0 0 240 160" aria-hidden="true" shape-rendering="crispEdges">
+        <defs>
+          <linearGradient id="dusk" x2="0" y2="1">
+            <stop stop-color="#332c61"/><stop offset=".54" stop-color="#ac6084"/><stop offset=".82" stop-color="#ffb67f"/>
+          </linearGradient>
+          <path id="star" d="M0 1h1V0h1v1h1v1H2v1H1V2H0z"/>
+        </defs>
+        <path fill="url(#dusk)" d="M0 0h240v160H0z"/>
+        <g fill="#fff3c4">
+          <use href="#star" x="48" y="26"/><use href="#star" x="182" y="38"/><use href="#star" x="147" y="15"/>
+          <path d="M24 48h1v1h-1zM84 32h1v1h-1zM103 12h1v1h-1zM215 23h1v1h-1zM166 54h1v1h-1zM67 58h1v1h-1z"/>
+        </g>
+        <path fill="#ffda9a" d="M170 84h14v2h4v3h3v4h2v15h-32V93h2v-4h3v-3h4z"/>
+        <path fill="#764673" d="M0 84h10v5h9v5h8v5h13v5h13v-5h10v-5h9v-5h13v6h9v6h10v6h13v5h23v-5h15v-4h22v5h30v-9h33v61H0z"/>
+        <path fill="#493761" d="M0 92h10v5h9v7h10v7h12v5h18v4h11v-5h13v-5h14v6h16v5h16v5h14v-4h11v-5h20v-6h14v-7h10v-7h9v-6h9v-6h8v-7h16v82H0z"/>
+        <path fill="#25233f" d="M0 112h15v6h12v6h9v7h17v5h17v6h38v5h30v-5h19v-6h21v-6h11v-6h15v-8h10v-6h11v-9h15v59H0z"/>
+      </svg>
+      <button id="play">▶ &nbsp; Play</button>
+    </div>
+  </div>
+  <p id="status" role="status"></p>
+  <footer>
+    <strong>GAME BOY ADVANCE</strong>
+    <div class="tools">
+      <button id="pause" hidden>Pause</button>
+      <button id="mute">Mute</button>
+      <button id="full">Fullscreen</button>
+    </div>
+  </footer>
+  <div class="pad shoulders"><button data-key="L">L</button><button data-key="R">R</button></div>
+  <div class="pad">
+    <div class="dpad">
+      <button data-key="UP" aria-label="Up">▲</button>
+      <button data-key="LEFT" aria-label="Left">◀</button><button data-key="RIGHT" aria-label="Right">▶</button>
+      <button data-key="DOWN" aria-label="Down">▼</button>
+    </div>
+    <div class="middle"><button data-key="SELECT">Select</button><button data-key="START">Start</button></div>
+    <div class="face"><button data-key="B">B</button><button data-key="A">A</button></div>
+  </div>
+  <details>
+    <summary>Keyboard and gamepad controls</summary>
+    <p><kbd>Arrows</kbd> Move · <kbd>Z / X</kbd> A / B · <kbd>Q / E</kbd> L / R · <kbd>Enter</kbd> Start · <kbd>Backspace</kbd> Select · <kbd>Space</kbd> Pause</p>
+    <p>Use a standard gamepad’s D-pad or left stick, right and bottom face buttons for A and B, shoulders, Start and Select.</p>
+  </details>
+</main>
+<script type="module">
+import { Buttons, createZaza } from "./zaza.mjs";
 
-        const play = document.querySelector("#play");
-        const screen = document.querySelector("#screen").getContext("2d");
-        const keys = new Map([
-            ["KeyZ", Buttons.A], ["KeyX", Buttons.B],
-            ["KeyQ", Buttons.L], ["KeyE", Buttons.R],
-            ["Enter", Buttons.START], ["Backspace", Buttons.SELECT],
-            ["ArrowUp", Buttons.UP], ["ArrowDown", Buttons.DOWN],
-            ["ArrowLeft", Buttons.LEFT], ["ArrowRight", Buttons.RIGHT],
-        ]);
-        const saveKey = `zaza.battery:${new URL("./game.gba", location.href).pathname}`;
+const $ = selector => document.querySelector(selector);
+const canvas = $("#screen");
+const screen = canvas.getContext("2d");
+const status = $("#status");
+$("h1").textContent = document.title;
+const keys = { KeyZ:"A", KeyX:"B", KeyQ:"L", KeyE:"R", Enter:"START", Backspace:"SELECT",
+    ArrowUp:"UP", ArrowDown:"DOWN", ArrowLeft:"LEFT", ArrowRight:"RIGHT" };
+const held = new Map();
+let emu, audio, gain, saveKey, saved, deadline, animation;
+let paused = true, muted = false, audioEnd = 0;
 
-        play.addEventListener("click", async () => {
-            document.querySelector("#status").textContent = "";
-            play.disabled = true;
-            play.textContent = "Loading…";
-            let audio;
-            try {
-                audio = new AudioContext();
-                await audio.resume();
-                const response = await fetch("./game.gba");
-                if (!response.ok) throw new Error(`ROM request failed (${response.status})`);
-                const emu = await createZaza(new Uint8Array(await response.arrayBuffer()));
+function clearInput() {
+    held.clear();
+    for (const button of document.querySelectorAll(".down")) button.classList.remove("down");
+}
+for (const type of ["keydown", "keyup"]) {
+    addEventListener(type, event => {
+        if (type === "keyup") held.delete(event.code);
+        if (!emu || event.ctrlKey || event.metaKey || event.altKey || event.target.closest("button, summary")) return;
+        if (event.code === "Space") {
+            event.preventDefault();
+            if (type === "keydown" && !event.repeat) pause(!paused);
+        } else if (keys[event.code]) {
+            event.preventDefault();
+            if (!paused && type === "keydown") held.set(event.code, Buttons[keys[event.code]]);
+        }
+    });
+}
+for (const button of document.querySelectorAll("[data-key]")) {
+    button.onpointerdown = event => {
+        if (paused) return;
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        button.classList.add("down");
+        held.set(event.pointerId, Buttons[button.dataset.key]);
+    };
+    button.onlostpointercapture = event => {
+        button.classList.remove("down");
+        held.delete(event.pointerId);
+    };
+}
+addEventListener("blur", clearInput);
 
-                let saved;
-                try {
-                    saved = localStorage.getItem(saveKey);
-                    if (saved) emu.loadSave(Uint8Array.from(atob(saved), byte => byte.charCodeAt(0)));
-                } catch (error) {
-                    console.warn("Could not load GBA save", error);
-                }
+const mapping = ["B","A",null,null,"L","R",null,null,"SELECT","START",null,null,"UP","DOWN","LEFT","RIGHT"];
+let gamepads = !!navigator.getGamepads;
+function input() {
+    let mask = 0;
+    for (const button of held.values()) mask |= button;
+    if (!gamepads) return mask;
+    // An embedding page can disable the Gamepad API through Permissions Policy.
+    let pads;
+    try { pads = navigator.getGamepads(); }
+    catch { gamepads = false; return mask; }
+    for (const pad of pads) {
+        if (!pad || pad.mapping !== "standard") continue;
+        mapping.forEach((key, i) => { if (key && pad.buttons[i]?.pressed) mask |= Buttons[key]; });
+        if (pad.axes[0] < -.5) mask |= Buttons.LEFT;
+        if (pad.axes[0] > .5) mask |= Buttons.RIGHT;
+        if (pad.axes[1] < -.5) mask |= Buttons.UP;
+        if (pad.axes[1] > .5) mask |= Buttons.DOWN;
+    }
+    return mask;
+}
 
-                function persist() {
-                    try {
-                        const bytes = emu.readSave();
-                        if (!bytes.length) return;
-                        let binary = "";
-                        for (const byte of bytes) binary += String.fromCharCode(byte);
-                        const encoded = btoa(binary);
-                        if (encoded === saved) return;
-                        localStorage.setItem(saveKey, encoded);
-                        saved = encoded;
-                    } catch (error) {
-                        console.warn("Could not store GBA save", error);
-                    }
-                }
+function persist() {
+    if (!saveKey) return;
+    try {
+        const bytes = emu.readSave();
+        if (!bytes.length) return;
+        let binary = "";
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        const encoded = btoa(binary);
+        if (encoded === saved) return;
+        localStorage.setItem(saveKey, encoded);
+        saved = encoded;
+    } catch {
+        status.textContent = "Could not save progress. Check browser storage settings.";
+    }
+}
+addEventListener("pagehide", persist);
+document.addEventListener("visibilitychange", () => { if (document.hidden && emu) pause(true); });
 
-                let held = 0;
-                for (const type of ["keydown", "keyup"]) {
-                    addEventListener(type, event => {
-                        const button = keys.get(event.code);
-                        if (button === undefined) return;
-                        event.preventDefault();
-                        if (type === "keydown") held |= button;
-                        else held &= ~button;
-                    });
-                }
-                addEventListener("blur", () => { held = 0; });
-                addEventListener("pagehide", persist);
-                setInterval(persist, 2000);
+function pause(value) {
+    cancelAnimationFrame(animation);
+    paused = value;
+    clearInput();
+    $("#cover").hidden = !value;
+    $("#pause").hidden = value;
+    $("#play").textContent = "▶  Resume";
+    if (value) {
+        audio?.suspend();
+        persist();
+    } else {
+        audio?.resume();
+        deadline = performance.now();
+        canvas.focus({preventScroll:true});
+        animation = requestAnimationFrame(update);
+    }
+}
+$("#pause").onclick = () => pause(true);
+$("#mute").onclick = () => {
+    muted = !muted;
+    if (gain) gain.gain.value = muted ? 0 : 0.6;
+    $("#mute").textContent = muted ? "Unmute" : "Mute";
+    canvas.focus({preventScroll:true});
+};
+$("#full").hidden = !document.fullscreenEnabled;
+$("#full").onclick = async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("main").requestFullscreen();
+    canvas.focus({preventScroll:true});
+};
+document.onfullscreenchange = () => {
+    $("#full").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+};
 
-                const gain = audio.createGain();
-                gain.gain.value = 0.6;
-                gain.connect(audio.destination);
-                let audioEnd = 0;
+function queueAudio(pcm) {
+    if (!audio || muted || !pcm.length || audio.state !== "running") return;
+    const now = audio.currentTime;
+    if (audioEnd > now + 0.12) return;
+    const buffer = audio.createBuffer(2, pcm.length / 2, emu.sampleRate);
+    for (let channel = 0; channel < 2; channel++) {
+        const output = buffer.getChannelData(channel);
+        for (let i = 0; i < output.length; i++) output[i] = pcm[i * 2 + channel] / 32768;
+    }
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(gain);
+    if (audioEnd < now) audioEnd = now + 0.04;
+    source.start(audioEnd);
+    audioEnd += buffer.duration;
+}
 
-                function queueAudio(pcm) {
-                    const now = audio.currentTime;
-                    if (!pcm.length || audio.state !== "running" || audioEnd > now + 0.12) return;
-                    const buffer = audio.createBuffer(2, pcm.length / 2, emu.sampleRate);
-                    for (let channel = 0; channel < 2; channel++) {
-                        const output = buffer.getChannelData(channel);
-                        for (let i = 0; i < output.length; i++) {
-                            output[i] = pcm[i * 2 + channel] / 32768;
-                        }
-                    }
-                    const source = audio.createBufferSource();
-                    source.buffer = buffer;
-                    source.connect(gain);
-                    if (audioEnd < now) audioEnd = now + 0.04;
-                    source.start(audioEnd);
-                    audioEnd += buffer.duration;
-                }
+function update(now) {
+    if (paused) return;
+    try {
+        deadline = Math.max(deadline, now - 3 * emu.framePeriodMs);
+        const mask = input();
+        let frame;
+        while (now >= deadline) {
+            frame = emu.step(mask);
+            queueAudio(frame.pcm);
+            deadline += emu.framePeriodMs;
+        }
+        if (frame) screen.putImageData(new ImageData(frame.rgba, emu.width, emu.height), 0, 0);
+        animation = requestAnimationFrame(update);
+    } catch (error) {
+        pause(true);
+        status.textContent = error.message;
+    }
+}
 
-                let deadline = performance.now();
-                function update(now) {
-                    deadline = Math.max(deadline, now - 3 * emu.framePeriodMs);
-                    let frame;
-                    while (now >= deadline) {
-                        frame = emu.step(held);
-                        queueAudio(frame.pcm);
-                        deadline += emu.framePeriodMs;
-                    }
-                    if (frame) screen.putImageData(new ImageData(frame.rgba, emu.width, emu.height), 0, 0);
-                    requestAnimationFrame(update);
-                }
-
-                play.hidden = true;
-                requestAnimationFrame(update);
-            } catch (error) {
-                console.error(error);
-                if (audio) await audio.close();
-                play.disabled = false;
-                play.textContent = "Retry";
-                document.querySelector("#status").textContent = error.message;
-            }
-        });
-    </script>
+$("#play").onclick = async () => {
+    if (emu) return pause(false);
+    const play = $("#play");
+    play.disabled = true;
+    play.textContent = "Loading…";
+    status.textContent = "";
+    try {
+        try {
+            audio = new AudioContext();
+            await audio.resume();
+            gain = audio.createGain();
+            gain.gain.value = muted ? 0 : 0.6;
+            gain.connect(audio.destination);
+        } catch {
+            audio = null;
+            $("#mute").hidden = true;
+        }
+        const response = await fetch("./game.gba");
+        if (!response.ok) throw new Error("Could not load game.gba. Check that it is beside index.html.");
+        const rom = new Uint8Array(await response.arrayBuffer());
+        emu = await createZaza(rom);
+        // Keep existing URL-based saves. Local previews share a path across games.
+        saveKey = `zaza.battery:${new URL("./game.gba", location.href).pathname}`;
+        if (location.hostname === "127.0.0.1" && crypto.subtle) {
+            const digest = await crypto.subtle.digest("SHA-256", rom);
+            saveKey += ":" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+        }
+        try {
+            saved = localStorage.getItem(saveKey);
+            if (saved) emu.loadSave(Uint8Array.from(atob(saved), byte => byte.charCodeAt(0)));
+        } catch {
+            saveKey = null;
+            status.textContent = "Could not load the save. Saving is off to protect existing progress.";
+        }
+        setInterval(persist, 2000);
+        $(".sky").remove();
+        pause(false);
+    } catch (error) {
+        await audio?.close();
+        emu = null;
+        play.textContent = "Retry";
+        status.textContent = error.message;
+    } finally {
+        play.disabled = false;
+    }
+};
+</script>
 </body>
 </html>

@@ -49,10 +49,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: bash .github/homebrew/bottle.sh
+      - name: Install the project's Mach Zig toolchain
+        run: bash .github/scripts/setup-zig.sh
+      - name: Package the standalone Mac CLI
+        run: |
+          zig build cli -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
+          python3 .github/scripts/package-web.py "$RUNNER_TEMP/zaza" dist macos-aarch64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew
-          path: dist/*.bottle.tar.gz
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   linux:
@@ -78,7 +84,8 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          zig build desktop cli libretro -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
+          zig build desktop cli libretro web -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
+          python3 .github/scripts/package-web.py "$RUNNER_TEMP/zaza" dist "linux-$ARCH"
       - name: Build and check Linux packages
         run: |
           sudo apt-get update
@@ -112,7 +119,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.rpm \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "$GITHUB_REF_NAME" --draft="$DRAFT"
           if [[ $DRAFT == false ]]; then echo "published=true" >> "$GITHUB_OUTPUT"; fi

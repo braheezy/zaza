@@ -8,8 +8,11 @@ on:
       - build.zig.zon
       - "patches/**"
       - .github/workflows/ci.yml
+      - .github/workflows/release.yml
       - .github/scripts/accuracy.sh
       - test/accuracy.py
+      - test/web_cli.py
+      - .github/scripts/package-web.py
       - test/cputest.zig
       - test/direct_sound_rom.zig
       # Pages and distribution files copied into build outputs.
@@ -57,8 +60,19 @@ jobs:
       - name: Install the project's Mach Zig toolchain
         run: bash .github/scripts/setup-zig.sh
 
-      - name: Build desktop, CLI and libretro
-        run: zig build desktop cli libretro
+      - name: Build desktop, CLI, libretro and web player
+        run: zig build desktop cli libretro web
+
+      - name: Test standalone CLI and static site downloads
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            macOS-ARM64) platform=macos-aarch64 ;;
+            Linux-ARM64) platform=linux-aarch64 ;;
+            Linux-X64) platform=linux-x86_64 ;;
+            *) exit 1 ;;
+          esac
+          python3 .github/scripts/package-web.py zig-out "$RUNNER_TEMP/downloads" "$platform"
+          python3 test/web_cli.py "$RUNNER_TEMP/downloads" "$platform"
 
       - name: Build and check Linux packages
         if: runner.os == 'Linux'

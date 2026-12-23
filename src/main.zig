@@ -9,8 +9,11 @@ const screenshot = @import("media/screenshot.zig");
 
 const bundles = @import("cli/replay_bundle.zig");
 
+const web = @import("cli/web.zig");
+
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--record <transcript>]\n" ++
+    "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
     "       zaza-cli [options] replay-session <game.gba> <transcript|replay.zip> [<image>]\n" ++
@@ -24,6 +27,7 @@ pub fn main(init: std.process.Init) !void {
     try @import("cli/logging.zig").load(init.io, init.arena.allocator());
     const arena = init.arena.allocator();
     var args = (try init.minimal.args.toSlice(arena))[1..];
+    if (args.len > 0 and std.mem.eql(u8, args[0], "web")) return web.run(init, args[1..]);
     var options: cartridge.Options = .{};
     while (try options.take(&args)) {}
     if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) {

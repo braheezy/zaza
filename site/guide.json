@@ -13,7 +13,8 @@
     "label": "Web player",
     "pages": {
       "play-online": "Play in your browser",
-      "browser-saves": "Browser saves"
+      "browser-saves": "Browser saves",
+      "publish": "Publish a GBA game"
     }
   },
   "development": {

@@ -18,7 +18,7 @@ pub fn build(b: *Build) void {
     addNativeBackend(b, lib, target, block_jit);
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
 
-    addWeb(b, optimize, bios);
+    const web_player = addWeb(b, optimize, bios);
 
     // Load dependencies
     const parser = b.lazyDependency("ini", .{ .target = target, .optimize = optimize }) orelse return;
@@ -71,6 +71,9 @@ pub fn build(b: *Build) void {
     build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
     cli.root_module.addOptions("build_info", build_info);
+    inline for (notice_files ++ .{ "index.html", "zaza.mjs", "zaza.wasm" }) |file| {
+        cli.root_module.addAnonymousImport(file, .{ .root_source_file = web_player.path(b, file) });
+    }
     if (target.result.os.tag == .linux) cli.root_module.link_libc = false;
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
@@ -117,7 +120,7 @@ pub fn build(b: *Build) void {
     }
 }
 
-fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) void {
+fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) Build.LazyPath {
     const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const lib = frontendModule(b, target, optimize, "src/lib.zig", &.{});
     lib.addAnonymousImport("emibios", .{ .root_source_file = bios });
@@ -148,6 +151,7 @@ fn addWeb(b: *Build, optimize: std.builtin.OptimizeMode, bios: Build.LazyPath) v
         .install_dir = .prefix,
         .install_subdir = "web",
     }).step);
+    return player_files;
 }
 
 fn installNotices(b: *Build, parser: *Build.Dependency) *Build.Step {

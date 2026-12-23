@@ -1,11 +1,24 @@
-<p>Use <code>zaza-cli</code> to run games without opening a window. A script or AI agent can repeat the same inputs and compare screenshots between runs.</p>
+<p>Use <code>zaza-cli</code> to create a web player, capture a screenshot or replay a recording. The CLI includes the emulator and the web player. It works offline.</p>
+<h2>Download the CLI</h2>
+<p>Choose <a href="https://github.com/braheezy/zaza/releases/latest/download/zaza-cli-macos-aarch64.tar.gz">Mac (Apple silicon)</a>, <a href="https://github.com/braheezy/zaza/releases/latest/download/zaza-cli-linux-x86_64.tar.gz">Linux (x86-64)</a> or <a href="https://github.com/braheezy/zaza/releases/latest/download/zaza-cli-linux-aarch64.tar.gz">Linux (ARM64)</a>. Extract the archive and open a terminal in the folder with <code>zaza-cli</code>.</p>
+<h2 id="web">Generate a web player</h2>
+<p>Put a <code>.gba</code> file beside the CLI. You can try the <a href="sunset.gba" download>Sunset demo</a>.</p>
+<pre><code class="language-bash">./zaza-cli web sunset.gba --serve</code></pre>
+<p>This creates <code>sunset/</code> in the current directory. Open the address printed in the terminal and select <strong>Play</strong>. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> to stop the preview. The files stay on disk. Nothing gets uploaded.</p>
+<p>By default the folder and page title come from the filename. To change both, use <code>--output</code> and <code>--title</code>.</p>
+<pre><code class="language-bash">./zaza-cli web sunset.gba --output public/ --title "Sunset Demo"</code></pre>
+<p>To make a single ZIP for itch.io, add <code>--zip</code>. This writes <code>sunset.zip</code> with the game and player at the top level.</p>
+<pre><code class="language-bash">./zaza-cli web sunset.gba --zip</code></pre>
+<p>Each run needs a new folder or ZIP name. You can combine <code>--serve</code> with either format. The preview serves a snapshot of the generated files, so edits on disk won't appear. See <a href="publish.html">Publish a GBA game</a> for upload instructions.</p>
 <h2>Capture a frame</h2>
-<p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, build the command-line player. Replace <code>game.gba</code> with the path to your game.</p>
-<pre><code class="language-bash">zig build cli -Doptimize=ReleaseFast
-./zig-out/bin/zaza-cli replay game.gba 300 frame.png</code></pre>
+<p>Replace <code>game.gba</code> with the path to your game.</p>
+<pre><code class="language-bash">./zaza-cli replay game.gba 300 frame.png</code></pre>
 <p>This runs 300 frames with no buttons pressed and writes the last frame to <code>frame.png</code>. Add <code>--wav audio.wav</code> to capture the sound too.</p>
 <h2>Reproduce a recorded problem</h2>
 <p>Inspect a Zaza replay bundle, then play it back with the matching ROM.</p>
-<pre><code class="language-bash">./zig-out/bin/zaza-cli inspect-replay report.zip --details
-./zig-out/bin/zaza-cli replay-bundle report.zip --rom game.gba --image final.png</code></pre>
+<pre><code class="language-bash">./zaza-cli inspect-replay report.zip --details
+./zaza-cli replay-bundle report.zip --rom game.gba --image final.png</code></pre>
 <p>Inspection prints a JSON description of the recording. Playback checks the final frame against the recording and writes a screenshot for inspection. Use <code>zaza-cli --help</code> for the full command list.</p>
+<h2>Build from source</h2>
+<p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, run the following command. The executable lands in <code>zig-out/bin/</code>.</p>
+<pre><code class="language-bash">zig build cli -Doptimize=ReleaseFast</code></pre>

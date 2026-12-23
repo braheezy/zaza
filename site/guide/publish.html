@@ -1,0 +1,16 @@
+<p>Turn a <code>.gba</code> file into a game people can play in their browser. You can host the player on any static site. It includes sound, fullscreen, keyboard, controller and touch controls. Players can save in the game and come back later in the same browser.</p>
+<h2>Put a game on your site</h2>
+<ol>
+  <li>Download <a href="https://github.com/braheezy/zaza/releases/latest/download/zaza-web.zip">zaza-web.zip</a> and unzip it. The player comes without a game.</li>
+  <li>Make a copy of your game and name it <code>game.gba</code>. Put it next to <code>index.html</code>. To try this first, download the <a href="sunset.gba" download>Sunset demo</a>.</li>
+  <li>Upload the contents of the folder to your site. Keep <code>zaza.mjs</code>, <code>zaza.wasm</code>, <code>LICENSE</code>, <code>NOTICE</code> and <code>THIRD_PARTY_NOTICES</code> beside the game and <code>index.html</code>.</li>
+  <li>Open the page and select <strong>Play</strong>.</li>
+</ol>
+<p>Anyone who can play the game can download the ROM. Only publish games you have permission to share. Give each game a separate folder on your site so their saves stay separate.</p>
+<h2>Try it before you publish</h2>
+<p>Opening <code>index.html</code> directly from disk can block the player from loading the game. If you have Python installed, open a terminal in the folder with <code>index.html</code> and run</p>
+<pre><code class="language-bash">python3 -m http.server 8000 --bind 127.0.0.1</code></pre>
+<p>Visit <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a>. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop the server.</p>
+<h2>Upload to itch.io</h2>
+<p>Zip the files together with <code>index.html</code> at the top of the archive. On itch.io, choose HTML for the project type, upload the ZIP and mark it as playable in the browser.</p>
+<p>You can also <a href="cli.html#web">generate the folder or ZIP with one command</a>. To design a different interface, <a href="webassembly.html">use the JavaScript API</a>.</p>

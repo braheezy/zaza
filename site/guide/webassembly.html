@@ -1,18 +1,62 @@
-<p>Use the WebAssembly build to put a playable GBA game on your site. The included player handles keyboard input, graphics, audio and saves.</p>
-<h2>Preview a game locally</h2>
-<p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, build the player and copy your game into its folder as <code>game.gba</code>.</p>
-<pre><code class="language-bash">zig build web -Doptimize=ReleaseFast
-cp path/to/your-game.gba zig-out/web/game.gba
-python3 -m http.server --bind 127.0.0.1 --directory zig-out/web</code></pre>
-<p>Open <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a> and select <strong>Play</strong>. To publish a game you can distribute, upload the contents of <code>zig-out/web/</code>, including the license and notices. Use one directory per game to keep saves separate.</p>
-<h2>Draw to an HTML canvas</h2>
-<p>Keep <code>zaza.mjs</code> and <code>zaza.wasm</code> together. In a module script, pass the game bytes to <code>createZaza</code>. With a 240 × 160 canvas on the page, this draws one frame.</p>
-<pre><code class="language-javascript">import { createZaza } from "./zaza.mjs";
+<p>Use the JavaScript API to draw the game on a canvas and connect your controls, audio and saves. If you just want a playable page, follow <a href="publish.html">Publish a GBA game</a>.</p>
+<h2>Draw the first frame</h2>
+<p>Unzip <a href="https://github.com/braheezy/zaza/releases/latest/download/zaza-web.zip">zaza-web.zip</a>. Keep <code>zaza.mjs</code>, <code>zaza.wasm</code> and the license and notice files together. Add a game named <code>game.gba</code> and replace <code>index.html</code> with this page.</p>
+<pre><code class="language-html">&lt;!doctype html&gt;
+&lt;title&gt;GBA player&lt;/title&gt;
+&lt;canvas width="240" height="160"&gt;&lt;/canvas&gt;
+&lt;script type="module" src="./player.mjs"&gt;&lt;/script&gt;</code></pre>
+<p>Save this code as <code>player.mjs</code> in the same folder. The module loads WebAssembly for you. Pass the game bytes to <code>createZaza</code> and call <code>step()</code> to run one frame.</p>
+<pre><code class="language-javascript">import { createZaza, Buttons } from "./zaza.mjs";
 
 const response = await fetch("./game.gba");
+if (!response.ok) throw new Error("Could not load the game");
 const rom = new Uint8Array(await response.arrayBuffer());
 const emu = await createZaza(rom);
 const ctx = document.querySelector("canvas").getContext("2d");
-const { rgba } = emu.step();
-ctx.putImageData(new ImageData(rgba, emu.width, emu.height), 0, 0);</code></pre>
-<p>For continuous playback, call <code>step</code> at intervals of <code>emu.framePeriodMs</code>. Each call returns video and audio views into shared emulator memory. Copy any data you need to keep before stepping again.</p>
+
+function draw(buttons = 0) {
+    const { rgba, pcm } = emu.step(buttons);
+    ctx.putImageData(new ImageData(rgba, emu.width, emu.height), 0, 0);
+    return pcm;
+}
+
+draw();</code></pre>
+<h2>Run the game</h2>
+<p>The first frame may be blank. Replace the last <code>draw();</code> with this loop and <a href="publish.html">serve the folder over HTTP</a>. Hold the right arrow to press Right on the GBA.</p>
+<pre><code class="language-javascript">let held = 0;
+window.onkeydown = event =&gt; {
+    if (event.key === "ArrowRight") held = Buttons.RIGHT;
+};
+window.onkeyup = event =&gt; {
+    if (event.key === "ArrowRight") held = 0;
+};
+window.onblur = () =&gt; { held = 0; };
+
+let next = performance.now();
+function tick(now) {
+    if (now - next &gt; 100) next = now;
+    while (next &lt;= now) {
+        draw(held);
+        next += emu.framePeriodMs;
+    }
+    requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);</code></pre>
+<p>The screen and the GBA can run at different speeds. The loop uses the GBA frame time to decide how many frames to draw. After a long pause it skips the backlog. Combine buttons with <code>|</code>, as in <code>Buttons.RIGHT | Buttons.A</code>.</p>
+<h2>Sound and saves</h2>
+<p>This example is silent. Each call to <code>draw</code> returns signed 16-bit stereo samples in left, right order at <code>emu.sampleRate</code>. Both <code>rgba</code> and <code>pcm</code> point into emulator memory. Copy anything you need to keep before the next frame.</p>
+<p>After the player saves in the game, <code>emu.readSave()</code> gives you a copy of the battery save. Store those bytes per game and pass them back as a <code>Uint8Array</code> with <code>createZaza(rom, { save })</code>. See the <a href="https://github.com/braheezy/zaza/blob/main/src/web/index.html">included player</a> for a full example with audio and browser storage.</p>
+<h2>Build from source</h2>
+<p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, build the player into <code>zig-out/web/</code>.</p>
+<pre><code class="language-bash">zig build web -Doptimize=ReleaseFast</code></pre>
+<h2>Include the player in a Zig build</h2>
+<p>If you build your game with Zig, you can generate the website at the same time. <a href="libzaza.html">Add Zaza as a dependency</a>, then add this code inside your <code>build</code> function. Here <code>rom</code> is the <code>std.Build.LazyPath</code> for your finished GBA file.</p>
+<pre><code class="language-zig">const zaza = b.dependency("zaza", .{ .optimize = .ReleaseFast });
+const web = b.step("web", "Build the website");
+web.dependOn(&amp;b.addInstallDirectory(.{
+    .source_dir = zaza.namedLazyPath("web_player"),
+    .install_dir = .prefix,
+    .install_subdir = "web",
+}).step);
+web.dependOn(&amp;b.addInstallFile(rom, "web/game.gba").step);</code></pre>
+<p>Run <code>zig build web</code> to put the game and player in <code>zig-out/web/</code>. If you supply the HTML, use <code>zaza.namedLazyPath("web")</code> to leave out the bundled page.</p>
