@@ -1,6 +1,5 @@
 const std = @import("std");
 const gba = @import("libzaza");
-const Store = @import("states");
 const s = @cImport({
     // TargetConditionals.h checks this compiler macro in the macOS SDK.
     if (@import("builtin").os.tag == .macos) @cDefine("__APPLE_CC__", "6000");
@@ -63,8 +62,9 @@ pub fn main(init: std.process.Init) !void {
     const now_seconds = @divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s);
     try emu.init(rom, .{ .rtc_start = @intCast(now_seconds) });
     const save = emu.saveMemory();
-    const store = try Store.init(arena, io, ".zaza-sdl3", emu, save.kind);
-    const dir = try cwd().createDirPathOpen(io, store.directory, .{});
+    const codec = gba.StateCodec.init(emu);
+    const directory = try std.fmt.allocPrint(arena, ".zaza-sdl3/{x}", .{&codec.identity});
+    const dir = try cwd().createDirPathOpen(io, directory, .{});
     defer dir.close(io);
     if (dir.readFileAlloc(io, "battery.sav", arena, .limited(128 * 1024))) |data| {
         try save.load(data);
@@ -164,8 +164,8 @@ pub fn main(init: std.process.Init) !void {
             var buf: [80]u8 = undefined;
             const file = if (name.items.len == 0) "Quick.state" else try std.fmt.bufPrint(&buf, "named-{s}.state", .{name.items});
             const result = switch (op) {
-                .save => store.writeState(dir, file, init.gpa, io, emu),
-                .load => store.readState(dir, file, init.gpa, io, emu),
+                .save => codec.writeFile(init.gpa, io, dir, file, .replace),
+                .load => codec.readFile(init.gpa, io, dir, file),
             };
             if (result) |_| {
                 std.debug.print("{t} {s}\n", .{ op, file });
@@ -189,18 +189,14 @@ pub fn main(init: std.process.Init) !void {
             try check(s.SDL_SetWindowTitle(window, title));
         // SDL converts the native stereo stream to the device format.
         if (!stopped or step) {
-            var pcm: [4096]u8 = undefined;
-            var writer = std.Io.Writer.fixed(&pcm);
-            var capture = gba.AudioCapture{ .writer = &writer };
+            var buffer: gba.AudioBuffer = undefined;
             const audible = audio != null and !muted and !fast and !stopped;
-            if (audible) emu.setAudioCapture(&capture);
-            defer emu.setAudioCapture(null);
             // Confirming a name with Return should not press Start in-game.
             if (!s.SDL_GetKeyboardState(null)[s.SDL_SCANCODE_RETURN]) suppress_start = false;
-            try emu.runFrame(buttons(pad, suppress_start));
+            const pcm = try emu.runFrameWithAudio(buttons(pad, suppress_start), if (audible) &buffer else null);
             // Bound the queue to about 50 ms if the device falls behind.
-            if (audible and s.SDL_GetAudioStreamQueued(audio) < gba.sample_rate * 4 / 20)
-                try check(s.SDL_PutAudioStreamData(audio, &pcm, @intCast(capture.bytes)));
+            if (pcm.len != 0 and s.SDL_GetAudioStreamQueued(audio) < gba.sample_rate * 4 / 20)
+                try check(s.SDL_PutAudioStreamData(audio, pcm.ptr, @intCast(pcm.len)));
             redraw = true;
         }
         if (redraw) {

@@ -5,6 +5,10 @@ const std = @import("std");
 pub const video = @import("display/video.zig");
 pub const input = @import("core/input.zig");
 pub const LinkCable = @import("core/link_cable.zig");
+pub const StateCodec = @import("state/codec.zig");
+/// Interleaved S16LE stereo. A normal frame produces 548 or 549 sample
+/// pairs. Leave headroom for instructions and DMA crossing VBlank.
+pub const AudioBuffer = [4096]u8;
 pub const AudioCapture = @import("audio/audio.zig").Capture;
 pub const sample_rate = @import("audio/audio.zig").sample_rate;
 pub const SaveMemory = @import("hardware/save_memory.zig");
@@ -74,6 +78,19 @@ pub const Emulator = struct {
     pub fn runFrame(self: *Emulator, buttons: input.Buttons) !void {
         try self.machine.runFrame(buttons);
         if (self.machine.bus.audio.capture) |sink| if (sink.failure) |err| return err;
+    }
+
+    /// Advance one frame and return the filled prefix of buffer. A temporary
+    /// capture replaces any streaming sink for this call only. Pass null for
+    /// silent advancement. STOP can produce an empty slice.
+    pub fn runFrameWithAudio(self: *Emulator, buttons: input.Buttons, buffer: ?*AudioBuffer) ![]const u8 {
+        const previous = self.machine.bus.audio.capture;
+        defer self.setAudioCapture(previous);
+        var writer = std.Io.Writer.fixed(if (buffer) |out| out else &.{});
+        var capture: AudioCapture = .{ .writer = &writer };
+        self.setAudioCapture(if (buffer != null) &capture else null);
+        try self.runFrame(buttons);
+        return writer.buffered();
     }
 
     /// Observe the exact cartridge instruction selected by a cheat master code.

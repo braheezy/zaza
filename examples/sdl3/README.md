@@ -60,14 +60,9 @@ progress. Keep one player per cartridge in this directory.
 `snapshotFrame` directly as RGB24. SDL handles scaling, device audio conversion,
 input events and the window. The host sets deadlines using `frame_period_ns`.
 
-Two parts are worth reviewing for future clients.
-
-- **State bytes.** Public checkpoints borrow the ROM and BIOS. For persistent
-  states [build.zig](build.zig) imports the desktop codec by source path.
-  A public encode/decode API with identity validation would let a TUI, web host
-  or desktop player choose storage, filenames and overwrite policy independently.
-- **Audio batches.** The host creates a fixed writer, attaches a capture,
-  runs one frame, detaches it and queues the bytes. A documented maximum
-  buffer size and a helper returning the filled slice would remove the
-  buffer-size guess and sink lifetime management. Queue depth, muting and
-  resampling can stay with the host.
+The player imports only `libzaza`. `StateCodec` handles serialization,
+validation and atomic file writes. The player picks the directory, names
+and overwrite policy. `runFrameWithAudio` returns a borrowed slice to queue
+with SDL. The player decides when to mute or drop a batch to bound latency.
+See the [embedding guide](../../agents/embedding.md) for memory-only states
+and streaming audio.

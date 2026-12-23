@@ -3,8 +3,7 @@
 For static sites, see [Embedding Zaza on a static site](./web.md).
 
 For a complete native event loop, see the [standalone SDL3 player](../examples/sdl3/README.md).
-It uses the public module for emulation and imports the desktop state codec
-separately for persistent quick and named saves.
+It uses only the public module for emulation, audio and persistent states.
 
 Add Zaza as a Zig package dependency named `zaza` using the Zig version in its
 manifest. In your build, import the public module into your host executable.
@@ -47,7 +46,23 @@ pipeline and live code before execution, so a thread can run different consoles
 or restore checkpoints. Hosts that disallow executable mappings and targets
 without a native backend use the interpreter. WebAssembly uses the interpreter.
 
-Audio is optional. Attach a `gba.AudioCapture{ .writer = writer }` with
+## Frame audio
+
+For playback, use this in place of `runFrame`. The slice borrows the supplied
+buffer and contains interleaved left and right signed 16-bit little-endian
+samples at `gba.sample_rate`. Its length varies, including zero during STOP.
+
+```zig
+var audio: gba.AudioBuffer = undefined;
+const pcm = try emu.runFrameWithAudio(buttons, if (muted) null else &audio);
+if (pcm.len != 0) try device.queue(pcm);
+```
+
+The helper temporarily replaces any streaming capture and restores it on
+return, including on error. Passing null discards audio for this frame.
+The host handles buffering, resampling and playback.
+
+For continuous recording, attach a `gba.AudioCapture{ .writer = writer }` with
 `setAudioCapture(&capture)`. The writer receives interleaved left and right
 signed 16-bit little-endian samples at `gba.sample_rate` during emulation.
 Keep the capture and writer at stable addresses until detached with
@@ -55,11 +70,38 @@ Keep the capture and writer at stable addresses until detached with
 after consuming each batch. The desktop player handles device buffering and
 resampling. The CLI uses the same output for WAV files.
 
+## Battery data and save states
+
 Use `saveMemory().load(bytes)` to import battery data and copy
 `saveMemory().bytes()` to persist it. Clear `dirty` after storage succeeds.
 For branching a session, allocate an `Emulator.Checkpoint`, call
 `checkpoint(out)` and later `restore(out)`. Restoring keeps the destination's
 audio sink. Checkpoints are in-process values and borrow the original images.
+
+For persistent states, bind a codec immediately after `emu.init`, before
+battery import or gameplay can resolve the EEPROM size. It borrows the
+emulator and hashes the ROM, BIOS and save kind once. Recreate it whenever
+you reinitialize the emulator.
+
+```zig
+const states = gba.StateCodec.init(emu);
+const bytes = try states.saveAlloc(allocator);
+defer allocator.free(bytes);
+// Store the bytes in host storage or pass them to another matching emulator.
+try states.load(allocator, bytes);
+```
+
+Loading checks the cartridge identity, format version and payload digest
+before committing changes. The audio sink survives a load. Restoring different
+battery bytes marks them dirty. Use trusted states, since the digest only
+detects accidental corruption.
+
+File-based clients can use `try states.writeFile(allocator, io, dir, name, .replace)`
+and `try states.readFile(allocator, io, dir, name)`. Use `.exclusive` to avoid
+overwriting an existing file. The host chooses directories, slots and names.
+The SDL3 example uses `states.identity` as a per-cartridge directory key.
+
+## Distribution
 
 The public distribution is a Zig module. Its build fetches the pinned emibios
 image on cache miss. Ship the emibios license and notice with binaries that

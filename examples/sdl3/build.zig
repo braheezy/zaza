@@ -11,10 +11,6 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     mod.addImport("libzaza", zaza.module("libzaza"));
-    // The disk codec is shared with the desktop player but is not exported yet.
-    const states = b.createModule(.{ .root_source_file = zaza.path("src/state/state_file.zig") });
-    states.addImport("libzaza", zaza.module("libzaza"));
-    mod.addImport("states", states);
     mod.linkSystemLibrary("sdl3", .{ .use_pkg_config = .force });
     // Match the root build's workaround for Zig's Linux x86_64 Debug backend.
     const linux_x64 = target.result.os.tag == .linux and target.result.cpu.arch == .x86_64;

@@ -3,6 +3,7 @@ const api = @import("lib.zig");
 pub const video = api.video;
 pub const LinkCable = api.LinkCable;
 pub const input = api.input;
+pub const StateCodec = api.StateCodec;
 pub const AudioCapture = api.AudioCapture;
 pub const sample_rate = api.sample_rate;
 pub const SaveMemory = api.SaveMemory;
