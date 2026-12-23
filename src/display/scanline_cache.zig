@@ -10,7 +10,9 @@ track_palette_writes: bool = false,
 forced_blank: ScanlineValidRows = .initEmpty(),
 effects: Display.EffectsCache = .{},
 valid: ScanlineValidRows = .initEmpty(),
-format: @import("std").meta.Tag(Display.RowSource) = .indexed,
+// No rows are valid yet. Zero-valued defaults let the compiler clear this
+// cache without embedding a half-megabyte initializer in the binary.
+format: @import("std").meta.Tag(Display.RowSource) = .direct,
 source_bytes: [video.bitmap_size_bytes]u8 = undefined,
 palette: [512]u8 = @splat(0),
 aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),

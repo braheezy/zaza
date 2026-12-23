@@ -23,7 +23,7 @@ text_snapshot_ready: bool = false,
 text_generation: u64 = 0,
 valid: Valid = .initEmpty(),
 keys: [video.height]Key = undefined,
-needs_snapshot: bool = true,
+frame_snapshot_ready: bool = false,
 has_snapshot: bool = false,
 visible_vram_write: bool = false,
 skip_frame: bool = false,
@@ -108,7 +108,7 @@ noinline fn revalidateDependencies(self: *Rows, key: *Key, display: Display, y: 
 pub fn startFrame(self: *Rows, bus: *const Bus) void {
     self.skip_frame = self.visible_vram_write;
     self.visible_vram_write = false;
-    self.needs_snapshot = true;
+    self.frame_snapshot_ready = false;
     if (self.skip_frame) {
         self.valid = .initEmpty();
         self.frame_bg_revision = bus.bg_vram_revision;
@@ -125,7 +125,7 @@ fn vramChanged(self: *const Rows, bus: *const Bus) bool {
 }
 
 fn begin(self: *Rows, bus: *const Bus, display: Display) void {
-    self.needs_snapshot = false;
+    self.frame_snapshot_ready = true;
     self.text_snapshot_ready = display.control & 0x1007 == 0x1000 and display.control & 0x0f00 != 0;
     self.frame_bg_revision = bus.bg_vram_revision;
     self.frame_obj_revision = bus.obj_vram_revision;
@@ -195,7 +195,7 @@ pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u
         self.valid.unset(y);
         return false;
     }
-    if (self.needs_snapshot) self.begin(bus, display);
+    if (!self.frame_snapshot_ready) self.begin(bus, display);
     if (self.vramChanged(bus)) self.visible_vram_write = true;
     if (self.visible_vram_write or !std.mem.eql(u8, &self.palette, display.palette) or
         (display.control & 0x1000 != 0 and !self.objects.matchesRow(display.oam, y)))

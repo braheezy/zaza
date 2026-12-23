@@ -394,6 +394,8 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     emulator.machine.cartridge_profile = .advance_wars_2_usa;
     emulator.machine.scanline_cache.valid.set(0);
     emulator.machine.scanline_cache.forced_blank.set(1);
+    emulator.machine.scanline_cache.tiled.frame_snapshot_ready = true;
+    emulator.machine.scanline_cache.tiled.valid.set(2);
     emulator.machine.irq_cache.last_return = 0x08001234;
     emulator.machine.bus.bg_vram_revision = 42;
     emulator.machine.bus.obj_vram_revision = 43;
@@ -410,6 +412,8 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(.advance_wars_2_usa, emulator.machine.cartridge_profile);
     try std.testing.expect(!emulator.machine.scanline_cache.valid.isSet(0));
     try std.testing.expect(!emulator.machine.scanline_cache.forced_blank.isSet(1));
+    try std.testing.expect(!emulator.machine.scanline_cache.tiled.frame_snapshot_ready);
+    try std.testing.expect(!emulator.machine.scanline_cache.tiled.valid.isSet(2));
     try std.testing.expectEqual(null, emulator.machine.irq_cache.last_return);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.bg_vram_revision);
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.obj_vram_revision);
