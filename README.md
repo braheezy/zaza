@@ -47,14 +47,6 @@ zig build desktop -Doptimize=ReleaseFast
 
 To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
 
-## External tests
-
-- [SingleStepTests ARM7TDMI](https://github.com/SingleStepTests/ARM7TDMI) — **97.78%** (2,200,000/2,250,000). All discrepancies are in [reserved Thumb branches](test/CPU-TEST-RESOURCES.md#arm7tdmi-instruction-vectors-singlesteptestsarm7tdmi).
-- [FuzzARM](https://github.com/DenSinH/FuzzARM) — **100%**
-- [Armwrestler GBA fixed](https://github.com/destoer/armwrestler-gba-fixed) — **100%**
-- [gba-tests](https://github.com/jsmolka/gba-tests) — **92.3%**
-- [mGBA test suite](https://github.com/mgba-emu/suite) — **99.9%**
-
 ## Screenshots
 
 - Configure controller and keyboard bindings
