@@ -597,7 +597,8 @@ fn ArmSequential(comptime BusPtr: type) type {
                     const decoded: ArmDataProcessing = @bitCast(word);
                     if (decoded.destination == program_counter) return null;
                     if ((operation == .mov or operation == .mvn) and decoded.source != 0) return null;
-                    ArmAlu.executeClass(cpu, word, key, shift, .unbanked);
+                    // Reuse the mapped ALU handler without a second dispatch lookup.
+                    @call(.never_inline, ArmAlu.handler(.unbanked, key, shift), .{ cpu, word });
                     return @intFromBool(key & 32 == 0 and shift & 1 != 0);
                 }
             }.run;
