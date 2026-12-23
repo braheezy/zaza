@@ -8,3 +8,13 @@ tasks:
     cmds:
       - sh site/build.sh
       - python3 -u -B site/dev.py {{.PORT | shellQuote}}
+
+  missing:
+    desc: Refresh missing game lists and benchmark ROM paths
+    cmds:
+      - python3 scripts/bench/missing.py {{.CLI_ARGS}}
+
+  startup:
+    desc: Refresh the site's startup checks from the local benchmark
+    cmds:
+      - python3 -B scripts/bench/startup.py
