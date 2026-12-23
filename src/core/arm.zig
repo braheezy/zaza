@@ -1191,7 +1191,10 @@ noinline fn runMappedArmLoop(
                         next_rom_address = address;
                     }
                 } else {
-                    run.cycles += @call(.always_inline, runArmRamTransfer, .{
+                    // Preserve inlining for IWRAM and long sequential EWRAM runs.
+                    // Share the decoder across the remaining mapped loops.
+                    const inline_transfer = region == .iwram or (region == .ewram and sequential);
+                    run.cycles += @call(if (inline_transfer) .always_inline else .never_inline, runArmRamTransfer, .{
                         self, bus, word, false, data_budget,
                     }) orelse break;
                 }
