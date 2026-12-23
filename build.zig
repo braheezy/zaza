@@ -83,7 +83,11 @@ pub fn build(b: *Build) void {
     const audio = emulatorExecutable(b, "zaza-bench-audio", audio_bench);
     runStep(b, "bench-audio", "Measure desktop audio buffering and resampling without an output device", b.addRunArtifact(audio));
 
-    const navigation = frontendModule(b, target, optimize, "src/pallet_town_example.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const screenshot = frontendModule(b, target, optimize, "src/media/screenshot.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const navigation = frontendModule(b, target, optimize, "examples/pallet_town.zig", &.{
+        .{ .name = "libzaza", .module = lib },
+        .{ .name = "screenshot", .module = screenshot },
+    });
     const example = emulatorExecutable(b, "pallet-town", navigation);
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
 

@@ -165,7 +165,7 @@ through the measured search, including the ROM and warmup.
 
 ## Navigating Pallet Town from the framebuffer
 
-The LeafGreen example loads a battery save outside the player's house, explores
+The [LeafGreen example](../examples/pallet_town.zig) loads a battery save outside the player's house, explores
 movement inputs, and reads the town sign. It expects the English US/Europe
 Rev 1 cartridge and the Pallet Town save used for the overworld benchmark.
 Give it a new screenshot path.
