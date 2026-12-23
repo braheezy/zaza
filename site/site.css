@@ -55,7 +55,6 @@ h1, h2 { margin: 0 0 .8rem; font-size: 1.65rem; line-height: 1.15; letter-spacin
 #speed tr > :nth-child(2) { --bar: light-dark(#ad7318,#e4c796) }
 #speed tr > :nth-child(3) { --bar: light-dark(#8064a5,#b19ada) }
 #speed tr > :nth-child(4) { --bar: light-dark(#367f7b,#81c5ba) }
-#speed tr > :nth-child(5) { --bar: light-dark(#b85954,#ea9687) }
 #speed thead tr { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem }
 #speed thead th:first-child { position: absolute; clip-path: inset(50%) }
 #speed thead th { font-weight: 600; white-space: nowrap }

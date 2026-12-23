@@ -57,29 +57,22 @@
       <table aria-label="Emulator speed in frames per second">
         <thead><tr>
           <th scope="col">Game</th>
-          <th scope="col">Zaza <small>8680125</small></th>
-          <th scope="col">mGBA <small>0.10.5</small></th>
-          <th scope="col">NanoBoyAdvance <small>1.8.3</small></th>
-          <th scope="col">ares <small>v148</small></th>
+          <!-- speed headers -->
         </tr></thead>
         <tbody>
-          <tr><th scope="row">Pokémon Ruby</th><td>3112.06</td><td>3323.48</td><td>477.90</td><td>147.90</td></tr>
-          <tr><th scope="row">Pokémon FireRed</th><td>3002.63</td><td>3189.05</td><td>359.37</td><td>131.85</td></tr>
-          <tr><th scope="row">Pokémon Emerald</th><td>2867.63</td><td>3145.98</td><td>359.11</td><td>132.24</td></tr>
-          <tr><th scope="row">Mario Kart: Super Circuit</th><td>4086.22</td><td>4600.97</td><td>507.93</td><td>155.88</td></tr>
-          <tr><th scope="row">Super Mario Advance 2</th><td>3009.26</td><td>3732.64</td><td>388.59</td><td>141.46</td></tr>
+          <!-- speed rows -->
         </tbody>
       </table>
       <details>
         <summary>How we tested</summary>
-        <p>We timed 3,000 frames from a fresh start with no saves or button presses. All four emulators ran without a window or frame limit, using the same BIOS (<a href="https://github.com/coolbho3k/emibios/releases/tag/0.2.2">emibios 0.2.2</a>).</p>
+        <p>We timed 3,000 frames from a fresh start with no saves or button presses. All three emulators ran without a window or frame limit, using the same BIOS (<a href="https://github.com/coolbho3k/emibios/releases/tag/0.2.2">emibios 0.2.2</a>).</p>
         <p>Each bar shows the median of three runs for one of the <a href="https://en.wikipedia.org/wiki/List_of_best-selling_Game_Boy_Advance_video_games">five best-selling GBA games</a>.</p>
       </details>
       <p><a href="benchmarks.html">Explore all 987 game benchmarks →</a></p>
     </figure>
     <figure id="accuracy">
       <figcaption><h3>Accuracy</h3></figcaption>
-      <p>We run automated tests to check how Zaza handles graphics, sound, and timing. We also run some of <a href="https://github.com/braheezy/zaza/tree/main/test/hardware#readme">our own tests</a> on an original Game Boy Advance to confirm hardware behavior.</p>
+      <p>We run automated tests to check how Zaza handles graphics, sound, and timing. We also run <a href="https://github.com/braheezy/zaza/tree/main/test/hardware#readme">hardware tests</a> on an original Game Boy Advance.</p>
       <ul aria-label="Test suite pass rates">
         <!-- suite scores -->
       </ul>
@@ -94,7 +87,6 @@
         <li>Real-time clock</li>
         <li>Rumble on compatible controllers</li>
       </ul>
-      <p>Zaza doesn’t support scanning e-Reader cards.</p>
     </div>
   </section>
   <section id="install">

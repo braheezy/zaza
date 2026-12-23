@@ -219,9 +219,21 @@ A missing Zaza or mGBA score leaves the row unchanged. A two-runner comparison
 keeps the existing NanoBoyAdvance score.
 
 Refresh `/benchmarks.html` in `task site` to see completed rows. Review and
-commit `site/benchmarks.csv` to publish through CI on main. The five-game chart
-on the home page is a separate historical comparison with ares. Periodically
-refresh the full library so regressions in previous wins also show up.
+commit `site/benchmarks.csv` to publish through CI on main. Periodically refresh
+the full library so regressions in previous wins also show up.
+
+## Refresh the homepage speed chart
+
+Run `task benchmarks:home` for fresh timings of the five games in
+[games.txt](../scripts/bench/games.txt). The task runs Zaza, mGBA,
+and NanoBoyAdvance sequentially for three trials per game. Keep the
+machine idle during the run. Use `task benchmarks:home RESUME=1` to reuse
+completed results after an interruption.
+
+The task writes `zig-out/bench/home.csv` and updates `site/speed.json` once
+all 15 scores are available. Preview with `task site` and commit
+`site/speed.json` to publish through CI on main. The full benchmark table
+uses a separate report.
 
 ## Benchmark multiple emulators
 
@@ -248,7 +260,6 @@ The middle trial reverses the runner order. CSV columns contain frames
 per second for the median elapsed time over three trials.
 The site uses the arithmetic mean of those scores across games.
 The comparison covers startup and unattended title sequences only.
-The published five-game comparison also includes historical ares v148 results.
 
 Use the name `mGBA` for mgba-perf. Other runners take positional BIOS path,
 ROM path and frame count arguments, then print `ok FRAME_COUNT` on the last

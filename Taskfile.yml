@@ -9,6 +9,15 @@ tasks:
       - sh site/build.sh
       - python3 -u -B site/dev.py {{.PORT | shellQuote}}
 
+  benchmarks:home:
+    desc: Refresh the five-game homepage chart with Zaza, mGBA, and NanoBoyAdvance
+    cmds:
+      - >-
+        python3 scripts/bench.py --rom-list scripts/bench/games.txt
+        --emulators zaza,mgba,nanoboyadvance
+        --results zig-out/bench/home.csv {{if ne .RESUME "1"}}--fresh{{end}}
+      - python3 scripts/bench/home.py
+
   benchmarks:
     desc: Refresh the site's slowest 20 benchmarks or pass a selection after --
     cmds:

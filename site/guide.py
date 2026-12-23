@@ -59,6 +59,18 @@ def benchmarks():
 
 
 def home(template):
+    speed = json.loads(read("speed.json"))
+    headers = [
+        f'<th scope="col">{escape(name)} <small>{escape(version)}</small></th>'
+        for name, version in speed["versions"].items()
+    ]
+    speed_rows = []
+    for title, scores in speed["games"].items():
+        cells = "".join(f"<td>{scores[name]:.2f}</td>" for name in speed["versions"])
+        speed_rows.append(f'<tr><th scope="row">{escape(title)}</th>{cells}</tr>')
+    template = template.replace("<!-- speed headers -->", "\n          ".join(headers))
+    template = template.replace("<!-- speed rows -->", "\n          ".join(speed_rows))
+
     scores = json.loads(read("scores.json"))
     suites = [
         ("SingleStepTests", "SingleStepTests/ARM7TDMI", "instructions"),
