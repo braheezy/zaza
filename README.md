@@ -35,6 +35,9 @@ driver and a Wayland or X11 session.
 
 [Embed the GBA core in Zig](https://braheezy.github.io/zaza/libzaza.html) or browse the [SDL3 example](examples/sdl3/). Your app controls timing, input, rendering, audio playback, and storage.
 
+<details>
+<summary>features</summary>
+
 - Independent emulator instances with no window or audio device required
 - ARM and Thumb interpreter, plus native JIT on Apple silicon, Linux ARM64, and Linux x86-64
 - ROM loading from memory, including 64 MiB Matrix cartridges
@@ -49,7 +52,14 @@ driver and a Wayland or X11 session.
 - Instruction stepping, address hooks, work RAM inspection, and audio capture
 - [WebAssembly build and JavaScript API](https://braheezy.github.io/zaza/webassembly.html)
 
+</details>
+
 ### Desktop player
+
+The [Mach engine](https://machengine.org/) is used for window, rendering, and input handling. The settings and library views are native webviews from the OS.
+
+<details>
+<summary>features</summary>
 
 - Drag and drop, background library scans, search, favorites, play history, and playtime tracking
 - Load games directly from ZIP, RAR, and 7z archives
@@ -69,6 +79,8 @@ driver and a Wayland or X11 session.
 - Fullscreen, always on top, pause on focus loss, FPS counter, and custom themes
 - Original and processed PNG screenshots, plus QuickTime video recording
 - Input recording, shareable replays, and a rolling 30-second capture for bug reports
+
+</details>
 
 ## Build from source
 
