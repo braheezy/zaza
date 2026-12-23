@@ -41,7 +41,8 @@ pub fn ArmDispatch(comptime BusPtr: type) type {
             var handlers: [256]Handler = undefined;
             for (&handlers, 0..) |*entry, key| {
                 entry.* = switch (key) {
-                    0x00...0x3f => dataHandler(@intCast(key)),
+                    // IRQ recording is infrequent. Share one decoder across its ALU opcodes.
+                    0x00...0x3f => if (BusPtr == *@import("irq_memory.zig").Recorder) data else dataHandler(@intCast(key)),
                     // Immediate pre-indexed LDR/STR without writeback.
                     0x40...0x7f => if (key & 0x32 == 0x10) immediateTransfer(@intCast(key)) else transfer,
                     0x80...0x9f => blockTransfer,
@@ -68,11 +69,15 @@ pub fn ArmDispatch(comptime BusPtr: type) type {
                     }
                     // Supply the known opcode bits so the compiler specializes the ALU operation.
                     const word = (instruction & 0xf00f_ffff) | (@as(u32, key) << 20);
-                    if (try decodeArmDataProcessing(word)) |decoded| {
-                        stepArmDataProcessing(cpu, bus, decoded);
-                    } else try stepArmMisc(cpu, bus, word);
+                    return @call(.always_inline, data, .{ cpu, bus, word });
                 }
             }.run;
+        }
+
+        fn data(cpu: *Cpu, bus: BusPtr, word: u32) error{UnsupportedInstruction}!void {
+            if (try decodeArmDataProcessing(word)) |decoded| {
+                stepArmDataProcessing(cpu, bus, decoded);
+            } else try stepArmMisc(cpu, bus, word);
         }
 
         fn immediateTransfer(comptime key: u8) Handler {
