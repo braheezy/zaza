@@ -4,6 +4,7 @@ from html import escape
 import json
 from math import isfinite
 from pathlib import Path
+import re
 from statistics import mean
 from string import Template
 import sys
@@ -13,6 +14,24 @@ site = Path(__file__).resolve().parent
 
 def read(name):
     return (site / name).read_text(encoding="utf-8")
+
+
+def tutorial():
+    return (site.parent / "examples/sdl3/tutorial.zig").read_text(encoding="utf-8")
+
+
+def player_walkthrough(content):
+    # Each marker gives the first line of the next excerpt. Keep all lines
+    # between markers so the reader can assemble the file in order.
+    code = tutorial()
+    markers = list(re.finditer(r"<!-- zig: (.+?) -->", content))
+    starts = [code.index(m[1]) for m in markers] + [len(code)]
+    if starts[0] != 0 or starts != sorted(set(starts)):
+        raise ValueError("Tutorial excerpts must follow tutorial.zig in order")
+    for marker, start, end in zip(markers, starts, starts[1:]):
+        excerpt = escape(code[start:end].rstrip(), quote=False)
+        content = content.replace(marker[0], f'<pre class="excerpt"><code>{excerpt}</code></pre>')
+    return content.replace("<!-- tutorial source -->", escape(code, quote=False))
 
 
 def benchmarks():
@@ -96,6 +115,7 @@ def home(template):
 
 
 def render(slug, groups, source=read, label=lambda key, text: escape(text)):
+    content = source(f"guide/{slug}.html")
     topics, pager = [], []
     for group, info in groups.items():
         topics.append(f'<h2>{label(group, info["label"])}</h2>')
@@ -106,6 +126,12 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
             topics.append(f'<a href="{name}.html"{active}>{title}</a>')
             if name != slug:
                 continue
+            sections = re.findall(r'<h([23]) id="([a-z0-9-]+)" data-topic="([^"]+)">', content)
+            if sections:
+                topics.append('<ul class="sections">')
+                for level, anchor, caption in sections:
+                    topics.append(f'<li class="level-{level}"><a href="#{anchor}">{escape(caption)}</a></li>')
+                topics.append('</ul>')
             if index:
                 prev = pages[index - 1]
                 text = label(prev, info["pages"][prev])
@@ -117,7 +143,8 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
             heading = title
             page_title = escape(info["pages"][name])
 
-    content = source(f"guide/{slug}.html")
+    if slug == "libzaza":
+        content = player_walkthrough(content)
     if slug == "compatibility":
         catalog = site.parent / "scripts/bench"
         titles = (catalog / "licensed-games.txt").read_text(encoding="utf-8").splitlines()
@@ -146,6 +173,7 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])
+    (out / "tutorial.zig").write_text(tutorial(), encoding="utf-8")
     (out / "benchmarks.html").write_text(benchmarks(), encoding="utf-8")
     (out / "index.html").write_text(home(read("index.html")), encoding="utf-8")
     groups = json.loads(read("guide.json"))

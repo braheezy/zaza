@@ -32,7 +32,7 @@ $content
 <script>
   const sidebar = document.querySelector("aside");
   const menu = sidebar.querySelector("button");
-  // Keep every topic reachable with the page scrollbar, even at high zoom.
+  // Short guides use the page scrollbar. Longer outlines scroll inside the sidebar.
   function fitSidebar() {
     const top = parseFloat(getComputedStyle(sidebar).top);
     sidebar.classList.toggle("fits", top + sidebar.offsetHeight + 16 <= window.innerHeight);
@@ -41,6 +41,14 @@ $content
   window.addEventListener("resize", fitSidebar);
   menu.hidden = false;
   menu.onclick = () => menu.setAttribute("aria-expanded", menu.getAttribute("aria-expanded") !== "true");
+  const sections = sidebar.querySelector(".sections");
+  if (sections) {
+    const current = sidebar.querySelector('[aria-current="page"]');
+    if (sidebar.scrollHeight > sidebar.clientHeight) sidebar.scrollTop = current.offsetTop;
+    sections.addEventListener("click", event => {
+      if (event.target.closest("a")) menu.setAttribute("aria-expanded", "false");
+    });
+  }
 </script>
 </body>
 </html>

@@ -5,5 +5,5 @@
     .minimum_zig_version = "0.16.0-dev.3142+5ccfeb926",
     .mach_zig_version = "2026.4.10-mach",
     .dependencies = .{ .zaza = .{ .path = "../.." } },
-    .paths = .{ "build.zig", "build.zig.zon", "main.zig", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig", "tutorial.zig", "README.md" },
 }

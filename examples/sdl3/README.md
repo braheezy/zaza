@@ -9,6 +9,9 @@ cd examples/sdl3
 zig build run -Doptimize=ReleaseFast -- ../../site/sunset.gba
 ```
 
+For the shorter [guide player](tutorial.zig), use `zig build tutorial -Doptimize=ReleaseFast -- ../../site/sunset.gba`.
+It requires audio, accepts keyboard input and saves in a separate `.tutorial/` directory.
+
 Pass a raw GBA ROM. The bundled emibios is included. When distributing a
 binary, include the [license and notices](../../THIRD_PARTY_NOTICES).
 
