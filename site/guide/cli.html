@@ -1,11 +1,11 @@
 <p>Use <code>zaza-cli</code> to run games without opening a window. A script or AI agent can repeat the same inputs and compare screenshots between runs.</p>
 <h2>Capture a frame</h2>
 <p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, build the command-line player. Replace <code>game.gba</code> with the path to your game.</p>
-<pre><code>zig build cli -Doptimize=ReleaseFast
+<pre><code class="language-bash">zig build cli -Doptimize=ReleaseFast
 ./zig-out/bin/zaza-cli replay game.gba 300 frame.png</code></pre>
 <p>This runs 300 frames with no buttons pressed and writes the last frame to <code>frame.png</code>. Add <code>--wav audio.wav</code> to capture the sound too.</p>
 <h2>Reproduce a recorded problem</h2>
 <p>Inspect a Zaza replay bundle, then play it back with the matching ROM.</p>
-<pre><code>./zig-out/bin/zaza-cli inspect-replay report.zip --details
+<pre><code class="language-bash">./zig-out/bin/zaza-cli inspect-replay report.zip --details
 ./zig-out/bin/zaza-cli replay-bundle report.zip --rom game.gba --image final.png</code></pre>
 <p>Inspection prints a JSON description of the recording. Playback checks the final frame against the recording and writes a screenshot for inspection. Use <code>zaza-cli --help</code> for the full command list.</p>

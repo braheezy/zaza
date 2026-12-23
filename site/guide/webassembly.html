@@ -1,13 +1,13 @@
 <p>Use the WebAssembly build to put a playable GBA game on your site. The included player handles keyboard input, graphics, audio and saves.</p>
 <h2>Preview a game locally</h2>
 <p>From a <a href="https://github.com/braheezy/zaza">Zaza checkout</a>, build the player and copy your game into its folder as <code>game.gba</code>.</p>
-<pre><code>zig build web -Doptimize=ReleaseFast
+<pre><code class="language-bash">zig build web -Doptimize=ReleaseFast
 cp path/to/your-game.gba zig-out/web/game.gba
 python3 -m http.server --bind 127.0.0.1 --directory zig-out/web</code></pre>
 <p>Open <a href="http://127.0.0.1:8000/">http://127.0.0.1:8000/</a> and select <strong>Play</strong>. To publish a game you can distribute, upload the contents of <code>zig-out/web/</code>, including the license and notices. Use one directory per game to keep saves separate.</p>
 <h2>Draw to an HTML canvas</h2>
 <p>Keep <code>zaza.mjs</code> and <code>zaza.wasm</code> together. In a module script, pass the game bytes to <code>createZaza</code>. With a 240 × 160 canvas on the page, this draws one frame.</p>
-<pre><code>import { createZaza } from "./zaza.mjs";
+<pre><code class="language-javascript">import { createZaza } from "./zaza.mjs";
 
 const response = await fetch("./game.gba");
 const rom = new Uint8Array(await response.arrayBuffer());

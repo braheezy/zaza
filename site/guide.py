@@ -16,6 +16,29 @@ def read(name):
     return (site / name).read_text(encoding="utf-8")
 
 
+def highlight(page):
+    # Prism 1.30.0. Load dependencies before the grammars that use them.
+    components = {
+        "core": "zLRFO4dwowZvh8kzutOb5AWhH7f39HeJp+N7PtHF1SQtTBnifRx0AtmvTYs3F4YV",
+        "bash": "9WmlN8ABpoFSSHvBGGjhvB3E/D8UkNB9HpLJjBQFC2VSQsM1odiQDv4NbEo+7l15",
+        "zig": "hfKbQvZOs3De+h5yVoNm7G2egzAnaLYttrg9wRunNm4sTmrpM06EATFxHtXEZS2J",
+        "clike": "7LHwxHIDSHTBleLmgDWZbC/IMJsfYfFVOihKhvsrxYW4j47YQcRwZja4ToFE3bA8",
+        "javascript": "D44bgYYKvaiDh4cOGlj1dbSDpSctn2FSUj118HZGmZEShZcO2v//Q5vvhNy206pp",
+    }
+    languages = set(re.findall(r'<code class="language-([a-z]+)">', page))
+    if not languages:
+        return page
+    if "javascript" in languages:
+        languages.add("clike")
+    scripts = [
+        f'<script defer data-manual crossorigin="anonymous" integrity="sha384-{digest}" '
+        f'src="https://cdn.jsdelivr.net/npm/prismjs@1.30.0/components/prism-{name}.min.js"></script>'
+        for name, digest in components.items() if name == "core" or name in languages
+    ]
+    scripts.append('<script defer src="highlight.js"></script>')
+    return page.replace("</head>", "\n".join(scripts) + "\n</head>")
+
+
 def tutorial():
     return (site.parent / "examples/sdl3/tutorial.zig").read_text(encoding="utf-8")
 
@@ -30,7 +53,7 @@ def player_walkthrough(content):
         raise ValueError("Tutorial excerpts must follow tutorial.zig in order")
     for marker, start, end in zip(markers, starts, starts[1:]):
         excerpt = escape(code[start:end].rstrip(), quote=False)
-        content = content.replace(marker[0], f'<pre class="excerpt"><code>{excerpt}</code></pre>')
+        content = content.replace(marker[0], f'<pre class="excerpt"><code class="language-zig">{excerpt}</code></pre>')
     return content.replace("<!-- tutorial source -->", escape(code, quote=False))
 
 
@@ -111,7 +134,7 @@ def home(template):
             f'<i aria-hidden="true" style="--rate:{rate:.5f}%"></i>'
             f'<strong>{label}%</strong></li>'
         )
-    return template.replace("<!-- suite scores -->", "\n        ".join(rows))
+    return highlight(template.replace("<!-- suite scores -->", "\n        ".join(rows)))
 
 
 def render(slug, groups, source=read, label=lambda key, text: escape(text)):
@@ -165,10 +188,11 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
             rows.append(f'<tr {attrs}><th scope="row">{escape(name)}</th>'
                         f'<td class="{result.lower()}">{result}</td></tr>')
         content = content.replace("<!-- startup rows -->", "\n".join(rows))
-    return Template(source("guide.html")).substitute(
+    page = Template(source("guide.html")).substitute(
         title=page_title, heading=heading, topics="\n".join(topics),
         content=content, pager="".join(pager),
     )
+    return highlight(page)
 
 
 if __name__ == "__main__":

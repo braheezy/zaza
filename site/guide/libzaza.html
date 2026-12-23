@@ -3,7 +3,7 @@
 
 <h2 id="quick-start" data-topic="Quick start">Quick start</h2>
 <p>Once you’ve <a href="#module">added the module</a>, you need an allocator and the game’s ROM bytes. This is enough to run one frame and read the screen.</p>
-<pre><code>const std = @import("std");
+<pre><code class="language-zig">const std = @import("std");
 const gba = @import("libzaza");
 
 fn firstFrame(allocator: std.mem.Allocator, rom: []const u8) !gba.video.Frame {
@@ -17,26 +17,30 @@ fn firstFrame(allocator: std.mem.Allocator, rom: []const u8) !gba.video.Frame {
     return pixels;
 }</code></pre>
 <p>The <code>0</code> means no buttons are held. To keep playing, keep the emulator alive and repeat the calls to <code>runFrame</code> and <code>snapshotFrame</code>. You can read the red, green and blue values of any pixel at <code>pixels[y][x]</code>. If you need sound too, use <code>runFrameWithAudio</code> in place of <code>runFrame</code>.</p>
-<p><a href="#tutorial">Follow the SDL3 tutorial</a> · <a href="#run">Run the example</a> · <a href="#listing">Get the complete file</a></p>
+<p><a href="#tutorial">Follow the SDL3 tutorial</a> · <a href="#run">Run the player</a> · <a href="#listing">Get the complete file</a></p>
 
 <h2 id="tutorial" data-topic="SDL3 tutorial">SDL3 tutorial</h2>
 <p>We’ll build a GBA player in one Zig file. SDL3 will read the keyboard, show the screen and play sound. By the end, you’ll also be able to pause, save a game, and return to the exact frame you saved.</p>
-<p>Start in <code>examples/sdl3</code> in the Zaza checkout. Install the SDL3 development headers and <code>pkg-config</code>. On macOS, run <code>brew install sdl3 pkg-config</code>. Use the Zig version in the <a href="https://github.com/braheezy/zaza/blob/main/examples/sdl3/build.zig.zon">example manifest</a>. The <a href="https://github.com/braheezy/zaza/blob/main/examples/sdl3/build.zig">build script</a> links SDL3 and libc for you.</p>
+<p>Install the SDL3 development headers and <code>pkg-config</code>. On macOS, run <code>brew install sdl3 pkg-config</code>. Use the Zig compiler pinned in <a href="https://github.com/braheezy/zaza/blob/v0.2.0/build.zig.zon">Zaza’s build.zig.zon</a> for all the steps below.</p>
 
 <h3 id="module" data-topic="Project setup">Add libzaza to a Zig project</h3>
-<p>The example already imports libzaza. If you’re using its build script, <a href="#imports">start with step 1</a>.</p>
-<p>For a separate project, put a <a href="https://github.com/braheezy/zaza">Zaza checkout</a> beside your project directory. Use the Zig version in Zaza’s <code>build.zig.zon</code>. Add this entry to <code>.dependencies</code> in your project’s <code>build.zig.zon</code>.</p>
-<pre><code>.zaza = .{ .path = "../zaza" },</code></pre>
-<p>In <code>build.zig</code>, import the module after you create your executable.</p>
-<pre><code>const zaza = b.dependency("zaza", .{
+<p>Create a project in a directory of your choice. Then use Zig’s package manager to add Zaza 0.2.0.</p>
+<pre><code class="language-bash">mkdir gba-player
+cd gba-player
+zig init
+zig fetch --save=zaza git+https://github.com/braheezy/zaza#v0.2.0</code></pre>
+<p><code>zig init</code> creates the project files. <code>zig fetch</code> downloads the release and adds its URL and hash to <code>build.zig.zon</code>. The name <code>zaza</code> in <code>--save=zaza</code> is the name you’ll pass to <code>b.dependency</code>.</p>
+<p>In <code>build.zig</code>, find <code>b.installArtifact(exe);</code>. Insert this block just above it to import libzaza and link SDL3 and libc.</p>
+<pre><code class="language-zig">const zaza = b.dependency("zaza", .{
     .target = target,
     .optimize = optimize,
 });
-exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
+exe.root_module.addImport("libzaza", zaza.module("libzaza"));
+exe.root_module.link_libc = true;
+exe.root_module.linkSystemLibrary("sdl3", .{ .use_pkg_config = .force });</code></pre>
 
 <h3 id="imports" data-topic="1. Imports">1. Import the libraries</h3>
-<p><strong>To follow along,</strong> open <code>tutorial.zig</code> and start with an empty editor buffer. Add each code block below in order. The file in the checkout already contains the finished program, so you can also read along without editing it.</p>
-
+<p>Replace the contents of <code>src/main.zig</code> with the first block below. Append each block in order, or <a href="#listing">copy the complete file</a>.</p>
 <p>We’ll call the emulator through <code>gba</code> and SDL’s C functions through <code>s</code>. Many SDL calls return a boolean. The <code>check</code> helper prints SDL’s error message and returns a Zig error so we can use <code>try</code>.</p>
 <!-- zig: const std = -->
 
@@ -46,10 +50,9 @@ exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
 <p>For example, holding Right and X sets both the Right and A bits. We’ll call <code>buttons()</code> each frame. When you release both keys, the next call returns zero.</p>
 
 <h3 id="rom" data-topic="3. Load the game">3. Load the game</h3>
-<p>Start <code>main</code> here. The first command-line argument after the program name is a path to a GBA cartridge image, also called a ROM.</p>
+<p>Start <code>main</code> with this. The first command-line argument after the program name is a path to a GBA cartridge image, also called a ROM.</p>
 <!-- zig: pub fn main( -->
 <p>The emulator borrows the ROM bytes. The process arena keeps both the emulator and the bytes alive until the player exits. The empty options value <code>.{}</code> starts the game with the bundled emibios, a replacement for the GBA’s built-in software.</p>
-<p>Keep <code>main</code> open. The next blocks go inside it.</p>
 
 <h3 id="saves" data-topic="4. Saves">4. Set up saves</h3>
 <p>A game’s Save menu writes to cartridge memory. <code>BatteryFile</code> keeps that memory in a file between runs. A save state goes further. It captures the whole running GBA, including the screen and cartridge memory. <code>StateCodec</code> reads and writes those states.</p>
@@ -63,11 +66,11 @@ exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
 <p><code>RGB24</code> matches the three bytes in each GBA pixel. We can copy the image straight into the texture. With nearest-neighbor scaling, each pixel fills a 3 × 3 square in the window.</p>
 
 <h3 id="audio" data-topic="6. Audio stream">6. Open the audio stream</h3>
-<p>Tell SDL what the emulator produces. Each sample is a signed 16-bit number stored in little-endian order. There are two channels, left and right. SDL converts this sound to the format the playback device needs.</p>
+<p>We need to tell SDL what audio the emulator produces. Each sample is a signed 16-bit number stored in little-endian order. There are two channels, left and right. SDL converts this sound to the format the playback device needs.</p>
 <!-- zig:     const spec = -->
 <p>The stream starts paused. The last line starts playback. This example needs an audio device.</p>
 
-<h3 id="events" data-topic="7. Player commands">7. Handle pause, quick save and quit</h3>
+<h3 id="events" data-topic="7. Player commands">7. Handle pause, quick save, and quit</h3>
 <p>Allocate the image and sound buffers once and reuse them in the loop. At the start of each pass, read the events SDL has collected since the last pass.</p>
 <!-- zig:     var pixels: -->
 <p>We ignore repeated key-down events so holding Space toggles pause just once. F5 replaces <code>Quick.state</code>. F9 checks that the state belongs to this game and loads it. We then clear any sound queued from the scene we just left.</p>
@@ -90,10 +93,11 @@ exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
 <p>The last two braces close the main loop and <code>main</code>. Save the file.</p>
 
 <h2 id="run" data-topic="Run the player">Run the player</h2>
-<p>From <code>examples/sdl3</code>, run the included Sunset demo.</p>
-<pre><code>zig build tutorial -Doptimize=ReleaseFast -- ../../site/sunset.gba</code></pre>
+<p><a href="sunset.gba" download>Download the Sunset demo</a> and save it as <code>sunset.gba (or run one of your own)</code> in <code>gba-player</code>, next to <code>build.zig</code>.</p>
+<p>From that directory, run the command below. Zig passes everything after <code>--</code> to your program.</p>
+<pre><code class="language-bash">zig build run -Doptimize=ReleaseFast -- sunset.gba</code></pre>
 <p>You should see a 720 × 480 window. Press <kbd>F5</kbd> during a moving scene. Wait a few seconds, pause with <kbd>Space</kbd> and press <kbd>F9</kbd>. The picture should jump back and stay there. Press <kbd>Space</kbd> to resume.</p>
-<p>To try the controls in a game, replace the last argument with <code>../../site/zeleste.gba</code> or another <code>.gba</code> file. If Zig reports a <code>zigimg</code> hash mismatch, see the <a href="https://github.com/braheezy/zaza/tree/main/examples/sdl3#package-fetching">package fetching notes</a>.</p>
+<p>To try the controls in a game, download <a href="zeleste.gba" download>zeleste.gba</a> to the same directory and replace <code>sunset.gba</code> in the command with <code>zeleste.gba</code>.</p>
 <table>
   <thead><tr><th>Keyboard</th><th>Action</th></tr></thead>
   <tbody>
@@ -108,10 +112,10 @@ exe.root_module.addImport("libzaza", zaza.module("libzaza"));</code></pre>
 </table>
 
 <h2 id="listing" data-topic="Complete source">Complete player in one Zig file</h2>
-<p><a href="tutorial.zig" download>Download tutorial.zig</a> or expand the listing below. The example build script compiles this same file.</p>
+<p><a href="tutorial.zig" download="main.zig">Download main.zig</a> or expand the listing below. Save it as <code>gba-player/src/main.zig</code> after <a href="#module">setting up the project</a>.</p>
 <details>
 <summary>Show the complete source</summary>
-<pre><code><!-- tutorial source --></code></pre>
+<pre><code class="language-zig"><!-- tutorial source --></code></pre>
 </details>
-<p>To add gamepads, frame advance, fast-forward or named states, see the <a href="https://github.com/braheezy/zaza/blob/main/examples/sdl3/main.zig">full SDL3 player</a>. Run it with <code>zig build run -Doptimize=ReleaseFast -- ../../site/sunset.gba</code>. It keeps saves in a separate <code>.zaza-sdl3/</code> directory.</p>
+<p>To add gamepads, frame advance, fast-forward or named states, see the <a href="https://github.com/braheezy/zaza/blob/main/examples/sdl3/main.zig">full SDL3 player</a>.</p>
 <p>For other ways to embed the emulator, see the <a href="https://github.com/braheezy/zaza/blob/main/agents/embedding.md">embedding guide</a> and <a href="https://github.com/braheezy/zaza/blob/main/src/lib.zig">public Zig API</a>. They cover in-memory saves, checkpoints and continuous audio recording.</p>
