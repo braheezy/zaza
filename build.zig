@@ -33,6 +33,9 @@ pub fn build(b: *Build) void {
     // For lsp feedback
     const check = b.step("check", "Compile the frontends without installing them");
     const retro_module = frontendModule(b, target, optimize, "src/libretro.zig", &.{.{ .name = "libzaza", .module = lib }});
+    // Stripping at compile time also omits Zig's stack symbolizer from the core.
+    retro_module.strip = b.option(bool, "libretro-strip", "Strip libretro debug info and stack traces (default in ReleaseFast and ReleaseSmall)") orelse
+        (optimize == .ReleaseFast or optimize == .ReleaseSmall);
     // The interpreter runs synchronously. Avoid ELF TLS on pre-Q Android.
     if (target.result.abi.isAndroid() and !@import("src/core/jit/target.zig").supports(target.result)) {
         retro_module.single_threaded = true;

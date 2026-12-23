@@ -1539,7 +1539,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
             if (early_tiled or tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
                 var lookup = self.scanline_cache.effects.begin(line);
                 display.effects_row = &lookup;
-                if (early_tiled and cache.track_palette_writes and tiled.text_snapshot_ready and !tiled.needs_snapshot and !tiled.visible_vram_write)
+                if (early_tiled and cache.track_palette_writes and tiled.text_snapshot_ready and tiled.frame_snapshot_ready and !tiled.visible_vram_write)
                     display.text_generation = tiled.text_generation;
                 display.renderLine(line, row, &self.text_bg_latch);
                 if (!early_tiled and !tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
@@ -3495,6 +3495,8 @@ test "streamed Thumb immediate shifts and branches match timed execution" {
         rom[5] = 0xD0 + @as(u8, @intCast(encoding % 15));
         var batched: Machine = undefined;
         batched.initCartridge(&rom);
+        // Condition 14 generates DE00, which fetches the undefined-instruction vector.
+        batched.bus.bios = &([_]u8{0} ** Bus.bios_size_bytes);
         batched.cpu.cpsr |= (1 << 5) | (1 << 29);
         batched.cpu.registers[0] = 0x815A_0247;
         batched.cpu.registers[1] = Bus.iwram_base;

@@ -41,8 +41,12 @@ pub fn ArmDispatch(comptime BusPtr: type) type {
             var handlers: [256]Handler = undefined;
             for (&handlers, 0..) |*entry, key| {
                 entry.* = switch (key) {
-                    // IRQ recording is infrequent. Share one decoder across its ALU opcodes.
-                    0x00...0x3f => if (BusPtr == *@import("irq_memory.zig").Recorder) data else dataHandler(@intCast(key)),
+                    0x00...0x3f => if (BusPtr == *@import("irq_memory.zig").Recorder) data else switch (key) {
+                        // IRQ entry and acknowledgement use AND, ORR, MOV and BIC,
+                        // ADD immediate for the link address and SUBS to return.
+                        0x00, 0x18, 0x1a, 0x1c, 0x25, 0x28, 0x38, 0x3a, 0x3c => dataHandler(@intCast(key)),
+                        else => data,
+                    },
                     // Immediate pre-indexed LDR/STR without writeback.
                     0x40...0x7f => if (key & 0x32 == 0x10) immediateTransfer(@intCast(key)) else transfer,
                     0x80...0x9f => blockTransfer,
@@ -510,7 +514,7 @@ const ArmAlu = struct {
         else if (cpu.mode() == .irq)
             table(.irq)
         else
-            table(.current);
+            &fallback;
         return .{ .handlers = handlers };
     }
 
@@ -520,6 +524,15 @@ const ArmAlu = struct {
     }
 
     const Handler = *const fn (*Cpu, u32) void;
+
+    // Keep the same branch-free dispatch for all modes. Outside User, System
+    // and IRQ, share the bank-aware ALU instead of specializing every shift.
+    const fallback: [512]Handler = @splat(executeBanked);
+
+    fn executeBanked(cpu: *Cpu, word: u32) void {
+        _ = executeArmDataProcessing(cpu, @bitCast(word));
+    }
+
     fn table(comptime bank: ArmAluBank) *const [512]Handler {
         return &comptime blk: {
             @setEvalBranchQuota(5000);
@@ -584,7 +597,8 @@ fn ArmSequential(comptime BusPtr: type) type {
                     const decoded: ArmDataProcessing = @bitCast(word);
                     if (decoded.destination == program_counter) return null;
                     if ((operation == .mov or operation == .mvn) and decoded.source != 0) return null;
-                    ArmAlu.executeClass(cpu, word, key, shift, .unbanked);
+                    // Reuse the mapped ALU handler without a second dispatch lookup.
+                    @call(.never_inline, ArmAlu.handler(.unbanked, key, shift), .{ cpu, word });
                     return @intFromBool(key & 32 == 0 and shift & 1 != 0);
                 }
             }.run;
@@ -1177,7 +1191,10 @@ noinline fn runMappedArmLoop(
                         next_rom_address = address;
                     }
                 } else {
-                    run.cycles += @call(.always_inline, runArmRamTransfer, .{
+                    // Preserve inlining for IWRAM and long sequential EWRAM runs.
+                    // Share the decoder across the remaining mapped loops.
+                    const inline_transfer = region == .iwram or (region == .ewram and sequential);
+                    run.cycles += @call(if (inline_transfer) .always_inline else .never_inline, runArmRamTransfer, .{
                         self, bus, word, false, data_budget,
                     }) orelse break;
                 }
