@@ -510,7 +510,7 @@ const ArmAlu = struct {
         else if (cpu.mode() == .irq)
             table(.irq)
         else
-            table(.current);
+            &fallback;
         return .{ .handlers = handlers };
     }
 
@@ -520,6 +520,15 @@ const ArmAlu = struct {
     }
 
     const Handler = *const fn (*Cpu, u32) void;
+
+    // Keep the same branch-free dispatch for all modes. Outside User, System
+    // and IRQ, share the bank-aware ALU instead of specializing every shift.
+    const fallback: [512]Handler = @splat(executeBanked);
+
+    fn executeBanked(cpu: *Cpu, word: u32) void {
+        _ = executeArmDataProcessing(cpu, @bitCast(word));
+    }
+
     fn table(comptime bank: ArmAluBank) *const [512]Handler {
         return &comptime blk: {
             @setEvalBranchQuota(5000);
