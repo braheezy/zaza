@@ -12,9 +12,7 @@ const max_ops = groups.max_ops;
 const arena_bytes = 2 * 1024 * 1024;
 const Body = *const fn (*Context) callconv(.c) void;
 const Step = *const fn (*Context, u32) callconv(.c) void;
-extern fn zaza_jit_alloc(usize) ?[*]u32;
-extern fn zaza_jit_free([*]u32, usize) void;
-extern fn zaza_jit_publish([*]u32, [*]const u32, usize, [*]u32, usize) bool;
+const platform = @import("platform.zig");
 
 threadlocal var epoch: u64 = 0;
 pub fn beginFrame() u64 {
@@ -43,7 +41,7 @@ pub const Store = struct {
 
     pub fn deinit(s: *Store) void {
         if (s.entries) |entries| std.heap.page_allocator.destroy(entries);
-        if (s.code) |code| zaza_jit_free(code, arena_bytes);
+        if (s.code) |code| platform.free(code, arena_bytes);
     }
 };
 
@@ -187,7 +185,7 @@ fn compile(s: *Store, e: *Entry, bytes: []const u8, is_thumb: bool) bool {
     b.finish(guard);
     var buffer: target.Code = .{};
     const native = if (leaf.len == 0) &[_]u32{} else buffer.lower(leaf.code[0..leaf.len]) orelse return false;
-    const arena = s.code orelse zaza_jit_alloc(arena_bytes) orelse {
+    const arena = s.code orelse platform.alloc(arena_bytes) orelse {
         s.disabled = true;
         return false;
     };
@@ -199,14 +197,14 @@ fn compile(s: *Store, e: *Entry, bytes: []const u8, is_thumb: bool) bool {
         return false;
     }
     const body = arena + s.used;
-    if (!zaza_jit_publish(body, &b.code, b.len * 4, arena, arena_bytes)) {
+    if (!platform.publish(body, b.code[0..b.len], arena, arena_bytes)) {
         s.disabled = true;
         return false;
     }
     s.used += b.len;
     if (native.len != 0) {
         const leaf_code = arena + s.used;
-        if (!zaza_jit_publish(leaf_code, native.ptr, native.len * 4, arena, arena_bytes)) {
+        if (!platform.publish(leaf_code, native, arena, arena_bytes)) {
             s.disabled = true;
             return false;
         }

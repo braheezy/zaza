@@ -39,12 +39,17 @@ audio clocks stay frozen until an enabled wake interrupt arrives. The host contr
 can combine two rows of the 240 × 160 frame per row of half-block characters.
 To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
 
-ARM64 macOS and Linux builds automatically translate hot ARM sequences in internal
-work RAM. The library owns one lazily allocated code cache per execution thread
-and releases it on thread exit. Its entries are checked against the guest
-pipeline and live code before execution, so a thread can run different consoles
-or restore checkpoints. Hosts that disallow executable mappings and targets
-without a native backend use the interpreter. WebAssembly uses the interpreter.
+On ARM64 macOS and on ARM64 and x86-64 Linux, the library translates hot ARM
+sequences in internal work RAM. Each thread shares one code cache across
+emulators. The library compares entries with the guest pipeline and live code
+before execution, so a thread can run different consoles or restore checkpoints.
+If the host disallows executable mappings or the target lacks a native backend,
+the library uses the interpreter. WebAssembly uses the interpreter.
+
+On Linux, put `defer gba.releaseThreadCache();` in each emulation thread's
+entry function so that the thread frees its cache before it exits. Call it
+only between emulator calls. The next run can allocate a fresh cache.
+On macOS, the library frees the cache automatically at thread exit.
 
 ## Frame audio
 
@@ -231,7 +236,7 @@ through the measured search, including the ROM and warmup.
 
 ## Navigating Pallet Town from the framebuffer
 
-The LeafGreen example loads a battery save outside the player's house, explores
+The [LeafGreen example](../examples/pallet_town.zig) loads a battery save outside the player's house, explores
 movement inputs, and reads the town sign. It expects the English US/Europe
 Rev 1 cartridge and the Pallet Town save used for the overworld benchmark.
 Give it a new screenshot path.

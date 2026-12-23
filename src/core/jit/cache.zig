@@ -10,31 +10,45 @@ pub const max_words = 20;
 // Generated arithmetic sees R0–R14 of the active bank. Its low return word
 // counts internal MUL cycles. The high word carries NZCV after a flag write.
 const Function = *const fn (*[15]u32) callconv(.c) u64;
-extern fn zaza_jit_alloc(usize) ?[*]u32;
-extern fn zaza_jit_free([*]u32, usize) void;
-extern fn zaza_jit_publish([*]u32, [*]const u32, usize, [*]u32, usize) bool;
+const platform = @import("platform.zig");
 extern fn zaza_jit_thread_cache(usize, *const fn (*Cache) callconv(.c) void) ?*Cache;
 
 fn release(cache: *Cache) callconv(.c) void {
     cache.deinit();
 }
 
-// A thread owns its arena until exit. Entries contain no guest pointers and
+// A thread shares its arena across machines. Entries contain no guest pointers and
 // validate the live instruction bytes when switching machines or checkpoints.
 threadlocal var initialized = false;
 threadlocal var local: ?*Cache = null;
 pub fn current() ?*Cache {
     if (!initialized) {
         initialized = true;
-        const code = zaza_jit_alloc(capacity) orelse return null;
-        const cache = zaza_jit_thread_cache(@sizeOf(Cache), release) orelse {
-            zaza_jit_free(code, capacity);
+        const code = platform.alloc(capacity) orelse return null;
+        // Both calloc and anonymous mappings provide zeroed cache tables
+        // without putting a multi-megabyte Cache temporary on the stack.
+        const storage: ?*Cache = if (@import("builtin").os.tag == .macos)
+            zaza_jit_thread_cache(@sizeOf(Cache), release)
+        else
+            @ptrCast(@alignCast(platform.alloc(@sizeOf(Cache))));
+        const cache = storage orelse {
+            platform.free(code, capacity);
             return null;
         };
         cache.code = code;
         local = cache;
     }
     return local;
+}
+
+pub fn releaseThreadCache() void {
+    if (@import("builtin").os.tag != .linux or !@import("target.zig").supported) return;
+    if (local) |cache| {
+        cache.deinit();
+        platform.free(@ptrCast(cache), @sizeOf(Cache));
+    }
+    local = null;
+    initialized = false;
 }
 
 pub const Cache = struct {
@@ -56,12 +70,12 @@ pub const Cache = struct {
     disabled: bool = false,
 
     pub fn init() ?Cache {
-        return .{ .code = zaza_jit_alloc(capacity) orelse return null };
+        return .{ .code = platform.alloc(capacity) orelse return null };
     }
 
     pub fn deinit(c: *Cache) void {
         c.blocks.deinit();
-        zaza_jit_free(c.code, capacity);
+        platform.free(c.code, capacity);
     }
 
     pub noinline fn discover(c: *Cache, bus: anytype, pc: u32, q: [2]u32, slot: usize) void {
@@ -170,7 +184,7 @@ pub const Cache = struct {
             c.used = 0;
         }
         const dest = c.code[c.used..][0..code.len];
-        if (!zaza_jit_publish(dest.ptr, code.ptr, dest.len * 4, c.code, capacity)) {
+        if (!platform.publish(dest.ptr, code, c.code, capacity)) {
             @memset(&c.tags, 0);
             c.disabled = true;
             return null;
@@ -180,6 +194,20 @@ pub const Cache = struct {
         return dest.ptr;
     }
 };
+
+test "Linux JIT shares a thread cache until explicit release and can restart" {
+    if (@import("builtin").os.tag != .linux or !@import("target.zig").supported) return error.SkipZigTest;
+    defer releaseThreadCache();
+    const first = current() orelse return error.CannotMapNativeCode;
+    first.disabled = true;
+    try std.testing.expect(current().? == first);
+    releaseThreadCache();
+    releaseThreadCache();
+    try std.testing.expect(local == null);
+    const fresh = current() orelse return error.CannotMapNativeCode;
+    try std.testing.expect(!fresh.disabled);
+    try std.testing.expectEqual(0, fresh.used);
+}
 
 test "recycling the native arena invalidates published bodies and both Thumb loop tables" {
     if (!@import("target.zig").supported) return error.SkipZigTest;

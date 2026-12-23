@@ -375,7 +375,7 @@ The benchmark binary's code-directory flags were `adhoc,linker-signed`,
 with Hardened Runtime disabled and no entitlements. Zaza allocates executable
 memory with `MAP_JIT`, switches the current thread to write mode to publish
 instructions, restores execute mode and invalidates the instruction cache.
-[Host implementation](../src/core/jit/platform.c)
+[Host implementation](../src/core/jit/macos.c)
 
 A macOS app signed with Hardened Runtime needs the
 `com.apple.security.cs.allow-jit` entitlement for JIT execution. Apple documents support for

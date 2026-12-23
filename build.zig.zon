@@ -48,6 +48,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "examples",
         "test/cputest.zig",
         "test/bench_branches.zig",
         "test/direct_sound_rom.zig",

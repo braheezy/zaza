@@ -19,6 +19,10 @@ pub const Bios = [@import("core/bus.zig").bios_size_bytes]u8;
 const linear_rom_size = 32 * 1024 * 1024;
 pub const max_rom_size = MatrixMemory.rom_size;
 
+/// On Linux, call once on each emulation thread after its last emulator call.
+/// The next run on this thread can allocate a fresh cache.
+pub const releaseThreadCache = @import("core/jit/cache.zig").releaseThreadCache;
+
 pub fn validateRom(rom: []const u8) !void {
     if (rom.len < 8) return error.RomTooShort;
     if (rom.len > linear_rom_size and MatrixMemory.detect(rom) == null)
