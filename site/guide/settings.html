@@ -1,8 +1,32 @@
-<p>Open <strong>Settings</strong> in the library. Choose <strong>Display</strong> to change how games look.</p>
-<h2>Adjust the picture</h2>
-<p>Start with <strong>Apply graphics preset</strong>. Try <strong>Clean pixels</strong> for sharp edges or <strong>Original handheld</strong> for the colors and pixel grid of the original screen.</p>
-<a href="screenshots/display-settings.png"><img src="screenshots/display-settings.png" width="2160" height="1438" alt="Display settings with graphics preset, profile, scaling and filtering options"></a>
-<p>If you see empty space around the picture, try <strong>Fractional</strong> scaling. Choose <strong>Integer</strong> to keep every original pixel the same size. Select <strong>Save Changes</strong> when you’re happy with the picture.</p>
-<h2>Change the volume or speakers</h2>
-<p>Open <strong>Settings → Audio</strong> and adjust the volume. To send sound to headphones or speakers, choose them under <strong>Output device</strong>. That choice applies to all games.</p>
-<p>During play, open the <strong>Audio</strong> menu on Mac or press <kbd>F1</kbd> on Linux for the quick menu.</p>
+<p>Open <strong>Settings</strong> from the library or press <kbd>⌘,</kbd> on Mac or <kbd>Ctrl+,</kbd> on Linux while playing. Choose <strong>Defaults for all games</strong> or <strong>This game</strong>, then select <strong>Save Changes</strong> when you’re done.</p>
+<h2>Display</h2>
+<h3>Colors and screen effects</h3>
+<ul>
+  <li><strong>Apply graphics preset</strong> changes several settings at once. Clean pixels keeps the original colors and crisp edges. Original handheld adds muted colors and a light grid. Backlit SP adds brighter whites, a light grid, and a little sharpening.</li>
+  <li><strong>Display profile</strong> changes colors and contrast. Choose Raw for the game’s original colors, Original GBA for the softer look of a reflective screen, or GBA SP (AGS-101) for a backlit look.</li>
+  <li><strong>LCD pixel grid</strong> darkens the gaps between pixels. Choose Off, Light, or Strong. The grid appears only at whole-number sizes starting at 2×.</li>
+  <li><strong>Sharpness</strong> increases contrast along edges, including text and character outlines. Choose Off, Light, or Strong.</li>
+</ul>
+<h3>Size and motion</h3>
+<ul>
+  <li><strong>Scaling</strong> controls how the picture fits the window. Integer keeps pixels evenly sized. Fractional uses more of the window while keeping the GBA’s 3:2 proportions.</li>
+  <li><strong>Filtering</strong> controls how Zaza enlarges the picture. Nearest neighbor keeps hard pixel edges. Bicubic blends neighboring pixels for a smoother image. MMPX (2×) smooths corners and diagonals using the game’s own colors.</li>
+  <li><strong>Internal resolution</strong> sets how much detail Zaza draws in rotating or zooming backgrounds. Native uses the original resolution. 2× affine backgrounds doubles the detail in each direction on supported layers.</li>
+  <li><strong>Vertical sync (VSync)</strong> times new frames to your screen’s refresh. Turning it off can show frames sooner, but you may see a horizontal split during movement.</li>
+</ul>
+<a href="screenshots/display-settings.png"><img src="screenshots/display-settings.png" width="2160" height="1438" alt="Display settings with graphics preset, profile, scaling, and filtering options"></a>
+<h2>Audio</h2>
+<ul>
+  <li><strong>Output device</strong> sends sound to the speakers or headphones you choose for all games. System default follows your computer’s sound settings.</li>
+  <li><strong>Volume</strong> adjusts how loud the game sounds.</li>
+  <li><strong>Low-pass filter</strong> softens high frequencies during playback. Choose Off, Light, or Strong. Recordings keep the original sound.</li>
+  <li><strong>Mute audio</strong> silences the game without changing the volume setting.</li>
+  <li><strong>Mute channels</strong> silences individual parts of the GBA’s sound mix. Check any of the six channels to mute it. Clear the checkmark to hear it again.</li>
+</ul>
+<h2>Tips</h2>
+<ul>
+  <li><strong>Too much empty space around the game?</strong> Try Fractional scaling. If thin lines look uneven as the screen scrolls, try Bicubic filtering.</li>
+  <li><strong>Want a sharper track in <em>Mario Kart: Super Circuit</em>?</strong> Choose 2× affine backgrounds with Nearest neighbor or Bicubic. Give the game at least 480 × 320 pixels of space. MMPX uses its own scaling.</li>
+  <li><strong>High notes sound harsh through headphones?</strong> Start with the Light low-pass filter. Try Strong if the treble still bothers you.</li>
+  <li><strong>One game is louder than the rest?</strong> Choose This game, then Customize for this game next to Volume. Lower the slider and save. Choose Use default to undo the change.</li>
+</ul>
