@@ -55,9 +55,9 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 | Key | Action |
 | --- | --- |
 | F1 | Open the quick menu |
-| F2 | Cycle through 2×, 4× and normal speed |
+| Ctrl+F or F2 | Cycle through 2×, 4×, and normal speed |
 | F3 | Toggle the FPS counter |
-| F4 | Toggle half speed |
+| Ctrl+J or F4 | Toggle half speed |
 | Ctrl+M | Toggle audio channel meters |
 | [ / ] | Rotate left or right in games with a gyroscope |
 | Grave accent | Start or stop an input recording |
@@ -67,12 +67,17 @@ To measure playback, run `./zig-out/bin/zaza --audio-stats game.gba` and close t
 | Ctrl+1 through 3 | Load a numbered slot |
 | Hold Tab | Play at 4× until you release Tab |
 | Hold Backspace | Rewind. Use Left and Right to select a checkpoint. Release Backspace to resume from it |
-| Space | Pause or resume |
-| F10 | Advance one frame while paused |
-| F5 / F8 | Save or load the quick state |
+| Ctrl+P or Space | Pause or resume |
+| Ctrl+] or F10 | Advance one frame while paused |
+| Ctrl+S or F5 | Quick save |
+| Ctrl+L or F8 | Quick load |
 | F6 | Manage quick, numbered and named states |
 | F7 | Edit cheats |
-| F9 | Return to the library |
+| Ctrl+Shift+L or F9 | Return to the library |
+| Ctrl+, | Open settings |
+| Ctrl+R | Restart the game |
+| Ctrl+. | Stop the game |
+| Ctrl+W | Close the player window |
 
 Press Escape or close the game window to write battery memory. Zaza returns to the library if you started there. A direct launch exits instead. Press Escape in the library to quit. The player opens a fresh library window on return, so the search and selected row reset.
 
@@ -835,7 +840,7 @@ build-mode diagnostics are visible. Embedders retain their own root
 
 ## Local link cable
 
-On Linux, open the game for Player 1. Press Ctrl+L or choose F1 → Local Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.
+On Linux, open the game for Player 1. Choose F1 → Local Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.
 
 With `--audio-stats`, Zaza prints the active frame count, mean and peak emulation time, peak draw time, and number of skipped draws when you leave link play. If a frame runs a full frame period late, Zaza can skip one draw to catch up. Each system still runs every emulated frame and Player 1 still supplies audio.
 

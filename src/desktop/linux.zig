@@ -438,33 +438,43 @@ const App = struct {
                                 continue;
                             },
                         };
-                        if (mods.control and !mods.alt and !mods.shift and physical == .o) {
-                            cmd = .open_rom;
-                            continue;
-                        }
-                        if (mods.control and (physical == .n or physical == .i)) {
-                            cmd = if (physical == .n) .new_player else .import_mgba;
-                            continue;
-                        }
-                        if (mods.control and physical == .l) {
-                            cmd = .link;
-                            continue;
-                        }
-                        if (mods.control and physical == .v) {
-                            cmd = .movie;
-                            continue;
-                        }
-                        if (mods.control and !mods.shift and !mods.alt and physical == .t and app.motion_pad.face.kind != .none) {
-                            app.motion_pad.toggle();
-                            continue;
-                        }
-                        if (mods.control and physical == .m) {
-                            app.meters = !app.meters;
-                            continue;
-                        }
-                        if (mods.control and (physical == .one or physical == .two or physical == .three)) {
-                            app.slot = if (physical == .one) 1 else if (physical == .two) 2 else 3;
-                            cmd = if (mods.shift) .save_state else .load_state;
+                        // Match the Mac player’s Command shortcuts before handling bare GBA keys.
+                        if (mods.control and !mods.alt and !mods.super) shortcut: {
+                            switch (physical) {
+                                .l => {
+                                    app.slot = 0;
+                                    cmd = if (mods.shift) .library else .load_state;
+                                    continue;
+                                },
+                                .one, .two, .three => {
+                                    app.slot = if (physical == .one) 1 else if (physical == .two) 2 else 3;
+                                    cmd = if (mods.shift) .save_state else .load_state;
+                                    continue;
+                                },
+                                else => {},
+                            }
+                            if (mods.shift) break :shortcut;
+                            switch (physical) {
+                                .w => return,
+                                .comma => cmd = .settings,
+                                .o => cmd = .open_rom,
+                                .n => cmd = .new_player,
+                                .p => cmd = .toggle_pause,
+                                .s => {
+                                    app.slot = 0;
+                                    cmd = .save_state;
+                                },
+                                .r => cmd = .restart_game,
+                                .period => cmd = .stop_game,
+                                .f => session.speed = session.speed.cycleFastForward(),
+                                .j => session.speed = if (session.speed == .half) .normal else .half,
+                                .right_bracket => step = app.paused,
+                                .i => cmd = .import_mgba,
+                                .v => cmd = .movie,
+                                .t => if (app.motion_pad.face.kind != .none) app.motion_pad.toggle() else break :shortcut,
+                                .m => app.meters = !app.meters,
+                                else => break :shortcut,
+                            }
                             continue;
                         }
                     }
