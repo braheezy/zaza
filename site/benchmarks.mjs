@@ -85,6 +85,11 @@ function update() {
   page = 0;
   count.textContent = matches.length + " of " + games.length + " ROMs";
   empty.hidden = matches.length !== 0;
+  const logSum = matches.reduce((sum, game) => sum + Math.log1p(game.values[4]), 0);
+  const ratio = Math.exp(logSum / matches.length);
+  document.querySelector("#ratio").textContent = matches.length
+    ? `Zaza vs mGBA · Geometric mean ${ratio.toFixed(3)}× (${percent.format(ratio - 1)})`
+    : "";
   const averages = Array.from(means, (_, i) => {
     const scores = matches.map(game => game.values[i + 1]).filter(value => value !== null);
     return scores.length ? scores.reduce((sum, value) => sum + value, 0) / scores.length : 0;

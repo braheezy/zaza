@@ -21,6 +21,7 @@ h2 { font-size: .9rem; margin: 1.2rem 0 .5rem }
 .track i { display: block; height: .52rem; background: var(--zaza) }
 .means > div:nth-child(2) i { background: var(--mgba) }
 .means > div:last-child i { background: var(--nano) }
+#ratio { margin: .5rem 0; font-size: .87rem }
 .tools { flex-wrap: wrap; padding: .7rem 0; color: var(--muted) }
 input, select { min-width: 0; font: inherit; border: 1px solid var(--border); padding: .53rem .75rem; border-radius: 6px }
 input { flex: 1; max-width: 27rem }

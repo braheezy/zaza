@@ -27,7 +27,7 @@
   <details>
     <summary>How we tested</summary>
     <p>Each emulator booted through emibios 0.2.2 and ran 3,000 frames without saved progress, input or a frame limit. We divided 3,000 by the median time of three runs, including process startup and shutdown. Higher FPS means faster emulation during boot and title sequences. Gameplay can differ.</p>
-    <p>We counted 987 distinct ROMs across 990 entries. Three repeated entries reused cached scores. The bars show mean FPS across the current selection, excluding failed runs. NanoBoyAdvance failed on Game Boy Advance Video – Shrek. The last column shows how much faster or slower Zaza ran relative to mGBA.</p>
+    <p>We counted 987 distinct ROMs across 990 entries. Three repeated entries reused cached scores. We calculate the geometric mean of the Zaza/mGBA FPS ratios, giving each matching ROM equal weight. The bars show arithmetic mean FPS across the current selection, excluding failed runs. NanoBoyAdvance failed on Game Boy Advance Video – Shrek. The last column shows how much faster or slower Zaza ran relative to mGBA.</p>
   </details>
   <h2>Average FPS for matching games</h2>
   <div class="means" aria-label="Average FPS for matching games">
@@ -35,6 +35,7 @@
     <div><span>mGBA</span><strong></strong><div class="track"><i></i></div></div>
     <div><span>NanoBoyAdvance</span><strong></strong><div class="track"><i></i></div></div>
   </div>
+  <p id="ratio"></p>
   <div class="tools">
     <input id="search" type="search" placeholder="Find a game" aria-label="Find a game" autocomplete="off">
     <select id="filter" aria-label="Filter results">
