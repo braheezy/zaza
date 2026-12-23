@@ -13,17 +13,15 @@ h1 { font-size: 2rem; margin-bottom: .35rem }
 details { margin-top: .4rem }
 summary { cursor: pointer; color: var(--accent); width: fit-content }
 details p { max-width: 78ch; margin: .6rem 0 0 }
-#memory { border-bottom: 1px solid var(--border); padding-bottom: 1rem }
-#memory p { font-size: .87rem; margin: .4rem 0 }
-h2 { font-size: .9rem; margin: 1.2rem 0 .5rem }
-.means { display: grid; grid-template-columns: repeat(3,1fr); gap: 2rem; margin: 0 0 1.1rem }
-.means > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .3rem; font-size: .88rem }
-.means strong { font-size: 1.1rem }
-.track { flex-basis: 100%; background: var(--control); border-radius: 3px; overflow: hidden }
-.track i { display: block; height: .52rem; background: var(--zaza) }
-.means > div:nth-child(2) i { background: var(--mgba) }
-.means > div:last-child i { background: var(--nano) }
-#ratio { margin: .5rem 0; font-size: .87rem }
+.charts { display: grid; grid-template-columns: 3fr 2fr; gap: 2rem; margin: 1.1rem 0 .6rem }
+h2 { font-size: .9rem; margin: 0 0 .55rem }
+.bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1rem }
+.bars > div { display: grid; gap: .25rem; font-size: .83rem; color: var(--muted) }
+.bars strong { font-size: 1rem; color: var(--text, CanvasText) }
+.track { background: var(--control); border-radius: 3px; overflow: hidden }
+.track i { display: block; height: .5rem; background: var(--zaza) }
+.bars > div:nth-child(2) i { background: var(--mgba) }
+.bars > div:nth-child(3) i { background: var(--nano) }
 .tools { flex-wrap: wrap; padding: .7rem 0; color: var(--muted) }
 input, select { min-width: 0; font: inherit; border: 1px solid var(--border); padding: .53rem .75rem; border-radius: 6px }
 input { flex: 1; max-width: 27rem }
@@ -56,18 +54,18 @@ td i::after { height: 100%; width: var(--size); left: 50%; background: var(--zaz
 @media (max-width: 950px) {
   .long { display: none }
   .short { display: inline }
-  .means { gap: .9rem }
-  .means > div { flex-direction: column; justify-content: flex-start; align-items: stretch }
-  .track { flex-basis: auto }
+  .charts { gap: 1rem }
+  .bars { gap: .5rem }
 }
 @media (max-width: 720px) {
   main { padding-top: 1.4rem }
   h1 { font-size: 1.65rem }
   .intro { display: block }
   .intro a { display: inline-block; margin-top: .4rem }
-  .means { display: flex; flex-direction: column; gap: .45rem; margin: 0 0 .5rem }
-  .means > div { display: grid; grid-template-columns: 8.4rem 1fr 5.6rem; align-items: center; font-size: .8rem }
-  .means strong { grid-column: 3; text-align: right; font-size: .87rem }
+  .charts { grid-template-columns: 1fr }
+  .bars { grid-auto-flow: row; gap: .4rem }
+  .bars > div { display: grid; grid-template-columns: 8.4rem 1fr 5.6rem; align-items: center; font-size: .8rem }
+  .bars strong { grid-column: 3; text-align: right; font-size: .87rem }
   .track { grid-area: 1 / 2 }
   .tools { gap: .45rem }
   input { flex-basis: 100%; max-width: none }

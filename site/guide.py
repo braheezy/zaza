@@ -40,7 +40,11 @@ def benchmarks():
     if len(peaks) != 30:
         raise ValueError("Expected 30 paired memory samples")
     zaza, mgba = (mean(values) / 2**20 for values in zip(*peaks.values()))
-    summary = f"Zaza <strong>{zaza:.2f} MiB</strong> · mGBA <strong>{mgba:.2f} MiB</strong>"
+    summary = "".join(
+        f'<div><span>{name}</span><strong>{value:.2f} MiB</strong>'
+        f'<div class="track"><i style="width:{value / max(zaza, mgba):.2%}"></i></div></div>'
+        for name, value in (("Zaza", zaza), ("mGBA", mgba))
+    )
     return read("benchmarks.html").replace("<!-- memory -->", summary).replace("<!-- results -->", data)
 
 
