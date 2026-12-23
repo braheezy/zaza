@@ -29,6 +29,47 @@ driver and a Wayland or X11 session.
 
 [Report a bug](https://github.com/braheezy/zaza/issues/new)
 
+## Features
+
+### libzaza
+
+[Embed the GBA core in Zig](https://braheezy.github.io/zaza/libzaza.html) or browse the [SDL3 example](examples/sdl3/). Your app controls timing, input, rendering, audio playback, and storage.
+
+- Independent emulator instances with no window or audio device required
+- ARM and Thumb interpreter, plus native JIT on Apple silicon, Linux ARM64, and Linux x86-64
+- ROM loading from memory, including 64 MiB Matrix cartridges
+- Bundled replacement BIOS, optional external BIOS, and skippable startup screen
+- Frame-by-frame execution with a GBA button mask and timing constants
+- 240 × 160 RGB frames and optional 32,768 Hz stereo PCM audio
+- Automatic detection of SRAM, Flash, and EEPROM saves, with battery save file helpers
+- In-memory checkpoints, save state serialization, and file I/O
+- Cartridge clock, rumble, tilt, gyroscope, and sunlight sensors with manual overrides
+- Battle Chip Gate, Progress Chip Gate, and Beast Link Gate
+- Link cable emulation for two to four players and multiboot guests
+- Instruction stepping, address hooks, work RAM inspection, and audio capture
+- [WebAssembly build and JavaScript API](https://braheezy.github.io/zaza/webassembly.html)
+
+### Desktop player
+
+- Drag and drop, background library scans, search, favorites, play history, and playtime tracking
+- Load games directly from ZIP, RAR, and 7z archives
+- Offline ROM hack matching and stackable IPS, UPS, BPS, and xdelta patches
+- Multiple player windows and local link cable multiplayer
+- Pause, restart, frame advance, half speed, fast-forward, and rewind
+- One-frame run-ahead to reduce input lag
+- Automatic battery saves, quick saves, named states, and session resume
+- Portable backups and experimental import of mGBA 0.10.x save states
+- Remappable keyboard and controller input, turbo buttons, and a controller quick menu
+- Controller motion and rumble, on-screen tilt and gyro controls, sunlight slider, and chip picker
+- Cheat editor for CodeBreaker, GameShark, and Action Replay codes
+- Global and per-game settings, including BIOS, save hardware, and cartridge accessories
+- Raw, original GBA, and backlit SP colors, LCD grid, sharpening, and 2× affine backgrounds
+- Integer or fractional scaling, nearest neighbor, bicubic, and MMPX filters, and VSync
+- Volume, mute, output device selection, low-pass filter, and channel meters
+- Fullscreen, always on top, pause on focus loss, FPS counter, and custom themes
+- Original and processed PNG screenshots, plus QuickTime video recording
+- Input recording, shareable replays, and a rolling 30-second capture for bug reports
+
 ## Build from source
 
 ```
