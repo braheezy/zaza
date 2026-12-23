@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Benchmark GBA ROMs against mGBA, a Zaza baseline or named headless runners."""
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, closing
 import csv
 import fcntl
 import hashlib
@@ -10,10 +12,12 @@ from pathlib import Path
 import random
 import re
 import shutil
+import sqlite3
 from statistics import geometric_mean, median
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,45 +141,137 @@ def measure(argv, cwd, commands=b"", *, env=None):
         return out.read().decode().splitlines(), elapsed
 
 
-def benchmark(rom, frames, bios, binaries, *, cold_boot=False):
+def run_trial(rom, frames, bios, name, binary, cold_boot):
+    with tempfile.TemporaryDirectory() as cwd:
+        env = dict(os.environ, XDG_CONFIG_HOME=cwd)
+        # Avoid picking up a player's saves or the previous runner's files.
+        game = Path(cwd) / "game.gba"
+        shutil.copyfile(rom, game)
+        if name in ("Zaza", "baseline"):
+            boot = ["--boot"] if cold_boot else []
+            output, elapsed = measure([binary, "--bios", bios, *boot, "session", game], cwd,
+                                      f"step {frames} none\nquit\n".encode(), env=env)
+            if output != [f"ok {frames}"]:
+                raise ValueError(f"Unexpected session reply: {output}")
+        elif name == "mGBA":
+            output, elapsed = measure([binary, "-P", "-F", str(frames),
+                                       "-s", "0", "-C", f"skipBios={int(not cold_boot)}", "-C", "audioSync=0",
+                                       "-C", "videoSync=0", "-C", "idleOptimization=detect",
+                                       "-C", "useBios=1", "-b", bios, game], cwd, env=env)
+            row, = csv.DictReader(output)
+            if int(row.get("frames") or 0) != frames or row["renderer"] != "software":
+                raise ValueError(f"Unexpected mGBA result: {row}")
+        else:
+            output, elapsed = measure([binary, bios, game, str(frames)], cwd, env=env)
+            if not output or output[-1] != f"ok {frames}":
+                raise ValueError(f"Unexpected {name} reply: {output}")
+        return elapsed
+
+
+def benchmark(rom, frames, bios, binaries, *, cold_boot, stop, prefix):
     results = {name: [] for name in binaries}
     for trial in range(3):
         order = list(results)
         if trial % 2:
             order.reverse()
         for name in order:
-            with tempfile.TemporaryDirectory() as cwd:
-                env = dict(os.environ, XDG_CONFIG_HOME=cwd)
-                # Avoid picking up a player's saves or the previous runner's files.
-                game = Path(cwd) / "game.gba"
-                shutil.copyfile(rom, game)
-                if name in ("Zaza", "baseline"):
-                    boot = ["--boot"] if cold_boot else []
-                    output, elapsed = measure([binaries[name], "--bios", bios, *boot, "session", game], cwd,
-                                              f"step {frames} none\nquit\n".encode(), env=env)
-                    if output != [f"ok {frames}"]:
-                        raise ValueError(f"Unexpected session reply: {output}")
-                elif name == "mGBA":
-                    output, elapsed = measure([binaries[name], "-P", "-F", str(frames),
-                                               "-s", "0", "-C", f"skipBios={int(not cold_boot)}", "-C", "audioSync=0",
-                                               "-C", "videoSync=0", "-C", "idleOptimization=detect",
-                                               "-C", "useBios=1", "-b", bios, game], cwd, env=env)
-                    row, = csv.DictReader(output)
-                    if int(row["frames"]) != frames or row["renderer"] != "software":
-                        raise ValueError(f"Unexpected mGBA result: {row}")
-                else:
-                    output, elapsed = measure([binaries[name], bios, game, str(frames)], cwd, env=env)
-                    if not output or output[-1] != f"ok {frames}":
-                        raise ValueError(f"Unexpected {name} reply: {output}")
-                results[name].append(elapsed)
-                print(f"  Run {trial + 1}/3 · {name} {elapsed:.3f} s", file=sys.stderr, flush=True)
+            if stop.is_set():
+                return {}
+            try:
+                elapsed = run_trial(rom, frames, bios, name, binaries[name], cold_boot)
+            except (subprocess.CalledProcessError, ValueError, KeyError, csv.Error) as error:
+                reason = f"exit status {error.returncode}" if isinstance(error, subprocess.CalledProcessError) else error
+                print(f"  FAILED · {name} · {rom.name} · {reason}", file=sys.stderr, flush=True)
+                # Discard incomplete samples and skip this runner for the remaining trials.
+                del results[name]
+                continue
+            results[name].append(elapsed)
+            print(f"  {prefix}Run {trial + 1}/3 · {name} {elapsed:.3f} s", file=sys.stderr, flush=True)
     return {name: frames / median(times) for name, times in results.items()}
 
 
-def main():
+def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fresh, jobs):
+    # The CSV reports this selection. A separate checkpoint survives redirection,
+    # interruptions and changes to the selection or its order.
+    path = path.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = path.with_suffix(path.suffix + ".sqlite3")
+    config = json.dumps([cold_boot, frames, rom_digest(bios),
+                         [(name, rom_digest(binary)) for name, binary in binaries.items()]])
+    report = stack.enter_context(path.open("a+", encoding="utf-8", newline=""))
+    try:
+        fcntl.flock(report, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError(f"another benchmark is using {path}") from None
+    if path.stat().st_size and (not checkpoint.exists() or not checkpoint.stat().st_size):
+        raise ValueError(f"{path} already exists without a checkpoint; choose another --results path")
+    db = stack.enter_context(closing(sqlite3.connect(checkpoint)))
+    db.execute("CREATE TABLE IF NOT EXISTS scores (config TEXT, rom TEXT, fps TEXT, "
+               "PRIMARY KEY(config, rom))")
+    report.seek(0)
+    report.truncate()
+    print(f"Saving results to {path}", file=sys.stderr)
+    streams = [report]
+    if cold_boot and not os.path.samestat(os.fstat(report.fileno()), os.fstat(sys.stdout.fileno())):
+        streams.append(sys.stdout)
+    writers = [(csv.writer(stream), stream) for stream in streams]
+
+    def emit(row):
+        for writer, stream in writers:
+            writer.writerow(row)
+            stream.flush()
+
+    emit(["rom", *binaries])
+    pool = stack.enter_context(ThreadPoolExecutor(max_workers=jobs))
+    stop = Event()
+    stack.callback(stop.set)  # Stop before the executor waits for workers on Ctrl-C.
+    active = {}
+
+    def finish_one():
+        done, _ = wait(active, return_when=FIRST_COMPLETED)
+        for future in done:
+            rom, key, fps = active.pop(future)
+            fps.update(future.result())
+            with db:
+                db.execute("INSERT OR REPLACE INTO scores VALUES (?, ?, ?)", (*key, json.dumps(fps)))
+            yield rom, fps
+
+    def scores():
+        for index, rom in enumerate(roms, 1):
+            key = (config, rom_digest(rom))
+            # A duplicate image must see the first copy's committed scores.
+            while any(k == key for _, k, _ in active.values()):
+                yield from finish_one()
+            saved = None if fresh else db.execute(
+                "SELECT fps FROM scores WHERE config=? AND rom=?", key).fetchone()
+            fps = json.loads(saved[0]) if saved else {}
+            pending = {name: binary for name, binary in binaries.items() if name not in fps}
+            label = " (saved)" if not pending else ""
+            progress = f"[{index}/{len(roms)}]"
+            print(f"{progress} {rom.name} · {frames:,} frames{label}", file=sys.stderr, flush=True)
+            if not pending:
+                yield rom, fps
+                continue
+            future = pool.submit(benchmark, rom, frames, bios, pending, cold_boot=cold_boot,
+                                 stop=stop, prefix=progress + " " if jobs > 1 else "")
+            active[future] = (rom, key, fps)
+            if len(active) == jobs:
+                yield from finish_one()
+        while active:
+            yield from finish_one()
+
+    for rom, fps in scores():
+        emit([rom.stem, *(f"{fps[name]:.2f}" if name in fps else "FAILED" for name in binaries)])
+        if len(fps) == len(binaries):
+            yield rom, fps
+
+
+def main(stack):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roms", nargs="*", metavar="PATH", type=Path,
                         help="ROM paths or directories to search recursively for .gba files")
+    parser.add_argument("-j", "--jobs", type=int, default=1, metavar="N",
+                        help="benchmark up to N ROMs concurrently (default: 1)")
     parser.add_argument("--count", type=int, metavar="N", help="benchmark at most N ROMs")
     parser.add_argument("--random", action="store_true", help="sample ROMs in random order without replacement")
     ranking = parser.add_mutually_exclusive_group()
@@ -183,7 +279,7 @@ def main():
                          help="benchmark up to N snapshot losses with the lowest Zaza/mGBA ratios")
     ranking.add_argument("--fastest", type=int, metavar="N",
                          help="benchmark up to N snapshot losses with the highest Zaza/mGBA ratios")
-    parser.add_argument("--record", action="store_true", help="skip recorded wins and record new wins against mGBA")
+    parser.add_argument("--record", action="store_true", help="also track historical winners in the default mGBA comparison")
     parser.add_argument("--rom-list", type=Path, metavar="FILE",
                         help="read one ROM path per line, relative to FILE")
     parser.add_argument("--frames", type=int, default=3000,
@@ -191,6 +287,9 @@ def main():
     parser.add_argument("--baseline", type=Path, help="compare against an existing zaza-cli build")
     parser.add_argument("--zaza", type=Path, help="measure this zaza-cli executable")
     parser.add_argument("--bios", type=Path, help="use the same BIOS image in every emulator")
+    parser.add_argument("--results", type=Path, metavar="CSV",
+                        help="save and resume CSV comparisons (--all defaults to zig-out/bench/results.csv)")
+    parser.add_argument("--fresh", action="store_true", help="remeasure and replace saved timings")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all", action="store_true", help="cold-boot all built-in emulators and print CSV")
     selection.add_argument("--emulators", metavar="LIST",
@@ -199,6 +298,8 @@ def main():
                            help="cold-boot comparison with Zaza, repeat for each runner (mGBA uses mgba-perf)")
     parser.add_argument("--plain", action="store_true", help="print plain output even in an interactive terminal")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     runners = {}
     if args.all:
         runners = RUNNERS.copy()
@@ -218,8 +319,8 @@ def main():
                 parser.error("expected a unique --emulator NAME=PATH")
             runners[name] = Path(path).expanduser().resolve()
     if runners:
-        if args.baseline or args.record:
-            parser.error("emulator selection cannot be combined with --baseline or --record")
+        if args.baseline:
+            parser.error("emulator selection cannot be combined with --baseline")
         if args.zaza and "Zaza" not in runners:
             parser.error("--zaza requires Zaza in --emulators")
         for name, runner in runners.items():
@@ -242,8 +343,8 @@ def main():
             parser.error(f"{option} must be positive")
         if args.count is not None or args.random:
             parser.error(f"{option} cannot be combined with --count or --random")
-    if args.record and args.baseline:
-        parser.error("--record requires an mGBA comparison")
+    if args.record and (args.baseline or args.fresh):
+        parser.error("--record cannot be combined with --baseline or --fresh")
     roms = []
     if args.rom_list is not None:
         rom_list = args.rom_list.expanduser().resolve()
@@ -274,7 +375,7 @@ def main():
     if args.random:
         roms = list(dict.fromkeys(rom.resolve() for rom in roms))
     digests = {}
-    if not args.baseline and not runners and (args.record or args.random or ranked_limit is not None):
+    if not args.baseline and not runners and not args.fresh and (args.record or args.random or ranked_limit is not None):
         try:
             wins = recorded_wins()
             if wins or args.record:
@@ -312,13 +413,14 @@ def main():
         bios, = bundled
 
     if runners:
-        writer = csv.writer(sys.stdout)
-        writer.writerow(["rom", *binaries])
-        for rom in roms:
-            print(rom.name, file=sys.stderr, flush=True)
-            fps = benchmark(rom, frames, bios, binaries, cold_boot=True)
-            writer.writerow([rom.stem, *(f"{fps[name]:.2f}" for name in binaries)])
-            sys.stdout.flush()
+        filename = "results.csv" if args.all else "comparison.csv"
+    else:
+        filename = "baseline.csv" if args.baseline else "mgba.csv"
+    path = args.results or ROOT / "zig-out/bench" / filename
+    results = comparison_results(stack, path, roms, frames, bios, binaries, bool(runners), args.fresh, args.jobs)
+    if runners:
+        for _ in results:
+            pass
         return
 
     glow = None if args.plain else interactive_glow()
@@ -326,19 +428,16 @@ def main():
     table = [f"| ROM title | Zaza FPS | {reference} FPS | Zaza / {reference} |",
              "| --- | ---: | ---: | ---: |"]
     rows = []
-    for index, rom in enumerate(roms, 1):
-        print(f"[{index}/{len(roms)}] {rom.name} · {frames:,} frames per run", file=sys.stderr, flush=True)
-        resolved_rom = rom.resolve(strict=True)
-        fps = benchmark(resolved_rom, frames, bios, binaries)
+    for rom, fps in results:
         if args.record and fps["Zaza"] > fps["mGBA"]:
-            try:
-                record_win(rom, digests[rom], frames, fps)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                parser.error(f"cannot write benchmark win to {WIN_RECORD}: {error}")
+            record_win(rom, digests[rom], frames, fps)
         title = markdown_label(rom.stem) if glow else " ".join(rom.stem.splitlines()).replace("|", r"\|")
         ratio = fps["Zaza"] / fps[reference]
         row = f"| {title} | {fps['Zaza']:,.1f} | {fps[reference]:,.1f} | {ratio:.2f}× |"
         rows.append((ratio, row))
+    if not rows:
+        print("No complete comparisons. See the CSV for runner failures.", file=sys.stderr)
+        return
     table.extend(row for _, row in sorted(rows, key=lambda result: result[0]))
     markdown = "\n".join(table) + "\n"
     rendered_table = markdown
@@ -363,4 +462,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        with ExitStack() as stack:
+            main(stack)
+    except KeyboardInterrupt:
+        sys.exit("Interrupted. Run the same command again to reuse completed games.")
+    except (ValueError, OSError, sqlite3.Error) as error:
+        sys.exit(str(error))

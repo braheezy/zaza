@@ -159,6 +159,29 @@ The task refreshes `zig-out/bench/missing.txt`, its North American subset
 `missing-na.txt`, and `available-roms.txt` for `--rom-list`. The benchmark list
 uses one loose cartridge per title, preferring USA releases.
 
+## Saving and resuming benchmarks
+
+Use `python3 scripts/bench.py --all --jobs 2 ~/Games/gba` to run two ROMs
+at once. The default is one. Each worker runs its emulators sequentially.
+Rows are written as results become available. Changing the worker count
+reuses saved scores. For comparable timing conditions, keep the worker
+count fixed or use `--fresh` when changing it.
+
+Every mode saves each completed ROM, including losses. Rerun the same command
+after an interruption. Saved scores appear in the report without repeating
+trials. The interrupted game restarts.
+If a runner exits unsuccessfully or returns invalid output, its CSV cell
+reads `FAILED`. The other runners continue. Rerunning retries failed cells
+and reuses successful scores. Only complete pairs enter the summary. Reuse requires identical ROM, BIOS and
+runner contents, runner order, boot mode and frame count. Use `--fresh` to
+replace timings for the selection.
+
+Reports live in `zig-out/bench/`. The default filenames are `results.csv`
+for `--all`, `comparison.csv` for named runners, `baseline.csv` for a baseline
+and `mgba.csv` for the default comparison. Each run regenerates the CSV for
+its selection. Keep the adjacent `.csv.sqlite3` checkpoint to resume. Use
+`--results PATH` for a separate report and checkpoint. No redirection needed.
+
 ## Benchmark multiple emulators
 
 Use the upstream source releases for mGBA 0.10.5 and NanoBoyAdvance
@@ -228,8 +251,8 @@ random sampling, and benchmarks each remaining ROM image once. It appends a
 win to the checkout's local `.bench-wins.jsonl` when Zaza's median-based FPS
 strictly exceeds mGBA's. SHA-256 also recognizes renamed copies. Random mGBA
 comparisons skip recorded winners even without `--record`. Use explicit ROM
-paths without `--record`, `--random`, `--slowest` or `--fastest` to remeasure recorded
-winners. The record accumulates
+paths without `--record`, `--random`, `--slowest` or `--fastest` to include recorded
+winners. Use `--fresh` to remeasure them. The record accumulates
 wins across builds and benchmark settings. Move it aside to start a fresh
 pass under a single configuration. Comparisons using `--baseline` do not use
 the record.

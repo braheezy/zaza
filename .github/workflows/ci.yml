@@ -7,10 +7,15 @@ on:
       - build.zig
       - build.zig.zon
       - "patches/**"
-      # The unit suite embeds this ROM. Other test/ tools run separately.
+      - .github/workflows/ci.yml
+      - .github/scripts/accuracy.sh
+      - test/accuracy.py
+      - test/cputest.zig
       - test/direct_sound_rom.zig
       # Pages and distribution files copied into build outputs.
       - "site/**"
+      - scripts/bench/licensed-games.txt
+      - scripts/bench/regions.tsv
       - LICENSE
       - NOTICE
       - THIRD_PARTY_NOTICES
@@ -62,15 +67,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends rpm cpio desktop-file-utils
           bash .github/scripts/package-linux.sh zig-out v0.0.0-ci "$RUNNER_TEMP/dist"
 
+      # The mGBA suite builds with devkitARM in Docker.
+      - name: Measure external GBA test suites
+        if: matrix.runner == 'ubuntu-24.04'
+        run: bash .github/scripts/accuracy.sh
+
       - name: Build Pages site and WebAssembly player
-        if: runner.os == 'macOS'
+        if: matrix.runner == 'ubuntu-24.04'
         run: sh site/build.sh
 
       - name: Run unit and differential tests
         run: zig build test --summary all
 
       - name: Package GitHub Pages
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: matrix.runner == 'ubuntu-24.04' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: zig-out/pages/web

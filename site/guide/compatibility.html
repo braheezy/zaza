@@ -1,0 +1,70 @@
+<p>The boot test runs each game for about 50 seconds. A pass means Zaza ran 3,000 frames. Gameplay and graphics can still have issues.</p>
+<div id="game-tools" hidden>
+  <input id="game-search" type="search" placeholder="Find a game" aria-label="Find a game" autocomplete="off">
+  <select id="game-filter" aria-label="Boot test result">
+    <option value="">All games</option>
+    <option>Passed</option>
+    <option>Untested</option>
+    <option>Failed</option>
+  </select>
+  <nav id="letters" aria-label="Jump to a letter"></nav>
+</div>
+<output id="matches" for="game-search game-filter"></output>
+<table id="startup">
+  <thead><tr><th>Game</th><th>Boot test</th></tr></thead>
+  <tbody><!-- startup rows --></tbody>
+</table>
+<p class="catalog-source">Game list adapted from <a href="https://en.wikipedia.org/w/index.php?title=List_of_Game_Boy_Advance_games&amp;oldid=1392226376">Wikipedia contributors</a> under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+<script>
+  const tools = document.querySelector("#game-tools");
+  const search = document.querySelector("#game-search");
+  const filter = document.querySelector("#game-filter");
+  const table = document.querySelector("#startup");
+  const matches = document.querySelector("#matches");
+  const normalize = text => text.normalize("NFD").toLowerCase().replace(/[\u0300-\u036f]/g, "")
+    .replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const games = [...table.tBodies[0].rows].map(row => ({
+    row, name: normalize(row.cells[0].textContent + " " + (row.dataset.aliases || "")),
+    result: row.cells[1].textContent,
+  }));
+  const alphabet = document.querySelector("#letters");
+  const letters = new Map();
+  for (const {row} of games) {
+    const letter = row.dataset.letter;
+    if (letters.has(letter)) continue;
+    const link = document.createElement("a");
+    link.href = "#" + row.id;
+    link.textContent = letter === "0" ? "#" : letter;
+    alphabet.append(link);
+    letters.set(letter, link);
+  }
+  for (const option of [...filter.options].slice(1)) {
+    option.disabled = !games.some(game => game.result === option.value);
+  }
+  function filterGames() {
+    const terms = normalize(search.value).split(" ");
+    const visible = new Set();
+    let count = 0;
+    for (const {row, name, result} of games) {
+      const group = row.dataset.letter;
+      const show = (!filter.value || result === filter.value) && terms.every(term => name.includes(term));
+      if (row.hidden === show) row.hidden = !show;
+      if (show) {
+        if (!visible.has(group)) letters.get(group).href = "#" + row.id;
+        visible.add(group);
+        count++;
+      }
+    }
+    alphabet.hidden = count < 30;
+    for (const [id, link] of letters) link.hidden = !visible.has(id);
+    matches.textContent = count ? count.toLocaleString("en-US") + (count === 1 ? " game" : " games") : "No matching games";
+    table.hidden = !count;
+  }
+  tools.hidden = false;
+  tools.addEventListener("input", () => {
+    if (tools.getBoundingClientRect().top <= document.querySelector("header").offsetHeight + 2)
+      tools.scrollIntoView();
+    filterGames();
+  });
+  filterGames();
+</script>

@@ -1,0 +1,22 @@
+{
+  "SingleStepTests": [
+    2200000,
+    2250000
+  ],
+  "mGBA": [
+    6993,
+    6998
+  ],
+  "gba-tests": [
+    12,
+    13
+  ],
+  "FuzzARM": [
+    5,
+    5
+  ],
+  "Armwrestler": [
+    8,
+    8
+  ]
+}
