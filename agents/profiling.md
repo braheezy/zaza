@@ -382,6 +382,38 @@ The shared core identifies the cartridge at initialization and dispatches to its
 
 To add a profile, start with a reproducible replay and a guest-PC profile. Identify a block from the guest instructions, implement its register and cycle effects, and compare it with timed single steps across device deadlines. Measure an uninstrumented release build against the preceding build on the target scene and an unrelated control. Use the same input for framebuffer, audio and state comparisons. [Advance Wars 2 replay](replays/aw2-cleanup.input)
 
+## Profile a group of slow openings on macOS
+
+Start with a fresh comparison on the current build. Site scores can span builds.
+Keep exploratory reports separate from the published table.
+
+```bash
+python3 scripts/bench.py --emulators zaza,mgba --slowest 40 ~/Games/gba --results zig-out/bench/probe.csv
+python3 scripts/bench-profile.py --report zig-out/bench/probe.csv --count 16
+```
+
+The profiler selects local losses by extra time for the same frame count,
+using `1 / Zaza FPS - 1 / mGBA FPS`. This favors openings where removing a
+bottleneck could save the most time. Without `--report` it uses the site CSV.
+Pass `--rom-list FILE` to repeat a fixed group. Use the same `--frames` and
+`--zaza` as the comparison. Each profile runs a separate cold boot under
+macOS `sample` for up to 30 seconds. Keep profiles out of timed comparisons.
+
+The default output directory is `.zig-cache/bench/profiles`. Keep `panel.txt`
+for before-and-after runs. In `shares.csv`, each column after the first three
+is one ROM. Each value is the percentage of main-thread samples in that
+function at the top of the stack. The mean weights each ROM equally. The
+next column counts openings where that function reached 5%. macOS omits
+symbols with fewer than five samples, so small shares can appear as zero.
+Inspect the numbered raw profiles to distinguish callers and specializations.
+
+Before changing a shared runner, check which guest instructions account for
+the samples in multiple ROMs. The same function can handle unrelated loops.
+Keep a few unprofiled titles that use the same operation for validation, plus
+unrelated controls. Compare alternating uninstrumented runs, final images,
+and complete audio. Check the smallest instruction and cycle budgets against
+timed steps, including cases that must fall back.
+
 ## Profile a scene
 
 Use the same starting battery save, BIOS, input schedule and frame range on

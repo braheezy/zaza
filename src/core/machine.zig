@@ -4985,6 +4985,37 @@ test "ROM ARM transfer spans preserve cartridge byte and VRAM pixel timing" {
     }
 }
 
+test "IWRAM ARM block transfers copy consecutive registers across the VRAM bank boundary" {
+    const std = @import("std");
+    const entry = Bus.iwram_base + 0x200;
+    for ([_]u32{ 0x1f, 0x11 }) |mode| {
+        var initial: Machine = undefined;
+        initial.initCartridge(&.{});
+        initial.cpu.cpsr = mode;
+        initial.cpu.registers[0] = Bus.ewram_base + 1;
+        initial.cpu.registers[1] = Bus.vram_base + 0xfff2;
+        initial.bus.writeData(u32, entry, 0xe8b0_07f8); // LDMIA r0!, {r3-r10}
+        initial.bus.writeData(u32, entry + 4, 0xe8a1_07f8); // STMIA r1!, {r3-r10}
+        for (0..32) |i| initial.bus.ewram[i] = @intCast(i);
+        initial.cpu.instruction_address = entry;
+        initial.cpu.refillArmPipeline(&initial.bus);
+        var reference = initial;
+        for (1..3) |steps| {
+            try reference.stepTimed();
+            for (0..2) |short| {
+                var machine = initial;
+                const run = machine.cpu.runMappedArm(&machine.bus, machine.bus.codeMapping(.iwram), 2, reference.elapsed_cycles - short, false);
+                try std.testing.expectEqual(steps - short, run.steps);
+                if (short != 0) continue;
+                machine.bus.advanceWithinDisplayInterval(run.cycles);
+                try std.testing.expectEqual(reference.elapsed_cycles, run.cycles);
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            }
+        }
+    }
+}
+
 test "IWRAM ARM block transfers respect device budgets, physical RAM boundaries and VRAM holes" {
     const std = @import("std");
     const words = [_]u32{
@@ -5130,6 +5161,42 @@ test "IWRAM jumps reload a modified table and honor the remaining cycle budget" 
         }
         try std.testing.expectEqual(second + 4, batched.cpu.instruction_address);
         try std.testing.expectEqual(@as(u32, 3), batched.cpu.registers[0]);
+    }
+}
+
+test "IWRAM dispatch branches preserve flags, signed displacements, and refills" {
+    const std = @import("std");
+    const entry = Bus.iwram_base + 0x200;
+    const words = [_]u32{
+        0xe319_0080, 0xe3a0_0002, 0x124c_f004, 0xe5da_1001,
+        0xe1a0_1c01, 0xe080_1c41, 0xe08a_a001, 0xe1a0_f00c,
+    };
+    for ([_]u32{ 0x024c_f004, 0x124c_f004 }) |branch| {
+        for ([_]u32{ 0, 0x80 }) |mask| {
+            var initial: Machine = undefined;
+            initial.initCartridge(&.{ 0, 0xfb, 0, 0 });
+            initial.cpu.cpsr = 0xf000_0011;
+            initial.cpu.writeGeneralRegister(9, mask);
+            initial.cpu.writeGeneralRegister(10, Bus.rom_base);
+            initial.cpu.writeGeneralRegister(12, entry + 0x100);
+            for (words, 0..) |word, i| initial.bus.writeData(u32, entry + @as(u32, @intCast(i * 4)), word);
+            initial.bus.writeData(u32, entry + 8, branch);
+            initial.cpu.instruction_address = entry;
+            initial.cpu.refillArmPipeline(&initial.bus);
+            const skip = (mask == 0) == (branch == 0x024c_f004);
+            const steps: usize = if (skip) 3 else 8;
+            const cycles: u64 = if (skip) 5 else 16;
+            for (0..cycles + 1) |budget| {
+                var machine = initial;
+                const run = @import("arm.zig").runIwramOpcodeHandlers(&machine.cpu, &machine.bus, machine.bus.codeMapping(.iwram), steps, budget);
+                try std.testing.expect(run.cycles <= budget);
+                if (budget == cycles) try std.testing.expectEqual(steps, run.steps);
+                var reference = initial;
+                for (0..run.steps) |_| try reference.step();
+                try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+                try std.testing.expectEqualDeep(reference.bus, machine.bus);
+            }
+        }
     }
 }
 

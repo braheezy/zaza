@@ -764,6 +764,14 @@ noinline fn runMappedArmLoop(
             run.cycles += group.cycles;
             if (group.steps != 0) continue;
         }
+        if (opcode_handlers and queue[0] & 0xffff_ff00 == 0xe319_0000 and queue[1] == 0xe3a0_0002) {
+            const branch = runBytecodeBranch(self, bus, code, &queue, limit - run.steps, budget - run.cycles);
+            if (branch.steps != 0) {
+                run.steps += branch.steps;
+                run.cycles += branch.cycles;
+                continue;
+            }
+        }
         if (opcode_handlers and queue[0] & 0xffff_fffe == 0xe1a0_28a0 and
             queue[1] & 0xffef_ffff == 0xe20f_34ff and limit - run.steps >= 4 and
             budget - run.cycles >= word_dispatch_cycles and runWordDispatch(self, bus, code, &queue))
@@ -1356,6 +1364,45 @@ noinline fn runMappedArmLoop(
     return run;
 }
 
+// TST r9,#mask; MOV r0,#2; SUB{EQ,NE} pc,r12,#4. The other path
+// adds a signed byte displacement to the bytecode cursor and returns via r12.
+noinline fn runBytecodeBranch(cpu: *Cpu, bus: anytype, code: anytype, queue: *[2]u32, limit: usize, budget: u64) InstructionRun {
+    const pc = cpu.instruction_address;
+    if (limit < 3 or budget < 5 or !code.contains(pc +% 16)) return .{};
+    const branch = code.read(u32, pc + 8);
+    if (branch & 0xefff_ffff != 0x024c_f004) return .{};
+    const zero = cpu.readRegister(9) & (queue[0] & 0xff) == 0;
+    const skip = zero == (branch == 0x024c_f004);
+    const target = (cpu.readRegister(12) -% @as(u32, if (skip) 4 else 0)) & ~@as(u32, 3);
+    if (!code.contains(target) or !code.contains(target +% 4)) return .{};
+    var run = InstructionRun{ .steps = 3, .cycles = 5 };
+    if (!skip) {
+        if (limit < 8 or !code.contains(pc +% 36) or bus.matrix != null or bus.dma_active or
+            bus.immediate_dma_at != null or bus.observed_read != null) return .{};
+        const tail = [_]u32{ 0xe5da_1001, 0xe1a0_1c01, 0xe080_1c41, 0xe08a_a001, 0xe1a0_f00c };
+        inline for (tail, 0..) |word, i| if (code.read(u32, pc + 12 + @as(u32, @intCast(4 * i))) != word) return .{};
+        const cursor = cpu.readRegister(10);
+        const address = cursor +% 1;
+        const offset = address & 0x01ff_ffff;
+        if (address < 0x0800_0000 or address >= 0x0d00_0000 or offset >= bus.rom.len or bus.gpioRegister(address)) return .{};
+        // Eight fetches, two refill beats, one load completion, and a Game Pak read.
+        run = .{ .steps = 8, .cycles = 11 + timing.gamePakAccessCycles(u8, .nonsequential, bus.waitcnt, @truncate(address >> 25)) };
+        if (run.cycles > budget) return .{};
+        const delta = 2 +% signExtendByte(bus.rom[offset]);
+        cpu.registers[1] = delta;
+        cpu.writeGeneralRegister(10, cursor +% delta);
+        cpu.internal_cycles += 1;
+    }
+    cpu.registers[0] = 2;
+    var flags = cpu.readFlags();
+    flags.zero = zero;
+    flags.negative = false;
+    cpu.writeFlags(flags);
+    cpu.instruction_address = target;
+    queue.* = .{ code.read(u32, target), code.read(u32, target + 4) };
+    return run;
+}
+
 // Read an opcode and its halfword jump-table entry before refilling ARM in IWRAM.
 noinline fn runBytecodeDispatch(
     cpu: *Cpu,
@@ -1630,6 +1677,16 @@ inline fn iwramJumpTarget(bus: anytype, address: u32) ?u32 {
 }
 
 // All bus beats must fit within one mapped bank and before the next device event.
+// The caller has excluded the base register and PC. R8–R12 switch banks in
+// FIQ, and SP/LR can be banked in other modes. Keep those lists on the scalar path.
+inline fn registerBytes(cpu: *Cpu, mask: u16, count: u32) ?[]u8 {
+    if (@import("builtin").target.cpu.arch.endian() != .little or count < 4 or
+        mask & 0xe000 != 0 or cpu.mode() == .fiq) return null;
+    const first: u4 = @intCast(@ctz(mask));
+    if (mask >> first != (@as(u16, 1) << @intCast(count)) - 1) return null;
+    return std.mem.sliceAsBytes(cpu.registers[first..][0..count]);
+}
+
 noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u64 {
     const base: u4 = @truncate(word >> 16);
     var registers: u16 = @truncate(word);
@@ -1644,7 +1701,15 @@ noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u6
     const cycles = data_cycles + @intFromBool(load);
     if (cycles > budget) return null;
 
-    for (0..count) |i| {
+    if (registerBytes(self, registers, count)) |data| {
+        if (load) {
+            @memcpy(data, bytes);
+        } else if (region == 6) {
+            bus.copyMappedVram(u32, range.address & ~@as(u32, 3), bytes, data);
+        } else {
+            @memcpy(bytes, data);
+        }
+    } else for (0..count) |i| {
         const register: u4 = @intCast(@ctz(registers));
         registers &= registers - 1;
         const location = bytes[i * 4 ..][0..4];
@@ -1691,7 +1756,9 @@ noinline fn runArmCartridgeBlock(
     const rest = timing.gamePakAccessCycles(u32, .sequential, bus.waitcnt, window);
     const cycles = @as(u64, first) + (count - 1) * rest + 1;
     if (cycles > budget) return null;
-    for (0..count) |i| {
+    if (registerBytes(self, registers, count)) |data| {
+        @memcpy(data, bus.rom[offset..][0..size]);
+    } else for (0..count) |i| {
         const register: u4 = @intCast(@ctz(registers));
         registers &= registers - 1;
         const bytes = bus.rom[offset + i * 4 ..][0..4];

@@ -4,6 +4,33 @@ Use the [profiling guide](profiling.md) for commands. Search the [experiment arc
 
 The last 85 commits repeatedly extended the same interpreter path by one instruction width or code bank. The first five bootable workloads measure those combinations directly. The signed ARM poll ran 5.20× faster, mixed ARM transfers 1.70× and the EWRAM Thumb loop 2.22×. Across the previous random ten commercial openings, aggregate throughput moved from 5,518 to 5,512 FPS. [Fixtures, tradeoffs and game results](performance-experiments-archive.md#interpreter-coverage-across-instruction-widths-and-work-ram-banks)
 
+## Profiling groups of ARM workloads on ARM64 macOS
+
+After the BIOS wait change, all 15 remaining site entries at least 40% behind mGBA beat it on a fresh 3,000-frame cold boot. Of 43 games selected by percentage loss, extra elapsed time, and sampling the rest of the ranking, 17 still trailed. Use [group profiles](profiling.md#profile-a-group-of-slow-openings-on-macos) to compare current builds before choosing a target.
+
+Across the 16 largest historical time gaps, the mapped ARM loop averaged 32% of leaf samples and led in 14 games. A temporary diagnostic sampled every 4,093rd loop entry and its next instructions. These counts describe dispatch frequency, not time. Stuntman, Wakeboarding Unleashed, and Need for Speed – Most Wanted repeatedly transferred contiguous registers. Copying consecutive unbanked words together improved Most Wanted by 5.6% and a 14-game panel by 0.9% on geometric mean.
+
+NHL 2002 and Desert Strike shared a bytecode branch that tests a flag and either skips the displacement or adds a signed byte to the cursor. The existing opcode handler runner now batches both paths. Three Madden ROMs also contained the sequence. Their gains were small.
+
+Three alternating pairs per title compared both changes together against the BIOS wait build. Median FPS includes startup and shutdown. The geometric mean gain was 2.75% across this selected panel. Final framebuffers and complete WAVs matched in all 12 games.
+
+| Opening | Before | After |
+| --- | ---: | ---: |
+| NHL 2002 | 2,042 | 2,338 |
+| Desert Strike Advance | 1,903 | 1,986 |
+| Madden NFL 2002 | 7,269 | 7,341 |
+| Madden NFL 2003 | 6,338 | 6,412 |
+| Madden NFL 2004 | 6,320 | 6,391 |
+| Need for Speed – Most Wanted | 2,681 | 2,831 |
+| Need for Speed – Underground | 3,125 | 3,172 |
+| Need for Speed – Underground 2 | 4,989 | 5,112 |
+| Classic NES Series – Donkey Kong | 1,764 | 1,768 |
+| Stuntman | 2,187 | 2,216 |
+| Wakeboarding Unleashed | 2,481 | 2,494 |
+| Castlevania – Aria of Sorrow | 4,018 | 4,020 |
+
+Next, compare the VRAM byte packing paths in Disney Sports – Soccer and Snowboarding. Both execute the same short, unaligned copy sequences. Check Basketball, Football, and Skateboarding as holdouts. Wakeboarding Unleashed is a separate Thumb polling workload with 34% of samples in the poll learner.
+
 ## Shared BIOS display wait on ARM64 macOS
 
 GameShark GBA (USA, Alt) and CodeBreaker (USA) both show emibios 0.2.2’s “LOGO BAD” screen at frame 3,000. Both reach their own screens from cartridge entry. Their cold-boot scores measure the BIOS error screen. At frame 100, both utilities and five commercial openings were polling VCOUNT at `0x35a6`. The BIOS Thumb runner now batches stable display reads followed by an immediate comparison and a conditional branch back to the load.
