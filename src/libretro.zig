@@ -1,7 +1,45 @@
 //! Single-console libretro API v1 adapter. The frontend owns pacing and storage.
 const std = @import("std");
+const builtin = @import("builtin");
 const gba = @import("libzaza");
 const State = @import("state/state_file.zig");
+
+// The frontend handles storage. Avoid pulling in the threaded I/O backend
+// just for guest debug-port messages and panic output in stripped cores.
+const compact_diagnostics = builtin.strip_debug_info and (builtin.os.tag == .macos or builtin.os.tag == .linux);
+pub const std_options: std.Options = if (compact_diagnostics) .{ .logFn = logStderr } else .{};
+pub const panic = std.debug.FullPanic(if (compact_diagnostics) panicStderr else std.debug.defaultPanic);
+
+fn writeStderr(bytes: []const u8) void {
+    var rest = bytes;
+    while (rest.len != 0) {
+        const n = std.posix.system.write(std.posix.STDERR_FILENO, rest.ptr, rest.len);
+        switch (std.posix.errno(n)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return,
+        }
+        if (n == 0) return;
+        rest = rest[@intCast(n)..];
+    }
+}
+
+fn logStderr(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime format: []const u8, args: anytype) void {
+    // The GBA debug port accepts at most 256 bytes per message.
+    var buffer: [512]u8 = undefined;
+    const prefix = comptime level.asText() ++ "(" ++ @tagName(scope) ++ "): ";
+    var writer = std.Io.Writer.fixed(&buffer);
+    writer.print(prefix ++ format ++ "\n", args) catch {};
+    writeStderr(writer.buffered());
+}
+
+fn panicStderr(message: []const u8, _: ?usize) noreturn {
+    writeStderr("panic: ");
+    writeStderr(message);
+    writeStderr("\n");
+    std.process.abort();
+}
+
 const allocator = std.heap.page_allocator;
 const Game = extern struct { path: ?[*:0]const u8, data: ?[*]const u8, size: usize, meta: ?[*:0]const u8 };
 const System = extern struct { name: [*:0]const u8, version: [*:0]const u8, extensions: [*:0]const u8, fullpath: bool, block_extract: bool };
@@ -77,7 +115,7 @@ export fn retro_init() void {
     if (environment) |env| {
         if (!env(27, &logger)) logger = .{}; // GET_LOG_INTERFACE
     }
-    log(.info, "retro_init {s}-{s}", .{ @tagName(@import("builtin").cpu.arch), @tagName(@import("builtin").abi) });
+    log(.info, "retro_init {s}-{s}", .{ @tagName(builtin.cpu.arch), @tagName(builtin.abi) });
 }
 export fn retro_deinit() void {
     retro_unload_game();
@@ -151,7 +189,7 @@ export fn retro_run() void {
     };
     const count = capture.bytes / 2;
     if (frame_number == 1) log(.info, "First frame emulated, {d} stereo samples", .{count / 2});
-    if (@import("builtin").cpu.arch.endian() == .big) for (pcm[0..count]) |*v| {
+    if (builtin.cpu.arch.endian() == .big) for (pcm[0..count]) |*v| {
         v.* = @byteSwap(v.*);
     };
     if (batch) |cb| {
