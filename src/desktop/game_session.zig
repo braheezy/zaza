@@ -86,7 +86,7 @@ pub fn openBattery(self: *Session, arena: Allocator, io: std.Io, directory: []co
     }
     if (previous) |file| {
         if (options.path) |path| {
-            if (std.mem.eql(u8, file.path, path)) return try file.reload(io, arena, path, memory);
+            if (std.mem.eql(u8, file.path, path)) return try file.reload(arena, io, memory);
         }
     }
     self.save = options.open(io, arena, memory) catch |err| switch (err) {
@@ -146,7 +146,7 @@ pub fn flush(self: *Session, io: std.Io) !void {
         }
     }
 
-    if (self.save) |*file| try file.flush(io, self.machine.saveMemory());
+    if (self.save) |*file| try file.flush(io);
 }
 
 pub fn setRunAhead(self: *Session, enabled: bool) !void {

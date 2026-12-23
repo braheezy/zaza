@@ -50,9 +50,11 @@ Saving again under the same name replaces that state. The terminal reports
 state operations and errors.
 
 Files live under `.zaza-sdl3/<cartridge identity>/` in the working directory.
-Battery data is written atomically when dirty, once per second and on exit.
+The player asks `BatteryFile` to flush once per second and on exit. It
+writes changed data atomically and locks `battery.sav.lock` while playing
+cartridges with save hardware. A second writer gets `error.WouldBlock`.
 Loading a state also restores battery memory, so it can replace later in-game
-progress. Keep one player per cartridge in this directory.
+progress.
 
 ### What the host had to supply
 

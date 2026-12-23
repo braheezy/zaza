@@ -28,19 +28,7 @@ pub const Options = struct {
     ) !?Session {
         const path = try self.prepare(save) orelse return null;
 
-        const directory = std.Io.Dir.cwd();
-        // Lock a stable inode since publishing a save replaces the data file's inode.
-        const lock_path = try std.fmt.allocPrint(allocator, "{s}.lock", .{path});
-        defer allocator.free(lock_path);
-        const lock = try directory.createFile(io, lock_path, .{
-            .truncate = false,
-            .lock = .exclusive,
-            .lock_nonblocking = true,
-        });
-        errdefer lock.close(io);
-
-        const exists = try readInitial(io, allocator, save, path);
-        return .{ .path = path, .lock = lock, .exists = exists };
+        return try Session.open(allocator, io, .cwd(), path, save);
     }
 
     /// Load the starting contents without opening a session that can write them back.
@@ -51,7 +39,7 @@ pub const Options = struct {
         save: *SaveMemory,
     ) !void {
         const path = try self.prepare(save) orelse return;
-        const exists = try readInitial(io, allocator, save, path);
+        const exists = try Session.loadIfPresent(allocator, io, .cwd(), path, save);
         if (!exists) return error.FileNotFound;
     }
 
@@ -62,62 +50,6 @@ pub const Options = struct {
         if (path.len == 0) return error.InvalidSaveOption;
         return path;
     }
-
-    fn readInitial(
-        io: std.Io,
-        allocator: std.mem.Allocator,
-        save: *SaveMemory,
-        path: []const u8,
-    ) !bool {
-        const data = std.Io.Dir.cwd().readFileAlloc(
-            io,
-            path,
-            allocator,
-            .limited(SaveMemory.Kind.flash128.size() + 1),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return false,
-            error.StreamTooLong => return error.InvalidSaveSize,
-            else => |failure| return failure,
-        };
-        defer allocator.free(data);
-        try save.load(data);
-        return true;
-    }
 };
 
-pub const Session = struct {
-    path: []const u8,
-    lock: std.Io.File,
-    exists: bool,
-
-    pub fn close(self: Session, io: std.Io) void {
-        self.lock.close(io);
-    }
-
-    /// Load the same save under the lock already held by the active cartridge.
-    pub fn reload(
-        self: Session,
-        io: std.Io,
-        allocator: std.mem.Allocator,
-        path: []const u8,
-        save: *SaveMemory,
-    ) !Session {
-        std.debug.assert(std.mem.eql(u8, self.path, path));
-        if (save.kind == .none) return error.NoSaveMemory;
-        const exists = try Options.readInitial(io, allocator, save, path);
-        return .{ .path = path, .lock = self.lock, .exists = exists };
-    }
-
-    pub fn flush(self: *Session, io: std.Io, save: *SaveMemory) !void {
-        if (!save.dirty) return;
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, self.path, .{
-            .replace = self.exists,
-        });
-        defer file.deinit(io);
-        try file.file.writeStreamingAll(io, save.bytes());
-        try file.file.sync(io);
-        if (self.exists) try file.replace(io) else try file.link(io);
-        self.exists = true;
-        save.dirty = false;
-    }
-};
+pub const Session = @import("libzaza").BatteryFile;

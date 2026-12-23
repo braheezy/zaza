@@ -87,7 +87,7 @@ pub fn run(
         try record_file_writer.interface.flush();
         try file.link(init.io);
     }
-    if (save) |*session| try session.flush(init.io, machine.saveMemory());
+    if (save) |*session| try session.flush(init.io);
 }
 
 pub fn replayTranscript(

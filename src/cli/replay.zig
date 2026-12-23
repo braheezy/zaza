@@ -67,5 +67,5 @@ pub fn replayInput(
         try file.file.writePositionalAll(io, &wav.header(capture.bytes), 0);
         try file.link(io);
     }
-    if (save) |*session| try session.flush(io, machine.saveMemory());
+    if (save) |*session| try session.flush(io);
 }

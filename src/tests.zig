@@ -6,6 +6,7 @@ pub const input = api.input;
 pub const StateCodec = api.StateCodec;
 pub const AudioCapture = api.AudioCapture;
 pub const sample_rate = api.sample_rate;
+pub const BatteryFile = api.BatteryFile;
 pub const SaveMemory = api.SaveMemory;
 pub const cycles_per_frame = api.cycles_per_frame;
 pub const frame_period_ns = api.frame_period_ns;

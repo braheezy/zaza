@@ -40,16 +40,6 @@ fn buttons(pad: ?*s.SDL_Gamepad, suppress_start: bool) gba.input.Buttons {
     return mask;
 }
 
-fn flushBattery(io: std.Io, dir: std.Io.Dir, save: *gba.SaveMemory) !void {
-    if (!save.dirty) return;
-    var file = try dir.createFileAtomic(io, "battery.sav", .{ .replace = true });
-    defer file.deinit(io);
-    try file.file.writeStreamingAll(io, save.bytes());
-    try file.file.sync(io);
-    try file.replace(io);
-    save.dirty = false;
-}
-
 const Action = enum { save, load };
 
 pub fn main(init: std.process.Init) !void {
@@ -61,15 +51,13 @@ pub fn main(init: std.process.Init) !void {
     const emu = try arena.create(gba.Emulator);
     const now_seconds = @divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_s);
     try emu.init(rom, .{ .rtc_start = @intCast(now_seconds) });
-    const save = emu.saveMemory();
     const codec = gba.StateCodec.init(emu);
     const directory = try std.fmt.allocPrint(arena, ".zaza-sdl3/{x}", .{&codec.identity});
     const dir = try cwd().createDirPathOpen(io, directory, .{});
     defer dir.close(io);
-    if (dir.readFileAlloc(io, "battery.sav", arena, .limited(128 * 1024))) |data| {
-        try save.load(data);
-    } else |err| if (err != error.FileNotFound) return err;
-    defer flushBattery(io, dir, save) catch |err| std.log.err("Battery save failed: {t}", .{err});
+    var battery = try gba.BatteryFile.open(init.gpa, io, dir, "battery.sav", emu.saveMemory());
+    defer battery.close(io);
+    defer battery.flush(io) catch |err| std.log.err("Battery save failed: {t}", .{err});
 
     try check(s.SDL_Init(s.SDL_INIT_VIDEO | s.SDL_INIT_GAMEPAD));
     defer s.SDL_Quit();
@@ -209,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const now = s.SDL_GetTicksNS();
         if (now - last_save >= std.time.ns_per_s) {
-            try flushBattery(io, dir, save);
+            try battery.flush(io);
             last_save = now;
         }
         next += if (fast) gba.frame_period_ns / 4 else @as(u64, gba.frame_period_ns);

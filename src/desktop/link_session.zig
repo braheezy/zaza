@@ -94,8 +94,8 @@ pub fn close(self: *Link) !void {
         if (f) |session| session.close(self.io);
     };
     var save_error: ?anyerror = null;
-    for (self.files[0..self.cable.count], self.players()) |*f, p| if (f.*) |*s| {
-        s.flush(self.io, p.saveMemory()) catch |err| {
+    for (self.files[0..self.cable.count]) |*f| if (f.*) |*s| {
+        s.flush(self.io) catch |err| {
             save_error = err;
         };
     };

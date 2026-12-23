@@ -11,6 +11,7 @@ pub const StateCodec = @import("state/codec.zig");
 pub const AudioBuffer = [4096]u8;
 pub const AudioCapture = @import("audio/audio.zig").Capture;
 pub const sample_rate = @import("audio/audio.zig").sample_rate;
+pub const BatteryFile = @import("state/battery_file.zig");
 pub const SaveMemory = @import("hardware/save_memory.zig");
 pub const cycles_per_frame = @import("core/timing.zig").cycles_per_frame;
 pub const frame_period_ns = cycles_per_frame * std.time.ns_per_s / (1 << 24);

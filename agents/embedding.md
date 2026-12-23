@@ -70,10 +70,35 @@ Keep the capture and writer at stable addresses until detached with
 after consuming each batch. The desktop player handles device buffering and
 resampling. The CLI uses the same output for WAV files.
 
-## Battery data and save states
+## Battery saves
 
-Use `saveMemory().load(bytes)` to import battery data and copy
-`saveMemory().bytes()` to persist it. Clear `dirty` after storage succeeds.
+For file-backed saves, open a `BatteryFile` after initializing the emulator
+and any `StateCodec`, before running the first frame. The host chooses an
+existing directory, a filename and when to flush.
+
+```zig
+var battery = try gba.BatteryFile.open(allocator, io, dir, "battery.sav", emu.saveMemory());
+defer battery.close(io);
+// Run the game. Flush periodically and before closing.
+try battery.flush(io);
+```
+
+Keep the directory, path and emulator alive until close. Opening validates
+existing bytes or starts with cartridge memory if the file is absent.
+Cartridges without save hardware skip file access. A sibling `.lock` file
+keeps a second writer from opening the same save (`error.WouldBlock`).
+Closing releases the lock without flushing. Flush writes changed bytes
+atomically and leaves them dirty on failure so the host can retry.
+
+For a read-only import, `BatteryFile.loadIfPresent` takes the same arguments
+as `open` and returns false when the file is missing. It takes no lock.
+
+For other storage backends, use `emu.saveMemory().load(bytes)` to import data
+and copy `emu.saveMemory().bytes()` to persist it. Skip empty slices while
+EEPROM capacity is unknown. Clear `dirty` after storage succeeds.
+
+## Save states
+
 For branching a session, allocate an `Emulator.Checkpoint`, call
 `checkpoint(out)` and later `restore(out)`. Restoring keeps the destination's
 audio sink. Checkpoints are in-process values and borrow the original images.

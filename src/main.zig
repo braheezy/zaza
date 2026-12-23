@@ -69,7 +69,7 @@ fn snapshot(init: std.process.Init, options: cartridge.Options, rom: []const u8,
     try captureMachineBitmap(&machine, steps, &frame);
 
     try screenshot.write(init.io, init.gpa, output, &frame, .exclusive);
-    if (save) |*session| try session.flush(init.io, machine.saveMemory());
+    if (save) |*session| try session.flush(init.io);
 }
 
 fn captureMachineBitmap(machine: *Machine, steps: usize, frame: *video.Frame) !void {
