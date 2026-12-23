@@ -1,6 +1,8 @@
 """Build standalone guide pages with shared navigation."""
+import csv
 from html import escape
 import json
+from math import isfinite
 from pathlib import Path
 from string import Template
 import sys
@@ -10,6 +12,21 @@ site = Path(__file__).resolve().parent
 
 def read(name):
     return (site / name).read_text(encoding="utf-8")
+
+
+def benchmarks():
+    games = {}
+    with (site / "benchmarks.csv").open(encoding="utf-8", newline="") as stream:
+        rows = csv.reader(stream)
+        if next(rows) != ["rom", "Zaza", "mGBA", "NanoBoyAdvance"]:
+            raise ValueError("Unexpected benchmark columns")
+        for name, zaza, mgba, nba in rows:
+            scores = [float(zaza), float(mgba), None if nba == "FAILED" else float(nba)]
+            if not name or name in games or any(v <= 0 or not isfinite(v) for v in scores if v is not None):
+                raise ValueError(f"Invalid benchmark for {name}")
+            games[name] = scores
+    data = json.dumps(games, separators=(",", ":")).replace("<", r"\u003c")
+    return read("benchmarks.html").replace("<!-- results -->", data)
 
 
 def home(template):
@@ -88,6 +105,7 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])
+    (out / "benchmarks.html").write_text(benchmarks(), encoding="utf-8")
     (out / "index.html").write_text(home(read("index.html")), encoding="utf-8")
     groups = json.loads(read("guide.json"))
     for group in groups.values():

@@ -1,0 +1,83 @@
+:root {
+  --zaza: light-dark(#ad7318, #e4c796);
+  --mgba: light-dark(#8064a5, #b19ada);
+  --nano: light-dark(#367f7b, #81c5ba);
+}
+header { position: static }
+main { padding: 2rem 0 3rem; font-variant-numeric: tabular-nums }
+.intro, .tools, .pages { display: flex; align-items: center; justify-content: space-between; gap: .75rem }
+h1 { font-size: 2rem; margin-bottom: .35rem }
+.intro p, .intro a, details, .tools, .pages { font-size: .87rem }
+.intro p { margin: 0 }
+.intro a { white-space: nowrap }
+details { margin-top: .4rem }
+summary { cursor: pointer; color: var(--accent); width: fit-content }
+details p { max-width: 78ch; margin: .6rem 0 0 }
+h2 { font-size: .9rem; margin: 1.2rem 0 .5rem }
+.means { display: grid; grid-template-columns: repeat(3,1fr); gap: 2rem; margin: 0 0 1.1rem }
+.means > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .3rem; font-size: .88rem }
+.means strong { font-size: 1.1rem }
+.track { flex-basis: 100%; background: var(--control); border-radius: 3px; overflow: hidden }
+.track i { display: block; height: .52rem; background: var(--zaza) }
+.means > div:nth-child(2) i { background: var(--mgba) }
+.means > div:last-child i { background: var(--nano) }
+.tools { flex-wrap: wrap; padding: .7rem 0; color: var(--muted) }
+input, select { min-width: 0; font: inherit; border: 1px solid var(--border); padding: .53rem .75rem; border-radius: 6px }
+input { flex: 1; max-width: 27rem }
+output { margin-left: auto }
+table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: .86rem }
+thead { position: sticky; top: 0; background: var(--background); z-index: 1 }
+th, td { padding: .56rem .42rem; text-align: right; border-bottom: 1px solid color-mix(in srgb,var(--border) 52%,transparent) }
+th:first-child { text-align: left }
+thead th { padding: 0; border-bottom-color: var(--border) }
+thead th:nth-child(2), thead th:nth-child(3) { width: 11% }
+thead th:nth-child(4) { width: 17% }
+thead th:last-child { width: 21% }
+thead button { width: 100%; padding: .65rem .42rem; text-align: inherit; font-size: .81rem; background: none; color: inherit; white-space: nowrap }
+thead button::after { content: " ↕"; color: var(--muted) }
+[aria-sort] button { color: var(--accent) }
+[aria-sort="ascending"] button::after { content: " ↑" }
+[aria-sort="descending"] button::after { content: " ↓" }
+tbody th { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere }
+tbody th span, .failed { color: var(--muted); font-size: .93em; font-weight: 400 }
+tbody tr:hover { background: var(--surface) }
+td:nth-child(2) { font-weight: 650 }
+td:last-child { position: relative }
+td i { position: absolute; left: .5rem; right: 4.6rem; top: 50%; height: .55rem; transform: translateY(-50%) }
+td i::before, td i::after { content: ""; position: absolute }
+td i::before { left: 50%; height: 160%; top: -30%; width: 1px; background: var(--border) }
+td i::after { height: 100%; width: var(--size); left: 50%; background: var(--zaza) }
+.behind i::after { left: auto; right: 50%; background: var(--mgba) }
+.pages, #empty { margin-top: 1rem }
+.short { display: none }
+@media (max-width: 950px) {
+  .long { display: none }
+  .short { display: inline }
+  .means { gap: .9rem }
+  .means > div { flex-direction: column; justify-content: flex-start; align-items: stretch }
+  .track { flex-basis: auto }
+}
+@media (max-width: 720px) {
+  main { padding-top: 1.4rem }
+  h1 { font-size: 1.65rem }
+  .intro { display: block }
+  .intro a { display: inline-block; margin-top: .4rem }
+  .means { display: flex; flex-direction: column; gap: .45rem; margin: 0 0 .5rem }
+  .means > div { display: grid; grid-template-columns: 8.4rem 1fr 5.6rem; align-items: center; font-size: .8rem }
+  .means strong { grid-column: 3; text-align: right; font-size: .87rem }
+  .track { grid-area: 1 / 2 }
+  .tools { gap: .45rem }
+  input { flex-basis: 100%; max-width: none }
+  select { max-width: 58% }
+  table, thead, tbody { display: block }
+  tr { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
+  thead th:first-child { grid-column: 1 / -1; border: 0 }
+  thead th:first-child button { text-align: left; padding-bottom: 0 }
+  thead tr th:nth-child(n) { width: auto }
+  thead button { font-size: clamp(.66rem, 2.7vw, .8rem); padding: .65rem 0; text-align: center }
+  tbody th { grid-column: 1 / -1; border: 0; padding: .6rem 0 .25rem }
+  td { padding: .15rem 0 .5rem; font-size: .8rem; text-align: center }
+  td i { display: none }
+  td.ahead { color: var(--accent) }
+  td.behind { color: light-dark(#694e90,#c9afea) }
+}

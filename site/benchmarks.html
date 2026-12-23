@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GBA benchmarks · Zaza</title>
+<meta name="description" content="Search and compare uncapped frame rates for Zaza, mGBA and NanoBoyAdvance across 987 Game Boy Advance ROMs.">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="appearance.css">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="benchmarks.css">
+<script defer src="benchmarks.mjs"></script>
+</head>
+<body>
+<header>
+  <a id="home" href="./"><strong>zaza</strong></a>
+  <nav aria-label="Site"><a href="./">Play online</a><a href="guide.html">Guide</a><a href="compatibility.html">Compatibility</a></nav>
+</header>
+<main>
+  <div class="intro">
+    <div>
+      <h1>GBA benchmarks</h1>
+      <p>Uncapped FPS · Apple M3 Pro · December 2026</p>
+    </div>
+    <a href="benchmarks.csv" download>Download CSV ↓</a>
+  </div>
+  <details>
+    <summary>How we tested</summary>
+    <p>Each emulator booted through emibios 0.2.2 and ran 3,000 frames without saved progress, input or a frame limit. We divided 3,000 by the median time of three runs, including process startup and shutdown. Higher FPS means faster emulation during boot and title sequences. Gameplay can differ.</p>
+    <p>We counted 987 distinct ROMs across 990 entries. Three repeated entries reused cached scores. The bars show mean FPS across the current selection, excluding failed runs. NanoBoyAdvance failed on Game Boy Advance Video – Shrek. The last column shows how much faster or slower Zaza ran relative to mGBA.</p>
+  </details>
+  <h2>Average FPS for matching games</h2>
+  <div class="means" aria-label="Average FPS for matching games">
+    <div><span>Zaza</span><strong></strong><div class="track"><i></i></div></div>
+    <div><span>mGBA</span><strong></strong><div class="track"><i></i></div></div>
+    <div><span>NanoBoyAdvance</span><strong></strong><div class="track"><i></i></div></div>
+  </div>
+  <div class="tools">
+    <input id="search" type="search" placeholder="Find a game" aria-label="Find a game" autocomplete="off">
+    <select id="filter" aria-label="Filter results">
+      <option value="all">All results</option>
+      <option value="ahead">Zaza faster than mGBA</option>
+      <option value="behind">mGBA faster than Zaza</option>
+      <option value="failed">Failed runs</option>
+    </select>
+    <output for="search filter" id="count"></output>
+  </div>
+  <table aria-label="Uncapped frames per second by game">
+    <thead><tr>
+      <th scope="col" aria-sort="ascending"><button>Game</button></th>
+      <th scope="col"><button>Zaza</button></th>
+      <th scope="col"><button>mGBA</button></th>
+      <th scope="col"><button aria-label="NanoBoyAdvance"><span class="long">NanoBoyAdvance</span><span class="short">NanoBoy</span></button></th>
+      <th scope="col"><button aria-label="Zaza relative to mGBA"><span class="long">Zaza vs mGBA</span><span class="short">vs mGBA</span></button></th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <p id="empty" hidden>No matches. <button>Clear filters</button></p>
+  <nav class="pages" aria-label="Result pages">
+    <button id="back">← Previous</button>
+    <span></span>
+    <button id="next">Next →</button>
+  </nav>
+  <noscript>Enable JavaScript to browse results or download the CSV above.</noscript>
+</main>
+<script type="application/json" id="results"><!-- results --></script>
+</body>
+</html>

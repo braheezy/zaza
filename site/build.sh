@@ -3,7 +3,8 @@ set -eu
 # Use a dedicated output directory so local stock-player ROMs stay private.
 zig build web -Doptimize=ReleaseFast --prefix zig-out/pages
 out=zig-out/pages/web
-cp site/guide.css site/favicon.svg site/player.mjs site/hub.mjs site/zeleste.gba site/sunset.gba \
+cp site/benchmarks.csv site/benchmarks.css site/benchmarks.mjs \
+    site/guide.css site/favicon.svg site/player.mjs site/hub.mjs site/zeleste.gba site/sunset.gba \
     site/site.css src/desktop/appearance.css "$out/"
 python3 site/guide.py "$out"
 mkdir -p "$out/screenshots"
