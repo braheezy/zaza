@@ -41,8 +41,12 @@ pub fn ArmDispatch(comptime BusPtr: type) type {
             var handlers: [256]Handler = undefined;
             for (&handlers, 0..) |*entry, key| {
                 entry.* = switch (key) {
-                    // IRQ recording is infrequent. Share one decoder across its ALU opcodes.
-                    0x00...0x3f => if (BusPtr == *@import("irq_memory.zig").Recorder) data else dataHandler(@intCast(key)),
+                    0x00...0x3f => if (BusPtr == *@import("irq_memory.zig").Recorder) data else switch (key) {
+                        // IRQ entry and acknowledgement use AND, ORR, MOV and BIC,
+                        // ADD immediate for the link address and SUBS to return.
+                        0x00, 0x18, 0x1a, 0x1c, 0x25, 0x28, 0x38, 0x3a, 0x3c => dataHandler(@intCast(key)),
+                        else => data,
+                    },
                     // Immediate pre-indexed LDR/STR without writeback.
                     0x40...0x7f => if (key & 0x32 == 0x10) immediateTransfer(@intCast(key)) else transfer,
                     0x80...0x9f => blockTransfer,
