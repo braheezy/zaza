@@ -9,6 +9,11 @@ tasks:
       - sh site/build.sh
       - python3 -u -B site/dev.py {{.PORT | shellQuote}}
 
+  benchmarks:
+    desc: Refresh the site's slowest 20 benchmarks or pass a selection after --
+    cmds:
+      - python3 scripts/bench.py --update-site ~/Games/gba {{.CLI_ARGS | default "--slowest 20"}}
+
   missing:
     desc: Refresh missing game lists and benchmark ROM paths
     cmds:

@@ -29,7 +29,7 @@ RUNNERS = {
     "NanoBoyAdvance": CACHE / "nba-run",
 }
 WIN_RECORD = ROOT / ".bench-wins.jsonl"
-SLOW_ROM_SNAPSHOT = ROOT / "scripts" / "bench-slow-roms.csv"
+SITE_SCORES = ROOT / "site" / "benchmarks.csv"
 
 
 def rom_digest(rom):
@@ -70,15 +70,44 @@ def ranked_slow_roms(roms, *, fastest=False):
             by_title.setdefault(rom.stem, rom)
 
     ranked = []
-    with SLOW_ROM_SNAPSHOT.open(encoding="utf-8", newline="") as snapshot:
+    with SITE_SCORES.open(encoding="utf-8", newline="") as snapshot:
         for entry in csv.DictReader(snapshot):
             rom = by_title.get(entry["rom"])
             if rom is None:
                 continue
-            ratio = float(entry["zaza_fps"]) / float(entry["mgba_fps"])
+            ratio = float(entry["Zaza"]) / float(entry["mGBA"])
             if ratio < 1:
                 ranked.append((ratio, rom))
     return [rom for _, rom in sorted(ranked, key=lambda entry: entry[0], reverse=fastest)]
+
+
+def update_site(rom, fps):
+    # Only refresh public titles. A local library may also contain private builds.
+    if not {"Zaza", "mGBA"} <= fps.keys():
+        return False
+    with SITE_SCORES.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        rows = list(reader)
+    for row in rows:
+        if row["rom"] == rom.stem:
+            values = {name: f"{score:.2f}" for name, score in fps.items()}
+            if all(row[name] == value for name, value in values.items()):
+                return False
+            row.update(values)
+            break
+    else:
+        print(f"Skipping unlisted ROM: {rom.name}", file=sys.stderr)
+        return False
+    # Local previews can read the file while the next ROM is running.
+    with tempfile.NamedTemporaryFile("w", dir=SITE_SCORES.parent, encoding="utf-8",
+                                     newline="", delete=False) as tmp:
+        writer = csv.DictWriter(tmp, reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    staged = Path(tmp.name)
+    staged.chmod(SITE_SCORES.stat().st_mode)
+    staged.replace(SITE_SCORES)
+    return True
 
 
 def interactive_glow():
@@ -190,7 +219,7 @@ def benchmark(rom, frames, bios, binaries, *, cold_boot, stop, prefix):
     return {name: frames / median(times) for name, times in results.items()}
 
 
-def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fresh, jobs):
+def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fresh, jobs, *, refresh_site=False):
     # The CSV reports this selection. A separate checkpoint survives redirection,
     # interruptions and changes to the selection or its order.
     path = path.expanduser().resolve()
@@ -260,10 +289,15 @@ def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fre
         while active:
             yield from finish_one()
 
+    updated = 0
     for rom, fps in scores():
+        if refresh_site:
+            updated += update_site(rom, fps)
         emit([rom.stem, *(f"{fps[name]:.2f}" if name in fps else "FAILED" for name in binaries)])
         if len(fps) == len(binaries):
             yield rom, fps
+    if refresh_site:
+        print(f"Updated {updated} games in {SITE_SCORES}", file=sys.stderr)
 
 
 def main(stack):
@@ -276,9 +310,9 @@ def main(stack):
     parser.add_argument("--random", action="store_true", help="sample ROMs in random order without replacement")
     ranking = parser.add_mutually_exclusive_group()
     ranking.add_argument("--slowest", type=int, metavar="N",
-                         help="benchmark up to N snapshot losses with the lowest Zaza/mGBA ratios")
+                         help="benchmark up to N site losses with the lowest Zaza/mGBA ratios")
     ranking.add_argument("--fastest", type=int, metavar="N",
-                         help="benchmark up to N snapshot losses with the highest Zaza/mGBA ratios")
+                         help="benchmark up to N site losses with the highest Zaza/mGBA ratios")
     parser.add_argument("--record", action="store_true", help="also track historical winners in the default mGBA comparison")
     parser.add_argument("--rom-list", type=Path, metavar="FILE",
                         help="read one ROM path per line, relative to FILE")
@@ -290,6 +324,8 @@ def main(stack):
     parser.add_argument("--results", type=Path, metavar="CSV",
                         help="save and resume CSV comparisons (--all defaults to zig-out/bench/results.csv)")
     parser.add_argument("--fresh", action="store_true", help="remeasure and replace saved timings")
+    parser.add_argument("--update-site", action="store_true",
+                        help="merge 3,000-frame cold boots into site/benchmarks.csv (defaults to Zaza and mGBA)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all", action="store_true", help="cold-boot all built-in emulators and print CSV")
     selection.add_argument("--emulators", metavar="LIST",
@@ -300,6 +336,11 @@ def main(stack):
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.update_site:
+        if args.frames != 3000 or args.bios or args.baseline or args.emulator or args.zaza:
+            parser.error("--update-site requires 3,000 frames, bundled BIOS, and built-in runners")
+        if not args.all and args.emulators is None:
+            args.emulators = "zaza,mgba"
     runners = {}
     if args.all:
         runners = RUNNERS.copy()
@@ -318,6 +359,8 @@ def main(stack):
             if not sep or not name or not path or name == "baseline" or name in runners:
                 parser.error("expected a unique --emulator NAME=PATH")
             runners[name] = Path(path).expanduser().resolve()
+    if args.update_site and not {"Zaza", "mGBA"} <= runners.keys():
+        parser.error("--update-site requires both Zaza and mGBA")
     if runners:
         if args.baseline:
             parser.error("emulator selection cannot be combined with --baseline")
@@ -369,9 +412,9 @@ def main(stack):
         try:
             roms = ranked_slow_roms(roms, fastest=fastest)
         except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError, csv.Error) as error:
-            parser.error(f"cannot read benchmark snapshot {SLOW_ROM_SNAPSHOT}: {error}")
+            parser.error(f"cannot read benchmark snapshot {SITE_SCORES}: {error}")
         if not roms:
-            parser.error(f"no selected ROMs match slower results in {SLOW_ROM_SNAPSHOT}")
+            parser.error(f"no selected ROMs match slower results in {SITE_SCORES}")
     if args.random:
         roms = list(dict.fromkeys(rom.resolve() for rom in roms))
     digests = {}
@@ -417,7 +460,8 @@ def main(stack):
     else:
         filename = "baseline.csv" if args.baseline else "mgba.csv"
     path = args.results or ROOT / "zig-out/bench" / filename
-    results = comparison_results(stack, path, roms, frames, bios, binaries, bool(runners), args.fresh, args.jobs)
+    results = comparison_results(stack, path, roms, frames, bios, binaries, bool(runners), args.fresh, args.jobs,
+                                 refresh_site=args.update_site)
     if runners:
         for _ in results:
             pass

@@ -4,14 +4,14 @@ rom,Zaza,mGBA,NanoBoyAdvance
 "2 Game Pack! - Hot Wheels - Stunt Track Challenge + Hot Wheels - World Race (USA, Europe)",8247.30,13835.45,854.70
 "2 Game Pack! - Matchbox Missions - Emergency Response + Air, Land and Sea Rescue (USA)",4643.09,5766.89,589.35
 2 Game Pack! - Uno + Skip-Bo (USA),7098.15,11479.98,851.47
-2 Games in 1 - Cartoon Network Block Party + Cartoon Network Speedway (USA),8821.83,15719.17,997.07
+2 Games in 1 - Cartoon Network Block Party + Cartoon Network Speedway (USA),55865.92,15384.24,997.07
 2 Games in 1 - Dragon Ball Z - The Legacy of Goku I & II (USA),4224.58,5333.78,640.70
 2 Games in 1 - Finding Nemo - The Continuing Adventures + The Incredibles (USA),6655.38,9644.61,817.56
-2 Games in 1 - Golden Nugget Casino + Texas Hold 'em Poker (USA),8922.69,16507.81,878.35
+2 Games in 1 - Golden Nugget Casino + Texas Hold 'em Poker (USA),58506.24,15869.80,878.35
 2 Games in 1 - Hot Wheels - Velocity X + Hot Wheels - World Race (USA),2747.09,1683.70,396.78
 "2 Games in 1 - Monsters, Inc. + Finding Nemo (USA)",2788.70,1695.97,399.39
 "2 Games in 1 - Power Rangers - Ninja Storm + Power Rangers - Time Force (USA) (En,Fr,De+En)",3399.92,2184.63,474.76
-2 Games in 1 - Quad Desert Fury + Monster Trucks (USA),8914.66,16498.35,876.12
+2 Games in 1 - Quad Desert Fury + Monster Trucks (USA),60429.15,16208.35,876.12
 2 Games in 1 - Scooby-Doo + Scooby-Doo 2 - Monsters Unleashed (USA),2733.80,1680.19,464.72
 "2 Games in 1 - Scooby-Doo! - Mystery Mayhem + Scooby-Doo and the Cyber Chase (USA) (En,Fr,De+En)",4378.49,5279.50,642.57
 2 Games in 1 - SpongeBob SquarePants - Battle for Bikini Bottom + Nicktoons - Freeze Frame Frenzy (USA),3237.78,2154.28,470.19
@@ -20,8 +20,8 @@ rom,Zaza,mGBA,NanoBoyAdvance
 2 Games in 1! - Dragon Ball Z - Buu's Fury + Dragon Ball GT - Transformation (USA),4303.26,5950.31,649.60
 2 Games in One! - Dr. Mario + Puzzle League (USA),6323.53,9173.22,872.71
 2 Games in One! - Gauntlet + Rampart (USA),3630.33,4454.18,592.54
-2 Games in One! - Marble Madness + Klax (USA),8772.39,16670.53,1001.63
-2 Games in One! - Paperboy + Rampage (USA),8685.09,16728.21,1000.75
+2 Games in One! - Marble Madness + Klax (USA),54506.19,16448.12,1001.63
+2 Games in One! - Paperboy + Rampage (USA),51232.06,16476.50,1000.75
 2 Games in One! - Spy Hunter + Super Sprint (USA),4576.40,2956.83,463.81
 2 Great Games! - Pac-Man World + Ms. Pac-Man - Maze Madness (USA),6998.90,12241.94,787.75
 2 in 1 Game Pack - Shrek 2 + Shark Tale (USA),5676.51,7298.15,655.10
@@ -120,11 +120,11 @@ BattleBots - Design & Destroy (USA),5349.52,7019.68,561.24
 "Bee Game, The (USA)",5184.24,7029.46,710.97
 "Berenstain Bears and the Spooky Old Tree, The (USA)",5798.01,6902.41,677.41
 betty_and_claude_jam,2701.59,3833.41,545.56
-Beyblade G-Revolution (USA),7287.76,12831.30,786.14
+Beyblade G-Revolution (USA),24002.85,12654.98,786.14
 Beyblade V-Force - Ultimate Blader Jam (USA),6986.46,11959.93,831.17
 "Bible Game, The (USA)",3870.29,3315.64,480.40
 Big Mutha Truckers (USA),2810.41,2169.34,447.26
-Bionicle (USA),7582.60,13718.39,805.92
+Bionicle (USA),27492.76,13444.87,805.92
 "Bionicle - Matoran Adventures (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da)",4062.09,5092.54,571.79
 Bionicle - Maze of Shadows (USA),3183.38,3944.86,425.59
 "Bionicle Heroes (USA) (En,Fr,De,Es,It,Da)",6039.82,8413.31,731.86
@@ -187,7 +187,7 @@ Chicken Shoot 2 (USA),3631.20,2416.76,441.88
 CIMA - The Enemy (USA),3793.84,4653.82,535.18
 "Cinderella - Magical Dreams (USA) (En,Fr,De,Es,It)",5262.44,7541.96,750.63
 "Classic NES Series - Donkey Kong (USA, Europe)",1512.39,1900.44,390.96
-CodeBreaker (USA) (Unl),877.10,3779.19,419.70
+CodeBreaker (USA) (Unl),18398.58,3669.93,419.70
 Codename - Kids Next Door - Operation S.O.D.A. (USA),3551.43,3622.87,623.25
 "Colin McRae Rally 2.0 (USA) (En,Fr,De)",6292.98,10916.98,804.76
 Columns Crown (USA),4851.15,3917.98,534.30
@@ -358,7 +358,7 @@ Game & Watch Gallery 4 (USA),2602.62,3061.45,418.67
 Game Boy Advance Video - Shrek (USA) (Rev 6),4009.68,5169.80,FAILED
 Game Boy Advance Video - SpongeBob SquarePants - Volume 1 (USA) (Rev 1),3115.42,4166.59,577.41
 Games Explosion! (USA),2487.78,2623.64,474.05
-GameShark GBA (USA) (Unl) (Alt),861.25,6143.19,414.19
+GameShark GBA (USA) (Unl) (Alt),18401.61,6067.93,414.19
 "Garfield - The Search for Pooky (USA) (En,Fr,De,Es,It)",2813.61,2705.83,565.78
 "Garfield and His Nine Lives (USA) (En,Fr,Es)",4412.77,2602.63,481.30
 Gauntlet - Dark Legacy (USA),3787.92,4694.10,591.40
@@ -376,7 +376,7 @@ Grand Theft Auto (USA),7371.25,11709.20,741.21
 Green Eggs and Ham by Dr. Seuss (USA),2746.13,3547.11,461.28
 Greg Hastings' Tournament Paintball Max'd (USA),5790.83,7906.08,690.36
 Gremlins - Stripe vs Gizmo (USA),4591.70,7291.40,623.22
-"Grim Adventures of Billy & Mandy, The (USA)",7658.35,13720.67,811.70
+"Grim Adventures of Billy & Mandy, The (USA)",28992.92,13480.01,811.70
 "GT Advance - Championship Racing (USA, Europe)",3503.94,4640.69,573.44
 GT Advance 2 - Rally Racing (USA),4185.49,5480.83,609.32
 GT Advance 3 - Pro Concept Racing (USA),4256.57,5457.66,624.65
@@ -387,7 +387,7 @@ Gunstar Super Heroes (USA),3924.57,2522.32,365.22
 Hamtaro - Ham-Ham Heartbreak (USA),4253.46,5422.81,541.14
 "Happy Feet (USA) (En,Fr)",3547.46,4153.95,426.03
 "Hardcore Pinball (USA, Europe)",5708.89,7773.94,750.90
-Harlem Globetrotters - World Tour (USA),7290.68,13314.73,761.53
+Harlem Globetrotters - World Tour (USA),27492.28,13536.98,761.53
 "Harry Potter - Quidditch World Cup (USA, Europe) (En,Fr,De,Es,It,Nl,Da)",3325.38,4623.59,553.63
 "Harry Potter and the Chamber of Secrets (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da)",4712.01,7338.47,673.72
 "Harry Potter and the Goblet of Fire (USA, Europe) (En,Fr,De,Es,It,Nl,Da)",2783.86,3331.33,522.96
@@ -511,11 +511,11 @@ Madden NFL 07 (USA),5883.23,10197.44,690.09
 Madden NFL 2002 (USA),4113.10,5835.73,645.70
 Madden NFL 2003 (USA),3790.65,5263.73,569.47
 Madden NFL 2004 (USA),3799.46,5244.88,569.26
-Madden NFL 2005 (USA),5429.07,9543.56,693.60
+Madden NFL 2005 (USA),12745.99,9804.47,693.60
 "Magical Quest 2 Starring Mickey & Minnie (USA) (En,Fr,De)",2374.00,3027.22,432.59
 "Magical Quest 3 Starring Mickey & Donald (USA) (En,Fr,De)",2415.84,3040.72,457.80
 Magical Quest Starring Mickey & Minnie (USA),4639.32,5501.83,582.10
-Majesco's Sports Pack (USA),8596.08,15752.74,839.55
+Majesco's Sports Pack (USA),60306.15,16133.57,839.55
 March of the Penguins (USA),7534.09,10473.83,867.01
 Mario & Luigi - Superstar Saga (USA),3768.01,4542.41,515.29
 Mario Golf - Advance Tour (USA),2720.60,3600.75,368.30
@@ -530,7 +530,7 @@ Marvel - Ultimate Alliance (USA),4539.75,6156.15,641.06
 Masters of the Universe - He-Man - Power of Grayskull (USA),4269.65,6221.48,565.88
 "Mat Hoffman's Pro BMX (USA, Europe)",4264.77,5519.33,584.58
 "Mat Hoffman's Pro BMX 2 (USA, Europe)",5460.76,8349.81,724.41
-Math Patrol - The Kleptoid Threat (USA),8015.26,14704.16,684.14
+Math Patrol - The Kleptoid Threat (USA),47056.52,15508.42,684.14
 Max Payne (USA),2065.43,2495.55,411.91
 "Mazes of Fate (USA) (En,Fr,De,Es,It)",2162.87,2313.03,461.37
 Mech Platoon (USA),3737.01,2693.50,430.44
@@ -569,14 +569,14 @@ Mighty Beanz - Pocket Puzzles (USA),4220.69,6370.42,652.77
 "Mission Impossible - Operation Surma (USA) (En,Fr,Es)",5842.08,9443.81,416.68
 MLB SlugFest 2004 (USA),4764.90,4100.38,440.96
 Mobile Suit Gundam SEED - Battle Assault (USA),2821.89,3991.22,578.53
-Monopoly (USA),6967.04,12872.24,773.38
+Monopoly (USA),22576.79,12916.39,773.38
 Monster Force (USA),3304.85,2623.33,421.14
 "Monster House (USA) (En,Fr)",4341.90,5621.77,462.23
 Monster Jam - Maximum Destruction (USA),3331.49,2684.93,401.44
 Monster Rancher Advance (USA),4949.76,5710.12,403.88
 Monster Rancher Advance 2 (USA),4131.60,4337.43,398.78
 "Monster Truck Madness (USA, Europe)",1731.10,2256.91,386.46
-"Monster Trucks (USA, Europe)",7169.46,12862.10,785.40
+"Monster Trucks (USA, Europe)",25275.17,13029.40,785.40
 Monster Trucks Mayhem (USA),5564.43,8774.59,688.96
 Monster! Bass Fishing (USA),2605.73,2289.15,396.67
 "Monsters, Inc. (USA, Europe)",4261.62,5617.67,614.58
@@ -587,7 +587,7 @@ Mortal Kombat Advance (USA),2657.38,3174.39,498.79
 "Motocross Maniacs Advance (USA) (En,Es)",4002.69,4918.15,603.18
 "MotoGP (USA) (En,Fr,De,Es,It)",5908.69,9072.44,684.80
 Mr. Driller 2 (USA),6069.63,7374.44,571.94
-Ms. Pac-Man - Maze Madness (USA),6660.77,12296.38,748.30
+Ms. Pac-Man - Maze Madness (USA),20523.60,12695.97,748.30
 "Mucha Lucha! - Mascaritas of the Lost Code (USA) (En,Fr,Es)",5601.96,6740.10,687.67
 "Mummy, The (USA) (En,Fr,De,Es,It)",4109.94,6277.67,444.03
 Muppet Pinball Mayhem (USA),3185.41,3288.10,476.45
@@ -631,7 +631,7 @@ Ozzy & Drix (USA),2245.48,2313.90,360.08
 Pac-Man Collection (USA),5514.37,8032.42,691.88
 Pac-Man Pinball Advance (USA),6567.14,6845.49,741.55
 Pac-Man World (USA),5877.78,9474.69,704.42
-Pac-Man World 2 (USA),6668.56,11963.01,767.01
+Pac-Man World 2 (USA),22997.09,12508.47,767.01
 Paws & Claws - Best Friends - Dogs & Cats (USA),4264.66,4753.88,604.44
 Paws & Claws - Pet Resort (USA),4378.97,5905.06,475.42
 Peter Pan - Return to Neverland (USA),4431.82,4715.96,462.61
@@ -708,7 +708,7 @@ Robot Wars - Advanced Destruction (USA),3574.56,4976.97,412.78
 "Robotech - The Macross Saga (USA, Europe) (En,Fr,De,Es,It,Nl)",4623.67,4368.69,428.13
 Robots (USA),3867.99,4345.42,548.97
 Rock 'N Roll Racing (USA),5050.72,6196.70,701.18
-Rock'em Sock'em Robots (USA),7349.87,13366.58,780.23
+Rock'em Sock'em Robots (USA),26316.00,13409.77,780.23
 "Rocket Power - Beach Bandits (USA, Europe)",4500.70,6119.85,667.37
 "Rocket Power - Dream Scheme (USA, Europe)",2367.41,3118.49,533.49
 Rocket Power - Zero Gravity Zone (USA),4615.68,5226.14,660.34
@@ -970,7 +970,7 @@ Yu Yu Hakusho - Ghostfiles - Spirit Detective (USA),4714.96,6772.20,661.61
 "Yu Yu Hakusho - Ghostfiles - Tournament Tactics (USA, Europe)",5888.31,6994.05,633.47
 "Yu-Gi-Oh! - 7 Trials to Glory - World Championship Tournament 2005 (USA) (En,Ja,Fr,De,Es,It)",4994.62,7378.53,387.08
 Yu-Gi-Oh! - Destiny Board Traveler (USA),3704.66,3928.23,376.46
-"Yu-Gi-Oh! - Dungeon Dice Monsters (USA) (En,Es)",6921.38,12519.25,474.99
+"Yu-Gi-Oh! - Dungeon Dice Monsters (USA) (En,Es)",24407.57,12564.49,474.99
 Yu-Gi-Oh! - Reshef of Destruction (USA),4535.94,4390.60,415.68
 Yu-Gi-Oh! - The Eternal Duelist Soul (USA),3853.03,4152.70,380.91
 Yu-Gi-Oh! - The Sacred Cards (USA),5534.28,6650.44,432.33

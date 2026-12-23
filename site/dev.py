@@ -144,6 +144,10 @@ class Preview(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/benchmarks.html":
+            return self.respond(200, guide.benchmarks(), "text/html")
+        if path == "/benchmarks.csv":
+            return self.respond(200, guide.read("benchmarks.csv"), "text/csv")
         if path == "/_copy.js":
             return self.respond(200, guide.read("dev.js"), "text/javascript")
         if path == "/" or path.endswith(".html"):

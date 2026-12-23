@@ -201,6 +201,28 @@ and `mgba.csv` for the default comparison. Each run regenerates the CSV for
 its selection. Keep the adjacent `.csv.sqlite3` checkpoint to resume. Use
 `--results PATH` for a separate report and checkpoint. No redirection needed.
 
+## Refresh the Pages benchmark table
+
+Run `task benchmarks` for the 20 largest relative losses to mGBA in the current
+site data. Arguments after `--` replace the default `--slowest 20`.
+
+```bash
+task benchmarks -- --slowest 50 -j 2
+task benchmarks -- --all -j 2
+```
+
+The first command compares Zaza and mGBA. The second runs all three emulators
+over the whole library. Both use `scripts/bench.py --update-site` and the usual
+checkpoints. Add `--fresh` to remeasure cached scores. The site uses 3,000-frame
+cold boots with bundled emibios. Only existing public ROM names are updated.
+A missing Zaza or mGBA score leaves the row unchanged. A two-runner comparison
+keeps the existing NanoBoyAdvance score.
+
+Refresh `/benchmarks.html` in `task site` to see completed rows. Review and
+commit `site/benchmarks.csv` to publish through CI on main. The five-game chart
+on the home page is a separate historical comparison with ares. Periodically
+refresh the full library so regressions in previous wins also show up.
+
 ## Benchmark multiple emulators
 
 Use the upstream source releases for mGBA 0.10.5 and NanoBoyAdvance
@@ -254,12 +276,12 @@ python3 scripts/bench.py ~/Games/gba --fastest 10 --record
 ```
 
 `--slowest N` and `--fastest N` match ROM filenames without the `.gba` extension
-against [the saved snapshot](../scripts/bench-slow-roms.csv). Both run up to N
+against [the site results](../site/benchmarks.csv). Both run up to N
 available ROMs where Zaza lost to mGBA. `--fastest` starts with the Zaza/mGBA
 FPS ratio closest to 1 from below. `--slowest` starts with the lowest ratio.
 For mGBA comparisons, both skip recorded wins before applying the limit.
 Add `--record` to log new wins so subsequent runs advance through the list.
-The CSV stays fixed. Choose one ranking option and omit `--count` and `--random`.
+Only `--update-site` changes the site CSV. Choose one ranking option and omit `--count` and `--random`.
 
 ```bash
 python3 scripts/bench.py ~/Games/gba --count 10 --random --record
