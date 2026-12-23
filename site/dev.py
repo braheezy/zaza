@@ -39,7 +39,7 @@ class Copy(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag in ("head", "script", "style") or dict(attrs).get("id") in (
-            "touch", "pause", "mute", "status", "credit", "title", "speed-data"
+            "touch", "pause", "mute", "status", "credit", "title", "speed-data", "game-filter"
         ):
             self.skip = tag
 
@@ -73,7 +73,7 @@ def page(slug):
         return Copy(text).annotate(name)
 
     if slug == "index":
-        html = source("index.html")
+        html = guide.home(source("index.html"))
     else:
         raw = guide.read("guide.json")
         groups = json.loads(raw)

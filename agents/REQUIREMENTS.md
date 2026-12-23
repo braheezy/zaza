@@ -275,6 +275,10 @@ Supported cartridge-specific devices and behaviors shall include commercially re
 
 The original Gate works in single-player Operation Battle. Verified headlessly with Battle Network 4: Red Sun by inserting Roll Navi and Cannon in Training. In Battle Network 5: Team ProtoMan, the Progress Chip Gate enabled OPSBATTLE, selected ProtoMan Navi, and delivered Cannon and Recover200 during battle. The Beast Link Gate supports Japanese and international handshakes. In headless checks, the US Gregar and Falzar ROMs both read HeatManV1 and ProtoManV1 chip IDs into game memory. [Player controls and session commands](./input.md#battlechip-gate)
 
+- [ ] **REQ-141 — Nintendo e-Reader**
+
+The emulator shall accept user-provided e-Reader card images and raw dot-code files, emulate scanning one or more cards in sequence, and allow the emulated e-Reader to exchange data with compatible GBA games over an emulated Game Link Cable.
+
 - [x] **REQ-052 — ROM patching**
 
 The emulator shall support common patch formats, including IPS, UPS, and BPS, without requiring modification of the original ROM.

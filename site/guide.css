@@ -1,5 +1,9 @@
 #guide { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: clamp(2rem, 6vw, 5rem); align-items: start; padding: 2.5rem 0 4rem }
-aside { position: sticky; top: 6.5rem; max-height: calc(100vh - 7.5rem); overflow: auto }
+#topics a { scroll-margin-top: 5rem }
+aside { top: 6.5rem }
+@media (min-width: 841px) {
+  aside.fits { position: sticky }
+}
 #topics { display: grid; gap: .12rem }
 #topics h2 { font-size: .92rem; letter-spacing: -.01em; margin: 1.4rem .65rem .3rem }
 #topics h2:first-child { margin-top: 0 }
@@ -20,7 +24,7 @@ article pre { padding: 1rem; background: var(--surface); border-radius: .4rem; o
 aside button { display: none }
 @media (max-width: 840px) {
   #guide { display: block; padding-top: 0 }
-  aside { position: static; max-height: none; border-bottom: 1px solid var(--border); margin-bottom: 1.6rem }
+  aside { border-bottom: 1px solid var(--border); margin-bottom: 1.6rem }
   aside button:not([hidden]) { display: flex; justify-content: space-between; width: 100%; background: none; padding: .85rem 0 }
   aside button::after { content: "−" }
   aside button[aria-expanded=false]::after { content: "+" }
@@ -29,4 +33,26 @@ aside button { display: none }
   #topics a { padding-block: .6rem }
   article h1 { font-size: 1.65rem }
   #guide table { font-size: .9rem }
+}
+#game-tools {
+  position: sticky; top: calc(2.4rem + 33px); z-index: 1;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .55rem;
+  padding: .7rem 0; background: var(--background); scroll-margin-top: calc(2.4rem + 33px)
+}
+#game-tools input, #game-tools select {
+  font: inherit; min-width: 0; padding: .5rem .65rem; border: 1px solid var(--border); border-radius: .35rem
+}
+#letters { grid-column: 1 / -1; gap: 0; justify-content: space-between }
+#letters a { color: var(--accent); text-align: center; flex: 1; max-width: 2rem; padding: .2rem 0 }
+#letters a:hover { background: var(--surface) }
+#matches, .catalog-source { font-size: .85rem; color: var(--muted) }
+#startup tr { scroll-margin-top: 12rem }
+#guide #startup tr > :last-child { width: 1%; white-space: nowrap; text-align: right; padding-left: .75rem }
+#startup td { font-size: .88rem; color: var(--muted) }
+#startup .passed { color: light-dark(#146b37,#77dc94); font-weight: 600 }
+#startup .passed::before { content: "✓ "; }
+#startup .failed { color: light-dark(#a03b35,#ea9687) }
+@media (max-width: 720px) {
+  #letters { display: grid; grid-template-columns: repeat(14, 1fr) }
+  #startup tr { scroll-margin-top: 14rem }
 }

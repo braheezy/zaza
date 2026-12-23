@@ -28,7 +28,15 @@ $content
   </article>
 </main>
 <script>
-  const menu = document.querySelector("aside button");
+  const sidebar = document.querySelector("aside");
+  const menu = sidebar.querySelector("button");
+  // Keep every topic reachable with the page scrollbar, even at high zoom.
+  function fitSidebar() {
+    const top = parseFloat(getComputedStyle(sidebar).top);
+    sidebar.classList.toggle("fits", top + sidebar.offsetHeight + 16 <= window.innerHeight);
+  }
+  new ResizeObserver(fitSidebar).observe(sidebar);
+  window.addEventListener("resize", fitSidebar);
   menu.hidden = false;
   menu.onclick = () => menu.setAttribute("aria-expanded", menu.getAttribute("aria-expanded") !== "true");
 </script>

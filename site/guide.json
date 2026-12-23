@@ -5,7 +5,8 @@
       "guide": "Open a game",
       "controls": "Keyboard and controller",
       "saves": "Save and load",
-      "settings": "Display and sound"
+      "settings": "Display and sound",
+      "compatibility": "Game compatibility"
     }
   },
   "web": {

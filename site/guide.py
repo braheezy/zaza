@@ -12,6 +12,31 @@ def read(name):
     return (site / name).read_text(encoding="utf-8")
 
 
+def home(template):
+    scores = json.loads(read("scores.json"))
+    suites = [
+        ("SingleStepTests", "SingleStepTests/ARM7TDMI", "instructions"),
+        ("mGBA", "mgba-emu/suite", "checks"),
+        ("gba-tests", "jsmolka/gba-tests", "ROMs"),
+        ("FuzzARM", "DenSinH/FuzzARM", "ROMs"),
+        ("Armwrestler", "destoer/armwrestler-gba-fixed", "screens"),
+    ]
+    rows = []
+    for name, repo, unit in suites:
+        passed, total = scores[name]
+        if not 0 <= passed <= total or total <= 0:
+            raise ValueError(f"Invalid score for {name}")
+        rate = 100 * passed / total
+        label = f"{rate:.2f}".rstrip("0").rstrip(".")
+        rows.append(
+            f'<li><a href="https://github.com/{repo}">{name}</a>'
+            f'<span>{passed:,} of {total:,} {unit}</span>'
+            f'<i aria-hidden="true" style="--rate:{rate:.5f}%"></i>'
+            f'<strong>{label}%</strong></li>'
+        )
+    return template.replace("<!-- suite scores -->", "\n        ".join(rows))
+
+
 def render(slug, groups, source=read, label=lambda key, text: escape(text)):
     topics, pager = [], []
     for group, info in groups.items():
@@ -34,14 +59,36 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
             heading = title
             page_title = escape(info["pages"][name])
 
+    content = source(f"guide/{slug}.html")
+    if slug == "compatibility":
+        catalog = site.parent / "scripts/bench"
+        titles = (catalog / "licensed-games.txt").read_text(encoding="utf-8").splitlines()
+        results = dict(line.split("\t") for line in read("startup.tsv").splitlines())
+        if results.keys() - set(titles) or set(results.values()) - {"Passed", "Failed"}:
+            raise ValueError("Invalid game or result in startup.tsv")
+        aliases = {}
+        for line in (catalog / "regions.tsv").read_text(encoding="utf-8").splitlines():
+            name, _, *other = line.split("\t")
+            aliases[name] = " ".join(other)
+        rows = []
+        for index, name in enumerate(sorted(titles, key=str.casefold)):
+            result = results.get(name, "Untested")
+            letter = name[0].upper() if name[0].isalpha() else "0"
+            attrs = f'id="game-{index}" data-letter="{letter}"'
+            if aliases.get(name):
+                attrs += f' data-aliases="{escape(aliases[name])}"'
+            rows.append(f'<tr {attrs}><th scope="row">{escape(name)}</th>'
+                        f'<td class="{result.lower()}">{result}</td></tr>')
+        content = content.replace("<!-- startup rows -->", "\n".join(rows))
     return Template(source("guide.html")).substitute(
         title=page_title, heading=heading, topics="\n".join(topics),
-        content=source(f"guide/{slug}.html"), pager="".join(pager),
+        content=content, pager="".join(pager),
     )
 
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])
+    (out / "index.html").write_text(home(read("index.html")), encoding="utf-8")
     groups = json.loads(read("guide.json"))
     for group in groups.values():
         for slug in group["pages"]:
