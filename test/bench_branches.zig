@@ -58,6 +58,7 @@ fn observe(emu: *Emulator) !Digest {
 }
 
 pub fn main(init: std.process.Init) !void {
+    defer zaza.releaseThreadCache();
     const arena = init.arena.allocator();
     const args = (try init.minimal.args.toSlice(arena))[1..];
     if (args.len < 2) {

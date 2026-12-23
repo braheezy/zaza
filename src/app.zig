@@ -3,6 +3,7 @@ const cartridge = @import("cartridge/cartridge.zig");
 pub const std_options = @import("cli/logging.zig").options;
 
 pub fn main(init: std.process.Init) !void {
+    defer @import("libzaza").releaseThreadCache();
     var args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     var options: cartridge.Options = .{};
     var volume: ?u8 = null;

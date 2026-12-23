@@ -48,6 +48,7 @@ fn hasSignText(frame: *const Frame) bool {
 }
 
 pub fn main(init: std.process.Init) !void {
+    defer gba.releaseThreadCache();
     const arena = init.arena.allocator();
     const args = (try init.minimal.args.toSlice(arena))[1..];
     if (args.len != 3) {

@@ -80,6 +80,7 @@ export fn retro_init() void {
     log(.info, "retro_init {s}-{s}", .{ @tagName(@import("builtin").cpu.arch), @tagName(@import("builtin").abi) });
 }
 export fn retro_deinit() void {
+    defer gba.releaseThreadCache();
     retro_unload_game();
     logger = .{};
 }

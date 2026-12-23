@@ -12,6 +12,7 @@ const rates = [_]u32{ 44_100, 48_000 };
 const Stereo = [4]u8;
 
 pub fn main(init: std.process.Init) !void {
+    defer zaza.releaseThreadCache();
     const args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     const two_frame = args.len == 1 and std.mem.eql(u8, args[0], "--two-frame");
     if (args.len != 0 and !two_frame) {

@@ -5,9 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
-#endif
 
 static pthread_key_t key;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -34,26 +32,17 @@ void *zaza_jit_thread_cache(size_t size, void (*release)(void *)) {
 void *zaza_jit_alloc(size_t size) {
     int flags = MAP_PRIVATE | MAP_ANON;
     int prot = PROT_READ | PROT_WRITE;
-#ifdef __APPLE__
     flags |= MAP_JIT;
     prot |= PROT_EXEC;
-#endif
     void *ptr = mmap(NULL, size, prot, flags, -1, 0);
     return ptr == MAP_FAILED ? NULL : ptr;
 }
 void zaza_jit_free(void *base, size_t size) { munmap(base, size); }
 
 bool zaza_jit_publish(void *dst, const void *src, size_t bytes, void *base, size_t size) {
-#ifdef __APPLE__
     pthread_jit_write_protect_np(0);
     memcpy(dst, src, bytes);
     pthread_jit_write_protect_np(1);
     sys_icache_invalidate(dst, bytes);
-#else
-    if (mprotect(base, size, PROT_READ | PROT_WRITE)) return 0;
-    memcpy(dst, src, bytes);
-    __builtin___clear_cache(dst, (char *)dst + bytes);
-    if (mprotect(base, size, PROT_READ | PROT_EXEC)) return 0;
-#endif
     return 1;
 }

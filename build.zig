@@ -68,6 +68,7 @@ pub fn build(b: *Build) void {
     build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
     cli.root_module.addOptions("build_info", build_info);
+    if (target.result.os.tag == .linux) cli.root_module.link_libc = false;
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
     const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
@@ -192,15 +193,19 @@ fn archiveReader(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.
     }
     const root = files.addCopyFile(b.path("patches/z7z/reader_module.zig"), "reader_module.zig");
     const bz = dep.module("z7z").import_table.get("bzip2z").?;
+    // The reader uses the Zig decoder, which accepts our allocator.
+    if (target.result.os.tag == .linux) bz.link_libc = null;
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = &.{.{ .name = "bzip2z", .module = bz }} });
 }
 
 fn rarBindings(b: *Build, dep: *Build.Dependency, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *Module {
-    const core = b.createModule(.{ .root_source_file = dep.path("src/lib/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const core = b.createModule(.{ .root_source_file = dep.path("src/lib/root.zig"), .target = target, .optimize = optimize });
+    if (target.result.os.tag != .linux) core.link_libc = true;
     if (target.result.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(target.result.cpu.features, .crc)) {
         core.addCSourceFile(.{ .file = dep.path("src/lib/crc32_arm.c"), .flags = &.{ "-march=armv8-a+crc", "-O3" } });
     }
     const bindings = b.addTranslateC(.{ .root_source_file = dep.path("include/rarz.h"), .target = target, .optimize = optimize }).createModule();
+    if (target.result.os.tag == .linux) bindings.link_libc = null;
     bindings.linkLibrary(b.addLibrary(.{ .name = "rarz", .linkage = .static, .root_module = core }));
     return bindings;
 }
@@ -355,8 +360,8 @@ fn addNativeBackend(b: *Build, module: *Module, target: Build.ResolvedTarget, bl
     const options = b.addOptions();
     options.addOption(bool, "linked_blocks", block_jit);
     module.addOptions("jit_options", options);
-    if (@import("src/core/jit/target.zig").supports(target.result)) {
+    if (target.result.os.tag == .macos and @import("src/core/jit/target.zig").supports(target.result)) {
         module.link_libc = true;
-        module.addCSourceFile(.{ .file = b.path("src/core/jit/platform.c") });
+        module.addCSourceFile(.{ .file = b.path("src/core/jit/macos.c") });
     }
 }

@@ -20,6 +20,7 @@ const usage =
     "Options: --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
 
 pub fn main(init: std.process.Init) !void {
+    defer @import("libzaza").releaseThreadCache();
     try @import("cli/logging.zig").load(init.io, init.arena.allocator());
     const arena = init.arena.allocator();
     var args = (try init.minimal.args.toSlice(arena))[1..];

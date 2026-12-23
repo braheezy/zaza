@@ -3432,7 +3432,8 @@ test "streamed Thumb immediate shifts and branches match timed execution" {
     for (0..96) |encoding| {
         const shift: u16 = @intCast(encoding << 6);
         std.mem.writeInt(u16, rom[2..4], shift | 2, .little); // Shift r0 into r2.
-        rom[5] = 0xD0 + @as(u8, @intCast(encoding % 15));
+        // Thumb conditional branches use D0–DD. DE raises an undefined instruction.
+        rom[5] = 0xD0 + @as(u8, @intCast(encoding % 14));
         var batched: Machine = undefined;
         batched.initCartridge(&rom);
         batched.cpu.cpsr |= (1 << 5) | (1 << 29);
