@@ -8,7 +8,7 @@ Run `python3 scripts/build_catalog.py --install-local` to atomically publish the
 The snapshot contains the ZCAT1 format identifier, a big-endian revision, a SHA-256 digest, and a UTF-8 JSON payload with a content revision. The generator uses SQLite in memory to validate the source relationships before writing the snapshot. Increment the revision in `cheats.json` when changing
 published content, including titles. Keep each published cheat ID stable.
 The optional `master` array precedes that entry's ordered `code` lines.
-Each catalog entry has its own CodeBreaker cipher context.
+Each catalog entry has a separate CodeBreaker cipher context.
 
 The title input is the existing [regional title index](../../src/library/gba_titles.tsv).
 The two original Pokémon Emerald entries were encoded for SHA-1
@@ -54,4 +54,4 @@ Keep the curation workspace outside the checkout. In the commands below, `$work/
 
 The publisher writes content-addressed JPEGs before replacing the catalog index. The client reads and verifies individual files when displaying a cartridge. Source URLs, contributor credits, and the [CC BY-SA 4.0 license](https://creativecommons.org/licenses/by-sa/4.0/) are available in the cartridge photo credit. The default catalog build uses only the bundled inputs.
 
-The standard shell’s front width, height, grip overhang, label recess, and insertion arrow were estimated from the front photographs. Thickness, the rear face, and the connector are illustrative. Unusual cartridge housings need their own references.
+The standard shell’s front width, height, grip overhang, label recess, and insertion arrow were estimated from the front photographs. Thickness, the rear face, and the connector are illustrative. Unusual cartridge housings require additional reference photos.
