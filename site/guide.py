@@ -92,8 +92,6 @@ def render(slug, groups, source=read, label=lambda key, text: escape(text)):
             active = ' aria-current="page"' if name == slug else ""
             title = label(name, info["pages"][name])
             topics.append(f'<a href="{name}.html"{active}>{title}</a>')
-            if name == "compatibility":
-                topics.append('<a href="benchmarks.html">Benchmarks</a>')
             if name != slug:
                 continue
             if index:
