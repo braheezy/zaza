@@ -26,6 +26,16 @@ def benchmarks():
             if not name or name in games or any(v <= 0 or not isfinite(v) for v in scores if v is not None):
                 raise ValueError(f"Invalid benchmark for {name}")
             games[name] = scores
+    sales = {}
+    with (site / "sales.csv").open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            units = int(row["units"])
+            for name in filter(None, (row["rom"], row["paired_rom"])):
+                if name not in games or name in sales or units <= 0:
+                    raise ValueError(f"Invalid sales entry for {name}")
+                sales[name] = (units, bool(row["paired_rom"]))
+    for name, scores in games.items():
+        scores.extend(sales.get(name, (None, False)))
     data = json.dumps(games, separators=(",", ":")).replace("<", r"\u003c")
     with (site / "memory.csv").open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream)

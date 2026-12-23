@@ -33,7 +33,9 @@ th:first-child { text-align: left }
 thead th { padding: 0; border-bottom-color: var(--border) }
 thead th:nth-child(2), thead th:nth-child(3) { width: 11% }
 thead th:nth-child(4) { width: 17% }
-thead th:last-child { width: 21% }
+thead th:nth-child(5) { width: 19% }
+thead th:last-child { width: 12% }
+.sales-note { font-size: .77rem; color: var(--muted); margin: 0; text-align: right }
 thead button { width: 100%; padding: .65rem .42rem; text-align: inherit; font-size: .81rem; background: none; color: inherit; white-space: nowrap }
 thead button::after { content: " ↕"; color: var(--muted) }
 [aria-sort] button { color: var(--accent) }
@@ -43,7 +45,7 @@ tbody th { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere }
 tbody th span, .failed { color: var(--muted); font-size: .93em; font-weight: 400 }
 tbody tr:hover { background: var(--surface) }
 td:nth-child(2) { font-weight: 650 }
-td:last-child { position: relative }
+td:nth-child(5) { position: relative }
 td i { position: absolute; left: .5rem; right: 4.6rem; top: 50%; height: .55rem; transform: translateY(-50%) }
 td i::before, td i::after { content: ""; position: absolute }
 td i::before { left: 50%; height: 160%; top: -30%; width: 1px; background: var(--border) }
@@ -52,6 +54,8 @@ td i::after { height: 100%; width: var(--size); left: 50%; background: var(--zaz
 .pages, #empty { margin-top: 1rem }
 .short { display: none }
 @media (max-width: 950px) {
+  thead th:last-child { width: 15% }
+  thead th:nth-child(2), thead th:nth-child(3) { width: 13% }
   .long { display: none }
   .short { display: inline }
   .charts { gap: 1rem }
@@ -72,11 +76,16 @@ td i::after { height: 100%; width: var(--size); left: 50%; background: var(--zaz
   select { max-width: 58% }
   table, thead, tbody { display: block }
   tr { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
-  thead th:first-child { grid-column: 1 / -1; border: 0 }
+  tr > :last-child { grid-area: 1 / 4; border: 0; text-align: right }
+  tr > th:first-child { grid-column: 1 / 4 }
+  thead th:first-child { border: 0 }
+  thead th:last-child button { text-align: right; padding-bottom: 0 }
+  tbody td:last-child { padding: .6rem 0 .25rem; color: var(--muted) }
+  .sales-note { text-align: left }
   thead th:first-child button { text-align: left; padding-bottom: 0 }
   thead tr th:nth-child(n) { width: auto }
   thead button { font-size: clamp(.66rem, 2.7vw, .8rem); padding: .65rem 0; text-align: center }
-  tbody th { grid-column: 1 / -1; border: 0; padding: .6rem 0 .25rem }
+  tbody th { border: 0; padding: .6rem 0 .25rem }
   td { padding: .15rem 0 .5rem; font-size: .8rem; text-align: center }
   td i { display: none }
   td.ahead { color: var(--accent) }

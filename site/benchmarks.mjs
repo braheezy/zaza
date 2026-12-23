@@ -19,8 +19,9 @@ function normalize(text) {
 }
 
 const results = JSON.parse(document.querySelector("#results").textContent);
-const games = Object.entries(results).map(([name, [zaza, mgba, nba]]) => ({
-  values: [name, zaza, mgba, nba, zaza / mgba - 1],
+const games = Object.entries(results).map(([name, [zaza, mgba, nba, units, paired]]) => ({
+  values: [name, zaza, mgba, nba, zaza / mgba - 1, units],
+  paired,
   search: normalize(name),
 }));
 const filters = {
@@ -42,7 +43,7 @@ function compare(a, b) {
   return direction * (left - right) || titleOrder.compare(a.values[0], b.values[0]);
 }
 
-function row({values}) {
+function row({values, paired}) {
   const tr = document.createElement("tr");
   const name = document.createElement("th");
   name.scope = "row";
@@ -65,6 +66,10 @@ function row({values}) {
   const bar = document.createElement("i");
   bar.style.setProperty("--size", Math.min(50, Math.abs(change) * 50) + "%");
   delta.append(bar, percent.format(change));
+  const sales = tr.insertCell();
+  const units = values[5];
+  sales.textContent = units === null ? "—" : (units / 1e6).toFixed(2) + "M" + (paired ? "†" : "");
+  sales.title = units === null ? "Unavailable" : units.toLocaleString("en") + (paired ? " combined across both versions" : " units");
   return tr;
 }
 
