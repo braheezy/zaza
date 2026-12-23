@@ -13,6 +13,8 @@ h1 { font-size: 2rem; margin-bottom: .35rem }
 details { margin-top: .4rem }
 summary { cursor: pointer; color: var(--accent); width: fit-content }
 details p { max-width: 78ch; margin: .6rem 0 0 }
+#memory { border-bottom: 1px solid var(--border); padding-bottom: 1rem }
+#memory p { font-size: .87rem; margin: .4rem 0 }
 h2 { font-size: .9rem; margin: 1.2rem 0 .5rem }
 .means { display: grid; grid-template-columns: repeat(3,1fr); gap: 2rem; margin: 0 0 1.1rem }
 .means > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .3rem; font-size: .88rem }

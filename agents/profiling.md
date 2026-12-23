@@ -159,6 +159,25 @@ The task refreshes `zig-out/bench/missing.txt`, its North American subset
 `missing-na.txt`, and `available-roms.txt` for `--rom-list`. The benchmark list
 uses one loose cartridge per title, preferring USA releases.
 
+## Peak resident memory
+
+Run `python3 scripts/bench-memory.py ~/Games/gba > zig-out/bench/memory.csv`
+with the same headless runners as the site speed test. The script builds Zaza
+in ReleaseFast and uses the installed mgba-perf. Add `--nba` for NanoBoyAdvance.
+CSV goes to stdout and the summary goes to stderr. A failed trial stops the
+run so every reported mean covers the same games.
+
+The defaults are `--count 30 --seed 42 --frames 3000`. The script shuffles
+the sorted library and skips duplicate ROM contents. Keep the library and seed
+fixed across revisions. Check the sampled names before comparing runs.
+Each runner cold boots once per game without input in a fresh process.
+On macOS and Linux, wait4 returns the process high-water mark for resident
+memory. The CSV normalizes it to bytes. The summary averages those peaks
+with equal weight per ROM. This includes startup, resident ROM pages and
+shared mappings. ROM size and loading strategy can dominate the result.
+Compare on one host and OS. Use a longer replay for sustained gameplay
+or suspected memory growth.
+
 ## Saving and resuming benchmarks
 
 Use `python3 scripts/bench.py --all --jobs 2 ~/Games/gba` to run two ROMs

@@ -22,13 +22,23 @@
       <h1>GBA benchmarks</h1>
       <p>Uncapped FPS · Apple M3 Pro · December 2026</p>
     </div>
-    <a href="benchmarks.csv" download>Download CSV ↓</a>
+    <a href="benchmarks.csv" download>Download FPS CSV ↓</a>
   </div>
   <details>
     <summary>How we tested</summary>
     <p>Each emulator booted through emibios 0.2.2 and ran 3,000 frames without saved progress, input or a frame limit. We divided 3,000 by the median time of three runs, including process startup and shutdown. Higher FPS means faster emulation during boot and title sequences. Gameplay can differ.</p>
     <p>We counted 987 distinct ROMs across 990 entries. Three repeated entries reused cached scores. We calculate the geometric mean of the Zaza/mGBA FPS ratios, giving each matching ROM equal weight. The bars show arithmetic mean FPS across the current selection, excluding failed runs. NanoBoyAdvance failed on Game Boy Advance Video – Shrek. The last column shows how much faster or slower Zaza ran relative to mGBA.</p>
   </details>
+  <section id="memory">
+    <h2>Memory · mean peak RSS across 30 ROMs</h2>
+    <p><!-- memory --></p>
+    <details>
+      <summary>Memory test and data</summary>
+      <p>We randomly selected 30 distinct ROMs (seed 42) and ran both headless emulators on the same sample on macOS. Each game started in a fresh process and ran for 3,000 frames from BIOS boot without input. The filters below apply only to speed.</p>
+      <p>We averaged each process’s highest resident set size (RSS), including startup, loaded ROM pages and shared memory. Lower values mean a smaller peak footprint. These measurements don’t describe sustained gameplay or the desktop interface.</p>
+      <a href="memory.csv" download>Download memory CSV (bytes) ↓</a>
+    </details>
+  </section>
   <h2>Average FPS for matching games</h2>
   <div class="means" aria-label="Average FPS for matching games">
     <div><span>Zaza</span><strong></strong><div class="track"><i></i></div></div>

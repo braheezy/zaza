@@ -141,7 +141,7 @@ def measure(argv, cwd, commands=b"", *, env=None):
         return out.read().decode().splitlines(), elapsed
 
 
-def run_trial(rom, frames, bios, name, binary, cold_boot):
+def run_trial(rom, frames, bios, name, binary, cold_boot, *, measure=measure):
     with tempfile.TemporaryDirectory() as cwd:
         env = dict(os.environ, XDG_CONFIG_HOME=cwd)
         # Avoid picking up a player's saves or the previous runner's files.
@@ -149,12 +149,12 @@ def run_trial(rom, frames, bios, name, binary, cold_boot):
         shutil.copyfile(rom, game)
         if name in ("Zaza", "baseline"):
             boot = ["--boot"] if cold_boot else []
-            output, elapsed = measure([binary, "--bios", bios, *boot, "session", game], cwd,
+            output, measurement = measure([binary, "--bios", bios, *boot, "session", game], cwd,
                                       f"step {frames} none\nquit\n".encode(), env=env)
             if output != [f"ok {frames}"]:
                 raise ValueError(f"Unexpected session reply: {output}")
         elif name == "mGBA":
-            output, elapsed = measure([binary, "-P", "-F", str(frames),
+            output, measurement = measure([binary, "-P", "-F", str(frames),
                                        "-s", "0", "-C", f"skipBios={int(not cold_boot)}", "-C", "audioSync=0",
                                        "-C", "videoSync=0", "-C", "idleOptimization=detect",
                                        "-C", "useBios=1", "-b", bios, game], cwd, env=env)
@@ -162,10 +162,10 @@ def run_trial(rom, frames, bios, name, binary, cold_boot):
             if int(row.get("frames") or 0) != frames or row["renderer"] != "software":
                 raise ValueError(f"Unexpected mGBA result: {row}")
         else:
-            output, elapsed = measure([binary, bios, game, str(frames)], cwd, env=env)
+            output, measurement = measure([binary, bios, game, str(frames)], cwd, env=env)
             if not output or output[-1] != f"ok {frames}":
                 raise ValueError(f"Unexpected {name} reply: {output}")
-        return elapsed
+        return measurement
 
 
 def benchmark(rom, frames, bios, binaries, *, cold_boot, stop, prefix):

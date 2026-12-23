@@ -4,6 +4,7 @@ from html import escape
 import json
 from math import isfinite
 from pathlib import Path
+from statistics import mean
 from string import Template
 import sys
 
@@ -26,7 +27,21 @@ def benchmarks():
                 raise ValueError(f"Invalid benchmark for {name}")
             games[name] = scores
     data = json.dumps(games, separators=(",", ":")).replace("<", r"\u003c")
-    return read("benchmarks.html").replace("<!-- results -->", data)
+    with (site / "memory.csv").open(encoding="utf-8", newline="") as stream:
+        rows = csv.reader(stream)
+        if next(rows) != ["rom", "Zaza peak RSS bytes", "mGBA peak RSS bytes"]:
+            raise ValueError("Unexpected memory columns")
+        peaks = {}
+        for name, zaza, mgba in rows:
+            pair = int(zaza), int(mgba)
+            if not name or name in peaks or min(pair) <= 0 or Path(name).stem not in games:
+                raise ValueError(f"Invalid memory sample for {name}")
+            peaks[name] = pair
+    if len(peaks) != 30:
+        raise ValueError("Expected 30 paired memory samples")
+    zaza, mgba = (mean(values) / 2**20 for values in zip(*peaks.values()))
+    summary = f"Zaza <strong>{zaza:.2f} MiB</strong> · mGBA <strong>{mgba:.2f} MiB</strong>"
+    return read("benchmarks.html").replace("<!-- memory -->", summary).replace("<!-- results -->", data)
 
 
 def home(template):
