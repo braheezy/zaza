@@ -321,7 +321,7 @@ pub fn shiftEepromCommand(self: *SaveMemory, value: u16) void {
     self.eeprom.command = (self.eeprom.command << 1) | (value & 1);
 }
 
-pub fn finishEepromCommand(self: *SaveMemory, count: u32) void {
+pub fn finishEepromCommand(self: *SaveMemory, count: u32, elapsed: u64) void {
     if (self.eeprom.busy_cycles != 0) return;
     const command = self.eeprom.command;
     const received_kind: Kind = switch (count) {
@@ -350,7 +350,7 @@ pub fn finishEepromCommand(self: *SaveMemory, count: u32) void {
     for (0..8) |index| {
         self.writeByte(offset + index, @truncate(data >> @intCast((7 - index) * 8)));
     }
-    self.eeprom.busy_cycles = eeprom_write_cycles;
+    self.eeprom.busy_cycles = elapsed + eeprom_write_cycles;
 }
 
 pub fn readEepromBit(self: *SaveMemory) u16 {

@@ -448,6 +448,7 @@ fn scheduleImmediateDma(self: *Bus, ready: u64) void {
 pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     self.dma_active = true;
     defer self.dma_active = false;
+    const origin = self.instruction_bus_origin orelse self.bus_cycles;
     var owns_bus = false;
     for (0..self.dma.channels.len) |index| {
         var channel = self.dma.channels[index];
@@ -478,9 +479,9 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
             self.dma.channels[index].control &= ~DMA.enable;
         }
         if (channel.control & (1 << 10) == 0) {
-            self.transferDma(u16, index, channel, true);
+            self.transferDma(u16, index, channel, true, origin);
         } else {
-            self.transferDma(u32, index, channel, true);
+            self.transferDma(u32, index, channel, true, origin);
         }
         if (channel.control & (1 << 14) != 0) {
             self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
@@ -492,7 +493,7 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     }
 }
 
-fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool) void {
+fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64) void {
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
@@ -546,7 +547,9 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         source = (source +% (if (romWindow(source) != null) @sizeOf(T) else source_step)) & DMA.sourceMask(index);
         destination = (destination +% destination_step) & DMA.destinationMask(index);
     }
-    if (eeprom_input) self.save.finishEepromCommand(count);
+    // Device retirement includes the transfer, but programming begins only
+    // when DMA3 clocks the final command bit into the EEPROM.
+    if (eeprom_input) self.save.finishEepromCommand(count, self.bus_cycles - origin);
     self.finishDma(index, channel, source, destination);
 }
 
@@ -1913,7 +1916,7 @@ test "contiguous DMA copies match individual bus beats and open bus" {
             reference.dma_active = true;
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
-            reference.transferDma(T, index, channel, false);
+            reference.transferDma(T, index, channel, false, reference.bus_cycles);
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
             reference.dma_active = false;
@@ -2028,9 +2031,14 @@ test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
         const command = (@as(u128, 2) << @intCast(address_bits)) | block;
         const write_count = 67 + address_bits;
         TestDma.encode(&bus, (command << 65) | (@as(u128, payload) << 1), write_count);
+        bus.instruction_bus_origin = bus.bus_cycles;
         TestDma.transfer(&bus, ewram_base, port, write_count);
+        // The bus release cycle follows the final command bit.
+        const transfer = bus.bus_cycles - bus.instruction_bus_origin.? - 1;
+        bus.instruction_bus_origin = null;
+        bus.advanceDevices(0, transfer + 108_368 - 1);
         try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, port));
-        bus.advanceDevices(0, 108_368);
+        bus.advanceDevices(bus.display_phase, 1);
         try std.testing.expectEqual(@as(u16, 1), bus.readData(u16, port));
         try std.testing.expectEqual(if (address_bits == 6) @as(usize, 512) else 8192, bus.save.bytes().len);
 
