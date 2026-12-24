@@ -64,10 +64,10 @@ def benchmarks():
         if next(rows) != ["rom", "Zaza", "mGBA", "NanoBoyAdvance"]:
             raise ValueError("Unexpected benchmark columns")
         for name, zaza, mgba, nba in rows:
-            scores = [float(zaza), float(mgba), None if nba == "FAILED" else float(nba)]
+            scores = [None if v in ("", "FAILED") else float(v) for v in (zaza, mgba, nba)]
             if not name or name in games or any(v <= 0 or not isfinite(v) for v in scores if v is not None):
                 raise ValueError(f"Invalid benchmark for {name}")
-            games[name] = scores
+            games[name] = scores + [not nba]
     sales = {}
     with (site / "sales.csv").open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream):

@@ -73,7 +73,7 @@ def ranked_slow_roms(roms, *, fastest=False):
     with SITE_SCORES.open(encoding="utf-8", newline="") as snapshot:
         for entry in csv.DictReader(snapshot):
             rom = by_title.get(entry["rom"])
-            if rom is None:
+            if rom is None or "FAILED" in (entry["Zaza"], entry["mGBA"]):
                 continue
             ratio = float(entry["Zaza"]) / float(entry["mGBA"])
             if ratio < 1:

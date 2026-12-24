@@ -11,7 +11,7 @@
 
 ## Implementation status
 
-Checked requirements have working implementations on the current macOS build. An
+Checked requirements have supporting evidence on the relevant platforms. An
 open box can mean partial support or an unverified acceptance criterion.
 
 - The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
@@ -19,7 +19,7 @@ open box can mean partial support or an unverified acceptance criterion.
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
 - Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. Linux shares the game library pages and several dialogs with macOS. It uses GTK 4 and WebKitGTK 6.0 to display them. Mach handles gameplay on Wayland or X11 with Vulkan rendering and audio. AppKit menus and the full set of macOS settings remain specific to macOS. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../THIRD_PARTY_NOTICES)
 - Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the resulting framebuffer. All four PSG channels and both Direct Sound FIFOs produce samples. Enhanced rendering and audio accuracy remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the framebuffer and can apply MMPX scaling. All four PSG channels and both Direct Sound FIFOs produce samples. Renderer equivalence and audio accuracy remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -77,9 +77,11 @@ GPU shader code shall use Zig through Mach's supported shader facilities where p
 
 The Zig player creates Mach GPU shader modules from embedded WGSL for framebuffer presentation and the MMPX pass. [Framebuffer pipeline](../src/desktop/desktop.zig) · [MMPX pipeline](../src/desktop/mmpx_pass.zig)
 
-- [ ] **REQ-011 — Zig build system**
+- [x] **REQ-011 — Zig build system**
 
 The entire project shall use Zig's native build system, with reproducible builds and pinned dependencies.
+
+The [Zig build](../build.zig) applies the checked-in patches in the build cache. The [package manifest](../build.zig.zon) pins the Mach toolchain nomination and dependency hashes. [CI](../.github/workflows/ci.yml) builds and tests all three desktop targets.
 
 - [x] **REQ-012 — Native executables**
 
@@ -127,9 +129,11 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-- [ ] **REQ-022 — System control**
+- [x] **REQ-022 — System control**
 
 The emulator shall support BIOS calls, software interrupts, HALT, STOP, reset behavior, and power-management-related hardware states.
+
+Tests exercise [BIOS reset and HALT wake](../src/tests/machine_timing_tests.zig), [software interrupts](../src/core/machine.zig), and [STOP across a save and restore](../src/state/state_file.zig). The [console run](./hardware-verification.md) confirmed keypad wake from STOP.
 
 HALT and keypad-wake STOP are implemented. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
 
@@ -163,9 +167,11 @@ The PPU shall reproduce scanline timing, HBlank, VBlank, display-register change
 
 The emulator shall provide a software-accurate rendering path suitable for validation, testing, and comparison.
 
-- [ ] **REQ-030 — GPU-accelerated rendering**
+- [x] **REQ-030 — GPU-accelerated rendering**
 
 The application shall provide a hardware-accelerated rendering path capable of reproducing original GBA graphics while exploiting modern GPUs for presentation and enhancements.
+
+The [desktop player](../src/desktop/desktop.zig) presents the software framebuffer through Metal or Vulkan and can run [MMPX 2×](../src/desktop/mmpx_pass.zig) on the GPU. REQ-031 still needs automated pixel comparisons.
 
 - [ ] **REQ-031 — Renderer equivalence**
 
@@ -393,13 +399,15 @@ The local Single-Pak session boots cartridge-free guests with the selected BIOS.
 
 ## 9. Desktop User Interface
 
-- [ ] **REQ-073 — Platform support**
+- [x] **REQ-073 — Platform support**
 
 The desktop application shall support macOS on Apple Silicon and Linux on x86-64 and ARM64 where the required graphics capabilities are available.
 
-- [ ] **REQ-074 — Linux display servers**
+- [x] **REQ-074 — Linux display servers**
 
 The application shall support both Wayland and X11 environments.
+
+[CI](../.github/workflows/ci.yml) covers Apple Silicon and both Linux architectures. On Linux, Mach uses Vulkan with Wayland or X11. The player handles [window activation](../src/desktop/linux_activation.zig) and [file drops](../src/desktop/linux_drop.zig) on both display servers.
 
 - [ ] **REQ-075 — Native appearance**
 
@@ -559,6 +567,8 @@ The macOS player redraws static views on demand, slows idle input polling, and p
 
 The emulator shall target complete passing results on applicable publicly available GBA hardware test suites, including GBA Suite, Armwrestler, and FuzzARM.
 
+The [recorded scores](../site/scores.json) show full passes for FuzzARM and Armwrestler. SingleStepTests, the mGBA suite, and gba-tests still have gaps. [Suite runner](../test/accuracy.py)
+
 - [ ] **REQ-116 — Commercial compatibility**
 
 Assume every commercial GBA game is playable. Treat any commercial game that fails to boot or prevents the player from progressing as an emulator bug.
@@ -571,13 +581,19 @@ The emulator shall support hardware-compliant homebrew software, demos, and diag
 
 Previously verified hardware behaviors and game compatibility results shall be protected by automated regression tests.
 
-- [ ] **REQ-119 — Differential validation**
+[CI](../.github/workflows/ci.yml) runs unit and differential tests. The [external suite runner](../.github/scripts/accuracy.sh) reports scores without failing on a score drop. [Recorded game routes](./profiling.md#gameplay-inputs) still need automated checks for expected results.
+
+- [x] **REQ-119 — Differential validation**
 
 The project shall support comparing deterministic execution results against trusted emulator references and documented real-hardware captures.
 
-- [ ] **REQ-120 — Hardware verification**
+The [CPU runner](../test/cputest.zig) compares instruction results with [reference vectors](../test/CPU-TEST-RESOURCES.md). The [hardware log](./hardware-verification.md) compares the same probes in Zaza and on a GBA, including register values and cycle counts.
+
+- [x] **REQ-120 — Hardware verification**
 
 Timing-sensitive behavior and emulator discrepancies shall be evaluated against real GBA hardware evidence when available.
+
+The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, and keypad interrupts. Remaining checks cover other branch offsets and flags, VCOUNT at VBlank IRQ entry, and CPU stalls during stereo FIFO DMA.
 
 - [ ] **REQ-121 — Cross-platform consistency**
 
@@ -591,15 +607,21 @@ ROM parsing, save-state loading, instruction decoding, memory access, cartridge 
 
 CPU performance, rendering throughput, startup time, memory consumption, and frame pacing shall be benchmarked against reproducible baselines. For branching workloads, report aggregate emulated seconds per wall-clock second and peak resident memory as the number of concurrent instances increases on a fixed host.
 
+The [profiling guide](./profiling.md) covers startup, playback, memory, and throughput. The [branch benchmark](../test/bench_branches.zig) measures 32 branches. A scaling run across increasing numbers of concurrent instances is still missing.
+
 ## 14. Distribution and Project Quality
 
 - [ ] **REQ-125 — Open source**
 
 The project shall be openly developed and distributed under a license compatible with its dependency and contribution policies.
 
-- [ ] **REQ-126 — Homebrew and source installation**
+The repository includes the [Apache 2.0 license](../LICENSE), [NOTICE](../NOTICE), and [third-party notices](../THIRD_PARTY_NOTICES). A review against the dependency and contribution policies remains unverified.
+
+- [x] **REQ-126 — Homebrew and source installation**
 
 The project shall provide a Homebrew formula that builds Zaza from source on macOS and document how to build and install Zaza directly from source on supported platforms.
+
+The [Homebrew formula](https://github.com/braheezy/homebrew-tap/blob/main/Formula/zaza.rb) builds the macOS app with Zig. The [source instructions](../README.md#build-from-source) cover the toolchain, desktop build, and installation prefix on macOS and Linux.
 
 - [x] **REQ-127 — Self-contained runtime**
 

@@ -1,4 +1,5 @@
 rom,Zaza,mGBA,NanoBoyAdvance
+007 - Everything or Nothing (Japan),6740.19,4561.22,
 "007 - Everything or Nothing (USA, Europe) (En,Fr,De)",18166.63,8894.27,756.11
 "007 - NightFire (USA, Europe) (En,Fr,De)",5334.64,2717.01,517.20
 "2 Game Pack! - Hot Wheels - Stunt Track Challenge + Hot Wheels - World Race (USA, Europe)",38685.05,13485.15,854.70
@@ -19,7 +20,7 @@ rom,Zaza,mGBA,NanoBoyAdvance
 2 Games in 1 - SpongeBob SquarePants - Revenge of the Flying Dutchman + SpongeBob SquarePants - SuperSponge (USA),3144.54,2124.02,461.45
 2 Games in 1! - Dragon Ball Z - Buu's Fury + Dragon Ball GT - Transformation (USA),7030.08,5721.77,649.60
 2 Games in One! - Dr. Mario + Puzzle League (USA),15493.98,8837.92,872.71
-2 Games in One! - Gauntlet + Rampart (USA),3648.01,4159.54,592.54
+2 Games in One! - Gauntlet + Rampart (USA),5431.37,4382.76,592.54
 2 Games in One! - Marble Madness + Klax (USA),54506.19,16448.12,1001.63
 2 Games in One! - Paperboy + Rampage (USA),51232.06,16476.50,1000.75
 2 Games in One! - Spy Hunter + Super Sprint (USA),4576.40,2956.83,463.81
@@ -41,20 +42,29 @@ rom,Zaza,mGBA,NanoBoyAdvance
 3 Games in One! - Yars' Revenge + Asteroids + Pong (USA),8694.50,6176.22,460.61
 4 Games on One Game Pak (Nicktoons) (USA),14975.39,8105.94,684.34
 "4 Games on One Game Pak (Racing) (USA) (En,Fr,De,Es,It)",16968.52,8282.38,815.18
+"ATV - Quad Power Racing (USA, Europe)",2339.08,2440.15,390.64
+ATV - Thunder Ridge Riders (USA),11596.60,8672.87,675.95
 "Ace Combat Advance (USA, Europe)",6423.50,5345.99,697.19
+Ace Lightning (Europe),10927.19,8326.45,
+"Action Man - Robot Atak (Europe) (En,Fr,De,Es,It)",6476.47,5239.86,
 Activision Anthology (USA),5164.11,3948.10,581.61
 Advance Guardian Heroes (USA),5638.14,4230.96,598.66
 Advance Wars (USA),4457.53,3826.89,405.41
 Advance Wars 2 - Black Hole Rising (USA),5814.79,4132.35,403.48
-"Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron, The (USA, Europe)",1965.95,1986.40,402.48
+Adventure of Tokyo Disney Sea (Japan),3313.60,2764.89,
+"Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron, The (USA, Europe)",2015.13,2048.08,402.48
 "Adventures of Jimmy Neutron Boy Genius, The - Attack of the Twonkies (USA, Europe)",5287.27,4348.46,441.58
 "Adventures of Jimmy Neutron Boy Genius, The - Jet Fusion (USA, Europe)",6144.10,5073.38,493.58
 Aero the Acro-Bat (USA),4230.43,4009.36,426.93
 Agassi Tennis Generation (USA),3383.98,2442.50,434.72
-Aggressive Inline (USA),3665.75,3839.56,555.90
+"Agent Hugo - Roborumble (Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Fi)",18781.92,9805.52,
+Aggressive Inline (USA),3765.05,3936.15,555.90
 "AirForce Delta Storm (USA) (En,Ja,Fr,De)",3114.07,2416.68,386.39
+Aka-chan Doubutsuen (Japan) (Rev 1),11874.82,5462.98,
 "Aladdin (USA) (En,Fr,De,Es)",8789.27,7318.54,697.87
+Aleck Bordon Adventure - Tower & Shaft Advance (Japan),8326.12,4036.86,
 Alex Rider - Stormbreaker (USA),5881.13,4697.33,474.90
+"Alien Hominid (Europe) (En,Fr,De,Es,It)",14010.44,8232.80,
 "Alienators - Evolution Continues (USA, Europe)",6040.78,4724.38,602.02
 "All Grown Up! - Express Yourself (USA, Europe)",7919.20,4682.08,596.31
 All-Star Baseball 2003 (USA),14687.53,9614.94,912.59
@@ -65,9 +75,17 @@ American Bass Challenge (USA),7338.05,4908.48,544.24
 "American Dragon - Jake Long - Rise of the Huntsclan (USA, Europe) (En,Fr,De,Es,It)",6697.36,5378.25,649.49
 American Idol (USA),7969.31,6116.12,578.37
 "American Tail, An - Fievel's Gold Rush (USA) (En,Es)",5535.97,3567.31,540.54
+Angel Collection - Mezase! Gakuen no Fashion Leader (Japan),5023.10,3949.11,
+Angel Collection 2 - Pichimo ni Narou (Japan),5435.17,3934.19,
+Angelique (Japan),3981.71,3770.64,
+Animal Mania - Dokidoki Aishou Check (Japan),6734.43,4570.82,
 Animal Snap - Rescue Them 2 by 2 (USA),14937.63,8464.95,709.34
+Animal Yokochou - Doki Doki Kyuushutsu Daisakusen! no Maki (Japan),2610.69,2584.03,
+Animal Yokochou - Doki Doki Shinkyuu Shiken! no Maki (Japan),6284.49,4077.82,
+"Animaniacs - Lights, Camera, Action! (Europe) (En,Fr,De,Es,It)",5328.94,4319.43,
 "Ant Bully, The (USA) (En,Fr)",3510.90,3060.51,422.68
 Antz - Extreme Racing (USA),5366.59,4590.62,575.53
+Ao-Zora to Nakama-tachi - Yume no Bouken (Japan),7123.83,5082.88,
 Archer Maclean's 3D Pool (USA),3788.19,3564.85,547.12
 Arctic Tale (USA),4514.59,4302.21,442.60
 "Army Men - Operation Green (USA) (En,Fr,De,Es,It)",13919.79,6516.31,677.27
@@ -75,17 +93,21 @@ Army Men - Turf Wars (USA),3327.57,2855.29,434.08
 "Army Men Advance (USA, Europe) (En,Fr,De,Es,It)",6692.92,5439.08,600.15
 Around the World in 80 Days (USA),4284.83,4241.76,516.08
 "Arthur and the Invisibles (USA) (En,Fr,Es)",14714.79,7956.05,472.64
+Ashita no Joe - Makka ni Moeagare! (Japan),7865.71,4253.84,
+"Asterix & Obelix - Bash Them All! (Europe) (En,Fr,De,Es,It,Nl)",6372.15,3736.16,
+"Asterix & Obelix XXL (Europe) (En,Fr,De,Es,It,Nl)",5803.64,3363.55,
 "Astro Boy - Omega Factor (USA) (En,Ja,Fr,De,Es,It)",10816.11,7361.20,721.09
 Atari Anniversary Advance (USA),18328.35,10807.22,774.70
 "Atlantis - The Lost Empire (USA, Europe)",6765.29,4828.34,653.96
 "Atomic Betty (USA, Europe)",6004.97,4510.51,624.91
-"ATV - Quad Power Racing (USA, Europe)",2214.94,2315.79,390.64
-ATV - Thunder Ridge Riders (USA),11596.60,8672.87,675.95
 Avatar - The Last Airbender (USA),6626.28,5517.72,413.09
 Avatar - The Last Airbender - The Burning Earth (USA),13730.04,8221.67,461.71
+Azumanga Daiou Advance (Japan),7249.94,4815.53,
+BB Ball (Japan),7083.07,3631.16,
+BMX Trick Racer (USA),1794.05,1684.06,357.41
 "Babar to the Rescue (USA) (En,Fr,Es)",3735.77,3688.68,540.54
-"Back to Stone (USA) (En,Fr)",4451.80,2537.58,408.00
 "Back Track (USA, Europe)",3494.49,2537.04,517.99
+"Back to Stone (USA) (En,Fr)",4451.80,2537.58,408.00
 Backyard Baseball (USA),11886.21,7696.53,780.97
 Backyard Baseball 2006 (USA),6962.35,5522.54,680.76
 Backyard Basketball (USA),3786.20,3173.84,466.69
@@ -96,52 +118,76 @@ Backyard Skateboarding (USA),21746.31,11553.07,771.02
 Backyard Sports - Baseball 2007 (USA),5174.24,4430.09,625.42
 Backyard Sports - Basketball 2007 (USA),4509.70,3385.64,473.52
 Backyard Sports - Football 2007 (USA),10259.72,6530.60,706.81
+Bakuten Shoot Beyblade - Gekitou! Saikyou Blader (Japan),4766.61,2886.88,
+Bakuten Shoot Beyblade 2002 - Gekisen! Team Battle!! Kouryuu no Shou - Daichi Hen (Japan),5005.62,3529.41,
+Bakuten Shoot Beyblade 2002 - Gekisen! Team Battle!! Seiryuu no Shou - Takao Hen (Japan),5038.01,3558.05,
+Bakuten Shoot Beyblade 2002 - Ikuze! Bakutou! Chou Jiryoku Battle!! (Japan),5612.22,3982.34,
 Baldur's Gate - Dark Alliance (USA),12053.39,8640.53,750.58
 Ballistic - Ecks vs. Sever (USA),7338.85,5037.87,699.24
 "Banjo-Kazooie - Grunty's Revenge (USA, Europe)",3431.83,2406.45,417.75
 Banjo-Pilot (USA),6523.48,4268.03,413.21
 Barbie - The Princess and the Pauper (USA),7773.07,5926.07,663.56
-Barbie and the Magic of Pegasus (USA),5110.86,4029.07,522.60
-Barbie as The Island Princess (USA),21051.90,9146.57,804.32
 "Barbie Diaries, The - High School Mystery (USA)",12710.17,7441.63,752.05
-Barbie Horse Adventures - Blue Ribbon Race (USA),2050.88,2223.11,396.22
-Barbie in the 12 Dancing Princesses (USA),6542.63,5258.98,618.30
+Barbie Horse Adventures - Blue Ribbon Race (USA),2091.65,2259.50,396.22
 Barbie Software - Groovy Games (USA),3160.50,2579.12,462.26
 Barbie Superpack - Secret Agent + Groovy Games (USA),4823.26,2790.34,445.30
+Barbie and the Magic of Pegasus (USA),5110.86,4029.07,522.60
+Barbie as The Island Princess (USA),21051.90,9146.57,804.32
+Barbie in the 12 Dancing Princesses (USA),6542.63,5258.98,618.30
 Barnyard (USA),5809.62,4749.02,407.33
 Baseball Advance (USA),15571.38,6499.86,435.02
+Bass Tsuri Shiyouze! - Tournament wa Senryaku da! (Japan),4164.17,3574.25,
 "Batman - Rise of Sin Tzu (USA) (En,Fr,Es)",4394.84,3288.89,402.13
 "Batman - Vengeance (USA) (En,Fr,Es)",19989.66,9115.43,519.73
 "Batman Begins (USA, Europe) (En,Fr,De,Es,It,Nl)",5518.22,4129.42,644.38
 Battle B-Daman (USA),4242.53,3062.10,501.61
 Battle B-Daman - Fire Spirits! (USA),4214.15,3213.63,496.28
+Battle X Battle - Kyodai Gyo Densetsu (Japan),7648.68,4839.11,
 BattleBots - Beyond the BattleBox (USA),4405.20,2890.66,463.66
 BattleBots - Design & Destroy (USA),10489.16,6822.20,561.24
+Beast Shooter - Mezase Beast King! (Japan),5420.17,3571.06,
 "Bee Game, The (USA)",9973.95,6746.53,710.97
 "Berenstain Bears and the Spooky Old Tree, The (USA)",12160.11,6473.84,677.41
-betty_and_claude_jam,3660.83,3723.74,545.56
+Best Play Pro Yakyuu (Japan),6626.20,4478.93,
 Beyblade G-Revolution (USA),24002.85,12654.98,786.14
 Beyblade V-Force - Ultimate Blader Jam (USA),20957.11,11789.96,831.17
+Bibi Blocksberg - Der Magische Hexenkreis (Germany),10851.29,6606.56,
+Bibi und Tina - Ferien auf dem Martinshof (Germany) (Rev 1),7618.00,5409.65,
 "Bible Game, The (USA)",3870.29,3315.64,480.40
 Big Mutha Truckers (USA),2810.41,2169.34,447.26
 Bionicle (USA),27492.76,13444.87,805.92
 "Bionicle - Matoran Adventures (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da)",6362.32,4815.90,571.79
 Bionicle - Maze of Shadows (USA),3970.96,3328.61,425.59
 "Bionicle Heroes (USA) (En,Fr,De,Es,It,Da)",13076.77,7957.66,731.86
-Blackthorne (USA),5989.09,6011.69,626.23
+Black Belt Challenge (Europe),7211.07,6239.21,
+Black Black - Bura Bura (Japan),10672.93,4764.96,
+Black Matrix Zero (Japan),2361.94,3146.83,
+Blackthorne (USA),6106.37,6098.89,626.23
 Blades of Thunder (USA),15589.16,8341.06,915.75
+Bleach Advance - Kurenai ni Somaru Soul Society (Japan),8383.06,4317.53,
 Blender Bros. (USA),5384.28,4020.76,513.76
-BMX Trick Racer (USA),1794.05,1684.06,357.41
 Board Game Classics (USA),3291.46,2800.78,452.08
+Boboboubo Boubobo - 9 Kyoku Senshi Gag Yuugou (Japan),7220.86,5114.17,
+Boboboubo Boubobo - Bakutou Hajike Taisen (Japan),6544.41,5417.17,
+Boboboubo Boubobo - Maji de!! Shinken Battle (Japan),6827.60,5100.80,
+Boboboubo Boubobo - Ougi 87.5 Bakuretsu Hanage Shinken (Japan),7085.39,5155.88,
 Boktai - The Sun Is in Your Hand (USA),6133.49,4106.90,626.45
 Boktai 2 - Solar Boy Django (USA),3852.89,3834.69,411.15
+Boku wa Koukuu Kanseikan (Japan) (Rev 1),7430.97,5691.17,
+Bomberman Jetters - Densetsu no Bomberman (Japan),7281.86,4646.12,
+Bomberman Jetters - Game Collection (Japan),7123.20,4215.56,
 Bomberman Max 2 - Blue Advance (USA),3367.02,2401.91,347.88
 Bomberman Max 2 - Red Advance (USA),3358.92,2405.54,350.29
 "Bomberman Tournament (USA, Europe)",6810.61,3942.71,421.61
 Bookworm (USA),2573.62,2452.24,416.85
+Bouken Yuuki Pluster World - Densetsu no Plust Gate (Japan),6838.78,5204.88,
+Bouken Yuuki Pluster World - Densetsu no Plust Gate EX (Japan),7664.24,5417.25,
+Bouken Yuuki Pluster World - Pluston GP (Japan),12100.83,7077.09,
+Bouken-ou Beet - Busters Road (Japan),6453.50,4847.40,
+Boukyaku no Senritsu (Japan),5351.03,4528.94,
 Boulder Dash EX (USA),7323.60,3870.09,636.53
 "Boxing Fever (USA, Europe)",2597.61,2564.93,478.47
-"Bratz (USA) (En,Fr,Es)",3527.44,3606.81,609.46
+"Bratz (USA) (En,Fr,Es)",6047.17,4638.83,609.46
 Bratz - Babyz (USA),16406.65,8570.87,745.93
 Bratz - Forever Diamondz (USA),14824.09,8398.07,720.83
 "Bratz - Rock Angelz (USA, Europe)",4283.33,4146.93,566.10
@@ -155,14 +201,24 @@ Bruce Lee - Return of the Legend (USA),3708.57,3338.56,635.34
 Bubble Bobble - Old & New (USA),10762.67,6802.86,629.20
 "Buffy the Vampire Slayer - Wrath of the Darkhul King (USA, Europe)",5548.91,4529.13,614.74
 Butt-Ugly Martians - B.K.M. Battles (USA),4210.16,3453.35,524.31
+CIMA - The Enemy (USA),5546.74,4008.64,535.18
+"CT Special Forces (USA) (En,Fr,De,Es,It,Nl)",29244.81,10963.41,796.60
+"CT Special Forces 2 - Back in the Trenches (USA) (En,Fr,De,Es,It,Nl)",18439.59,9520.04,759.81
+"CT Special Forces 3 - Bioterror (Europe) (En,Fr,De,Es,It,Nl)",16784.02,8986.61,
 Cabbage Patch Kids - The Patch Puppy Rescue (USA),6436.74,5700.78,651.25
 Cabela's Big Game Hunter (USA),5052.45,3332.34,508.28
 "Cabela's Big Game Hunter - 2005 Adventures (USA, Europe)",9411.07,5626.34,653.81
 "Caesars Palace Advance - Millennium Gold Edition (USA, Europe)",12569.53,5895.53,763.61
+Calciobit (Japan),21045.51,9860.93,
 Camp Lazlo - Leaky Lake Games (USA),9002.30,6331.27,690.40
 Capcom Classics Mini Mix (USA),32286.29,13338.67,868.76
+Captain Tsubasa - Eikou no Kiseki (Japan),9196.81,7165.57,
 Car Battler Joe (USA),8260.50,5382.22,436.08
+Card Party (Japan),12169.10,5085.38,
+Cardcaptor Sakura - Sakura Card Hen - Sakura to Card to Otomodachi (Japan) (Rev 1),5157.93,2619.12,
+Cardcaptor Sakura - Sakura Card de Mini Game (Japan),6304.12,2899.46,
 "Care Bears - The Care Quest (USA) (En,Fr,Es)",6047.83,3253.88,464.68
+"Carrera Power Slide (Europe) (En,Fr,De,Es,It,Nl)",FAILED,6120.72,
 "Cars (USA, Europe)",8068.70,6231.86,573.53
 "Cars - Mater-National Championship (USA) (En,Fr)",7397.81,6888.66,420.06
 Cartoon Network Block Party (USA),3009.85,2501.20,436.12
@@ -182,16 +238,34 @@ Chessmaster (USA),3671.44,2602.50,447.52
 "Chicken Little (USA, Europe) (En,Fr,De,Es,It,Nl)",3892.08,3330.01,445.10
 Chicken Shoot (USA),3679.13,2430.05,442.50
 Chicken Shoot 2 (USA),3631.20,2416.76,441.88
+Chobits for Game Boy Advance - Atashi Dake no Hito (Japan),5690.33,3849.51,
+Chocobo Land - A Game of Dice (Japan),3929.40,3076.09,
 "Chronicles of Narnia, The - The Lion, the Witch and the Wardrobe (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da)",11170.32,7333.99,658.50
 "ChuChu Rocket! (USA) (En,Ja,Fr,De,Es)",9104.55,7665.29,689.92
-CIMA - The Enemy (USA),5546.74,4008.64,535.18
 "Cinderella - Magical Dreams (USA) (En,Fr,De,Es,It)",10352.05,7244.42,750.63
-"Classic NES Series - Donkey Kong (USA, Europe)",1685.19,1801.64,390.96
+Cinnamon - Fuwafuwa Daisakusen (Japan),6006.90,5164.22,
+Cinnamon - Yume no Daibouken (Japan),6294.70,5166.73,
+Cinnamoroll - Koko ni Iru yo (Japan),5212.11,4010.09,
+"Classic NES Series - Bomberman (USA, Europe)",1748.64,1954.38,
+Classic NES Series - Castlevania (USA),1549.77,2011.69,
+"Classic NES Series - Donkey Kong (USA, Europe)",1674.09,1847.18,390.96
+"Classic NES Series - Dr. Mario (USA, Europe)",1924.79,2360.07,
+"Classic NES Series - Excitebike (USA, Europe)",1548.59,1879.76,
+"Classic NES Series - Ice Climber (USA, Europe)",1405.00,1805.32,
+"Classic NES Series - Metroid (USA, Europe)",1360.95,1736.63,
+"Classic NES Series - Pac-Man (USA, Europe)",1795.53,2009.55,
+"Classic NES Series - Super Mario Bros. (USA, Europe)",2096.72,2594.31,
+"Classic NES Series - Xevious (USA, Europe)",2255.11,2748.67,
+"Classic NES Series - Zelda II - The Adventure of Link (USA, Europe)",2141.53,2495.76,
+"Cocoto - Kart Racer (Europe) (En,Fr,De,Es,It)",7254.25,2628.64,
+"Cocoto - Platform Jumper (Europe) (En,Fr,De,Es,It)",13065.95,9187.46,
 CodeBreaker (USA) (Unl),18398.58,3669.93,419.70
 Codename - Kids Next Door - Operation S.O.D.A. (USA),3957.17,2823.80,623.25
 "Colin McRae Rally 2.0 (USA) (En,Fr,De)",15513.62,10767.89,804.76
 Columns Crown (USA),4851.15,3917.98,534.30
+Combat Choro Q - Advance Daisakusen (Japan),5915.74,3918.42,
 "Combo Pack - Sonic Advance + Sonic Pinball Party (USA) (En,Ja,Fr,De,Es+En,Ja,Fr,De,Es,It)",4373.45,3396.18,506.37
+"Comix Zone (Europe) (En,Fr,De,Es,It)",6738.85,4912.25,
 Contra Advance - The Alien Wars EX (USA),10220.62,6171.30,622.48
 "Corvette (USA) (En,Fr,De,Es,It)",3303.67,2963.30,569.20
 Crash & Spyro Superpack - Spyro - Season of Ice + Crash Bandicoot - The Huge Adventure (USA),52504.12,14469.28,936.36
@@ -199,26 +273,39 @@ Crash Bandicoot - The Huge Adventure (USA),3039.61,3019.28,528.18
 Crash Bandicoot 2 - N-Tranced (USA),4539.44,3144.38,565.29
 Crash Bandicoot Purple - Ripto's Rampage (USA),4891.43,3629.80,559.44
 Crash Nitro Kart (USA),3137.29,2691.04,495.56
-"Crash of the Titans (USA) (En,Fr)",10268.48,6327.71,644.45
 Crash Superpack - Crash Bandicoot 2 - N-Tranced + Crash Nitro Kart (USA),4754.23,2732.52,442.49
-crash_bandicoot_twisted,9012.82,5174.99,597.99
+"Crash of the Titans (USA) (En,Fr)",10268.48,6327.71,644.45
 Crazy Chase (USA),4744.05,4696.77,543.58
+"Crazy Frog Racer (Europe) (En,Fr,De,Nl)",18914.35,8299.43,
 Crazy Taxi - Catch a Ride (USA),7887.76,6480.46,451.97
+"Creatures (Europe) (En,Es,It)",5478.35,2395.09,
+Croket! - Yume no Banker Survival! (Japan),6454.32,4362.13,
+Croket! 2 - Yami no Bank to Banqueen (Japan),6044.94,3861.26,
+Croket! 3 - Granu Oukoku no Nazo (Japan),8782.80,5545.07,
+Croket! 4 - Bank no Mori no Mamorigami (Japan),7380.99,4822.79,
+Croket! Great - Toki no Boukensha (Japan),8430.75,5202.23,
 Cross Town Heroes (USA),4062.14,3324.40,473.78
 "Crouching Tiger, Hidden Dragon (USA) (En,Fr,Es)",18503.13,8987.25,543.94
 "Cruis'n Velocity (USA, Europe)",6850.31,5080.60,488.07
 Crushed Baseball (USA),8042.87,5760.28,587.60
-"CT Special Forces (USA) (En,Fr,De,Es,It,Nl)",29244.81,10963.41,796.60
-"CT Special Forces 2 - Back in the Trenches (USA) (En,Fr,De,Es,It,Nl)",18439.59,9520.04,759.81
 Cubix - Robots for Everyone - Clash 'N Bash (USA),5346.29,4359.44,520.16
 Curious George (USA),5281.67,3713.21,509.86
-damage-report,5921.81,5497.59,565.55
+Custom Robo GX (Japan),10069.12,5950.79,
+Cyberdrive Zoids - Kijuu no Senshi Hyuu (Japan),2254.04,2600.30,
+DK - King of Swing (USA),11440.46,8329.94,744.40
+Dai-mahjong. (Japan),2897.48,2412.20,
+Daisenryaku for Game Boy Advance (Japan),7377.30,5527.94,
+Daisuki Teddy (Japan),7032.75,4719.14,
+Dan Doh!! Tobase Shouri no Smile Shot (Japan),5909.97,3759.30,
+Dan Doh!! Xi (Japan),5843.85,3298.74,
+Dancing Sword - Senkou (Japan),9027.82,4319.78,
 Danny Phantom - The Ultimate Enemy (USA),7125.82,4641.92,642.03
 Danny Phantom - Urban Jungle (USA),21872.86,9580.15,746.01
 "Daredevil (USA, Europe)",6328.43,4843.28,414.16
+Darius R (Japan) (En),11487.13,2575.12,
 "Dark Arena (USA, Europe)",2841.69,2593.12,443.74
 Dave Mirra Freestyle BMX 2 (USA),10669.24,7909.05,692.52
-"Dave Mirra Freestyle BMX 3 (USA, Europe)",3565.24,3705.40,544.58
+"Dave Mirra Freestyle BMX 3 (USA, Europe)",3701.09,3883.38,544.58
 "David Beckham Soccer (USA) (En,Es)",7086.95,6561.40,555.13
 "Davis Cup (USA) (En,Fr,De,Es,It)",2719.16,1945.48,374.16
 Dead to Rights (USA),11951.32,7412.33,673.89
@@ -229,9 +316,16 @@ DemiKids - Dark Version (USA),4621.05,3478.89,397.24
 DemiKids - Light Version (USA),4608.99,3465.88,408.54
 Demon Driver - Time to Burn Rubber! (USA),3424.85,2785.52,405.89
 "Denki Blocks! (USA) (En,Es)",3498.06,3486.91,499.76
-Desert Strike Advance (USA),1836.40,1867.16,352.18
+Densetsu no Stafy (Japan),3372.28,3294.44,
+Densetsu no Stafy 2 (Japan),5782.93,3086.93,
+Densetsu no Stafy 3 (Japan) (Rev 1),3649.64,2252.33,
+Derby Stallion Advance (Japan),4269.77,3223.97,
+Desert Strike Advance (USA),1941.10,1976.77,352.18
 Dexter's Laboratory - Chess Challenge (USA),15977.68,9645.74,786.56
 "Dexter's Laboratory - Deesaster Strikes! (USA) (En,Fr,De,Es,It)",6867.74,4722.95,641.31
+Di Gi Charat - DigiCommunication (Japan),3442.59,3335.51,
+Diadroids World - Evil Teikoku no Yabou (Japan),10231.65,5651.24,
+DigiCommunication Nyo - Datou! Black Gemagema Dan (Japan),3777.51,4026.44,
 Digimon - Battle Spirit (USA),4239.85,3225.00,514.90
 "Digimon - Battle Spirit 2 (USA) (En,Fr,De,Es,It)",4662.86,3405.91,521.05
 Digimon Racing (EU),10266.62,5680.53,710.89
@@ -239,23 +333,27 @@ Digimon Racing (EU),10266.62,5680.53,710.89
 "Dinotopia - The Timestone Pirates (USA, Europe) (En,Fr,De,Es,It,Nl)",11972.36,7747.55,675.83
 "Disney Princess (USA, Europe)",5648.93,5310.40,624.53
 Disney Princess - Royal Adventure (USA),14060.50,8486.37,651.28
-Disney Sports - Basketball (USA),2014.73,2136.45,384.64
+Disney Sports - Basketball (USA),2542.57,2514.84,384.64
 Disney Sports - Football (USA),3314.73,3273.08,400.58
 Disney Sports - Motocross (USA),2957.54,2442.60,460.31
 Disney Sports - Skateboarding (USA),5109.50,4448.33,451.49
-Disney Sports - Snowboarding (USA),2053.30,2227.35,356.58
-Disney Sports - Soccer (USA),2575.19,2940.34,419.35
+Disney Sports - Snowboarding (USA),2038.16,2221.57,356.58
+Disney Sports - Soccer (USA),2556.50,2960.79,419.35
 "Disney's Game + TV Episode - Lizzie McGuire 2 - Lizzie Diaries (USA) (En,Fr)",5551.33,4213.70,460.93
 "Disney's Party (USA, Europe) (En,Fr,De,Es,It)",23326.51,9998.72,812.50
-DK - King of Swing (USA),11440.46,8329.94,744.40
 Dogz (USA),4602.37,3580.50,565.33
 Dogz - Fashion (USA),7105.23,4790.43,563.76
 Dogz 2 (USA),13207.18,7688.25,749.71
 Dokapon - Monster Hunter (USA),8495.06,5011.57,569.61
+Dokidoki Cooking Series 1 - Komugi-chan no Happy Cake (Japan),4473.89,2967.26,
+Dokidoki Cooking Series 2 - Gourmet Kitchen - Suteki na Obentou (Japan),4423.14,3745.31,
+Dokodemo Taikyoku - Yakuman Advance (Japan) (Rev 1),8749.87,5571.32,
+Domo-kun no Fushigi Television (Japan),5423.21,3635.60,
+Don-chan Puzzle - Hanabi de Doon! Advance (Japan),5624.46,4216.28,
 Donald Duck Advance (USA),24260.07,9503.34,542.25
 Donkey Kong Country (USA),3464.86,3208.12,546.42
 Donkey Kong Country 2 (USA),4280.56,3564.20,424.58
-Donkey Kong Country 3 (USA),4621.42,4691.56,429.15
+Donkey Kong Country 3 (USA),4560.28,4637.17,429.15
 "Doom (USA, Europe)",20465.63,9925.88,754.83
 Doom II (USA),11769.55,8090.36,756.08
 Dora the Explorer - Dora's World Adventure! (USA),20482.02,10970.75,743.79
@@ -263,7 +361,13 @@ Dora the Explorer - Super Spies (USA),9222.27,7687.64,688.02
 Dora the Explorer - Super Star Adventures! (USA),12398.14,6682.61,667.36
 Dora the Explorer - The Search for the Pirate Pig's Treasure (USA),12513.30,9283.10,738.15
 Dora the Explorer Double Pack (USA),3942.23,2619.81,450.71
+Doraemon - Dokodemo Walker (Japan),8372.07,3771.10,
+Doraemon - Midori no Wakusei Dokidoki Daikyuushutsu! (Japan),5977.51,5805.62,
 Double Dragon Advance (USA),9906.76,6970.82,622.85
+Doubutsu-jima no Chobigurumi (Japan) (Rev 1),6820.56,4155.83,
+Doubutsu-jima no Chobigurumi 2 - Tama-chan Monogatari (Japan),10046.72,4669.12,
+"Downforce (Europe) (En,Fr,De,Es,It)",27750.46,12367.10,
+"Dr. Muto (Europe) (En,Fr,De,Es,It)",8875.66,5469.27,
 Dr. Seuss' The Cat in the Hat (USA),7599.23,4954.01,596.67
 Dr. Sudoku (USA),5260.80,4759.69,611.70
 Dragon Ball - Advanced Adventure (USA),3650.09,3130.28,505.23
@@ -274,60 +378,108 @@ Dragon Ball Z - Supersonic Warriors (USA),4895.68,3576.13,520.64
 Dragon Ball Z - Taiketsu (USA),3578.74,3392.05,393.04
 Dragon Ball Z - The Legacy of Goku (USA),7438.24,5141.73,718.01
 Dragon Ball Z - The Legacy of Goku II (USA),4272.70,3378.35,617.89
+Dragon Drive - World D Break (Japan),6884.45,4656.37,
+Dragon Quest Characters - Torneko no Daibouken 2 Advance - Fushigi no Dungeon (Japan),11282.03,7768.12,
+Dragon Quest Characters - Torneko no Daibouken 3 Advance - Fushigi no Dungeon (Japan),6443.31,4246.56,
+Dragon Quest Monsters - Caravan Heart (Japan),4280.72,3079.38,
 Dragon Tales - Dragon Adventures (USA),4388.14,3948.44,481.69
+"Dragon's Rock (Europe) (En,Fr,De,Es,It)",16809.73,7509.72,
 "Drake & Josh (USA) (En,Fr)",7570.35,6422.24,419.34
 Drill Dozer (USA),19937.27,9173.05,761.24
 Driv3r (USA),3939.32,3496.79,556.64
 "Driven (USA) (En,Fr,De,Es,It)",13799.39,8750.59,627.53
 Driver 2 Advance (USA),5664.29,3626.46,630.73
-Drome Racers (USA),2242.94,2267.16,468.81
+Drome Racers (USA),2378.27,2319.46,468.81
+"Droopy's Tennis Open (Europe) (En,Fr,De,Es,It,Nl)",5907.48,5439.35,
 Dual Blades (USA),5574.38,5341.42,622.56
+Duel Masters (Japan),10117.82,5514.28,
 Duel Masters - Kaijudo Showdown (USA),3914.85,2534.61,418.74
 Duel Masters - Sempai Legends (USA),5871.79,4348.81,614.42
 Duel Masters - Shadow of the Code (USA),4379.79,2885.76,425.65
+Duel Masters 2 - Invincible Advance (Japan),4454.31,3529.78,
+Duel Masters 2 - Kirifuda Shoubu Ver. (Japan),4475.78,3526.52,
+Duel Masters 3 (Japan) (Rev 1),3581.30,3466.23,
 Duke Nukem Advance (USA),6824.80,4906.07,597.97
-dungeon-tactics,6945.03,5346.23,559.16
 Dungeons & Dragons - Eye of the Beholder (USA),8287.21,4986.40,599.74
 Dynasty Warriors Advance (USA),14333.15,7829.54,670.34
-e-Reader (USA),18034.76,8739.43,648.08
 E.T. - The Extra-Terrestrial (USA),4300.14,2798.73,479.03
+ESPN Final Round Golf 2002 (USA),10170.18,4404.92,436.54
+ESPN Great Outdoor Games - Bass 2002 (USA),12477.21,7711.96,607.28
+ESPN International Winter Sports 2002 (USA),10533.80,5975.37,696.51
+ESPN Winter X-Games Snowboarding 2002 (USA),11008.48,6056.59,597.14
+ESPN X-Games Skateboarding (USA),5425.53,4249.86,585.80
+EX Monopoly (Japan) (Rev 1),18181.55,6941.06,
+EZ-Talk - Shokyuu Hen 1 (Japan),4024.85,3189.32,
+EZ-Talk - Shokyuu Hen 2 (Japan),4007.81,3199.97,
+EZ-Talk - Shokyuu Hen 3 (Japan),4008.89,3202.61,
+EZ-Talk - Shokyuu Hen 4 (Japan),4027.57,3184.75,
+EZ-Talk - Shokyuu Hen 5 (Japan),3975.88,3188.96,
+EZ-Talk - Shokyuu Hen 6 (Japan),4020.59,3197.86,
 "Earthworm Jim (USA, Europe)",7219.42,5850.81,678.55
 Earthworm Jim 2 (USA),7824.11,4914.14,656.25
 "Ecks vs Sever (USA) (En,Fr,De,Es,It)",16598.93,7209.29,720.17
 "Ed, Edd n Eddy - Jawbreakers! (USA)",5415.25,3994.45,605.74
 "Ed, Edd n Eddy - The Mis-Edventures (USA) (En,Fr)",7828.67,6036.25,445.61
 "Egg Mania (USA) (En,Fr,Es)",6208.44,4026.56,437.01
+Elemix! (Japan),7168.26,5015.80,
+Elevator Action - Old & New (Japan),9010.83,4961.65,
 "Elf - The Movie (USA) (En,Fr,De,Es,It)",4545.01,4224.29,651.95
 Elf Bowling 1 & 2 (USA),4688.12,2934.26,478.26
 "Enchanted - Once Upon Andalasia (USA) (En,Fr)",4460.04,3105.78,583.94
 Eragon (USA),7287.90,4477.83,561.91
-ESPN Final Round Golf 2002 (USA),10170.18,4404.92,436.54
-ESPN Great Outdoor Games - Bass 2002 (USA),12477.21,7711.96,607.28
-ESPN International Winter Sports 2002 (USA),10533.80,5975.37,696.51
-ESPN Winter X-Games Snowboarding 2002 (USA),11008.48,6056.59,597.14
-ESPN X-Games Skateboarding (USA),5425.53,4249.86,585.80
-everGirl (USA),7267.90,5634.23,433.43
+Erementar Gerad - Tozasareshi Uta (Japan),5626.68,3000.77,
+"European Super League (Europe) (En,Fr,De,Es,It)",5300.66,5439.03,
 Extreme Ghostbusters - Code Ecto-1 (USA),10930.66,8223.17,714.15
 "Extreme Skate Adventure (USA, Europe)",3626.12,3100.26,510.48
-"F-14 Tomcat (USA, Europe)",4395.96,4595.91,621.77
+Eyeshield 21 - DevilBats DevilDays (Japan),14470.81,7950.15,
+"F-14 Tomcat (USA, Europe)",4606.29,4798.25,621.77
+F-Zero - Climax (Japan),4350.36,3754.13,
 F-Zero - GP Legend (USA) (Virtual Console),10220.67,5448.95,406.49
 "F-Zero - Maximum Velocity (USA, Europe)",5076.64,4506.19,422.51
 "F1 2002 (USA, Europe)",8334.81,5867.70,673.43
 F24 Stealth Fighter (USA),30792.19,11550.54,800.69
-"Fairly OddParents!, The - Breakin' da Rules (USA)",4930.50,4455.55,414.46
-"Fairly OddParents!, The - Clash with the Anti-World (USA)",10189.80,5927.35,463.61
-"Fairly OddParents!, The - Enter the Cleft (USA)",8787.51,5677.76,624.25
-"Fairly OddParents!, The - Shadow Showdown (USA)",7799.90,6187.62,557.01
-Famicom Mini 05 - Zelda no Densetsu 1 - The Hyrule Fantasy (Japan),2700.94,2836.93,514.12
-Family Feud (USA),4627.88,3673.88,431.40
-Fantastic 4 (USA),6520.85,5613.02,646.10
-Fantastic 4 - Flame On (USA),5300.36,4079.14,575.65
-Fear Factor - Unleashed (USA),2708.41,2648.15,473.45
 "FIFA Soccer 06 (USA, Europe) (En,Fr,De,Es,It,Nl)",3286.74,2905.81,467.04
 "FIFA Soccer 07 (USA, Europe) (En,Fr,De,Es)",3158.46,2783.29,457.72
 "FIFA Soccer 2003 (USA, Europe) (En,Fr,De,Es,It)",6079.55,4564.62,578.44
 "FIFA Soccer 2004 (USA, Europe) (En,Fr,De,Es,It)",6291.33,5094.95,574.64
 "FIFA Soccer 2005 (USA, Europe) (En,Fr,De,Es,It,Nl)",5705.05,3961.68,498.74
+"FILA Decathlon (Europe) (En,Fr,De,Es,It,Sv)",5703.12,4093.09,
+"Fairly OddParents!, The - Breakin' da Rules (USA)",4930.50,4455.55,414.46
+"Fairly OddParents!, The - Clash with the Anti-World (USA)",10189.80,5927.35,463.61
+"Fairly OddParents!, The - Enter the Cleft (USA)",8787.51,5677.76,624.25
+"Fairly OddParents!, The - Shadow Showdown (USA)",7799.90,6187.62,557.01
+Famicom Mini - Dai-2-ji Super Robot Taisen (Japan) (Promo),1724.08,2250.49,
+Famicom Mini - Kidou Senshi Z Gundam - Hot Scramble (Japan) (Promo),2085.53,2802.24,
+Famicom Mini 05 - Zelda no Densetsu 1 - The Hyrule Fantasy (Japan),2657.48,2841.11,514.12
+Famicom Mini 08 - Mappy (Japan) (En),1486.98,1816.89,
+Famicom Mini 10 - Star Soldier (Japan) (En),1251.00,1708.32,
+Famicom Mini 11 - Mario Bros. (Japan),1333.92,1839.73,
+Famicom Mini 12 - Clu Clu Land (Japan),1530.69,1842.39,
+Famicom Mini 13 - Balloon Fight (Japan),1659.91,1944.14,
+Famicom Mini 14 - Wrecking Crew (Japan),1330.39,1805.22,
+Famicom Mini 16 - Dig Dug (Japan),2096.91,2537.05,
+Famicom Mini 17 - Takahashi Meijin no Bouken-jima (Japan),1598.94,1872.42,
+Famicom Mini 18 - Makaimura (Japan),1438.98,1915.76,
+Famicom Mini 19 - Twin Bee (Japan),1550.96,2044.13,
+Famicom Mini 20 - Ganbare Goemon! - Karakuri Douchuu (Japan),1711.89,2100.38,
+Famicom Mini 21 - Super Mario Bros. 2 (Japan),1916.88,2325.70,
+Famicom Mini 22 - Nazo no Murasame Jou (Japan),1482.91,1905.83,
+Famicom Mini 24 - Hikari Shinwa - Palthena no Kagami (Japan),1256.54,1625.97,
+"Famicom Mini 26 - Famicom Mukashibanashi - Shin Onigashima - Zen, Kouhen (Japan)",2029.31,2321.24,
+"Famicom Mini 27 - Famicom Tantei Club - Kieta Koukeisha - Zen, Kouhen (Japan)",1426.45,1729.25,
+"Famicom Mini 28 - Famicom Tantei Club Part II - Ushiro ni Tatsu Shoujo - Zen, Kouhen (Japan)",1270.05,1583.96,
+Famicom Mini 30 - SD Gundam World - Gachapon Senshi Scramble Wars (Japan),1435.45,1773.93,
+Family Feud (USA),4627.88,3673.88,431.40
+Family Tennis Advance (Japan),11816.46,7207.77,
+Famista Advance (Japan),11079.24,7246.41,
+Fancy Pocket (Japan),10289.50,5951.85,
+Fantastic 4 (USA),6520.85,5613.02,646.10
+Fantastic 4 - Flame On (USA),5300.36,4079.14,575.65
+Fantastic Children (Japan),5650.92,2474.66,
+Fantastic Maerchen - Cake-ya-san Monogatari + Doubutsu Chara Navi Uranai - Kosei Shinri Gaku (Japan),11636.17,4318.84,
+Fear Factor - Unleashed (USA),2708.41,2648.15,473.45
+Field of Nine - Digital Edition 2001 (Japan),4976.29,4160.49,
+FightBox (Europe),3073.99,2912.97,
 Final Fantasy I & II - Dawn of Souls (USA),2764.75,2672.46,409.44
 Final Fantasy IV Advance (USA),12838.93,7339.35,619.25
 Final Fantasy Tactics Advance (USA),2628.54,2094.08,387.56
@@ -337,37 +489,76 @@ Final Fight One (USA),2949.25,2530.13,415.49
 "Finding Nemo (USA, Europe)",4161.00,3183.06,600.85
 "Finding Nemo - The Continuing Adventures (USA, Europe)",4998.26,4480.73,515.67
 "Fire Emblem (USA, Australia)",2750.51,2360.64,384.95
+Fire Emblem - Fuuin no Tsurugi (Japan),4127.07,3127.54,
 "Fire Emblem - The Sacred Stones (USA, Australia)",15205.41,8710.11,766.99
 "Fire Pro Wrestling (USA, Europe)",11174.58,7845.70,700.49
 Fire Pro Wrestling 2 (USA),10016.62,6715.98,659.81
 "Flintstones, The - Big Trouble in Bedrock (USA)",8477.58,5820.92,702.70
 Flushed Away (USA),21406.52,10063.11,771.75
 Ford Racing 3 (USA),14254.38,6671.23,734.20
+Formation Soccer 2002 (Japan),2983.41,2999.59,
 "Fortress (USA, Europe)",3289.89,2929.56,604.23
 Foster's Home for Imaginary Friends (USA),14992.87,9060.52,781.55
 "Franklin the Turtle (USA) (En,Fr,De,Es,It,Sv,No,Da,Fi)",9179.36,5899.87,600.18
 "Franklin's Great Adventures (USA) (En,Fr,Es)",5638.32,4987.82,612.25
 Freekstyle (USA),4000.76,3934.75,564.66
 Frogger Advance - The Great Quest (USA),3947.68,3313.77,524.89
-"Frogger's Adventures - Temple of the Frog (USA) (En,Fr,De,Es,It)",3355.29,3389.12,402.29
+"Frogger's Adventures - Temple of the Frog (USA) (En,Fr,De,Es,It)",3320.54,3408.61,402.29
 "Frogger's Adventures 2 - The Lost Wand (USA) (En,Es)",18277.16,10430.05,700.63
 Frogger's Journey - The Forgotten Relic (USA),6133.47,5002.39,618.72
+From TV Animation One Piece - Mezase! King of Berry (Japan),3125.19,2706.01,
+Fruits Mura no Doubutsu-tachi (Japan) (Rev 2),4687.86,3269.33,
+Fushigi no Kuni no Alice (Japan),8228.31,4980.05,
+Fushigi no Kuni no Angelique (Japan),4204.84,2985.63,
+Futari wa Pretty Cure - Arienaai! Yume no Sono wa Daimeikyuu (Japan),7753.13,5317.38,
+Futari wa Pretty Cure Max Heart - Maji Maji! Fight de IN Janai (Japan),7469.91,4982.77,
+GBA Personal Organizer (USA) (Unl),17166.14,7639.73,614.14
+"GT Advance - Championship Racing (USA, Europe)",4927.04,4416.04,573.44
+GT Advance 2 - Rally Racing (USA),6744.85,5252.34,609.32
+GT Advance 3 - Pro Concept Racing (USA),6707.83,5220.15,624.65
+"GT Racers (Europe) (En,Fr,De,Es,It)",5499.59,3642.20,
+Gachasute! Dino Device - Blue (Japan),6221.26,4039.02,
+Gachasute! Dino Device - Red (Japan),6211.17,4027.96,
+Gachasute! Dino Device 2 - Dragon (Japan),6447.49,4645.46,
+Gachasute! Dino Device 2 - Phoenix (Japan),6466.25,4644.08,
+Gachinko Pro Yakyuu (Japan),6818.22,4930.05,
 Gadget Racers (USA),6582.88,5880.86,581.98
+Gakkou no Kaidan - Hyakuyoubako no Fuuin (Japan),15761.63,8179.59,
+Gakkou o Tsukurou!! Advance (Japan),8596.03,5652.89,
+Gakuen Alice - Dokidoki Fushigi Taiken (Japan) (Rev 1),5749.20,3979.48,
+Gakuen Senki Muryou (Japan),8085.71,5386.30,
+Galaxy Angel Game Boy Advance - Moridakusan Tenshi no Full-Course - Okawari Jiyuu (Japan),4649.28,2975.95,
 "Galidor - Defenders of the Outer Dimension (USA) (En,Fr,De,Es,It,Nl,Sv,Da)",7616.91,6270.38,603.39
+Gambler Densetsu Tetsuya - Yomigaeru Densetsu (Japan),4402.44,2339.02,
 Game & Watch Gallery 4 (USA),2662.60,2454.47,418.67
 Game Boy Advance Video - Shrek (USA) (Rev 6),6167.14,5034.24,FAILED
 Game Boy Advance Video - SpongeBob SquarePants - Volume 1 (USA) (Rev 1),4396.21,4096.63,577.41
-Games Explosion! (USA),3104.79,2606.32,474.05
 GameShark GBA (USA) (Unl) (Alt),18401.61,6067.93,414.19
+Games Explosion! (USA),3104.79,2606.32,474.05
+Ganbare! Dodge Fighters (Japan),10638.64,6867.76,
 "Garfield - The Search for Pooky (USA) (En,Fr,De,Es,It)",2813.61,2705.83,565.78
 "Garfield and His Nine Lives (USA) (En,Fr,Es)",4412.77,2602.63,481.30
 Gauntlet - Dark Legacy (USA),6227.88,4766.43,591.40
-GBA Personal Organizer (USA) (Unl),17166.14,7639.73,614.14
+Gegege no Kitarou - Kikiippatsu! Youkai Rettou (Japan),3592.50,3551.14,
 Gekido Advance - Kintaro's Revenge (USA),20888.23,10009.22,760.22
+Gekitou Densetsu Noah - Dream Management (Japan),8409.52,5368.47,
 Gem Smashers (USA),12842.18,5568.15,646.25
+Genseishin Justirisers - Souchaku! Hoshi no Senshi-tachi (Japan),4165.96,2859.23,
+Gensou Maden Saiyuuki - Hangyaku no Toushin-taishi (Japan),4236.34,3514.63,
+Gensou Suikoden - Card Stories (Japan),25381.68,8987.91,
+Get Ride! Amdriver - Senkou no Hero Tanjou! (Japan),6377.18,3208.43,
+Get Ride! Amdriver - Shutsugeki! Battle Party (Japan),6437.76,4567.92,
+Get! - Boku no Mushi Tsukamaete (Japan),3610.63,2754.07,
+GetBackers Dakkanya - Jagan Fuuin! (Japan),5360.04,3936.00,
+GetBackers Dakkanya - Jigoku no Scaramouche (Japan),10378.62,8953.85,
+GetBackers Dakkanya - Metropolis Dakkan Sakusen! (Japan),6476.08,4408.09,
 "Ghost Rider (USA, Europe) (En,Fr,De,Es,It,Nl)",2158.93,2104.78,465.30
+Ghost Trap (Japan),19450.63,8797.13,
 Global Star - Sudoku Fever (USA),13179.11,10036.30,724.71
+Glucoboy (Australia),11130.04,6345.03,
+"Go! Go! Beckham! - Adventure on Soccer Island (Europe) (En,Fr,De,Es,It)",8056.24,4903.70,
 Godzilla - Domination! (USA),4017.81,3158.83,537.53
+Goemon - New Age Shutsudou! (Japan),8037.23,5669.47,
 "Golden Nugget Casino (USA, Europe)",9996.20,4996.61,714.71
 "Golden Sun (USA, Europe)",4686.29,3550.91,502.66
 "Golden Sun - The Lost Age (USA, Europe)",3106.42,2778.27,375.10
@@ -377,17 +568,37 @@ Green Eggs and Ham by Dr. Seuss (USA),3580.12,3341.08,461.28
 Greg Hastings' Tournament Paintball Max'd (USA),13018.51,7591.11,690.36
 Gremlins - Stripe vs Gizmo (USA),8074.20,7076.05,623.22
 "Grim Adventures of Billy & Mandy, The (USA)",28992.92,13480.01,811.70
-"GT Advance - Championship Racing (USA, Europe)",4927.04,4416.04,573.44
-GT Advance 2 - Rally Racing (USA),6744.85,5252.34,609.32
-GT Advance 3 - Pro Concept Racing (USA),6707.83,5220.15,624.65
+Groove Adventure Rave - Hikari to Yami no Daikessen (Japan),6584.50,4784.00,
 Guilty Gear X - Advance Edition (USA),18061.29,7464.11,422.93
 Gumby vs. the Astrobots (USA),10849.96,7375.73,701.61
 Gunstar Super Heroes (USA),3924.57,2522.32,365.22
+Guranbo (Japan),5372.86,3995.54,
+Guru Logichamp (Japan),5837.05,3351.17,
+Gyakuten Saiban (Japan) (Rev 1),20037.95,2592.09,
+Gyakuten Saiban 2 (Japan),14045.82,2688.45,
+Gyakuten Saiban 3 (Japan),21544.76,2701.65,
+Hachiemon (Japan),9614.66,5691.52,
+Hagane no Renkinjutsushi - Meisou no Rondo (Japan),7508.34,2904.74,
+Hagane no Renkinjutsushi - Omoide no Sonata (Japan),5842.57,2989.79,
+Hajime no Ippo - The Fighting! (Japan),5015.30,4171.50,
+Hamepane - Tokyo Mew Mew (Japan),9029.28,4283.91,
+Hamster Club 4 - Shigetchi Daidassou (Japan),6267.27,3961.25,
+Hamster Monogatari 2 GBA (Japan),4497.78,3172.31,
+Hamster Monogatari 3 GBA (Japan),12850.74,4396.67,
+Hamster Monogatari 3EX 4 Special (Japan),3711.97,4189.61,
+Hamster Monogatari Collection (Japan),4139.46,2685.07,
+Hamster Paradise - Pure Heart (Japan),3113.36,2420.45,
+Hamster Paradise Advanchu (Japan),2842.95,2290.75,
 "Hamtaro - Ham-Ham Games (Japan, USA) (En,Ja)",2905.97,2207.93,380.20
 Hamtaro - Ham-Ham Heartbreak (USA),7577.92,5335.51,541.14
+"Hamtaro - Rainbow Rescue (Europe) (En,Fr,De,Es,It)",9169.87,5973.85,
+Hanabi Hyakkei Advance (Japan),6269.91,4937.80,
+Hanafuda Trump Mahjong - Depachika Wayouchuu (Japan),11621.57,4914.11,
 "Happy Feet (USA) (En,Fr)",4979.00,3976.39,426.03
 "Hardcore Pinball (USA, Europe)",12785.06,7699.59,750.90
+"Hardcore Pool (Europe) (En,De,Es,It)",3914.06,2360.97,
 Harlem Globetrotters - World Tour (USA),27492.28,13536.98,761.53
+Harobots - Robo Hero Battling!! (Japan),5956.56,3864.53,
 "Harry Potter - Quidditch World Cup (USA, Europe) (En,Fr,De,Es,It,Nl,Da)",4936.07,4526.60,553.63
 "Harry Potter and the Chamber of Secrets (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da)",8371.06,7143.65,673.72
 "Harry Potter and the Goblet of Fire (USA, Europe) (En,Fr,De,Es,It,Nl,Da)",3626.98,3191.54,522.96
@@ -396,13 +607,21 @@ Harlem Globetrotters - World Tour (USA),27492.28,13536.98,761.53
 "Harry Potter and the Sorcerer's Stone (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da)",18951.56,10993.37,415.90
 Harvest Moon - Friends of Mineral Town (USA),6431.15,4145.74,492.03
 Harvest Moon - More Friends of Mineral Town (USA),5849.25,3693.16,495.81
+Hatena Satena (Japan),1685.46,2491.44,
+"Heidi - The Game (Europe) (En,Fr,De,Es,It)",12673.99,3659.94,
 Hello Kitty - Happy Party Pals (USA),6349.17,5564.01,574.74
+Hello Kitty Collection - Miracle Fashion Maker (Japan),3475.93,3048.87,
+Hello! Idol Debut - Kids Idol Ikusei Game (Japan) (Rev 1),10007.17,5190.91,
 Herbie - Fully Loaded (USA),15031.93,8239.13,596.59
 Hey Arnold! - The Movie (USA),11561.63,5609.66,732.88
 Hi Hi Puffy AmiYumi - Kaznapped! (USA),6365.35,4344.22,634.62
+Higanbana (Japan) (Rev 1),6447.33,4040.34,
 "High Heat Major League Baseball 2002 (USA, Europe)",22515.75,11218.26,807.83
 High Heat Major League Baseball 2003 (USA),16087.99,9671.36,778.79
 High School Musical - Livin' the Dream (USA),12527.31,8208.33,849.70
+Hikaru no Go (Japan) (Rev 1),6476.53,5542.61,
+Hikaru no Go 2 (Japan),2378.05,2642.97,
+Hime Kishi Monogatari - Princess Blue (Japan),6457.55,4260.56,
 "Hobbit, The - The Prelude to the Lord of the Rings (USA)",4202.58,3996.67,475.84
 "Home on the Range (USA) (En,Fr)",5162.51,4048.94,457.31
 Horsez (USA),8153.87,6808.89,557.08
@@ -412,87 +631,171 @@ Hot Wheels - Burnin' Rubber (USA),9490.83,5545.35,571.70
 "Hot Wheels - Stunt Track Challenge (USA, Europe)",7202.36,5487.16,607.47
 Hot Wheels - Velocity X (USA),7597.32,5673.36,589.60
 Hot Wheels - World Race (USA),15716.05,7050.06,653.52
+Hudson Best Collection Vol. 1 - Bomberman Collection (Japan),10469.26,4906.45,
+Hudson Best Collection Vol. 2 - Lode Runner Collection (Japan),11126.20,5233.32,
+Hudson Best Collection Vol. 3 - Action Collection (Japan),10437.48,4802.36,
+Hudson Best Collection Vol. 4 - Nazotoki Collection (Japan),9746.73,4596.24,
+Hudson Best Collection Vol. 5 - Shooting Collection (Japan),10033.22,4658.73,
+Hudson Best Collection Vol. 6 - Bouken-jima Collection (Japan),10451.16,4884.04,
+"Hugo - Bukkazoom! (Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Fi,Pl)",3543.64,2796.07,
 "Hugo - The Evil Mirror (USA) (En,Fr,Es)",3486.29,2987.78,585.17
+Hunter X Hunter - Minna Tomodachi Daisakusen!! (Japan) (Rev 1),3590.36,3933.55,
 I Spy Challenger! (USA),6055.39,5006.20,651.27
+IK+ (USA),7080.57,5037.89,624.85
 "Ice Age (USA) (En,Fr,Es)",6391.10,4540.10,587.62
 Ice Age 2 - The Meltdown (USA),6052.29,3954.35,577.11
 "Ice Nine (USA, Europe) (En,Fr,De,Es,It)",4885.56,3987.73,577.84
-IK+ (USA),7080.57,5037.89,624.85
 "Incredible Hulk, The (USA)",8104.29,6651.66,662.27
 "Incredibles, The (USA, Europe)",5416.87,4743.41,507.24
 "Incredibles, The - Rise of the Underminer (USA, Europe)",5929.60,4889.73,527.54
+Initial D - Another Stage (Japan),7569.86,3751.40,
 Inspector Gadget - Advance Mission (USA),12048.53,8737.45,718.11
+"Inspector Gadget Racing (Europe) (En,Fr,De,Es,It,Nl)",6935.19,4862.18,
+International Karate Advanced (Europe),8495.80,5038.37,
+Inukko Club (Japan),6609.24,3845.02,
+Inuyasha - Naraku no Wana! Mayoi no Mori no Shoutaijou (Japan),5779.64,2866.63,
+Invader (Europe),3245.38,4046.50,
 "Invincible Iron Man, The (USA, Europe)",6170.47,4172.03,599.71
 "Iridion 3D (USA, Europe)",2248.46,2241.72,393.93
 Iridion II (USA),2922.11,2246.65,377.73
+Iron Kid (Korea),3095.45,2061.22,
 "Island Xtreme Stunts (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da)",10539.33,7633.32,712.05
+Isseki Hatchou - Kore 1ppon de 8shurui! (Japan),6391.81,4208.96,
 "It's Mr. Pants (USA, Europe)",3150.19,3141.25,504.74
-it_matters_jam,21434.08,10270.80,708.08
+J.League Pocket (Japan) (Rev 1),10796.13,7681.73,
+J.League Pocket 2 (Japan),16885.80,8226.90,
+J.League Pro Soccer Club o Tsukurou! Advance (Japan),4522.35,3757.63,
+J.League Winning Eleven Advance 2002 (Japan),1715.83,2434.70,
+JGTO Kounin Golf Master Mobile - Japan Golf Tour Game (Japan),5425.87,5470.17,
 "Jackie Chan Adventures - Legend of the Dark Hand (USA, Europe)",4657.55,3426.70,539.56
+Jajamaru Jr. Denshouki - Jalecolle mo Arisourou (Japan),9826.69,2631.02,
 "James Pond - Codename Robocod (USA) (En,Fr,Es,Pt)",6195.54,4775.83,568.67
 "Jazz Jackrabbit (USA, Europe)",5701.20,4771.22,525.26
 Jet Grind Radio (USA),3410.23,3059.08,530.35
+Jikkyou World Soccer Pocket (Japan),4529.81,4587.63,
+Jikkyou World Soccer Pocket 2 (Japan),9314.07,8576.98,
 Jimmy Neutron - Boy Genius (USA),7031.36,6603.92,692.36
+Jinsei Game Advance (Japan),18692.30,9975.58,
+Jissen Pachi-Slot Hisshouhou! - Juuou Advance (Japan),5005.56,3773.31,
 "Jonny Moseley Mad Trix (USA) (En,Fr,De,Es,It)",15026.89,8830.20,582.71
 "Juka and the Monophonic Menace (USA) (En,Fr,Es)",5092.28,2722.91,427.76
 "Jungle Book, The (USA) (En,Fr,De,Es,It,Nl)",15386.61,9292.13,773.78
 Jurassic Park III - Island Attack (USA),5191.93,5011.66,517.50
 Jurassic Park III - Park Builder (USA),3082.18,2910.44,465.70
-Jurassic Park III - The DNA Factor (USA),3576.60,3858.10,438.40
+Jurassic Park III - The DNA Factor (USA),3657.95,3907.91,438.40
+Jurassic Park Institute Tour - Dinosaur Rescue (Japan),5509.93,4046.28,
 Justice League - Chronicles (USA),21072.26,10920.54,752.20
 Justice League - Injustice for All (USA),6992.66,4057.21,509.60
 Justice League Heroes - The Flash (USA),8856.92,6729.40,621.40
+K-1 Pocket Grand Prix (Japan),5526.63,3814.56,
+K-1 Pocket Grand Prix 2 (Japan),6440.06,3932.64,
 "KAO the Kangaroo (USA) (En,Fr,De,Es,It,Nl)",6363.65,5637.74,701.13
+Kaeru B Back (Japan),4570.44,4064.43,
+Kaiketsu Zorori to Mahou no Yuuenchi - Ohimesama o Sukue! (Japan),4842.19,3297.41,
+Kamaitachi no Yoru Advance (Japan),7927.86,4879.28,
+Kami no Kijutsu - Illusion of the Evil Eyes (Japan),4282.63,4323.55,
+Kappa no Kai-kata - Kaatan Daibouken! (Japan),6424.27,4533.91,
 "Karnaaj Rally (USA, Europe)",6379.63,5793.45,691.50
-"Kelly Slater's Pro Surfer (USA, Europe)",1582.69,1738.12,370.03
+Kawa no Nushi Tsuri 3 & 4 (Japan),7039.07,4139.37,
+Kawa no Nushi Tsuri 5 - Fushigi no Mori kara (Japan),3417.77,2696.43,
+Kawaii Pet Game Gallery (Japan),3272.56,2591.61,
+Kawaii Pet Game Gallery 2 (Japan),3264.00,2853.34,
+Kawaii Pet Shop Monogatari 3 (Japan),5645.31,4495.22,
+Keitai Denjuu Telefang 2 - Power (Japan),5420.60,4353.45,
+Keitai Denjuu Telefang 2 - Speed (Japan),5393.49,4317.22,
+"Kelly Slater's Pro Surfer (USA, Europe)",1607.90,1771.42,370.03
+Keroro Gunsou - Taiketsu! Gekisou Keronprix Daisakusen de Arimasu!! (Japan),5139.78,3456.48,
+"Kessaku Sen! - Ganbare Goemon 1, 2 - Yuki Hime to Magginesu (Japan)",7472.13,4452.17,
+"Kid Paddle (Europe) (Fr,Nl)",6415.33,4068.80,
 Kid's Cards (USA),12490.71,8058.18,717.95
+Kidou Gekidan Haro Ichiza - Haro no Puyo Puyo (Japan),7694.77,4429.32,
+Kidou Senshi Gundam SEED - Tomo to Kimi to Koko de. (Japan),4588.26,4020.13,
+Kidou Senshi Gundam SEED Destiny (Japan),3478.73,3623.48,
+Kidou Tenshi Angelic Layer - Misaki to Yume no Tenshi-tachi (Japan),4308.54,3710.93,
 Kill Switch (USA),4609.19,3725.35,589.39
 Killer 3D Pool (USA),3652.51,3068.11,445.61
 Kim Possible - Revenge of Monkey Fist (USA),5957.12,4263.41,526.92
-"Kim Possible 2 - Drakken's Demise (USA) (En,Fr)",3467.53,3770.19,460.09
+"Kim Possible 2 - Drakken's Demise (USA) (En,Fr)",3532.81,3817.31,460.09
 "Kim Possible 3 - Team Possible (USA) (En,Fr)",5144.25,4651.12,482.23
 "King of Fighters EX 2, The - Howling Blood (USA)",5456.74,3853.91,464.40
 "King of Fighters EX, The - NeoBlood (USA)",7949.63,5006.91,404.74
 Kingdom Hearts - Chain of Memories (USA),5493.78,3749.71,469.18
+Kinniku Banzuke - Kimero! Kiseki no Kanzen Seiha (Japan),5935.54,3940.80,
+Kinniku Banzuke - Kongou-kun no Daibouken! (Japan),8005.66,5179.66,
 Kirby & The Amazing Mirror (USA),3833.39,3365.90,489.13
 Kirby - Nightmare in Dream Land (USA),7862.34,5162.32,377.09
+Kisekko Gurumii - Chesty to Nuigurumi-tachi no Mahou no Bouken (Japan),4489.76,3167.53,
+Kiss x Kiss - Seirei Gakuen (Japan),10675.14,6062.89,
+Kiwame Mahjong Deluxe - Mirai Senshi 21 (Japan),7163.84,2966.25,
 Klonoa - Empire of Dreams (USA),4659.85,3004.33,503.43
 Klonoa 2 - Dream Champ Tournament (USA),4433.99,4363.74,557.49
+Klonoa Heroes - Densetsu no Star Medal (Japan),4170.17,3120.45,
 Knights' Kingdom (USA),4905.18,4779.76,434.13
 KnockTime_jam,6038.43,5634.92,632.52
 "Koala Brothers - Outback Adventures (USA) (En,Fr,De,Es,It,Nl,Pt,Da)",4940.22,3082.08,454.52
+Koinu to Issho - Aijou Monogatari (Japan),3690.20,4208.55,
+Koinu to Issho 2 (Japan),2927.65,2297.94,
+Koinu-chan no Hajimete no Osanpo - Koinu no Kokoro Ikusei Game (Japan),6112.29,3208.80,
 Konami Collector's Series - Arcade Advanced (USA),5821.09,4722.54,571.72
 Konami Krazy Racers (USA),2819.72,2770.61,374.63
+Konchuu Monster - Battle Master (Japan),3177.60,2551.16,
+Konchuu Monster - Battle Stadium (Japan),3199.51,2595.59,
+Konchuu no Mori no Daibouken - Fushigi na Sekai no Juunin-tachi (Japan),3362.88,2983.39,
 Kong - King of Atlantis (USA),7353.95,5800.37,550.57
 "Kong - The 8th Wonder of the World (USA) (En,Fr,Es)",17745.32,7018.85,494.03
 "Kong - The Animated Series (USA) (En,Fr,De,Es,It,Nl)",7082.17,5447.59,547.52
-"Lady Sia (USA) (En,Fr,De,Es,It,Nl)",7921.54,5710.43,564.17
-"Land Before Time, The (USA) (En,Es)",12507.27,8531.82,704.02
-"Land Before Time, The - Into the Mysterious Beyond (USA) (En,Fr,Es)",4377.08,3652.33,540.38
-"Lara Croft Tomb Raider - Legend (USA) (En,Fr,De,Es,It)",26706.24,10754.13,628.17
-"Lara Croft Tomb Raider - The Prophecy (USA) (En,Fr,De,Es,It)",7998.20,7131.48,461.24
-"Legend of Spyro, The - A New Beginning (USA)",9006.48,7681.11,429.68
-"Legend of Spyro, The - The Eternal Night (USA) (En,Fr)",15097.13,7297.44,734.03
-"Legend of Zelda, The - A Link to the Past & Four Swords (USA)",3618.27,3616.09,466.33
-"Legend of Zelda, The - The Minish Cap (USA)",9103.51,6344.09,537.17
-"Legends of Wrestling II (USA, Europe)",5140.88,3958.28,535.01
+Konjiki no Gashbell!! - Makai no Bookmark (Japan),8818.01,5450.83,
+Konjiki no Gashbell!! - Unare! Yuujou no Zakeru 2 (Japan) (Rev 1),2716.73,2806.33,
+Konjiki no Gashbell!! The Card Battle for GBA (Japan),3094.41,3455.83,
+Konjiki no Gashbell!! Yuujou no Zakeru - Dream Tag Tournament (Japan),5049.00,3506.37,
+Korokoro Puzzle - Happy Panecchu! (Japan),3728.58,2806.43,
+Kotoba no Puzzle - Mojipittan Advance (Japan),4982.78,3751.12,
+Kouchuu Ouja Mushiking - Greatest Champion e no Michi (Japan),5967.59,4072.10,
+Koukou Juken Advance Series Eigo Koubun Hen - 26 Units Shuuroku (Japan),4197.13,3766.93,
+Koukou Juken Advance Series Eijukugo Hen - 650 Phrases Shuuroku (Japan),4122.15,3746.83,
+Koukou Juken Advance Series Eitango Hen - 2000 Words Shuuroku (Japan),4092.62,3815.38,
+Kunio-kun Nekketsu Collection 1 (Japan),18592.78,7523.81,
+Kunio-kun Nekketsu Collection 2 (Japan),18570.29,7916.48,
+Kunio-kun Nekketsu Collection 3 (Japan),17995.76,7883.49,
+Kurohige no Golf Shiyouyo (Japan),4300.83,3000.14,
+Kurohige no Kurutto Jintori (Japan),5090.32,3455.85,
+Kurukuru Kururin (Europe),5985.97,3741.13,
+Kururin Paradise (Japan),4420.36,3183.98,
 "LEGO Bionicle (USA) (En,Fr)",10306.86,7228.73,633.50
 "LEGO Island 2 - The Brickster's Revenge (USA) (En,Fr)",4325.27,2708.93,576.24
 "LEGO Racers 2 (USA) (En,Fr)",15255.19,8695.30,758.38
 "LEGO Star Wars - The Video Game (USA, Europe) (En,Fr,De,Es,It,Nl,Da)",8405.46,5811.85,627.15
 LEGO Star Wars II - The Original Trilogy (USA),8212.57,5704.08,591.20
+"Lady Sia (USA) (En,Fr,De,Es,It,Nl)",7921.54,5710.43,564.17
+"Land Before Time, The (USA) (En,Es)",12507.27,8531.82,704.02
+"Land Before Time, The - Into the Mysterious Beyond (USA) (En,Fr,Es)",4377.08,3652.33,540.38
+"Lara Croft Tomb Raider - Legend (USA) (En,Fr,De,Es,It)",26706.24,10754.13,628.17
+"Lara Croft Tomb Raider - The Prophecy (USA) (En,Fr,De,Es,It)",7998.20,7131.48,461.24
+Legend of Dynamic - Goushouden - Houkai no Rondo (Japan),2956.69,2477.33,
+"Legend of Spyro, The - A New Beginning (USA)",9006.48,7681.11,429.68
+"Legend of Spyro, The - The Eternal Night (USA) (En,Fr)",15097.13,7297.44,734.03
+"Legend of Zelda, The - A Link to the Past & Four Swords (USA)",3618.27,3616.09,466.33
+"Legend of Zelda, The - The Minish Cap (USA)",9103.51,6344.09,537.17
+"Legends of Wrestling II (USA, Europe)",5140.88,3958.28,535.01
+Legendz - Sign of Nekuromu (Japan),2779.71,3022.16,
+Legendz - Yomigaeru Shiren no Shima (Japan),2963.80,2758.69,
 "Lemony Snicket's A Series of Unfortunate Events (USA, Europe)",6465.04,4162.62,555.42
 Let's Ride! - Dreamer (USA),3651.19,3452.06,413.64
 Let's Ride! - Friends Forever (USA),21265.65,8034.20,796.65
 Let's Ride! - Sunshine Stables (USA),14140.77,8727.99,720.64
+Licca-chan no Oshare Nikki (Japan),6164.27,3248.87,
+Lilliput Oukoku - Lillimoni to Issho Puni! (Japan),6156.69,4313.69,
 Lilo & Stitch (USA),6416.60,4169.45,518.93
 Lilo & Stitch 2 - Haemsterviel Havoc (USA),7504.17,5582.60,436.86
 "Lion King 1 1-2, The (USA)",6361.99,4555.29,633.10
+Little Buster Q (Japan),4838.61,3267.08,
 Little Einsteins (USA),3725.37,3416.15,470.34
 "Little League Baseball 2002 (USA) (En,Es)",4534.33,3839.91,448.50
 "Little Mermaid, The - Magic in Two Kingdoms (USA, Europe) (En,Fr,De,Es,It)",2858.10,2550.10,469.23
+Little Patissier - Cake no Oshiro (Japan),4519.84,3229.30,
 Lizzie McGuire - On the Go! (USA),3957.87,3818.58,551.76
-Lizzie McGuire 3 - Homecoming Havoc (USA),2959.75,3116.03,384.31
+Lizzie McGuire 3 - Homecoming Havoc (USA),3023.76,3119.01,384.31
+Lode Runner (Japan),14451.93,6810.15,
 "Looney Tunes - Back in Action (USA, Europe) (En,Fr,De,Es,It)",17290.25,8566.55,747.98
 Looney Tunes Double Pack (USA),4923.82,4469.77,573.41
 "Lord of the Rings, The - The Fellowship of the Ring (USA)",9939.14,5475.51,648.31
@@ -500,10 +803,15 @@ Looney Tunes Double Pack (USA),4923.82,4469.77,573.41
 "Lord of the Rings, The - The Third Age (USA, Europe) (En,Fr,De,Es,It)",9253.81,6696.73,598.11
 "Lord of the Rings, The - The Two Towers (USA, Europe) (En,Fr,De,Es,It,Nl)",11122.45,6824.08,415.53
 "Lost Vikings, The (USA)",6365.70,5152.14,674.22
+Love Hina Advance - Shukufuku no Kane wa Naru Kana (Japan),6162.81,3559.11,
+"Lucky Luke - Wanted! (Europe) (En,Fr,De,Es,It,Nl)",6645.67,4774.77,
 Lufia - The Ruins of Lore (USA),5039.44,3550.14,538.81
 Lunar Legend (USA),6121.74,4423.72,556.53
 M&M's - Blast! (USA),3436.68,2475.52,421.60
 M&M's - Break' Em (USA) (Rev 1),21310.94,9362.47,810.99
+MAER Heaven - Knockin' on Heaven's Door (Japan),7381.81,4305.53,
+MLB SlugFest 2004 (USA),4764.90,4100.38,440.96
+"MX 2002 Featuring Ricky Carmichael (USA, Europe)",4388.79,3844.03,507.14
 Madagascar (USA),4418.19,3463.56,564.53
 Madagascar - Operation Penguin (USA),5974.31,4318.43,604.38
 Madden NFL 06 (USA),15130.28,10426.56,693.66
@@ -512,11 +820,23 @@ Madden NFL 2002 (USA),7071.93,5796.69,645.70
 Madden NFL 2003 (USA),6140.34,5255.45,569.47
 Madden NFL 2004 (USA),6119.27,5253.52,569.26
 Madden NFL 2005 (USA),12745.99,9804.47,693.60
+Magi Nation (Japan),1990.42,2293.07,
+Magical Houshin (Japan),6710.70,4813.59,
 "Magical Quest 2 Starring Mickey & Minnie (USA) (En,Fr,De)",2995.14,2949.18,432.59
 "Magical Quest 3 Starring Mickey & Donald (USA) (En,Fr,De)",3015.14,2938.01,457.80
 Magical Quest Starring Mickey & Minnie (USA),8310.30,5336.67,582.10
+Magical Vacation (Japan),10389.93,5420.40,
+Mahjong Keiji (Japan),2524.93,2589.31,
+Mahou Sensei Negima! - Private Lesson - Damedesuu Toshokan-jima (Japan),6309.79,4105.03,
+Mahou Sensei Negima! - Private Lesson 2 - Ojamashimasuu Parasite de Chuu (Japan),6352.82,3892.12,
+Mail de Cute (Japan),18731.07,9651.30,
 Majesco's Sports Pack (USA),60306.15,16133.57,839.55
+Majokko Cream-chan no Gokko Series 1 - Wannyan Idol Gakuen (Japan),3395.05,2793.03,
+Majokko Cream-chan no Gokko Series 2 - Kisekae Angel (Japan),2954.65,2213.39,
+Manga-ka Debut Monogatari - Akogare! Manga Ka Ikusei Game! (Japan) (Rev 1),4440.61,3808.36,
+"Manic Miner (Europe) (En,Fr,De,Es,It)",35886.88,13828.52,
 March of the Penguins (USA),30090.47,10392.47,867.01
+"Marie, Elie & Anis no Atelier - Soyokaze kara no Dengon (Japan)",8994.95,3276.84,
 Mario & Luigi - Superstar Saga (USA),5820.08,4466.53,515.29
 Mario Golf - Advance Tour (USA),3896.24,3648.09,368.30
 Mario Kart - Super Circuit (USA),6864.40,4635.57,487.62
@@ -530,8 +850,11 @@ Marvel - Ultimate Alliance (USA),8410.62,6128.49,641.06
 Masters of the Universe - He-Man - Power of Grayskull (USA),8086.45,6415.32,565.88
 "Mat Hoffman's Pro BMX (USA, Europe)",7833.98,5478.49,584.58
 "Mat Hoffman's Pro BMX 2 (USA, Europe)",12707.55,8624.89,724.41
+Matantei Loki Ragnarok - Gensou no Labyrinth (Japan) (Rev 1),6376.33,4675.18,
 Math Patrol - The Kleptoid Threat (USA),47056.52,15508.42,684.14
 Max Payne (USA),2667.90,2524.75,411.91
+"Maya the Bee - Sweet Gold (Europe) (En,Fr,De,Es,It)",4530.55,2439.44,
+"Maya the Bee - The Great Adventure (Europe) (En,Fr,De,Es,It)",3464.47,2285.65,
 "Mazes of Fate (USA) (En,Fr,De,Es,It)",2768.86,2289.97,461.37
 Mech Platoon (USA),3737.01,2693.50,430.44
 Medabots - Metabee (USA),7136.58,4993.57,623.34
@@ -540,6 +863,8 @@ Medabots AX - Metabee Ver. (USA),7705.46,4878.15,635.82
 Medabots AX - Rokusho Ver. (USA),8119.56,5381.78,642.98
 "Medal of Honor - Infiltrator (USA, Europe) (En,Fr,De)",3720.23,2378.86,437.73
 Medal of Honor - Underground (USA),15736.05,10062.21,466.61
+Medarot Navi - Kabuto (Japan),8203.43,6162.03,
+Medarot Navi - Kuwagata (Japan),8331.08,6189.29,
 Meet the Robinsons (USA),16456.75,9865.54,431.81
 Mega Man & Bass (USA),3536.16,2946.86,392.96
 Mega Man - Battle Chip Challenge (USA),3233.15,3032.37,387.70
@@ -557,74 +882,148 @@ Mega Man - Battle Network 6 - Cybeast Gregar (USA),3327.86,2560.50,379.19
 Mega Man Zero 2 (USA),4634.28,2945.14,408.68
 Mega Man Zero 3 (USA),3739.14,3518.35,373.51
 Mega Man Zero 4 (USA),6642.88,4836.25,386.26
+Meitantei Conan - Akatsuki no Monument (Japan),8351.60,4006.03,
+Meitantei Conan - Nerawareta Tantei (Japan),12944.02,6328.66,
 Men in Black - The Series (USA),21472.46,10656.82,464.07
+Mermaid Melody - Pichi Pichi Pitch (Japan),3550.40,3437.76,
+Mermaid Melody - Pichi Pichi Pitch - Pichi Pichi Party (Japan),5526.73,3548.95,
+Mermaid Melody - Pichi Pichi Pitch - Pichi Pichitto Live Start! (Japan),2929.96,3097.07,
+Metal Max 2 Kai (Japan) (Rev 1),13651.34,7528.23,
 Metal Slug Advance (USA),11479.08,7738.27,405.27
+Metalgun Slinger (Japan),6846.12,4783.94,
 "Metroid - Zero Mission (USA, Australia)",7071.59,4772.79,579.51
 Metroid Fusion (USA),7390.72,4528.23,541.16
+Mezase! Koushien (Japan),6456.78,4614.91,
+"Micro Machines (Europe) (En,Fr,De,Es,It)",5837.78,4435.05,
 Midnight Club - Street Racing (USA),6538.27,5813.28,454.09
 "Midway's Greatest Arcade Hits (USA, Europe)",21496.19,10252.92,551.69
 Mighty Beanz - Pocket Puzzles (USA),7534.46,6513.54,652.77
 "Mike Tyson Boxing (USA) (En,Fr,De,Es,It)",16428.17,9973.65,747.48
+Minami no Umi no Odyssey (Japan),3821.26,2934.36,
+Mini Moni. - Mika no Happy Morning Chatty (Japan),6479.89,3628.03,
+Mini Moni. - Onegai Ohoshi-sama! (Japan),7660.69,4686.23,
+Minna no Ouji-sama (Japan),6299.15,5259.50,
+"Minna no Shiiku Series - Boku no Kabuto, Kuwagata (Japan)",8160.82,5330.56,
+Minna no Shiiku Series 1 - Boku no Kabutomushi (Japan),9993.32,5834.80,
+Minna no Shiiku Series 2 - Boku no Kuwagata (Japan),9681.47,5803.53,
+Minna no Soft Series - Happy Trump 20 (Japan),6980.50,4237.29,
+Minna no Soft Series - Hyokkori Hyoutan-jima - Don Gabacho Daikatsuyaku no Maki (Japan),7420.50,5822.66,
+Minna no Soft Series - Minna no Mahjong (Japan),1686.30,2853.19,
+Minna no Soft Series - Minna no Shougi (Japan) (Rev 1),14180.52,6485.07,
+Minna no Soft Series - Shanghai (Japan) (Rev 1),5561.38,4590.28,
+Minna no Soft Series - Tetris Advance (Japan) (Rev 1),14450.31,6550.15,
 "Minority Report - Everybody Runs (USA, Europe)",7302.02,5737.69,614.87
+Mirakuru! Panzou - 7-tsu no Hoshi no Uchuu Kaizoku (Japan),6997.35,4258.83,
 "Mission Impossible - Operation Surma (USA) (En,Fr,Es)",13938.64,9403.19,416.68
-MLB SlugFest 2004 (USA),4764.90,4100.38,440.96
-Mobile Suit Gundam SEED - Battle Assault (USA),3799.42,3926.00,578.53
+Mobile Pro Yakyuu - Kantoku no Saihai (Japan),8618.67,5631.11,
+Mobile Suit Gundam SEED - Battle Assault (USA),3905.86,4002.40,578.53
+Moero!! Jaleco Collection (Japan),6107.88,3754.13,
+Momotarou Dentetsu G - Gold Deck o Tsukure! (Japan),3906.38,2987.06,
+Momotarou Matsuri (Japan) (Rev 1),5304.32,4330.59,
 Monopoly (USA),22576.79,12916.39,773.38
 Monster Force (USA),3304.85,2623.33,421.14
+Monster Gate (Japan) (Rev 1),5941.28,3142.52,
+Monster Gate - Ooinaru Dungeon - Fuuin no Orb (Japan),4984.26,3566.70,
+Monster Guardians (Japan),12145.29,8262.29,
 "Monster House (USA) (En,Fr)",7165.71,5312.39,462.23
 Monster Jam - Maximum Destruction (USA),3331.49,2684.93,401.44
+Monster Maker 4 - Flash Card (Japan),7593.22,5040.69,
+Monster Maker 4 - Killer Dice (Japan),7591.70,5043.37,
 Monster Rancher Advance (USA),9876.01,5822.10,403.88
 Monster Rancher Advance 2 (USA),6357.10,3994.86,398.78
-"Monster Truck Madness (USA, Europe)",2127.80,2245.02,386.46
+Monster Summoner (Japan),5446.12,3485.40,
+"Monster Truck Madness (USA, Europe)",2162.68,2285.91,386.46
 "Monster Trucks (USA, Europe)",25275.17,13029.40,785.40
 Monster Trucks Mayhem (USA),12850.53,8939.22,688.96
 Monster! Bass Fishing (USA),2605.73,2289.15,396.67
 "Monsters, Inc. (USA, Europe)",8251.25,5809.90,614.58
+"Moorhen 3 - The Chicken Chase! (Europe) (En,Fr,De,Es,It)",7930.21,2960.68,
+Morita Shougi Advance (Japan),6788.86,5596.17,
+"Morning Adventure, The (Spain) (Promo)",9217.13,7633.64,
 "Mortal Kombat - Deadly Alliance (USA) (En,Fr,De,Es,It)",4658.83,4061.90,494.32
 "Mortal Kombat - Tournament Edition (USA) (En,Fr,De,Es,It)",4592.22,3985.41,493.13
 Mortal Kombat Advance (USA),3458.58,3037.99,498.79
+Mother 1+2 (Japan),9062.27,6112.39,
+Mother 3 (Japan),13657.09,7392.34,
 "Moto Racer Advance (USA) (En,Fr,De,Es,It)",3014.96,2823.33,531.93
-"Motocross Maniacs Advance (USA) (En,Es)",6325.42,4649.71,603.18
 "MotoGP (USA) (En,Fr,De,Es,It)",13903.35,8867.28,684.80
+"Motocross Maniacs Advance (USA) (En,Es)",6325.42,4649.71,603.18
+"Mr Nutz (Europe) (En,Fr,De,Es,It)",9361.37,6805.34,
 Mr. Driller 2 (USA),15151.03,7314.47,571.94
+Mr. Driller A - Fushigi na Pacteria (Japan),7634.28,4394.17,
 Ms. Pac-Man - Maze Madness (USA),20523.60,12695.97,748.30
 "Mucha Lucha! - Mascaritas of the Lost Code (USA) (En,Fr,Es)",11885.97,6561.02,687.67
+Mugenborg (Japan),3676.26,3673.29,
 "Mummy, The (USA) (En,Fr,De,Es,It)",6773.21,6225.19,444.03
 Muppet Pinball Mayhem (USA),3696.15,2655.36,476.45
 "Muppets, The - On with the Show! (USA, Europe) (En,Fr,De,Es,It,Nl)",5257.32,3942.59,575.78
-"MX 2002 Featuring Ricky Carmichael (USA, Europe)",4388.79,3844.03,507.14
+Mutsu - Water Looper Mutsu (Japan),4188.92,3080.23,
+"My Animal Centre in Africa (Europe) (En,Fr,De,Es,It)",27754.82,10841.33,
 My Little Pony - Crystal Princess - The Runaway Rainbow (USA),4163.91,3504.62,493.80
-Namco Museum (USA),22314.49,9966.37,720.84
-Namco Museum - 50th Anniversary (USA),8155.09,4137.65,639.42
-Nancy Drew - Message in a Haunted Mansion (USA),6050.83,4566.19,587.90
-Naruto - Ninja Council (USA),6656.70,4405.07,572.61
-Naruto - Ninja Council 2 (USA),4812.11,3798.26,450.81
 NASCAR Heat 2002 (USA),6642.19,4773.32,612.30
 "NBA Jam 2002 (USA, Europe)",4893.91,3975.28,526.15
-"Need for Speed - Carbon - Own the City (USA, Europe) (En,Fr,De,Es,It)",2609.75,2410.42,374.63
-"Need for Speed - Most Wanted (USA, Europe) (En,Fr,De,It)",2697.78,2791.27,376.94
-Need for Speed - Porsche Unleashed (USA),19457.63,7064.14,776.01
-"Need for Speed - Underground (USA, Europe) (En,Fr,De,It)",3050.68,2883.56,449.95
-"Need for Speed - Underground 2 (USA, Europe) (En,Fr,De,It)",4775.29,3801.08,533.04
 NFL Blitz 2002 (USA),14202.88,6291.46,696.01
 NFL Blitz 2003 (USA),19590.27,9007.68,704.63
 NHL 2002 (USA),2138.38,2004.06,351.09
 NHL Hitz 2003 (USA),11099.24,6459.92,651.09
+Nakayoshi Mahjong - KabuReach (Japan),10876.59,5563.27,
+Nakayoshi Pet Advance Series 1 - Kawaii Hamster (Japan),7796.27,4340.77,
+Nakayoshi Pet Advance Series 2 - Kawaii Koinu (Japan),5783.20,3417.42,
+Nakayoshi Pet Advance Series 4 - Kawaii Koinu Mini - Wanko to Asobou!! Kogata-ken (Japan),4737.26,2868.25,
+Nakayoshi Youchien - Sukoyaka Enji Ikusei Game (Japan) (Rev 1),7473.39,4565.03,
+Namco Museum (USA),22314.49,9966.37,720.84
+Namco Museum - 50th Anniversary (USA),8155.09,4137.65,639.42
+Nancy Drew - Message in a Haunted Mansion (USA),6050.83,4566.19,587.90
+Napoleon (Japan),4459.19,4135.07,
+Narikiri Jockey Game - Yuushun Rhapsody (Japan),3973.20,3959.69,
+Naruto - Konoha Senki (Japan) (Rev 1),5612.23,3845.08,
+Naruto - Ninja Council (USA),6656.70,4405.07,572.61
+Naruto - Ninja Council 2 (USA),4812.11,3798.26,450.81
+Naruto RPG - Uketsugareshi Hi no Ishi (Japan) (Rev 1),9491.63,4890.90,
+Natural 2 - Duo (Japan),7875.00,3755.91,
+"Need for Speed - Carbon - Own the City (USA, Europe) (En,Fr,De,Es,It)",2609.75,2410.42,374.63
+"Need for Speed - Most Wanted (USA, Europe) (En,Fr,De,It)",2764.39,2851.40,376.94
+Need for Speed - Porsche Unleashed (USA),19457.63,7064.14,776.01
+"Need for Speed - Underground (USA, Europe) (En,Fr,De,It)",3050.68,2883.56,449.95
+"Need for Speed - Underground 2 (USA, Europe) (En,Fr,De,It)",4775.29,3801.08,533.04
+Neoromance Game - Harukanaru Toki no Naka de (Japan) (Rev 1),3597.80,3730.40,
+"Next Generation Tennis (Europe) (En,Fr,De,Es,It,Pt)",6662.38,4962.41,
 Nicktoons - Attack of the Toybots (USA),18886.36,11473.55,499.32
 Nicktoons - Battle for Volcano Island (USA),12261.54,7990.42,431.11
 Nicktoons - Freeze Frame Frenzy (USA),6880.67,5366.40,554.70
 Nicktoons Racing (USA),7497.17,5659.73,424.40
 Nicktoons Unite! (USA),7806.11,6313.56,427.85
+Nihon Pro Mahjong Renmei Kounin - Tetsuman Advance - Menkyo Kaiden Series (Japan),3062.21,2050.91,
 Ninja Five-O (USA),3549.53,3125.37,475.32
+No No No Puzzle Chailien (Japan),7628.63,5368.76,
 "No Rules - Get Phat (USA, Europe) (En,Fr,De,Es,It,Nl)",13211.01,6546.50,466.08
+Nobunaga Ibun (Japan),4970.13,4224.59,
+Nobunaga no Yabou (Japan),4842.34,3755.16,
 "Noddy - A Day in Toyland (USA) (En,Fr,Es)",10159.75,5175.27,600.64
+Nyan Nyan Nyanko no NyanCollection (Japan),6468.81,4462.88,
+Ochaken Kururin - Honwaka Puzzle de Hotto Shiyo (Japan),6683.08,4602.87,
+Ochaken no Bouken-jima - Honwaka Yume no Island (Japan),6228.34,4093.63,
+Ochaken no Heya (Japan),13510.25,7263.78,
+Ochaken no Yume Bouken (Japan),6893.73,4522.88,
 "Oddworld - Munch's Oddysee (USA, Europe)",13945.82,5650.43,640.82
 Ohanaya-san Monogatari GBA - Iyashikei Ohanaya-san Ikusei Game (Japan),5729.49,5297.99,557.88
+Ojarumaru - Gekkouchou Sanpo de Ojaru (Japan),8035.27,5301.31,
+Okumanchouja Game - Nottori Daisakusen! (Japan),37798.35,12360.02,
 One Piece (USA),4007.12,3224.44,459.49
+One Piece - Dragon Dream (Japan),3353.85,3478.50,
+One Piece - Going Baseball - Kaizoku Yakyuu (Japan),8203.35,5389.16,
+One Piece - Ilgop Seomui Debomool (Korea),8159.36,5925.21,
 Onimusha Tactics (USA),5998.99,4120.80,611.35
+Onmyou Taisenki - Zeroshiki (Japan),5453.67,3802.82,
 "Open Season (USA) (En,Fr,Es)",4855.61,4267.84,431.71
 Operation Armored Liberty (USA),22283.54,11236.48,573.48
-ounfo_tan_sispann_jam,46699.91,13485.59,818.93
+Oriental Blue - Ao no Tengai (Japan),3691.00,2818.56,
+Oshaberi Inko Club (Japan),5678.84,3161.48,
+Oshare Princess (Japan),6761.00,3369.59,
+Oshare Princess 2 + Doubutsu Kyaranabi Uranai (Japan),11843.61,4325.47,
+Oshare Princess 3 (Japan),3841.58,4428.53,
+Oshare Princess 5 (Japan),3834.28,4438.91,
+Ottifanten Pinball (Germany),6631.29,3236.42,
 Over the Hedge (USA),5588.44,4165.44,517.06
 Over the Hedge - Hammy Goes Nuts! (USA),8162.92,5565.66,653.92
 Ozzy & Drix (USA),2235.27,1754.40,360.08
@@ -634,6 +1033,8 @@ Pac-Man World (USA),15867.05,9563.21,704.42
 Pac-Man World 2 (USA),22997.09,12508.47,767.01
 Paws & Claws - Best Friends - Dogs & Cats (USA),7558.61,4811.58,604.44
 Paws & Claws - Pet Resort (USA),7734.02,6010.55,475.42
+Paws & Claws - Pet Vet (USA),8663.80,7101.49,
+"Payback (Europe) (En,Fr,De,Es,It)",1264.91,1641.23,
 Peter Pan - Return to Neverland (USA),7731.54,4652.62,462.61
 Peter Pan - The Motion Picture Event (USA),7157.68,4359.88,519.65
 Petz - Hamsterz Life 2 (USA),12449.41,7627.68,446.60
@@ -641,18 +1042,28 @@ Petz Vet (USA),16078.62,8800.63,664.41
 Phalanx (USA),4015.20,2841.03,421.36
 Phantasy Star Collection (USA),4090.74,3191.80,462.11
 Phil of the Future (USA),3791.38,3420.63,438.43
+Pia Carrot e Youkoso!! 3.3 (Japan),4298.88,3760.47,
 Piglet's Big Game (USA),9502.52,7220.80,554.55
-"Pinball of the Dead, The (USA)",6595.28,5106.57,359.79
+Pikapika Nurse Monogatari - Nurse Ikusei Game (Japan),13660.51,7279.86,
+"Pinball Advance (Europe) (En,Fr,De,Es,It)",2207.14,2269.64,
+Pinball Challenge Deluxe (Europe),5516.09,4976.44,
 Pinball Tycoon (USA),3380.92,2517.87,414.68
+"Pinball of the Dead, The (USA)",6595.28,5106.57,359.79
 Pink Panther - Pinkadelic Pursuit (USA),3014.46,2510.05,436.45
+Pinky Monkey Town (Japan),5093.05,3053.48,
+"Pinky and the Brain - The Master Plan (Europe) (En,Fr,De,Es,It)",7765.99,2535.04,
+Pinobee & Phoebee (Japan),14370.35,6921.27,
 "Pinobee - Wings of Adventure (USA, Europe)",14045.97,8238.91,445.73
 "Pirates of the Caribbean - Dead Man's Chest (USA, Europe) (En,Fr,De,Es,It)",14020.70,7839.07,734.77
 "Pirates of the Caribbean - The Curse of the Black Pearl (USA) (En,Fr,De,Es,It)",2418.29,2352.41,424.99
 Pitfall - The Lost Expedition (USA),3640.68,3031.66,515.78
 "Pitfall - The Mayan Adventure (USA, Europe)",4476.00,3646.70,514.16
+Pixeline i Pixieland (Denmark),15904.07,9313.58,
 "Planet Monsters (USA) (En,Fr,De,Es,It,Nl)",7958.81,5301.62,543.22
 "Planet of the Apes (USA) (En,Fr,De,Es,It,Nl)",4203.90,3567.09,536.77
+Play Novel - Silent Hill (Japan),4984.91,3369.67,
 Pocket Dogs (USA),4583.64,3757.88,526.37
+"Pocket Music (Europe) (En,Fr,De,Es,It)",39199.10,14343.81,
 Pocket Professor - Kwik Notes - Volume One (USA),39107.80,12021.77,801.48
 Pocky & Rocky with Becky (USA),12499.19,6893.26,608.46
 "Pokemon - Emerald Version (USA, Europe)",4170.63,3183.48,356.60
@@ -662,10 +1073,18 @@ Pocky & Rocky with Becky (USA),12499.19,6893.26,608.46
 "Pokemon - Sapphire Version (USA, Europe) (Rev 2)",4735.59,3407.75,484.86
 "Pokemon Mystery Dungeon - Red Rescue Team (USA, Australia)",6482.26,4510.21,490.50
 Pokemon Pinball - Ruby & Sapphire (USA),6866.13,4826.52,586.45
-"Polar Express, The (USA, Europe) (En,Fr,De,Es,It)",2527.25,2550.65,382.27
+"Polar Express, The (USA, Europe) (En,Fr,De,Es,It)",2552.66,2629.09,382.27
 Polarium Advance (USA),8921.54,7136.70,728.19
 Polly Pocket! - Super Splash Island (USA) (Vivendi),3334.16,3229.08,519.61
 "Popeye - Rush for Spinach (USA, Europe) (En,Fr,De,Es,It)",3054.93,2804.74,482.40
+"Postman Pat and the Greendale Rocket (Europe) (En,No,Da)",6326.21,5223.43,
+Power Poke Dash (Japan),13249.74,8736.93,
+"Power Pro Kun Pocket 1, 2 (Japan)",12832.57,8136.30,
+Power Pro Kun Pocket 3 (Japan) (Rev 1),17000.66,9449.22,
+Power Pro Kun Pocket 4 (Japan) (Rev 1),16044.79,9091.95,
+Power Pro Kun Pocket 5 (Japan) (Rev 1),14748.29,8950.63,
+Power Pro Kun Pocket 6 (Japan),9601.06,6661.52,
+Power Pro Kun Pocket 7 (Japan),11203.87,7548.38,
 "Power Rangers - Dino Thunder (USA, Europe)",13301.90,8228.52,673.14
 Power Rangers - Ninja Storm (USA),7317.00,5536.19,640.50
 "Power Rangers - Time Force (USA, Europe)",5605.72,4109.88,568.20
@@ -674,14 +1093,28 @@ Power Rangers - Ninja Storm (USA),7317.00,5536.19,640.50
 "Powerpuff Girls, The - Him and Seek (USA)",6298.34,4145.19,633.39
 "Powerpuff Girls, The - Mojo Jojo A-Go-Go (USA) (En,Fr,De,Es,It,Nl)",4662.31,3016.86,432.33
 "Prehistorik Man (USA, Europe) (En,Fr,De,Es,It,Nl)",7198.82,5323.01,479.70
+"Premier Action Soccer (Europe) (En,Fr,De,Es,It)",2371.78,3579.97,
+"Premier Manager 2003-04 (Europe) (En,Fr,De,It) (Rev 1)",10257.27,8594.82,
+"Premier Manager 2004-2005 (Europe) (En,Fr,De,It)",10258.59,8044.92,
+"Premier Manager 2005-2006 (Europe) (En,Fr,De,It)",10457.64,8372.00,
 "Prince of Persia - The Sands of Time (USA) (En,Fr,Es)",5184.58,3782.07,444.53
 "Princess Natasha - Student, Secret Agent, Princess (USA)",21404.82,9514.28,803.30
+Pro Mahjong Tsuwamono GBA (Japan),3252.15,2482.62,
+Pro Yakyuu Team o Tsukurou! Advance (Japan),2467.41,2524.14,
 "Proud Family, The (USA)",3645.93,2587.69,388.99
+PukuPuku Tennen Kairanban (Japan),12255.00,5405.29,
+PukuPuku Tennen Kairanban - Koi no Cupid Daisakusen (Japan),4455.20,3262.63,
+PukuPuku Tennen Kairanban - Youkoso! Illusion Land he (Japan),4630.80,3415.68,
 Punch King - Arcade Boxing (USA),6743.92,5543.80,592.25
 Puppy Luv - Spa and Resort (USA),15160.60,9286.97,736.54
 "Puyo Pop (USA) (En,Ja)",30776.81,10468.66,738.95
+"Puyo Pop Fever (Europe) (En,Fr,De,Es,It)",23407.21,10327.25,
+Puzzle & Tantei Collection (Japan),5624.00,3051.63,
+Pyuu to Fuku! Jaguar - Byoo to Deru! Megane-kun (Japan),18722.22,10605.67,
 "Quad Desert Fury (USA, Europe)",8256.20,4894.00,611.37
 R-Type III - The Third Lightning (USA),10184.44,6646.94,670.34
+RPG Tsukuru Advance (Japan),5895.15,4498.70,
+"Racing Fever (World) (En,De,Es,It) (Evercade)",17281.28,6751.04,
 Racing Gears Advance (USA),4686.83,4009.30,609.64
 "Rampage - Puzzle Attack (USA, Europe)",3257.92,3040.50,478.99
 "Rapala Pro Fishing (USA, Europe)",10531.99,6647.94,663.73
@@ -695,9 +1128,13 @@ Rave Master - Special Attack Force! (USA),4645.32,4136.89,585.96
 Razor Freestyle Scooter (USA),16764.55,6880.80,728.13
 Ready 2 Rumble Boxing - Round 2 (USA),5345.36,5040.12,509.50
 Rebelstar - Tactical Command (USA),4334.46,3248.75,436.14
+Recca no Honoo - The Game (Japan),6237.71,4187.67,
 "Reign of Fire (USA) (En,Fr,De,Es,It)",8756.62,6257.39,734.62
+Relaxuma na Mainichi (Japan),8957.55,6217.77,
 Rescue Heroes - Billy Blazes! (USA),7427.30,5878.87,649.38
 "Revenge of Shinobi, The (USA)",7697.98,5724.48,662.50
+"Revenge of the Smurfs, The (Europe) (En,Fr,De,Es,It,Nl)",4963.08,4867.39,
+Rhythm Tengoku (Japan) (Rev 1),4003.73,2613.10,
 "Ripping Friends, The - The World's Most Manly Men! (USA, Europe)",13314.76,9253.40,649.20
 River City Ransom EX (USA),12804.50,7083.26,478.10
 Riviera - The Promised Land (USA),7232.27,4413.09,521.21
@@ -705,6 +1142,7 @@ Road Rash - Jailbreak (USA),10602.83,8319.86,737.19
 Robopon 2 - Cross Version (USA),8001.72,5346.88,670.04
 Robopon 2 - Ring Version (USA),7750.75,5237.09,667.77
 Robot Wars - Advanced Destruction (USA),5472.65,4903.89,412.78
+"Robot Wars - Extreme Destruction (Europe) (En,Fr,De,Es,It,Nl)",8026.85,5341.24,
 "Robotech - The Macross Saga (USA, Europe) (En,Fr,De,Es,It,Nl)",4623.67,4368.69,428.13
 Robots (USA),6219.26,4295.51,548.97
 Rock 'N Roll Racing (USA),8477.83,5452.00,701.18
@@ -712,42 +1150,82 @@ Rock'em Sock'em Robots (USA),26316.00,13409.77,780.23
 "Rocket Power - Beach Bandits (USA, Europe)",7907.58,5974.16,667.37
 "Rocket Power - Dream Scheme (USA, Europe)",3057.94,3040.49,533.49
 Rocket Power - Zero Gravity Zone (USA),8444.59,5218.43,660.34
+Rockman EXE 4.5 - Real Operation (Japan),3799.46,2363.95,
 "Rocky (USA) (En,Fr,De,Es,It)",7730.20,4595.23,575.23
 "Rugrats - Castle Capers (USA, Europe)",7354.92,5903.59,645.81
 "Rugrats - Go Wild (USA, Europe)",4609.04,3563.49,536.98
 "Rugrats - I Gotta Go Party (USA, Europe)",6331.56,6271.32,661.79
+SD Gundam Force (USA),10007.35,6226.54,542.01
+SD Gundam G Generation Advance (Japan),3442.94,3211.01,
+SEGA Arcade Gallery (USA),2049.01,1974.53,401.62
+SEGA Rally Championship (USA),3586.12,3580.42,471.23
+SEGA Smash Pack (USA),5046.89,3206.69,513.73
+"SSX 3 (USA, Europe)",9575.30,5203.31,669.69
+"SSX Tricky (USA, Europe) (En,Fr,De)",5031.01,4593.14,687.68
 Sabre Wulf (USA),5787.97,4333.99,523.20
 "Sabrina the Teenage Witch - Potion Commotion (USA) (En,Fr,Es)",25887.47,10095.87,514.62
+Saibara Rieko no Dendou Mahjong (Japan),4248.27,3515.64,
+Sakura Momoko no UkiUki Carnival (Japan),3965.06,3411.51,
 "Salt Lake 2002 (USA) (En,Fr,De,Es,It,Nl)",5961.78,4041.46,587.03
+Samsara Naga 1x2 (Japan) (Rev 2),3648.89,3155.22,
 Samurai Deeper Kyo (USA),24835.05,8599.77,704.31
+Samurai Evolution - Oukoku Geist (Japan),4361.89,3457.42,
 "Samurai Jack - The Amulet of Time (USA, Europe)",6958.53,5155.04,629.89
+Sangokushi (Japan),5407.16,4403.23,
+Sangokushi - Eiketsuden (Japan),4985.05,3571.64,
+Sangokushi - Koumeiden (Japan),10459.29,3997.86,
+Sanrio Puroland - All Characters (Japan),6294.62,4259.34,
+Santa Claus Jr. Advance (Europe),8631.38,6024.70,
+Santa Claus Saves the Earth (Europe),10049.32,5055.24,
 "Santa Clause 3, The - The Escape Clause (USA)",20764.70,11764.19,723.24
+Scan Hunter - Sennen Kaigyo o Oe! (Japan),1915.63,2189.28,
 Scooby-Doo (USA),3046.72,2967.50,487.81
 "Scooby-Doo 2 - Monsters Unleashed (USA, Europe)",9847.17,6838.48,638.83
 "Scooby-Doo and the Cyber Chase (USA, Europe)",4938.54,4791.28,555.96
 "Scooby-Doo! - Mystery Mayhem (USA) (En,Fr)",7959.13,5828.51,616.70
 "Scooby-Doo! - Unmasked (USA) (En,Fr)",8701.64,7082.53,467.54
 "Scorpion King, The - Sword of Osiris (USA)",6604.77,4868.15,565.45
+"Scrabble (Europe) (En,Fr,De,Es)",15467.74,7934.23,
 Scrabble Blast! (USA),11284.63,5882.97,646.32
 "Scurge - Hive (USA) (En,Fr,Es)",11513.67,6299.04,635.66
-SD Gundam Force (USA),10007.35,6226.54,542.01
 Sea Trader - Rise of Taipan (USA),9832.70,5144.83,599.41
 Secret Agent Barbie - Royal Jewels Mission (USA),3472.13,2483.32,399.56
-SEGA Arcade Gallery (USA),1843.30,1869.98,401.62
-SEGA Rally Championship (USA),3586.12,3580.42,471.23
-SEGA Smash Pack (USA),5046.89,3206.69,513.73
+Sengoku Kakumei Gaiden (Japan),6112.81,3934.00,
+Sennen Kazoku (Japan) (Rev 1),3102.05,3146.95,
+Sentouin Yamada Hajime (Japan),11648.18,7523.74,
 "Serious Sam Advance (USA) (En,Fr,De)",11738.83,7373.01,621.14
 Shaman King - Legacy of the Spirits - Soaring Hawk (USA),4934.90,3346.24,389.49
 Shaman King - Legacy of the Spirits - Sprinting Wolf (USA),5247.93,3521.94,386.34
 Shaman King - Master of Spirits (USA),3726.10,3471.52,524.10
 Shaman King - Master of Spirits 2 (USA),3553.30,3509.55,525.80
+Shaman King Card Game - Chou Senjiryakketsu 2 (Japan),6825.57,4395.55,
+Shaman King Card Game - Chou Senjiryakketsu 3 (Japan),4068.79,3400.83,
 Shamu's Deep Sea Adventures (USA),4165.11,3411.42,544.94
+Shanghai Advance (Japan),8432.55,3181.17,
 "Shark Tale (USA, Europe)",5480.35,4164.57,605.17
 "Shaun Palmer's Pro Snowboarder (USA, Europe)",7089.36,5043.03,623.19
+"Sheep (Europe) (En,Fr,De,Es,It)",4877.07,4122.32,
 Shifting Gears - Road Trip (USA),6037.30,2934.87,390.47
+"Shikakui Atama o Maruku Suru. Advance - Kanji, Keisan (Japan)",6334.74,4856.51,
+"Shikakui Atama o Maruku Suru. Advance - Kokugo, Sansuu, Shakai, Rika (Japan)",6352.53,4827.92,
+Shimura Ken no Baka Tonosama - Bakushou Tenka Touitsu Game (Japan) (Rev 1),7481.32,3816.68,
+Shin Bokura no Taiyou - Gyakushuu no Sabata (Japan),3716.68,3679.20,
+Shin Kisekae Monogatari (Japan),4528.98,2626.72,
+Shin Megami Tensei (Japan),5332.88,4022.96,
+Shin Megami Tensei - Devil Children - Honoo no Sho (Japan),10072.42,3248.20,
+Shin Megami Tensei - Devil Children - Koori no Sho (Japan),10367.44,3279.75,
+Shin Megami Tensei - Devil Children - Messiah Riser (Japan),5340.96,3424.37,
+Shin Megami Tensei - Devil Children - Puzzle de Call! (Japan),10374.92,5611.27,
+Shin Megami Tensei II (Japan),4980.04,4215.99,
+Shin Nihon Pro Wrestling - Toukon Retsuden Advance (Japan),3636.47,2638.78,
+Shin chan - Aventuras en Cineland (Spain),7281.79,2368.67,
+Shin chan contra los Munecos de Shock Gahn (Spain),5839.46,3894.93,
+Shingata Medarot - Kabuto Version (Japan),7827.37,6184.25,
+Shingata Medarot - Kuwagata Version (Japan),7877.01,6215.36,
 Shining Force - Resurrection of the Dark Dragon (USA),3949.29,3517.23,531.01
 Shining Soul (USA),11035.87,6282.19,634.95
 Shining Soul II (USA),5894.51,5206.60,632.13
+Shiren Monsters - Netsal (Japan),4614.94,3343.58,
 "Shrek - Hassle at the Castle (USA) (En,Fr,De,Es,It,Nl)",16921.22,8478.40,663.65
 "Shrek - Reekin' Havoc (USA) (En,Fr,De,Es,It,Nl)",16073.61,8085.34,726.48
 Shrek - Smash n' Crash Racing (USA),18257.00,8811.76,779.08
@@ -758,18 +1236,28 @@ Shrek - Super Slam (USA),12689.02,7863.17,631.10
 Shrek the Third (USA),6902.49,4764.50,716.84
 "Sigma Star Saga (USA, Europe)",5802.82,4634.95,584.35
 "Silent Scope (USA) (En,Fr,De,Es,It)",19803.12,8131.12,737.73
+Silk to Cotton (Japan),9104.98,5034.07,
 SimCity 2000 (USA),18619.26,10430.39,756.20
+"Simple 2960 Tomodachi Series Vol. 1 - The Table Game Collection - Mahjong, Shougi, Hanafuda, Reversi (Japan)",6722.69,3825.92,
+Simple 2960 Tomodachi Series Vol. 2 - The Block Kuzushi (Japan) (Rev 1),11693.26,5403.68,
+Simple 2960 Tomodachi Series Vol. 3 - The Itsudemo Puzzle - Massugu Soroete Straws (Japan),4417.15,3191.76,
+Simple 2960 Tomodachi Series Vol. 4 - The Trump - Minna de Asoberu 12 Shurui no Trump Game (Japan) (Rev 1),11355.52,5998.20,
 "Simpsons, The - Road Rage (USA, Europe)",7041.24,4504.36,595.00
 "Sims 2, The (USA, Europe) (En,Fr,De,Es,It,Nl)",12211.94,6857.35,727.65
 "Sims 2, The - Pets (USA, Europe)",6845.06,5619.70,414.03
 "Sims, The - Bustin' Out (USA, Europe) (En,Fr,De,Es,It,Nl)",13049.98,7095.46,730.31
+Sister Princess - RePure (Japan),4632.53,2767.65,
 "Sitting Ducks (USA) (En,Fr,De,Es,It,Nl)",11064.58,7023.38,650.79
 Sky Dancers - They Magically Fly! (USA),6178.34,4217.38,454.17
-Smashing Drive (USA),1861.69,1971.80,430.86
+Slime Morimori Dragon Quest - Shougeki no Shippo Dan (Japan),3118.88,2533.29,
+Slot! Pro 2 Advance - GoGo Juggler & New Tairyou (Japan),6698.11,5646.35,
+Slot! Pro Advance - Takarabune & Ooedo Sakurafubuki 2 (Japan),6095.30,4564.29,
+Smashing Drive (USA),2273.07,2294.16,430.86
 Smuggler's Run (USA),10631.54,7242.36,644.79
+Snap Kid's (Japan),5673.84,3967.04,
 Snood (USA),11227.70,4706.72,660.56
 Snood 2 - On Vacation (USA),5013.15,3822.19,436.39
-"Soccer Kid (USA, Europe)",2254.46,2455.91,448.55
+"Soccer Kid (USA, Europe)",2264.74,2495.51,448.55
 "Soccer Mania (USA, Europe) (En,Fr,De,Es,It,Nl,Sv,Da)",3477.94,3413.25,478.14
 "Sonic Advance (USA) (En,Ja)",4838.44,4537.66,557.39
 "Sonic Advance 2 (USA) (En,Ja,Fr,De,Es,It)",4394.31,4326.34,472.49
@@ -779,7 +1267,9 @@ Snood 2 - On Vacation (USA),5013.15,3822.19,436.39
 Sonic The Hedgehog - Genesis (USA),8052.29,5305.18,625.91
 "Sound of Thunder, A (USA) (En,Fr,De,Es,It)",2560.70,2335.13,420.95
 Space Channel 5 - Ulala's Cosmic Attack (USA),10789.62,7590.05,677.88
+Space Hexcite - Maetel Legend EX (Japan),8820.04,4941.26,
 "Space Invaders (USA, Europe)",4978.93,4619.30,567.02
+"Speedball 2 (Europe) (En,Fr,De,Es,It)",20133.38,9376.28,
 "Spider-Man (USA, Europe)",3004.20,2424.45,455.14
 Spider-Man - Battle for New York (USA),4144.16,4133.93,649.95
 "Spider-Man - Mysterio's Menace (USA, Europe)",4831.89,3681.96,548.48
@@ -806,8 +1296,6 @@ Spyro - Season of Ice (USA),4951.37,4825.27,571.15
 Spyro 2 - Season of Flame (USA),5455.46,3943.40,504.22
 Spyro Orange - The Cortex Conspiracy (USA),2977.37,2672.50,519.43
 Spyro Superpack - Spyro - Season of Ice + Spyro 2 - Season of Flame (USA),4651.36,2616.89,425.97
-"SSX 3 (USA, Europe)",9575.30,5203.31,669.69
-"SSX Tricky (USA, Europe) (En,Fr,De)",5031.01,4593.14,687.68
 Stadium Games (USA),3895.44,2630.00,410.45
 Star Wars - Episode II - Attack of the Clones (USA),12128.13,7785.40,721.88
 "Star Wars - Episode III - Revenge of the Sith (USA) (En,Fr,Es)",10791.39,6245.41,445.43
@@ -817,6 +1305,8 @@ Star Wars - The New Droid Army (USA),5935.92,4922.71,433.39
 "Star Wars Trilogy - Apprentice of the Force (USA) (En,Fr,Es)",4823.59,4510.21,414.43
 "Star X (USA) (En,Fr,De,Es,It,Nl)",2857.66,2569.84,463.76
 Starsky & Hutch (USA),14601.47,10281.30,739.24
+Steel Empire (Europe),7835.97,5503.24,
+"Strawberry Shortcake - Ice Cream Island - Riding Camp (Europe) (En,Fr,De,Es,It,Nl,Pt,Da) (Rev 1)",7302.43,2672.25,
 Strawberry Shortcake - Summertime Adventure - Special Edition (USA),24165.79,10802.23,938.65
 Strawberry Shortcake - Sweet Dreams (USA),8878.54,6573.22,657.36
 Street Fighter Alpha 3 (USA),6418.12,4272.55,522.34
@@ -824,14 +1314,17 @@ Street Fighter Alpha 3 (USA),6418.12,4272.55,522.34
 Street Racing Syndicate (USA),2686.43,2099.01,432.18
 Strike Force Hydra (USA),12939.04,6344.93,647.17
 "Stuart Little 2 (USA, Europe)",3125.93,2784.57,485.46
-"Stuntman (USA) (En,Fr,Es)",2114.71,2393.30,441.50
+"Stuntman (USA) (En,Fr,Es)",2142.29,2488.77,441.50
+Sugar Sugar Rune - Heart Ga Ippai! Moegi Gakuen (Japan),6932.37,5315.85,
 "Suite Life of Zack & Cody, The - Tipton Caper (USA) (En,Fr)",6356.50,5708.51,452.17
 "Sum of All Fears, The (USA) (En,Fr,De,Es,It)",7724.43,6092.23,462.33
+Summon Night - Craft Sword Monogatari - Hajimari no Ishi (Japan),4116.83,3412.55,
 Summon Night - Swordcraft Story (USA),6507.16,4792.98,577.24
 Summon Night - Swordcraft Story 2 (USA),4089.01,3659.65,592.24
 Super Army War (USA),2720.92,2718.89,486.33
 Super Bubble Pop (USA),4091.43,3876.53,556.58
 "Super Bust-A-Move (USA) (En,Fr,Es)",9074.82,6519.72,667.17
+"Super Chinese 1, 2 Advance (Japan)",3700.15,4226.55,
 Super Collapse! II (USA),3838.81,3837.07,433.17
 Super Dodge Ball Advance (USA),6093.28,5014.54,595.78
 Super Dropzone - Intergalactic Rescue Mission (USA),9395.89,6088.20,636.40
@@ -841,23 +1334,44 @@ Super Duper Sumos (USA),4182.30,4150.06,470.73
 "Super Mario Advance (USA, Europe)",4406.22,2534.10,362.25
 "Super Mario Advance 2 - Super Mario World (USA, Australia)",4183.29,3629.90,385.77
 Super Mario Advance 3 - Yoshi's Island (USA),3800.55,3395.52,372.40
-Super Mario Advance 4 - Super Mario Bros. 3 (USA),3450.97,3753.81,372.64
+Super Mario Advance 4 - Super Mario Bros. 3 (USA),3496.45,3827.63,372.64
 Super Monkey Ball Jr. (USA),3483.72,2743.88,530.37
 Super Puzzle Fighter II (USA),3378.45,2873.47,373.43
+Super Real Mahjong Dousoukai (Japan),5344.45,4043.80,
 Super Robot Taisen - Original Generation (USA),4593.35,4114.27,570.97
 Super Robot Taisen - Original Generation 2 (USA),12130.56,7648.03,758.54
+Super Robot Taisen A (Japan),11120.18,7598.74,
+Super Robot Taisen D (Japan),2309.76,2828.77,
+Super Robot Taisen J (Japan),3094.40,3849.34,
+Super Robot Taisen R (Japan),4667.88,3399.72,
 Super Street Fighter II Turbo - Revival (USA),3451.10,3050.58,473.05
 Superman - Countdown to Apokolips (USA),23624.27,9480.00,754.86
 "Superman Returns - Fortress of Solitude (USA, Europe) (En,Fr,De,Es,It)",21492.70,9133.43,716.01
 "Surf's Up (USA) (En,Fr,Es)",12515.06,6409.16,501.36
+Sutakomi - Star Communicator (Japan),8191.33,2349.58,
+Sweet Cookie Pie (Japan),3871.99,2781.68,
 "Sword of Mana (USA, Australia)",3867.33,3585.87,485.43
+Sylvanian Families - Fashion Designer ni Naritai! - Kurumi-risu no Onnanoko (Japan),7302.59,3843.30,
+Sylvanian Families - Yousei no Stick to Fushigi no Ki - Marron-inu no Onnanoko (Japan),7602.14,4064.07,
+Sylvanian Families 4 - Meguru Kisetsu no Tapestry (Japan),4310.28,3151.97,
+"TMNT (USA) (En,Fr,Es)",4827.47,4640.74,449.81
+TOCA World Touring Cars (Europe),5888.08,4511.60,
 Tactics Ogre - The Knight of Lodis (USA),1828.94,1741.69,347.58
+Taiketsu! Ultra Hero (Japan),3330.79,1942.76,
 "Tak - The Great Juju Challenge (USA, Europe)",4553.44,3581.81,561.18
-Tak 2 - The Staff of Dreams (USA),2493.98,2660.64,417.82
+Tak 2 - The Staff of Dreams (USA),2519.76,2694.99,417.82
 Tak and the Power of Juju (USA),3213.91,2845.58,372.16
 "Tales of Phantasia (USA, Australia)",14132.10,8338.71,640.32
+Tales of the World - Narikiri Dungeon 2 (Japan),5346.09,3531.04,
+Tales of the World - Narikiri Dungeon 3 (Japan),5540.93,3539.03,
+Tales of the World - Summoner's Lineage (Japan),5075.97,2734.11,
+Tanbi Musou - Meine Liebe (Japan),3879.79,4189.79,
 Tang Tang (USA),3058.79,2289.70,461.11
+Tantei Gakuen Q - Kyuukyoku Trick ni Idome! (Japan),6202.53,4237.33,
+Tantei Gakuen Q - Meitantei wa Kimi da! (Japan),3958.59,3170.84,
+Tantei Jinguuji Saburou - Shiroi Kage no Shoujo (Japan),2964.81,3018.56,
 "Tarzan - Return to the Jungle (USA, Europe)",3718.97,3108.40,445.51
+Taxi 3 (France),6924.23,3525.53,
 "Teen Titans (USA) (En,Fr)",7031.54,5310.96,446.50
 "Teen Titans 2 (USA) (En,Fr)",6606.32,5776.11,450.23
 Teenage Mutant Ninja Turtles (USA),7302.48,5029.08,562.03
@@ -865,6 +1379,13 @@ Teenage Mutant Ninja Turtles 2 - Battle Nexus (USA),3693.42,3639.83,496.01
 "Teenage Mutant Ninja Turtles Double Pack (USA) (En,Fr,De,Es,It)",14175.07,6786.02,665.83
 Tekken Advance (USA),2995.20,2838.70,335.79
 Ten Pin Alley 2 (USA),4563.54,3163.60,453.44
+"Tennis Masters Series 2003 (Europe) (En,Fr,De,Es,It,Pt)",3794.82,3621.97,
+Tennis no Ouji-sama - Aim at the Victory! (Japan),3572.88,3784.53,
+Tennis no Ouji-sama - Genius Boys Academy (Japan),5986.22,5063.33,
+Tennis no Ouji-sama 2003 - Cool Blue (Japan),4730.57,4739.50,
+Tennis no Ouji-sama 2003 - Passion Red (Japan),4730.18,4644.51,
+Tennis no Ouji-sama 2004 - Glorious Gold (Japan),4038.56,3762.46,
+Tennis no Ouji-sama 2004 - Stylish Silver (Japan),4189.51,3816.41,
 Terminator 3 - Rise of the Machines (USA),9892.95,5985.90,643.29
 Tetris Worlds (USA),14927.85,8448.30,692.25
 Texas Hold 'em Poker (USA),17187.35,8845.39,731.36
@@ -876,44 +1397,67 @@ Three-in-One Pack - Risk + Battleship + Clue (USA) (Rev 1),3785.66,2999.50,506.3
 Three-in-One Pack - Sorry! + Aggravation + Scrabble Junior (USA),5116.93,4162.45,451.66
 Thunder Alley (USA),4781.88,3310.79,473.69
 "Thunderbirds (USA, Europe)",10213.85,5978.18,515.75
+Thunderbirds - International Rescue (Europe),18478.51,9597.46,
 "Tiger Woods PGA Tour 2004 (USA, Europe)",17560.18,8706.61,727.33
 "Tiger Woods PGA Tour Golf (USA, Europe)",10577.68,7816.10,704.57
 "Tim Burton's The Nightmare Before Christmas - The Pumpkin King (USA, Europe) (En,Fr,De,Es,It)",4715.14,4038.53,499.58
 Tiny Toon Adventures - Scary Dreams (USA),5354.80,4665.14,546.85
 Tiny Toon Adventures - Wacky Stackers (USA),9675.16,5686.66,463.96
-"TMNT (USA) (En,Fr,Es)",4827.47,4640.74,449.81
+Tir et But - Edition Champions du Monde (France),16894.52,5910.18,
+Titeuf - Mega Compet (France),8295.44,6140.76,
+Titeuf - Ze Gag Machine (France),16913.52,6856.19,
+Tokimeki Yume Series 1 - Ohanaya-san ni Narou! (Japan),8894.94,5315.11,
+Tokyo Majin Gakuen - Fuju Houroku (Japan),4130.49,3049.79,
 Tokyo Xtreme Racer Advance (USA),4150.57,3400.42,442.77
-"Tom and Jerry - The Magic Ring (USA) (En,Fr,De,Es,It)",4024.55,3182.96,505.63
-Tom and Jerry in Infurnal Escape (USA),9251.17,7025.56,681.59
-"Tom and Jerry Tales (USA) (En,Fr,Es)",9224.35,5498.11,648.50
 "Tom Clancy's Rainbow Six - Rogue Spear (USA) (En,Fr,De,Es,It)",8025.49,6191.65,458.85
 "Tom Clancy's Splinter Cell (USA) (En,Fr,Es)",5079.94,3414.13,424.02
 "Tom Clancy's Splinter Cell - Pandora Tomorrow (USA) (En,Fr,Es)",3394.21,3266.58,414.91
+"Tom and Jerry - The Magic Ring (USA) (En,Fr,De,Es,It)",4024.55,3182.96,505.63
+"Tom and Jerry Tales (USA) (En,Fr,Es)",9224.35,5498.11,648.50
+Tom and Jerry in Infurnal Escape (USA),9251.17,7025.56,681.59
+Tomato Adventure (Japan),6001.81,4509.15,
 Tonka - On the Job (USA),14817.29,8950.58,904.93
 Tony Hawk's American Sk8land (USA),4651.34,3727.03,498.92
 Tony Hawk's Downhill Jam (USA),9515.48,5335.18,675.28
 "Tony Hawk's Pro Skater 2 (USA, Europe)",2832.41,2693.91,537.95
-"Tony Hawk's Pro Skater 3 (USA, Europe)",2224.45,2348.76,427.98
+"Tony Hawk's Pro Skater 3 (USA, Europe)",2274.21,2402.47,427.98
 "Tony Hawk's Pro Skater 4 (USA, Europe)",2699.49,2429.80,433.50
 "Tony Hawk's Underground (USA, Europe)",6737.31,5265.82,647.84
 "Tony Hawk's Underground 2 (USA, Europe)",4747.49,4095.79,495.59
 Top Gear GT Championship (USA),4213.06,3591.44,645.77
-Top Gear Rally (USA),2537.66,2825.19,400.76
+Top Gear Rally (USA),2549.95,2859.77,400.76
 "Top Gun - Combat Zones (USA) (En,Fr,De,Es,It)",9993.24,6788.05,664.39
 "Top Gun - Firestorm Advance (USA, Europe) (En,Fr,De,Es,It)",12514.52,6489.28,473.07
 "Top Spin 2 (USA) (En,Fr,De,Es,It)",4793.40,4216.02,572.45
+Total Soccer Advance (Japan),9480.05,4483.14,
+"Total Soccer Manager (Europe) (En,Fr,De,Es,It,Nl)",7589.89,6324.27,
 Totally Spies! (USA),3516.38,2918.69,451.98
 "Totally Spies! 2 - Undercover (USA) (En,Fr)",16026.89,9420.55,427.88
+Touhai Densetsu Akagi - Yami ni Mai Orita Tensai (Japan),3327.72,2795.26,
+Toukon Heat (Japan),7762.06,4446.69,
 "Tower SP, The (USA)",14808.14,6400.05,570.93
+Toy Robo Force (Japan),17139.43,7939.32,
 Treasure Planet (USA),6996.35,5535.81,666.23
+"Trick Star (Europe) (En,Fr,De,Es,It)",4451.98,4763.93,
 Tringo (USA),3661.50,2679.12,446.52
 Trollz - Hair Affair! (USA),5319.62,4180.25,549.32
 Tron 2.0 - Killer App (USA),7382.31,6010.94,734.56
 Turbo Turtle Adventure (USA),4622.15,3712.33,399.79
 Turok - Evolution (USA),10549.23,7232.62,680.12
 Tweety and the Magic Gems (USA),13575.94,8049.36,594.35
+Twin Series 1 - Mezase Debut! - Fashion Designer Monogatari + Kawaii Pet Game Gallery 2 (Japan),3851.29,4331.14,
+Twin Series 2 - Oshare Princess 4 + Renai Uranai Daisakusen! + Renai Party Game - Sweet Heart (Japan),3804.95,4448.87,
+Twin Series 3 - Konchuu Monster - Ouja Ketteisen + Super Chinese Labyrinth (Japan),3829.90,4390.63,
+Twin Series 4 - Hamu Hamu Monster EX - Hamster Monogatari RPG + Fantasy Puzzle - Hamster Monogatari - Mahou no Meikyuu 1.2.3 (Japan),3793.47,4288.28,
+Twin Series 5 - Mahou no Kuni no Cake-ya-san Monogatari + Wanwan Meitantei EX (Japan),3799.40,4302.36,
+Twin Series 6 - Wannyan Idol Gakuen + Koinu to Issho Special (Japan),3762.79,4422.09,
+Twin Series 7 - Twin Puzzle - Kisekae Wanko EX + Nyaa to Chuu no Rainbow Magic 2 (Japan),3836.86,4483.00,
 "Ty the Tasmanian Tiger 2 - Bush Rescue (USA, Europe) (En,Fr,De)",8587.10,6316.64,391.36
 Ty the Tasmanian Tiger 3 - Night of the Quinkan (USA),5347.90,4852.97,422.01
+Uchuu Daisakusen Choco Vader - Uchuu kara no Shinryakusha (Japan),6833.23,4588.58,
+Uchuu no Stellvia (Japan),3637.04,2988.55,
+Ueki no Housoku - Jingi Sakuretsu! Nouryokusha Battle (Japan),6670.67,4652.55,
+Ui-Ire - World Soccer Winning Eleven (Japan),1818.00,2949.92,
 Ultimate Arcade Games (USA),4091.31,3599.84,525.14
 Ultimate Beach Soccer (USA),8553.81,5983.59,612.08
 "Ultimate Brain Games (USA, Europe)",5376.29,4794.08,447.37
@@ -922,50 +1466,76 @@ Ultimate Muscle - The Kinnikuman Legacy - The Path of the Superhero (USA),9222.6
 Ultimate Puzzle Games (USA),10904.48,8278.25,728.24
 Ultimate Spider-Man (USA),3076.94,2125.70,549.68
 Ultimate Winter Games (USA),3378.09,2603.81,528.01
+Ultra Keibitai - Monster Attack (Japan),5238.48,4518.70,
 Unfabulous (USA),7384.32,5901.27,604.17
 Uno - Free Fall (USA),21629.29,11005.06,843.44
 Uno 52 (USA),21556.96,10996.40,836.66
 "Urban Yeti! (USA, Europe)",4532.72,4122.34,436.39
 "Urbz, The - Sims in the City (USA, Europe) (En,Fr,De,Es,It,Nl)",10596.10,5919.87,725.14
-"V-Rally 3 (USA) (En,Fr,Es)",2325.52,2423.79,449.81
+V-Master Cross (Japan),6587.91,3542.23,
+"V-Rally 3 (USA) (En,Fr,Es)",2385.40,2464.76,449.81
+"V.I.P. (Europe) (En,Fr,De,Es,It,Nl)",6175.42,5262.77,
 Van Helsing (USA),9241.59,5364.18,523.03
+Vattroller X (Japan),5873.44,4397.53,
 VeggieTales - LarryBoy and the Bad Apple (USA),7720.33,6270.51,688.65
 Virtua Tennis (USA),7591.36,5249.68,579.00
 "Virtual Kasparov (USA) (En,Fr,De,Es,It)",7528.59,5332.00,499.55
-"Wade Hixton's Counter Punch (USA, Europe)",3338.91,3028.85,474.06
-Wakeboarding Unleashed Featuring Shaun Murray (USA),2389.62,2768.65,428.15
-"Wario Land 4 (USA, Europe)",7594.89,5184.57,620.42
-"WarioWare - Twisted! (USA, Australia)",3282.44,2751.59,449.74
-"WarioWare, Inc. - Mega Microgame$! (USA)",3698.48,3279.80,425.92
+"W.i.t.c.h. (Europe) (En,Fr,De,Es,It)",11141.20,5974.51,
 WFX_jam,3809.44,2937.54,574.14
-Whac-A-Mole (USA),7385.38,5361.19,584.66
-"Wild Thornberrys Movie, The (USA, Europe)",5303.04,3815.84,523.07
-"Wild Thornberrys, The - Chimp Chase (USA, Europe)",5338.21,4529.31,568.23
-"Wild, The (USA, Europe) (En,Fr,De,Es)",9111.10,5453.67,423.28
-Wing Commander - Prophecy (USA),6863.60,4600.34,588.11
-Wings (USA),9137.08,5526.92,641.88
-"Winnie the Pooh's Rumbly Tumbly Adventure (USA) (En,Fr,Es)",8969.48,7746.28,533.03
-WinX Club (USA),2769.43,2582.27,474.09
-WinX Club - Quest for the Codex (USA),13929.17,8020.03,719.13
-"Wolfenstein 3D (USA, Europe)",2313.40,2410.29,454.85
-Woody Woodpecker in Crazy Castle 5 (USA),2711.52,2722.11,385.47
-Word Safari - The Friendship Totems (USA),15930.48,10002.12,817.26
-World Championship Poker (USA),14672.05,6949.96,631.29
-World Poker Tour (USA),3098.20,2488.96,467.08
-World Tennis Stars (USA),4304.43,3899.62,548.20
-"Worms - World Party (USA) (En,Fr,De,Es,It)",4269.86,2826.79,452.14
 WTA Tour Tennis (USA),11207.63,6602.04,610.75
 "WWE - Road to WrestleMania X8 (USA, Europe)",18331.55,10524.74,705.17
 "WWE - Survivor Series (USA, Europe)",8508.96,6360.16,693.86
 "WWF - Road to WrestleMania (USA, Europe)",21839.52,10472.80,646.70
+"Wade Hixton's Counter Punch (USA, Europe)",3338.91,3028.85,474.06
+Wagamama Fairy Mirumo de Pon! - 8 Nin no Toki no Yousei (Japan),7556.98,4747.47,
+Wagamama Fairy Mirumo de Pon! - Dokidoki Memorial Panic (Japan),4677.68,3375.98,
+Wagamama Fairy Mirumo de Pon! - Nazo no Kagi to Shinjitsu no Tobira (Japan),9045.43,4273.79,
+Wagamama Fairy Mirumo de Pon! - Ougon Maracas no Densetsu (Japan),8418.84,4811.85,
+Wagamama Fairy Mirumo de Pon! - Taisen Mahoudama (Japan),6003.21,4073.33,
+Wagamama Fairy Mirumo de Pon! - Yume no Kakera (Japan),8120.00,4950.32,
+Wakeboarding Unleashed Featuring Shaun Murray (USA),2477.00,2840.84,428.15
+Wanko Mix Chiwanko World (Japan),6864.04,3471.65,
+Wanko de Kururin! Wancle (Japan),4723.30,3374.34,
+Wannyan Doubutsu Byouin - Doubutsu no Oishasan Ikusei Game (Japan) (Rev 1),5223.84,4334.13,
+Wanwan Meitantei (Japan),3476.80,3106.46,
+"Wario Land 4 (USA, Europe)",7594.89,5184.57,620.42
+"WarioWare - Twisted! (USA, Australia)",3282.44,2751.59,449.74
+"WarioWare, Inc. - Mega Microgame$! (USA)",3698.48,3279.80,425.92
+Whac-A-Mole (USA),7385.38,5361.19,584.66
+Whistle! - Dai-37-kai Tokyo-to Chuugakkou Sougou Taiiku Soccer Taikai (Japan),3385.39,3306.56,
+Who Wants to Be a Millionaire (Europe),4866.24,4132.56,
+Who Wants to Be a Millionaire - 2nd Edition (Europe),5262.96,4166.49,
+Who Wants to Be a Millionaire Junior (Europe),5891.75,4343.82,
+"Wild Thornberrys Movie, The (USA, Europe)",5303.04,3815.84,523.07
+"Wild Thornberrys, The - Chimp Chase (USA, Europe)",5338.21,4529.31,568.23
+"Wild, The (USA, Europe) (En,Fr,De,Es)",9111.10,5453.67,423.28
+"Wilden Fussball-Kerle, Die - Entscheidung im Teufelstopf (Germany)",13180.62,8464.15,
+"Wilden Fussball-Kerle, Die - Gefahr im Wilde Kerle Land (Germany)",16848.04,8900.60,
+WinX Club (USA),2769.43,2582.27,474.09
+WinX Club - Quest for the Codex (USA),13929.17,8020.03,719.13
+Wing Commander - Prophecy (USA),6863.60,4600.34,588.11
+Wings (USA),9137.08,5526.92,641.88
+"Winnie the Pooh's Rumbly Tumbly Adventure (USA) (En,Fr,Es)",8969.48,7746.28,533.03
+Winning Post for Game Boy Advance (Japan) (Rev 2),3947.29,3612.20,
+"Winter Sports (Europe) (En,Fr,De,Es,It)",4721.40,3678.15,
+Wizardry Summoner (Japan) (Rev 1),4605.40,3648.35,
+"Wolfenstein 3D (USA, Europe)",2371.10,2504.81,454.85
+Woody Woodpecker in Crazy Castle 5 (USA),2825.44,2887.05,385.47
+Word Safari - The Friendship Totems (USA),15930.48,10002.12,817.26
+World Advance Soccer - Shouri e no Michi (Japan),11463.89,6306.60,
+World Championship Poker (USA),14672.05,6949.96,631.29
+World Poker Tour (USA),3098.20,2488.96,467.08
+World Tennis Stars (USA),4304.43,3899.62,548.20
+"Worms - World Party (USA) (En,Fr,De,Es,It)",4269.86,2826.79,452.14
+"Worms Blast (World) (En,Fr,De,Es,It) (Evercade)",3771.74,2393.24,
 X-Bladez - Inline Skater (USA),3679.59,3588.31,561.17
 "X-Men - Reign of Apocalypse (USA, Europe)",4349.48,3630.42,498.60
 X-Men - The Official Game (USA),6636.72,5377.57,558.64
 "X2 - Wolverine's Revenge (USA, Europe)",3312.30,3102.46,608.58
 XS Moto (USA),14121.42,7697.81,717.00
-"xXx (USA, Europe)",13764.79,6336.71,803.03
 Yggdra Union (Japan),3270.12,2821.97,465.34
 Yoshi Topsy-Turvy (USA),14671.53,8242.02,772.59
+Youkaidou (Japan),4541.86,3521.66,
 Yu Yu Hakusho - Ghostfiles - Spirit Detective (USA),8535.58,6660.52,661.61
 "Yu Yu Hakusho - Ghostfiles - Tournament Tactics (USA, Europe)",12976.08,6592.85,633.47
 "Yu-Gi-Oh! - 7 Trials to Glory - World Championship Tournament 2005 (USA) (En,Ja,Fr,De,Es,It)",9543.64,7251.91,387.08
@@ -978,11 +1548,43 @@ Yu-Gi-Oh! - The Sacred Cards (USA),11515.56,6366.29,432.33
 "Yu-Gi-Oh! - World Championship Tournament 2004 (USA) (En,Ja,Fr,De,Es,It)",3736.50,3550.43,414.29
 "Yu-Gi-Oh! - Worldwide Edition - Stairway to the Destined Duel (USA) (En,Ja,Fr,De,Es,It)",8165.28,5252.11,393.22
 Yu-Gi-Oh! Double Pack (USA),6673.50,3212.15,489.44
+Yu-Gi-Oh! Duel Monsters 6 Expert 2 (Japan),4344.19,4522.88,
 Yu-Gi-Oh! GX - Duel Academy (USA),3317.94,3222.02,370.99
-Zapper - One Wicked Cricket! (USA),2689.41,2933.21,372.68
+Yumemi-chan no Naritai Series 3 - Watashi no Makesalon (Japan),7048.49,5064.09,
+Yuujou no Victory Goal 4v4 Arashi - Get the Goal!! (Japan),7481.12,4759.38,
+Yuureiyashiki no Nijuuyojikan (Japan),12343.55,5674.26,
+Zapper - One Wicked Cricket! (USA),2721.33,2999.25,372.68
 Zatchbell! - Electric Arena (USA),4541.49,3920.33,524.28
-zeleste,19801.69,10256.71,879.46
+Zen-Nihon Shounen Soccer Taikai 2 - Mezase Nihon-ichi! (Japan),3785.88,2727.98,
+Zero One (Japan),8001.11,4875.16,
+Zero One SP (Japan),5232.11,3818.16,
+Zero-Tours (Japan),5155.56,2523.51,
+Zettaizetsumei Dangerous Jiisan - Naki no 1-kai - Zettaifukujuu Violence Kouchou - Wagahai ga 1-ban Erainjai!! (Japan),12032.24,7547.70,
+Zettaizetsumei Dangerous Jiisan - Shijou Saikyou no Dogeza (Japan),10069.94,6681.33,
+Zettaizetsumei Dangerous Jiisan 3 - Hateshinaki Mamonogatari (Japan),12162.33,6806.19,
+Zettaizetsumei Dangerous Jiisan Tsuu - Ikari no Oshioki Blues (Japan),11188.17,6659.86,
+"Zidane - Football Generation 2002 (Europe) (En,Fr,De,Es,It)",8991.52,4966.21,
 Zoey 101 (USA),17888.13,9777.12,744.25
 Zoids - Legacy (USA),4923.54,3927.44,390.81
+Zoids Saga (Japan) (Rev 1),2784.11,2392.34,
+Zoids Saga - Fuzors (Japan),4656.41,3421.69,
 Zone of the Enders - The Fist of Mars (USA),3177.72,2839.27,453.24
 ZooCube (USA),3152.83,2779.66,422.76
+"Zooo - Action Puzzle Game (Europe) (En,Fr,De,Es,It)",6070.51,3302.94,
+betty_and_claude_jam,3766.09,3865.62,545.56
+bit Generations - Boundish (Japan) (En),10847.54,4204.09,
+bit Generations - Coloris (Japan) (En),9504.76,2718.12,
+bit Generations - Dialhex (Japan) (En),10757.93,2797.80,
+bit Generations - Digidrive (Japan) (En),9371.93,5298.00,
+bit Generations - Dotstream (Japan) (En),10790.45,2793.33,
+bit Generations - Orbital (Japan) (En),10612.33,2789.49,
+bit Generations - Soundvoyager (Japan) (En),10695.27,4207.38,
+crash_bandicoot_twisted,9012.82,5174.99,597.99
+damage-report,5921.81,5497.59,565.55
+dungeon-tactics,6945.03,5346.23,559.16
+e-Reader (USA),18034.76,8739.43,648.08
+everGirl (USA),7267.90,5634.23,433.43
+it_matters_jam,21434.08,10270.80,708.08
+ounfo_tan_sispann_jam,46699.91,13485.59,818.93
+"xXx (USA, Europe)",13764.79,6336.71,803.03
+zeleste,19801.69,10256.71,879.46

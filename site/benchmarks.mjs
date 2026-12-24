@@ -19,16 +19,16 @@ function normalize(text) {
 }
 
 const results = JSON.parse(document.querySelector("#results").textContent);
-const games = Object.entries(results).map(([name, [zaza, mgba, nba, units, paired]]) => ({
-  values: [name, zaza, mgba, nba, zaza / mgba - 1, units],
-  paired,
+const games = Object.entries(results).map(([name, [zaza, mgba, nba, nbaMissing, units, paired]]) => ({
+  values: [name, zaza, mgba, nba, zaza === null || mgba === null ? null : zaza / mgba - 1, units],
+  nbaMissing, paired,
   search: normalize(name),
 }));
 const filters = {
   all: () => true,
   ahead: game => game.values[4] > 0,
   behind: game => game.values[4] < 0,
-  failed: game => game.values[3] === null,
+  failed: game => game.values.slice(1, game.nbaMissing ? 3 : 4).includes(null),
 };
 let matches;
 let column = 0;
@@ -43,7 +43,7 @@ function compare(a, b) {
   return direction * (left - right) || titleOrder.compare(a.values[0], b.values[0]);
 }
 
-function row({values, paired}) {
+function row({values, nbaMissing, paired}) {
   const tr = document.createElement("tr");
   const name = document.createElement("th");
   name.scope = "row";
@@ -55,17 +55,26 @@ function row({values, paired}) {
     name.append(tags);
   }
   tr.append(name);
-  for (const value of values.slice(1, 4)) {
+  for (let i = 1; i <= 3; i++) {
+    const value = values[i];
     const cell = tr.insertCell();
+    if (i === 3 && nbaMissing) {
+      cell.textContent = "—";
+      continue;
+    }
     cell.textContent = value === null ? "Failed" : fps.format(value);
     if (value === null) cell.className = "failed";
   }
   const change = values[4];
   const delta = tr.insertCell();
-  delta.className = change < 0 ? "behind" : "ahead";
-  const bar = document.createElement("i");
-  bar.style.setProperty("--size", Math.min(50, Math.abs(change) * 50) + "%");
-  delta.append(bar, percent.format(change));
+  if (change === null) {
+    delta.textContent = "—";
+  } else {
+    delta.className = change < 0 ? "behind" : "ahead";
+    const bar = document.createElement("i");
+    bar.style.setProperty("--size", Math.min(50, Math.abs(change) * 50) + "%");
+    delta.append(bar, percent.format(change));
+  }
   const sales = tr.insertCell();
   const units = values[5];
   sales.textContent = units === null ? "—" : (units / 1e6).toFixed(2) + "M" + (paired ? "†" : "");
