@@ -27,7 +27,7 @@
   <details>
     <summary>How we tested</summary>
     <p>Each emulator booted through emibios 0.2.2 and ran 3,000 frames without saved progress, input, or a frame limit. We divided 3,000 by the median time of three runs, including process startup and shutdown. Higher FPS means faster emulation during boot and title sequences. These timings include BIOS screens, even when a game fails to start. Gameplay can differ.</p>
-    <p>We update individual results as we retest games. The averages include measurements from different Zaza builds. The bars show arithmetic mean FPS across the current selection, using only successful runs for each emulator. A dash means no measurement is available. The 602 new ROMs were tested with Zaza and mGBA only. The Zaza vs mGBA column shows how much faster or slower Zaza ran relative to mGBA.</p>
+    <p>We update individual results as we retest games. The averages can include different Zaza builds and mGBA releases. The bars show arithmetic mean FPS across the current selection, using only successful runs for each emulator. A dash means no measurement is available. The Zaza vs mGBA column shows how much faster or slower Zaza ran relative to mGBA.</p>
     <p>We randomly selected 30 distinct ROMs (seed 42) and ran both headless emulators on the same sample on macOS. Each game started in a fresh process and ran for 3,000 frames from BIOS boot without input. The filters below apply only to speed.</p>
     <p>We averaged each process’s highest resident set size (RSS), including startup, loaded ROM pages and shared memory. Lower values mean a smaller peak footprint. These measurements don’t describe sustained gameplay or the desktop interface.</p>
     <a href="memory.csv" download>Download memory CSV (bytes) ↓</a>
@@ -37,7 +37,7 @@
       <h2>Average FPS · matching games</h2>
       <div class="means bars">
         <div><span>Zaza</span><strong></strong><div class="track"><i></i></div></div>
-        <div><span>mGBA</span><strong></strong><div class="track"><i></i></div></div>
+        <div><span>mGBA <!-- fps version --></span><strong></strong><div class="track"><i></i></div></div>
         <div><span>NanoBoyAdvance</span><strong></strong><div class="track"><i></i></div></div>
       </div>
     </div>

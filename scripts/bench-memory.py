@@ -66,7 +66,9 @@ def main():
         bios, = bundled
     bios = bios.resolve(strict=True)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["rom", *(f"{name} peak RSS bytes" for name in runners)])
+    version = bench.mgba_version(runners["mGBA"])
+    labels = [f"mGBA {version}" if name == "mGBA" else name for name in runners]
+    writer.writerow(["rom", *(f"{name} peak RSS bytes" for name in labels)])
     rows = []
     for index, game in enumerate(sample.values(), 1):
         print(f"[{index}/{len(sample)}] {game.name}", file=sys.stderr)
@@ -76,7 +78,7 @@ def main():
         rows.append(peaks)
     print(f"Mean peak RSS · {len(rows)} distinct ROMs · seed {args.seed} · {args.frames} frames",
           file=sys.stderr)
-    for name, peaks in zip(runners, zip(*rows)):
+    for name, peaks in zip(labels, zip(*rows)):
         print(f"{name}  {mean(peaks) / 2**20:.2f} MiB", file=sys.stderr)
 
 

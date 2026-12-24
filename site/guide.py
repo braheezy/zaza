@@ -59,15 +59,17 @@ def player_walkthrough(content):
 
 def benchmarks():
     games = {}
+    versions = set()
     with (site / "benchmarks.csv").open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream)
-        if next(rows) != ["rom", "Zaza", "mGBA", "NanoBoyAdvance"]:
+        if next(rows) != ["rom", "Zaza", "mGBA", "NanoBoyAdvance", "mGBA version"]:
             raise ValueError("Unexpected benchmark columns")
-        for name, zaza, mgba, nba in rows:
+        for name, zaza, mgba, nba, version in rows:
             scores = [None if v in ("", "FAILED") else float(v) for v in (zaza, mgba, nba)]
-            if not name or name in games or any(v <= 0 or not isfinite(v) for v in scores if v is not None):
+            if not version or not name or name in games or any(v <= 0 or not isfinite(v) for v in scores if v is not None):
                 raise ValueError(f"Invalid benchmark for {name}")
             games[name] = scores + [not nba]
+            versions.add(version)
     sales = {}
     with (site / "sales.csv").open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream):
@@ -81,7 +83,9 @@ def benchmarks():
     data = json.dumps(games, separators=(",", ":")).replace("<", r"\u003c")
     with (site / "memory.csv").open(encoding="utf-8", newline="") as stream:
         rows = csv.reader(stream)
-        if next(rows) != ["rom", "Zaza peak RSS bytes", "mGBA peak RSS bytes"]:
+        header = next(rows)
+        if (len(header) != 3 or header[:2] != ["rom", "Zaza peak RSS bytes"]
+                or not re.fullmatch(r"mGBA \S+ peak RSS bytes", header[2])):
             raise ValueError("Unexpected memory columns")
         peaks = {}
         for name, zaza, mgba in rows:
@@ -95,9 +99,12 @@ def benchmarks():
     summary = "".join(
         f'<div><span>{name}</span><strong>{value:.2f} MiB</strong>'
         f'<div class="track"><i style="width:{value / max(zaza, mgba):.2%}"></i></div></div>'
-        for name, value in (("Zaza", zaza), ("mGBA", mgba))
+        for name, value in (("Zaza", zaza), (escape(header[2].removesuffix(" peak RSS bytes")), mgba))
     )
-    return read("benchmarks.html").replace("<!-- memory -->", summary).replace("<!-- results -->", data)
+    latest = max(versions, key=lambda v: tuple(map(int, re.findall(r"\d+", v))))
+    label = escape(latest) if len(versions) == 1 else f"(latest {escape(latest)})"
+    return (read("benchmarks.html").replace("<!-- fps version -->", label)
+            .replace("<!-- memory -->", summary).replace("<!-- results -->", data))
 
 
 def home(template):

@@ -23,9 +23,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".zig-cache" / "bench"
 # Paths installed by scripts/bench/macos.sh. Zaza is built on demand.
+MGBA_PERF = Path(os.environ["MGBA_PERF"]).expanduser().resolve() if "MGBA_PERF" in os.environ else None
 RUNNERS = {
     "Zaza": None,
-    "mGBA": CACHE / "mgba-release/mgba-perf",
+    "mGBA": MGBA_PERF or CACHE / "mgba-0.11.0-build/mgba-perf",
     "NanoBoyAdvance": CACHE / "nba-run",
 }
 WIN_RECORD = ROOT / ".bench-wins.jsonl"
@@ -40,26 +41,36 @@ def rom_digest(rom):
     return digest.hexdigest()
 
 
-def win_digests(record):
-    return {json.loads(line)["sha256"] for line in record}
+def mgba_version(binary):
+    # perf-main checks for a positional ROM before processing --version.
+    output = subprocess.check_output([binary, "--version", "unused.gba"], text=True)
+    prefix = f"{binary} "
+    if not output.startswith(prefix) or not output[len(prefix):].split():
+        raise ValueError(f"Cannot identify mGBA runner {binary}")
+    return output[len(prefix):].split()[0]
 
 
-def recorded_wins():
+def win_digests(record, version):
+    return {entry["sha256"] for entry in map(json.loads, record)
+            if entry.get("mGBA version", "0.10.5") == version}
+
+
+def recorded_wins(version):
     try:
         record = WIN_RECORD.open(encoding="utf-8")
     except FileNotFoundError:
         return set()
     with record:
         fcntl.flock(record, fcntl.LOCK_SH)
-        return win_digests(record)
+        return win_digests(record, version)
 
 
-def record_win(rom, digest, frames, fps):
-    entry = {"rom": rom.name, "sha256": digest, "frames": frames, "fps": fps}
+def record_win(rom, digest, frames, fps, version):
+    entry = {"rom": rom.name, "sha256": digest, "frames": frames, "fps": fps, "mGBA version": version}
     with WIN_RECORD.open("a+", encoding="utf-8") as record:
         fcntl.flock(record, fcntl.LOCK_EX)
         record.seek(0)
-        if digest not in win_digests(record):
+        if digest not in win_digests(record, version):
             record.write(json.dumps(entry) + "\n")
 
 
@@ -81,7 +92,7 @@ def ranked_slow_roms(roms, *, fastest=False):
     return [rom for _, rom in sorted(ranked, key=lambda entry: entry[0], reverse=fastest)]
 
 
-def update_site(rom, fps):
+def update_site(rom, fps, version):
     # Only refresh public titles. A local library may also contain private builds.
     if not {"Zaza", "mGBA"} <= fps.keys():
         return False
@@ -91,6 +102,7 @@ def update_site(rom, fps):
     for row in rows:
         if row["rom"] == rom.stem:
             values = {name: f"{score:.2f}" for name, score in fps.items()}
+            values["mGBA version"] = version
             if all(row[name] == value for name, value in values.items()):
                 return False
             row.update(values)
@@ -146,6 +158,8 @@ def build(baseline, zaza=None):
     zaza = build_zaza(zaza)
     if baseline:
         return {"Zaza": zaza, "baseline": baseline.resolve(strict=True)}
+    if MGBA_PERF:
+        return {"Zaza": zaza, "mGBA": MGBA_PERF}
     mgba = CACHE / "mgba"
     source = ROOT.parent / "mgba"
     if not source.is_dir() and (ROOT / ".git").is_file():
@@ -219,14 +233,14 @@ def benchmark(rom, frames, bios, binaries, *, cold_boot, stop, prefix):
     return {name: frames / median(times) for name, times in results.items()}
 
 
-def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fresh, jobs, *, refresh_site=False):
+def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fresh, jobs, *, version=None, refresh_site=False):
     # The CSV reports this selection. A separate checkpoint survives redirection,
     # interruptions and changes to the selection or its order.
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = path.with_suffix(path.suffix + ".sqlite3")
-    config = json.dumps([cold_boot, frames, rom_digest(bios),
-                         [(name, rom_digest(binary)) for name, binary in binaries.items()]])
+    identity = [(name, rom_digest(binary)) for name, binary in binaries.items()]
+    config = json.dumps([cold_boot, frames, *([version] if version else []), rom_digest(bios), identity])
     report = stack.enter_context(path.open("a+", encoding="utf-8", newline=""))
     try:
         fcntl.flock(report, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -250,7 +264,7 @@ def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fre
             writer.writerow(row)
             stream.flush()
 
-    emit(["rom", *binaries])
+    emit(["rom", *binaries] + (["mGBA version"] if version else []))
     pool = stack.enter_context(ThreadPoolExecutor(max_workers=jobs))
     stop = Event()
     stack.callback(stop.set)  # Stop before the executor waits for workers on Ctrl-C.
@@ -292,8 +306,9 @@ def comparison_results(stack, path, roms, frames, bios, binaries, cold_boot, fre
     updated = 0
     for rom, fps in scores():
         if refresh_site:
-            updated += update_site(rom, fps)
-        emit([rom.stem, *(f"{fps[name]:.2f}" if name in fps else "FAILED" for name in binaries)])
+            updated += update_site(rom, fps, version)
+        emit([rom.stem, *(f"{fps[name]:.2f}" if name in fps else "FAILED" for name in binaries)]
+             + ([version] if version else []))
         if len(fps) == len(binaries):
             yield rom, fps
     if refresh_site:
@@ -417,10 +432,14 @@ def main(stack):
             parser.error(f"no selected ROMs match slower results in {SITE_SCORES}")
     if args.random:
         roms = list(dict.fromkeys(rom.resolve() for rom in roms))
+    binaries = runners or build(args.baseline, args.zaza)
+    version = mgba_version(binaries["mGBA"]) if "mGBA" in binaries else None
+    if version:
+        print(f"Using mGBA {version}", file=sys.stderr)
     digests = {}
     if not args.baseline and not runners and not args.fresh and (args.record or args.random or ranked_limit is not None):
         try:
-            wins = recorded_wins()
+            wins = recorded_wins(version)
             if wins or args.record:
                 seen = wins.copy()
                 for rom in dict.fromkeys(roms):
@@ -443,12 +462,8 @@ def main(stack):
     elif args.count is not None:
         roms = roms[:args.count]
     bios = args.bios.expanduser().resolve(strict=True) if args.bios else None
-    if runners:
-        binaries = runners
-        if "Zaza" in binaries:
-            binaries["Zaza"] = build_zaza(args.zaza)
-    else:
-        binaries = build(args.baseline, args.zaza)
+    if runners and "Zaza" in binaries:
+        binaries["Zaza"] = build_zaza(args.zaza)
     if bios is None:
         bundled = list((ROOT / "zig-pkg").glob("emibios_artifacts-*/gba_bios.bin"))
         if len(bundled) != 1:
@@ -461,7 +476,7 @@ def main(stack):
         filename = "baseline.csv" if args.baseline else "mgba.csv"
     path = args.results or ROOT / "zig-out/bench" / filename
     results = comparison_results(stack, path, roms, frames, bios, binaries, bool(runners), args.fresh, args.jobs,
-                                 refresh_site=args.update_site)
+                                 version=version, refresh_site=args.update_site)
     if runners:
         for _ in results:
             pass
@@ -469,12 +484,13 @@ def main(stack):
 
     glow = None if args.plain else interactive_glow()
     reference = next(name for name in binaries if name != "Zaza")
-    table = [f"| ROM title | Zaza FPS | {reference} FPS | Zaza / {reference} |",
+    label = f"mGBA {version}" if version else reference
+    table = [f"| ROM title | Zaza FPS | {label} FPS | Zaza / {label} |",
              "| --- | ---: | ---: | ---: |"]
     rows = []
     for rom, fps in results:
         if args.record and fps["Zaza"] > fps["mGBA"]:
-            record_win(rom, digests[rom], frames, fps)
+            record_win(rom, digests[rom], frames, fps, version)
         title = markdown_label(rom.stem) if glow else " ".join(rom.stem.splitlines()).replace("|", r"\|")
         ratio = fps["Zaza"] / fps[reference]
         row = f"| {title} | {fps['Zaza']:,.1f} | {fps[reference]:,.1f} | {ratio:.2f}× |"
@@ -488,7 +504,7 @@ def main(stack):
     wins = sum(ratio > 1 for ratio, _ in rows)
     mean_ratio = geometric_mean(ratio for ratio, _ in rows)
     summary = (f"Zaza faster on {wins}/{len(rows)} ROMs ({wins / len(rows):.1%}) · "
-               f"Geometric mean Zaza / {reference}: {mean_ratio:.2f}×")
+               f"Geometric mean Zaza / {label}: {mean_ratio:.2f}×")
     if glow:
         try:
             # Give Glow only pipes so it cannot take over the terminal.

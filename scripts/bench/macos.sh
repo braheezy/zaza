@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the headless runners used by the site from unpacked upstream sources.
-# Usage: bash scripts/bench/macos.sh path/to/mGBA-0.10.5 path/to/NanoBoyAdvance-1.8.3
+# Usage: bash scripts/bench/macos.sh path/to/mGBA-0.11.0 path/to/NanoBoyAdvance-1.8.3
 set -euo pipefail
 if [[ $# != 2 ]]; then
     echo "Expected mGBA and NanoBoyAdvance source directories" >&2
@@ -13,9 +13,13 @@ out="$here/../../.zig-cache/bench"
 mkdir -p "$out"
 cd "$out"
 
-cmake -S "$mgba" -B mgba-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+# Keep unpacked archives from inheriting a parent repository's Git revision.
+export GIT_CEILING_DIRECTORIES="$(dirname "$mgba"):$out"
+release=$(awk '/^set\(LIB_VERSION_(MAJOR|MINOR|PATCH) / {gsub(/\)/,"",$2); print $2}' "$mgba/version.cmake" | paste -sd . -)
+build="mgba-$release-build"
+cmake -S "$mgba" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DBUILD_PERF=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DDISABLE_DEPS=ON -DM_CORE_GB=OFF
-cmake --build mgba-release --target mgba-perf -j4
+cmake --build "$build" --target mgba-perf -j4
 
 # Use the stock cartridge/BIOS loaders, without creating a Qt application.
 cmake -S "$nba" -B nba -DCMAKE_BUILD_TYPE=Release -DPLATFORM_QT=OFF -DCMAKE_DISABLE_FIND_PACKAGE_unarr=ON

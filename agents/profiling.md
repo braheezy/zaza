@@ -231,19 +231,19 @@ machine idle during the run. Use `task benchmarks:home RESUME=1` to reuse
 completed results after an interruption.
 
 The task writes `zig-out/bench/home.csv` and updates `site/speed.json` once
-all 15 scores are available. Preview with `task site` and commit
-`site/speed.json` to publish through CI on main. The full benchmark table
-uses a separate report.
+all 15 scores are available. It also refreshes those five rows in
+`site/benchmarks.csv` as each game completes. Preview with `task site` and
+commit both site files together to publish through CI on main.
 
 ## Benchmark multiple emulators
 
-Use the upstream source releases for mGBA 0.10.5 and NanoBoyAdvance
+Use the upstream source releases for mGBA 0.11.0 and NanoBoyAdvance
 1.8.3. The Mac helper expects Apple Clang, CMake, Homebrew fmt 12.1 or later
 and SDL2. It builds mgba-perf and a headless NanoBoyAdvance host.
 Pass paths to unpacked sources in this order.
 
 ```bash
-bash scripts/bench/macos.sh ../mgba-0.10.5 ../NanoBoyAdvance-1.8.3
+bash scripts/bench/macos.sh ../mgba-0.11.0 ../NanoBoyAdvance-1.8.3
 python3 scripts/bench.py --all --rom-list scripts/bench/games.txt
 python3 scripts/bench.py --emulators zaza,mgba ~/Games/gba
 ```
@@ -260,6 +260,17 @@ The middle trial reverses the runner order. CSV columns contain frames
 per second for the median elapsed time over three trials.
 The site uses the arithmetic mean of those scores across games.
 The comparison covers startup and unattended title sequences only.
+
+The Mac helper builds each release under `.zig-cache/bench/mgba-VERSION-build/`.
+The site and memory tasks default to 0.11.0. Set `MGBA_PERF` to a different
+mgba-perf executable to override that choice or the sibling checkout used
+for cartridge-entry runs. The scripts read the version from the runner.
+
+Each retest replaces the previous score and mGBA version for that ROM.
+The FPS chart shows the newest release represented in the data. Its average
+includes games awaiting a retest. The homepage and memory charts show the
+versions used for their respective samples. Earlier site scores and unversioned recorded wins
+use 0.10.5. Recorded wins only skip games for the matching version.
 
 Use the name `mGBA` for mgba-perf. Other runners take positional BIOS path,
 ROM path and frame count arguments, then print `ok FRAME_COUNT` on the last

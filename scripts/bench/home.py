@@ -21,7 +21,10 @@ def snapshot(report, revision):
     results = {row["rom"]: row for row in rows}
     if len(rows) != len(TITLES) or results.keys() != TITLES.keys():
         raise ValueError("Expected one result per homepage game")
-    versions = {"Zaza": revision, "mGBA": "0.10.5", "NanoBoyAdvance": "1.8.3"}
+    releases = {row["mGBA version"] for row in rows}
+    if len(releases) != 1 or not all(releases):
+        raise ValueError("Expected a single mGBA version")
+    versions = {"Zaza": revision, "mGBA": releases.pop(), "NanoBoyAdvance": "1.8.3"}
     games = {}
     for rom, title in TITLES.items():
         games[title] = {}

@@ -14,7 +14,7 @@ tasks:
     cmds:
       - >-
         python3 scripts/bench.py --rom-list scripts/bench/games.txt
-        --emulators zaza,mgba,nanoboyadvance
+        --emulators zaza,mgba,nanoboyadvance --update-site
         --results zig-out/bench/home.csv {{if ne .RESUME "1"}}--fresh{{end}}
       - python3 scripts/bench/home.py
 
