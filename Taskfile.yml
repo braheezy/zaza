@@ -1,10 +1,10 @@
-version: '3'
+version: "3"
 
 tasks:
   site:
     desc: Preview GitHub Pages with local copy editing
     vars:
-      PORT: '{{.PORT | default "8000"}}'
+      PORT: '{{.PORT | default "8090"}}'
     cmds:
       - sh site/build.sh
       - python3 -u -B site/dev.py {{.PORT | shellQuote}}
