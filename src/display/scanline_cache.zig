@@ -5,6 +5,8 @@ const Display = @import("compositor.zig").Display;
 const video = @import("video.zig");
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 
+// Host preference for an unobserved frame. Never serialized.
+skip_pixels: bool = false,
 // Only the frame runner owns palette memory between scanlines.
 track_palette_writes: bool = false,
 forced_blank: ScanlineValidRows = .initEmpty(),

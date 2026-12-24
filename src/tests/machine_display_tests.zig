@@ -294,3 +294,50 @@ test "Mode 2 composes two affine tilemaps with signed coordinates, scaling and o
     try machine.snapshotBitmap(&frame);
     try std.testing.expectEqual(video.decodeColor(0x001F), frame[0][0]);
 }
+
+test "render last preserves HBlank DMA, IRQs, text latch, and every audio sample" {
+    var full: Machine = undefined;
+    full.initCartridge(&.{ 0xFE, 0xFF, 0xFF, 0xEA }); // B to self.
+    full.bus.writeData(u16, Bus.dispstat_address, 0x38);
+    full.bus.writeData(u16, Bus.dispcnt_address, 0x0100);
+    full.bus.writeData(u16, 0x0400_0008, 31 << 8);
+    full.bus.audio.master_enabled = true;
+    full.bus.audio.bias = 0x0280;
+    var last = full;
+    var samples: [2][16384]u8 = undefined;
+    var outputs = [2]std.Io.Writer{ .fixed(&samples[0]), .fixed(&samples[1]) };
+    const Audio = @import("../audio/audio.zig");
+    var captures = [2]Audio.Capture{ .{ .writer = &outputs[0] }, .{ .writer = &outputs[1] } };
+    for (0..6) |i| {
+        const observed = i == 0 or i == 3 or i == 5;
+        last.scanline_cache.skip_pixels = !observed;
+        for ([_]*Machine{ &full, &last }, &captures) |m, *capture| {
+            const bus = &m.bus;
+            bus.audio.capture = capture;
+            bus.writeData(u16, Bus.vram_base + 30, @intCast(0x1234 + i));
+            bus.writeData(u16, Bus.palette_base, @intCast(i + 1));
+            if (i == 3) {
+                bus.writeData(u32, Bus.iwram_base, 0x03E0_001F);
+                bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+                bus.writeData(u32, 0x0400_00D8, Bus.palette_base);
+                bus.writeData(u32, 0x0400_00DC, 0xA240_0001);
+            }
+            try m.runFrame(@intCast(i));
+            bus.audio.capture = null;
+        }
+        try std.testing.expectEqual(full.elapsed_cycles, last.elapsed_cycles);
+        try std.testing.expectEqualDeep(full.cpu, last.cpu);
+        try std.testing.expectEqualDeep(full.bus, last.bus);
+        try std.testing.expectEqual(full.text_bg_latch, last.text_bg_latch);
+        try std.testing.expectEqual(@as(u16, @intCast(0x1234 + i)), last.text_bg_latch);
+        try std.testing.expectEqualSlices(u8, outputs[0].buffered(), outputs[1].buffered());
+        if (observed) {
+            try std.testing.expectEqual(full.rendered_frame_number, last.rendered_frame_number);
+            try std.testing.expectEqualDeep(full.rendered_frame, last.rendered_frame);
+        } else {
+            try std.testing.expect(full.rendered_frame_number != last.rendered_frame_number);
+        }
+        if (i == 3) try std.testing.expectEqual(video.decodeColor(0x001F), last.rendered_frame[1][0]);
+    }
+    try std.testing.expect(captures[0].bytes > 0 and captures[0].failure == null);
+}

@@ -17,6 +17,7 @@ pub fn run(
     options: cartridge.Options,
     path: []const u8,
     record_path: ?[]const u8,
+    render_last: bool,
 ) !void {
     const arena = init.arena.allocator();
     const machine = try arena.create(zaza.Emulator);
@@ -45,7 +46,7 @@ pub fn run(
     var out_buffer: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
-    var state: State = .{ .machine = machine };
+    var state: State = .{ .machine = machine, .render_last = render_last };
     while (try reader.interface.takeDelimiter('\n')) |line| {
         const command = parse(line, machine.machine.bus.rom) catch |err| {
             try replyError(&writer.interface, err);
@@ -291,12 +292,14 @@ pub fn recordedCheats(arena: std.mem.Allocator, freezes: *std.ArrayList(Operatio
 }
 
 const State = struct {
+    render_last: bool = false,
     machine: *zaza.Emulator,
     patches: Operation.RomPatches = .{},
     cheats_changed: bool = false,
     cheats: []const Operation = &.{},
     frame: u64 = 0,
     checkpoint: ?*Slot = null,
+    step_start: ?*zaza.Emulator.Checkpoint = null,
 
     const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64 };
 
@@ -320,17 +323,45 @@ const State = struct {
                 self.machine.restore(&slot.machine);
                 self.frame = slot.frame;
             },
-            .step => |step| for (0..step.frames) |_| {
+            .step => |step| {
                 if (self.cheats_changed) {
                     try self.patches.rebuild(arena, self.machine.machine.bus.rom, self.cheats);
                     self.cheats_changed = false;
                 }
-                try Operation.runFrame(self.cheats, self.patches.image, self.machine, step.buttons, step.cheat_button);
-                self.frame += 1;
+                try self.advance(arena, step);
+                self.frame += step.frames;
             },
         }
     }
+
+    fn advance(self: *State, arena: std.mem.Allocator, step: Step) !void {
+        const m = &self.machine.machine;
+        var skip = self.render_last and step.frames > 1;
+        if (skip) {
+            // STOP can suspend scanout halfway down the screen. Keep a separate
+            // rollback point so a later wake can finish that same frame.
+            if (self.step_start == null) self.step_start = try arena.create(zaza.Emulator.Checkpoint);
+            self.machine.checkpoint(self.step_start.?);
+        }
+        defer m.scanline_cache.skip_pixels = false;
+        var i: u32 = 0;
+        while (i < step.frames) {
+            m.scanline_cache.skip_pixels = skip and i + 1 < step.frames;
+            try Operation.runFrame(self.cheats, self.patches.image, self.machine, step.buttons, step.cheat_button);
+            if (m.scanline_cache.skip_pixels and m.bus.waitingInStop()) {
+                // Sessions have no external audio sink. Retry once with complete
+                // scanlines, leaving the user's checkpoint and transcript alone.
+                self.machine.restore(self.step_start.?);
+                skip = false;
+                i = 0;
+                continue;
+            }
+            i += 1;
+        }
+    }
 };
+
+const Step = struct { frames: u32, buttons: input.Buttons, cheat_button: bool };
 
 const Control = union(enum) {
     gyro: i8,
@@ -339,7 +370,7 @@ const Control = union(enum) {
     sunlight: u8,
     checkpoint,
     restore,
-    step: struct { frames: u32, buttons: input.Buttons, cheat_button: bool },
+    step: Step,
 };
 
 const Command = union(enum) {

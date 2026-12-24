@@ -1479,17 +1479,22 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     defer self.latchOam();
     if (line == 0) {
         self.rendered_lines = 0;
-        self.scanline_cache.tiled.startFrame(&self.bus);
+        if (!self.scanline_cache.skip_pixels) self.scanline_cache.tiled.startFrame(&self.bus);
     }
-    defer if (line == video.height - 1) self.scanline_cache.tiled.finishFrame(&self.bus);
-    if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
-
-    defer {
-        self.rendered_lines += 1;
-        if (self.rendered_lines == video.height) self.rendered_frame_number = edge / timing.cycles_per_frame;
-    }
-
     const cache = &self.scanline_cache;
+    defer if (!cache.skip_pixels and line == video.height - 1) cache.tiled.finishFrame(&self.bus);
+    if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
+    self.rendered_lines += 1;
+    if (cache.skip_pixels) {
+        if (control & 0x80 == 0) {
+            var display = self.currentDisplay();
+            display.control = control;
+            display.advanceTextLatch(line, &self.text_bg_latch);
+        }
+        return;
+    }
+    if (self.rendered_lines == video.height) self.rendered_frame_number = edge / timing.cycles_per_frame;
+
     if (control & 0x80 != 0) {
         if (!cache.forced_blank.isSet(line)) {
             self.rendered_frame[line] = @splat(video.decodeColor(0x7FFF));

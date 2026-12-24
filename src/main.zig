@@ -12,7 +12,7 @@ const bundles = @import("cli/replay_bundle.zig");
 const web = @import("cli/web.zig");
 
 const usage =
-    "Usage: zaza-cli [options] session <game.gba> [--record <transcript>]\n" ++
+    "Usage: zaza-cli [options] session <game.gba> [--render=last] [--record <transcript>]\n" ++
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
@@ -43,10 +43,20 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, command, "replay-bundle") and args.len >= 2) return bundles.run(init, options, args[1..]);
         if (std.mem.eql(u8, command, "replay")) return replay.replayInput(init.io, arena, options, args[1..]);
         if (std.mem.eql(u8, command, "session")) {
-            if (args.len == 2) return session_cli.run(init, options, args[1], null);
-            if (args.len == 4 and std.mem.eql(u8, args[2], "--record")) {
-                return session_cli.run(init, options, args[1], args[3]);
+            if (args.len < 2) return error.InvalidArguments;
+            var record: ?[]const u8 = null;
+            var render_last = false;
+            var rest = args[2..];
+            while (rest.len != 0) {
+                if (!render_last and std.mem.eql(u8, rest[0], "--render=last")) {
+                    render_last = true;
+                    rest = rest[1..];
+                } else if (record == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--record")) {
+                    record = rest[1];
+                    rest = rest[2..];
+                } else return error.InvalidArguments;
             }
+            return session_cli.run(init, options, args[1], record, render_last);
         }
         if (std.mem.eql(u8, command, "replay-session") and (args.len == 3 or args.len == 4)) {
             const output = if (args.len == 4) args[3] else null;

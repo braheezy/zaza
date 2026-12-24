@@ -639,6 +639,15 @@ Start `zaza-cli session game.gba` as a subprocess and keep its stdin and stdout
 open. The game starts at frame zero and waits while the agent examines the
 screen or chooses an action. Send one newline-terminated command at a time.
 
+Use `zaza-cli session game.gba --render=last` when you only need the screen
+at the end of each step. For example, `step 60 none` advances the game and
+audio for all 60 frames and draws frame 60. Each `step 1` still draws a frame.
+The default draws every frame. Both modes work with `--record`.
+
+The fast path keeps a separate checkpoint for multi-frame steps. If the GBA
+enters STOP during a skipped frame, the session retries that step with full
+rendering so the game can resume partway through the screen.
+
 | Request | Effect |
 | --- | --- |
 | `gyro 25` | Set a clockwise turn rate on a gyroscope cartridge. |

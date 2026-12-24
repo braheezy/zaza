@@ -171,14 +171,7 @@ pub const Display = struct {
         out.rows.set(y);
     }
 
-    fn renderSample(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16, comptime enhanced: bool, phase: u2) void {
-        if (self.control & (1 << 7) != 0) {
-            row.* = @splat(video.decodeColor(0x7FFF));
-            return;
-        }
-
-        const mosaic = self.registers.stored(0x0400_004C);
-        var backgrounds: [4]?Background = @splat(null);
+    fn textBackgrounds(self: Display, y: usize, mosaic: u16, backgrounds: *[4]?Background) usize {
         const mode = self.control & 7;
         const text_count: usize = switch (mode) {
             0 => 4,
@@ -190,6 +183,29 @@ pub const Display = struct {
                 background.* = self.backgroundForLine(index, y, mosaic);
             }
         }
+        return text_count;
+    }
+
+    // Hidden text layers still drive the VRAM bus. A zero visibility mask
+    // fetches only the last bus word per layer for backed screen maps.
+    pub fn advanceTextLatch(self: Display, y: usize, latch: *u16) void {
+        if (self.control & 7 > 1 or self.control & 0x0F00 == 0) return;
+        var backgrounds: [4]?Background = @splat(null);
+        const count = self.textBackgrounds(y, self.registers.stored(0x0400_004C), &backgrounds);
+        var scratch: [4][video.width]u8 = undefined;
+        self.textFetch().fetchTextLine(backgrounds[0..count], &scratch, latch, 0);
+    }
+
+    fn renderSample(self: Display, y: usize, row: *[video.width]video.Rgb, latch: *u16, comptime enhanced: bool, phase: u2) void {
+        if (self.control & (1 << 7) != 0) {
+            row.* = @splat(video.decodeColor(0x7FFF));
+            return;
+        }
+
+        const mosaic = self.registers.stored(0x0400_004C);
+        var backgrounds: [4]?Background = @splat(null);
+        const mode = self.control & 7;
+        const text_count = self.textBackgrounds(y, mosaic, &backgrounds);
         const effect = Effects.init(self.registers);
         if (mode == 3 and self.drawFadedBitmap(row, y, mosaic, effect)) return;
         const front = self.frontRow(effect, y);

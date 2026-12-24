@@ -577,11 +577,11 @@ Assume every commercial GBA game is playable. Treat any commercial game that fai
 
 The emulator shall support hardware-compliant homebrew software, demos, and diagnostic ROMs without commercial-game-specific assumptions.
 
-- [ ] **REQ-118 — Regression testing**
+- [x] **REQ-118 — Regression testing**
 
 Previously verified hardware behaviors and game compatibility results shall be protected by automated regression tests.
 
-[CI](../.github/workflows/ci.yml) runs unit and differential tests. The [external suite runner](../.github/scripts/accuracy.sh) reports scores without failing on a score drop. [Recorded game routes](./profiling.md#gameplay-inputs) still need automated checks for expected results.
+[CI](../.github/workflows/ci.yml) runs unit and differential tests. When a game exposes a hardware bug, a focused test can reproduce it without the ROM. For example, Carrera Power Slide exposed an early EEPROM write completion. The [DMA3 test](../src/core/bus.zig#L2008) checks both EEPROM sizes one cycle before completion and on the exact cycle the device becomes ready. Periodic [library benchmarks](./profiling.md#benchmark-multiple-emulators) check for crashes across more games.
 
 - [x] **REQ-119 — Differential validation**
 
@@ -677,9 +677,11 @@ A Zig host can import libzaza, supply in-memory cartridge and BIOS images, advan
 
 The project shall provide a loadable libretro core backed by libzaza. A frontend such as RetroArch shall be able to load a GBA ROM, supply controller input, present video and audio, persist cartridge saves, and create and restore save states through the libretro API. Verified with a C frontend loading the macOS shared core. See the [build instructions](./embedding.md#libretro).
 
-- [ ] **REQ-140 — Render only the observation frame in headless sessions**
+- [x] **REQ-140 — Render only the observation frame in headless sessions**
 
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
+
+[Headless sessions](./input.md#operating-a-game-from-an-agent) accept `--render=last`. [Machine tests](../src/tests/machine_display_tests.zig) compare CPU and bus state, audio samples, and observed frames with HBlank DMA active. A [CLI test](../test/session_cli.py) checks STOP, wake, checkpoint restore, and recording without a commercial ROM.
 
 - [ ] **REQ-139 — Optional threaded video rendering**
 

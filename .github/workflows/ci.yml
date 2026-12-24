@@ -12,6 +12,7 @@ on:
       - .github/scripts/accuracy.sh
       - test/accuracy.py
       - test/web_cli.py
+      - test/session_cli.py
       - .github/scripts/package-web.py
       - test/cputest.zig
       - test/direct_sound_rom.zig
@@ -62,6 +63,9 @@ jobs:
 
       - name: Build desktop, CLI, libretro and web player
         run: zig build desktop cli libretro web
+
+      - name: Compare headless session rendering modes
+        run: python3 test/session_cli.py zig-out/bin/zaza-cli
 
       - name: Test standalone CLI and static site downloads
         run: |
