@@ -827,7 +827,11 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
         self.prefetch_word = self.bios_fetch_word;
         return wordLane(T, self.bios_fetch_word, address);
     }
-    std.debug.panic("unmapped {d}-bit fetch at 0x{x:0>8}", .{ @bitSizeOf(T), address });
+    // A guest branch can land outside the usual code regions. Use the
+    // addressed device's read timing and open-bus behavior for these fetches.
+    const value = self.readData(T, address);
+    self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
+    return value;
 }
 
 inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value: T) T {
@@ -1369,17 +1373,8 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         return;
     }
     if (self.tryWriteOam(T, aligned_address, value)) return;
-    // The gap between DMA and timers is unused.
-    if (aligned_address >= DMA.end and
-        aligned_address + @sizeOf(T) <= 0x0400_0100) return;
-    // The gap between display and sound registers has no write side effects.
-    if (aligned_address >= 0x0400_0058 and
-        aligned_address + @sizeOf(T) <= 0x0400_0060) return;
-    // The gap between timers and serial registers has no write side effects.
-    // Keep real peripheral registers outside this range visible as unsupported.
-    if (aligned_address >= 0x0400_0110 and
-        aligned_address + @sizeOf(T) <= 0x0400_0120) return;
-    std.debug.panic("unmapped {d}-bit data write at 0x{x:0>8}", .{ @bitSizeOf(T), aligned_address });
+    // Nothing latched this I/O write. writeData already charged the bus.
+    std.debug.assert(aligned_address >> 24 == dispcnt_address >> 24);
 }
 
 inline fn writeVram(self: *Bus, comptime T: type, address: u32, value: T) void {
@@ -1642,6 +1637,25 @@ test "stores above the memory map consume bus cycles and leave open bus unchange
     try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
     try std.testing.expect(bus.next_fetch_nonsequential);
     try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, 0xFC0A_EE18));
+}
+
+test "unused I/O stores consume cycles without driving open bus" {
+    var bus: Bus = .{ .rom = &.{}, .prefetch_word = 0xAABB_CCDD };
+    const address = 0x04B0_1C1C;
+    bus.writeData(u8, address, 0xAB);
+    bus.writeData(u16, address, 0x1234);
+    bus.writeData(u32, address, 0x12345678);
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
+    try std.testing.expectEqual(@as(u32, 0xAABB_CCDD), bus.readData(u32, address));
+}
+
+test "pipeline refills outside code regions use bus reads" {
+    var bus: Bus = .{ .rom = &.{}, .prefetch_word = 0xAABB_CCDD };
+    try std.testing.expectEqual([2]u32{ 0xAABB_CCDD, 0xAABB_CCDD }, bus.fetchArmPair(0xFFFF_FFF8));
+    try std.testing.expectEqual(@as(u64, 2), bus.bus_cycles);
+    bus.writeData(u32, palette_base, 0x1122_3344);
+    try std.testing.expectEqual([2]u32{ 0x3344, 0x1122 }, bus.fetchThumbPair(palette_base));
+    try std.testing.expectEqual(@as(u32, 0x1122_1122), bus.prefetch_word);
 }
 
 test "unused I/O reads return open bus lanes and charge for each access" {
