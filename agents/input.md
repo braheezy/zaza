@@ -687,6 +687,10 @@ rendering so the game can resume partway through the screen.
 | `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
+| `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
+| `candidate 1 memory 02000000 bytes=2` | Read two bytes from the first preview. |
+| `candidate 2 screen left.png` | Capture the second preview to a fresh path. |
+| `commit 2` | Continue from the second preview and release the batch. |
 | `checkpoint [name]` | Save the machine, frame and lag count. Reusing a name replaces that checkpoint. |
 | `restore [name]` | Return to a checkpoint, keeping every saved branch available. |
 | `checkpoints` | List checkpoint names and frame numbers without advancing. |
@@ -807,6 +811,39 @@ actions before interpreting them as coordinates.
 Searches stay in the current session across checkpoint restores. They leave
 emulation, polling history and recordings unchanged. Use `memory` to read a
 live value or `run-until memory-changed` to watch a discovered address.
+
+### Comparing candidate actions
+
+Use `explore` to try several routes from the current game state. Separate
+alternatives with `|` and steps within a route with commas. Each step uses
+the frame count and buttons from `step`. For example, try moving right,
+moving left, or interacting and waiting.
+
+```text
+checkpoint fork
+explore 16 Right | 16 Left | 1 A, 15 none
+candidate 1 screen right.png
+candidate 2 screen left.png
+candidate 3 memory 0x02001234 bytes=2
+commit 3
+```
+
+The single reply starts with `ok <active frame> count=3`. Each alternative
+reports its one-based `id`, total `elapsed` frames, `lag` frames during the
+route, `ram` bytes that differ from the starting work RAM, and a `screen`
+fingerprint (the first eight bytes of the RGB frame digest, or `unavailable`).
+Matching screens can hide different game states. Use `candidate` with
+`screen` or `memory` to inspect a result. These replies give the candidate's
+ending frame. The active game, RAM search and checkpoints stay unchanged.
+
+`commit` adopts the selected result without replaying it. Only that route's
+steps enter the recording. The next `polls` describes its final step.
+To try again from the fork, send `restore fork` before another `explore`.
+
+Each candidate holds a machine copy in memory. IDs apply only to the latest
+successful batch. Committing, advancing, restoring, changing a sensor or
+accessory, or loading another batch releases the previous results. Invalid
+requests leave them available. Previews do not persist across sessions.
 
 ### Named checkpoints and branches
 

@@ -740,9 +740,11 @@ Authors and agents shall be able to name checkpoints, revisit earlier decisions 
 
 [Headless sessions](./input.md#named-checkpoints-and-branches) can save, list, restore and drop named checkpoints. The [CLI test](../test/session_cli.py) resumes a recorded session, compares two branches at the same frame and verifies the continued recording.
 
-- [ ] **REQ-147 — Batched exploration**
+- [x] **REQ-147 — Batched exploration**
 
 Authors and agents shall be able to try multiple input sequences from the same checkpoint in one request, compare their outcomes and continue from a selected result. Trying alternatives shall leave the active game unchanged until selection.
+
+[Headless sessions](./input.md#comparing-candidate-actions) can preview multiple routes, inspect candidate screens and work RAM, and commit one result. The [CLI test](../test/session_cli.py) checks isolation and replay of the selected inputs in both rendering modes.
 
 - [ ] **REQ-149 — Compact visual comparisons**
 

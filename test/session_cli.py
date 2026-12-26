@@ -1,5 +1,6 @@
 """Compare session step boundaries, including a STOP partway through scanout."""
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -349,6 +350,72 @@ quit
     assert not failed.stdout and not (root / "invalid.txt").exists()
 
 
+def check_explore(cli, root, extra):
+    commands = """checkpoint start
+step 1 none
+memory-search start
+screen before.bmp
+explore 2 none | 1 Right A, 2 none | 1 Right A, 2 none
+candidate 1 memory 03000000 bytes=2
+candidate 2 memory 03000000 bytes=2
+candidate 2 screen preview.bmp
+candidate 2 step 1 none
+explore 1 A | 0 B
+commit 0
+commit 4
+screen after.bmp
+polls
+memory-search changed
+checkpoints
+checkpoint base
+commit 2
+polls
+memory 03000000 bytes=2
+screen chosen.bmp
+commit 1
+restore base
+explore 1 A | 1 B
+step 1 none
+commit 1
+restore start
+explore 2 none | 2 Right A
+commit 2
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "explore.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:4] == ["ok 0", "ok 1", "ok 1 count=294912", "ok 1"], lines
+    summary = re.fullmatch(
+        r"ok 1 count=3 id=1 elapsed=2 lag=1 ram=4 screen=([0-9a-f]{16})"
+        r" id=2 elapsed=3 lag=2 ram=4 screen=([0-9a-f]{16})"
+        r" id=3 elapsed=3 lag=2 ram=4 screen=([0-9a-f]{16})", lines[4],
+    )
+    assert summary and summary[1] != summary[2] == summary[3], lines
+    assert lines[5:21] == [
+        "ok 3 data=ff03", "ok 4 data=ee03", "ok 4", "error InvalidCandidateQuery",
+        "error InvalidFrameCount", "error InvalidCandidate", "error InvalidCandidate",
+        "ok 1", "ok 1 lag=1 polls=0", "ok 1 count=0", "ok 1 count=1 start=0",
+        "ok 1", "ok 4", "ok 4 lag=3 polls=00", "ok 4 data=ee03", "ok 4",
+    ], lines
+    assert lines[21:23] == ["error InvalidCandidate", "ok 1"], lines
+    assert lines[23].startswith("ok 1 count=2 ") and lines[27].startswith("ok 0 count=2 "), lines
+    assert lines[24:27] == ["ok 2", "error InvalidCandidate", "ok 0"] and lines[28:] == ["ok 2"], lines
+    assert (root / "before.bmp").read_bytes() == (root / "after.bmp").read_bytes()
+    assert (root / "preview.bmp").read_bytes() == (root / "chosen.bmp").read_bytes()
+    assert (root / "explore.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint start", "step 1 none", "checkpoint base", "step 1 Right A", "step 2 none",
+        "restore base", "step 1 none", "restore start", "step 2 Right A",
+    ]
+    subprocess.run(
+        [cli, "replay-session", "wait.gba", "explore.txt", "explore-replay.bmp"],
+        cwd=root, capture_output=True, timeout=15, check=True,
+    )
+    assert (root / "chosen.bmp").read_bytes() == (root / "explore-replay.bmp").read_bytes()
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -364,5 +431,6 @@ with tempfile.TemporaryDirectory() as tmp:
         check_memory(cli, root, extra)
         check_memory_search(cli, root, extra)
         check_branches(cli, root, extra)
+        check_explore(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]
