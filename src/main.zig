@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, command, "link")) return session_cli.link(init, options, args[1..], null);
         if (std.mem.eql(u8, command, "netplay")) {
             if (args.len != 6 or options.save.path != null or threaded_video) return error.InvalidArguments;
-            const endpoint = try @import("netplay.zig").Endpoint.parse(args[1], args[2], args[3]);
+            const endpoint = try @import("netplay/peer.zig").Endpoint.parse(args[1], args[2], args[3]);
             return session_cli.link(init, options, args[4..], endpoint);
         }
         if (std.mem.eql(u8, command, "session")) {

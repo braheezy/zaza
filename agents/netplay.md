@@ -6,7 +6,7 @@ Each computer runs both cartridges in player order. Player 1 listens once
 on a TCP address and player 2 connects directly. The listener closes after
 accepting one connection. No account, lobby, discovery service or relay is
 required. Use loopback for testing, or a trusted private LAN or VPN with
-a reachable host. This prototype has no authentication, encryption or timeouts.
+a reachable host. This prototype has no authentication or encryption.
 Keep it off the public Internet.
 
 Build with `zig build cli`. In separate terminals, run these commands from
@@ -26,30 +26,69 @@ screen with `screen 1 host.bmp` or `screen 2 guest.bmp`. Enter `quit` on
 both sides to finish. Persistent saves, threaded video, card scans and
 checkpoint commands are unavailable in this mode.
 
-## Boundaries and protocol v1
+## Timed input
+
+Use `play <samples> <delay> [local input file]` on both peers. Start both
+commands within five seconds. For example, the host can enter
+`play 120 3 host.txt` and the guest `play 120 3 guest.txt`. A file uses
+zero-based replay rows such as these.
+
+```text
+0 Start
+2 none
+30 Right A
+90 none
+```
+
+Omitting the file holds no buttons. Each run starts with neutral controls.
+The delay is 0–8 frames, roughly 16.74 ms each. The scheduler samples both
+players for 120 frames in this example. It plays three neutral frames while
+the first inputs travel, then applies every sample in order, finishing at
+`ok 123` from a fresh boot. Each new play command adds its delay again.
+Use a single run for continuous input. These are paced headless sessions.
+Live gamepad control and desktop hosting remain future work.
+
+The [scheduler](../src/netplay/scheduler.zig) targets the GBA frame period
+using a monotonic clock. Late input pauses progression until it arrives.
+The scheduler rebases its deadline after a stall. A receiver worker fills
+a nine-record queue. The simulation thread keeps the corresponding local
+records in a ring. Neither peer predicts missing buttons. During play,
+roughly five seconds without frame progress shuts down the stream and
+returns `NetplayTimeout`. A closed connection returns `NetplayDisconnected`.
+Initial connection, hello and manual steps can still wait indefinitely.
+
+## Boundaries and protocol v2
 
 - The CLI owns local files and commands. The peer module owns TCP and wire
   validation. The existing LinkCable scheduler owns transfer timing and IRQs.
   All serial traffic stays within the local simulation, even for games that
   transfer many words per frame.
 - Both peers send before reading in each phase. The hello is seven ASCII
-  bytes `ZAZALNK`, version byte 1 and a 32-byte BLAKE3 fingerprint of the two
+  bytes `ZAZALNK`, version byte 2 and a 32-byte BLAKE3 fingerprint of the two
   ordered transcript header digests. This covers ROM, BIOS, boot, initial
   save type and contents, and active RTC epoch. No ROM or save data is sent.
 - A step carries little-endian start frame (u64), duration (u32) and local
   buttons (u16, low ten bits). Reject mismatched ranges before advancing.
   Both run the same ordered inputs, then exchange a 32-byte BLAKE3 digest
   of the ordered RGB frame digests. This detects visible divergence only.
-  A mismatch or stream failure ends the run. A stalled peer can block a step.
+  A mismatch or stream failure ends the run.
+- Timed runs use the same 14-byte negotiation record with bit 15 set in the
+  button field and delay in the low byte. Peers must agree on mode, delay,
+  start and count. Each 42-byte record carries the absolute application
+  frame (u64), local buttons (u16) and a 32-byte screen digest. The digest
+  covers both screens just before sampling at ticks 60, 120 and subsequent
+  multiples of 60. Other ticks carry zeros. A final digest exchange after
+  the last delayed input checks the end of the run.
 - Run `python3 -B test/netplay.py zig-out/bin/zaza-cli` to compare independent
-  peers with a local cable in all three serial modes and test mismatches.
+  peers with a local cable in all three serial modes. Timed multiplayer tests
+  cover delays of 0, 3 and 8 frames, mismatched delay, burst delivery,
+  disconnect and timeout.
 
 ## Roadmap
 
-1. Add a cancellable network worker with bounded input queues, deadlines and
-   explicit disconnect events. Pipeline frame-numbered inputs a few frames
-   ahead and move verification to periodic intervals. Measure stalls under
-   injected delay and jitter before selecting a default input delay.
+1. Measure actual input stalls and jitter across LAN and VPN connections
+   before choosing a desktop default. Extend cancellation to setup and
+   manual commands, and support user-initiated cancellation during play.
 2. Add deterministic state checks covering CPU, memory, peripherals and cable
    state. Retain local checkpoints and agreed input history. Test resuming from
    the last common checkpoint, replay and clean abort if agreement fails.

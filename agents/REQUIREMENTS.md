@@ -408,7 +408,7 @@ The macOS player connects two to four local instances with independent controls 
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.
 
-The [direct peer prototype and roadmap](./netplay.md) cover two headless cable players. Real-time input scheduling, disconnect recovery and desktop integration remain open.
+The [direct peer prototype and roadmap](./netplay.md) cover two headless cable players with paced input, configurable delay and stall detection. Disconnect recovery and desktop integration remain open.
 
 - [ ] **REQ-070 — Wireless Adapter**
 
@@ -689,6 +689,10 @@ The desktop player writes the build revision to `settings.revision` in `diagnost
 - [ ] **REQ-133 — Feature parity**
 
 The completed product shall offer a competitive superset of the most useful established GBA emulator capabilities, combining hardware fidelity, gameplay enhancements, peripheral compatibility, developer tooling, and modern desktop usability in a single application.
+
+- [ ] **REQ-135 — RetroAchievements support**
+
+The desktop player shall support RetroAchievements for compatible games, including account sign-in, achievement progress, and submission of unlocks. The integration should identify games from their ROM data using the service's supported hashes, evaluate achievement logic against emulated memory and frame events, and send unlock and progress events through the service API. Network access and account use shall be optional; offline play shall continue normally.
 
 ## 15. Agent operation and web and native embedding
 

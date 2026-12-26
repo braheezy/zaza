@@ -1,4 +1,4 @@
-const Peer = @import("../netplay.zig");
+const Peer = @import("../netplay/peer.zig");
 const std = @import("std");
 const cartridge = @import("../cartridge/cartridge.zig");
 const zaza = @import("libzaza");
@@ -565,7 +565,7 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
             try replyError(&writer.interface, err);
             continue;
         };
-        if (peer != null and action != .step and !(action == .file and !action.file.scan_card)) {
+        if (peer != null and action != .play and action != .step and !(action == .file and !action.file.scan_card)) {
             try replyError(&writer.interface, error.UnsupportedNetplayCommand);
             continue;
         }
@@ -585,15 +585,27 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
                 };
                 frame = saved.restore(&cable);
             },
+            .play => |play| {
+                const connection = peer orelse {
+                    try replyError(&writer.interface, error.NetplayOnly);
+                    continue;
+                };
+                const script = if (play.path.len > 0) try std.Io.Dir.cwd().readFileAlloc(init.io, play.path, init.gpa, .limited(1024 * 1024)) else "";
+                defer init.gpa.free(script);
+                const changes = try input.parseScript(init.gpa, script);
+                defer init.gpa.free(changes);
+                if (changes.len > 0 and changes[changes.len - 1].frame >= play.frames) return error.InputFrameOutsideReplay;
+                var game: LinkedGame = .{ .cable = &cable, .changes = changes };
+                try scheduler.play(connection, frame, play.frames, play.delay, &game);
+                frame += @as(u64, play.frames) + play.delay;
+            },
             .step => |step| {
                 var keys = step.keys;
                 if (peer) |connection| keys[0..2].* = try connection.inputs(frame, step.frames, keys[0]);
                 for (0..step.frames) |_| try cable.runPlayersFrame(keys[0..players.len]);
                 if (peer) |connection| {
-                    var pixels: video.Frame = undefined;
-                    var screens: [2]Digest = undefined;
-                    for (players, &screens) |player, *digest| digest.* = frameDigest(player, &pixels) orelse return error.NoFrame;
-                    try connection.verify(hash(std.mem.asBytes(&screens)));
+                    const game: LinkedGame = .{ .cable = &cable };
+                    try connection.verify(try game.digest());
                 }
                 frame += step.frames;
             },
@@ -623,7 +635,35 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
     if (save) |*session| try session.flush(init.io);
 }
 
+const scheduler = @import("../netplay/scheduler.zig");
+
+const LinkedGame = struct {
+    cable: *zaza.LinkCable,
+    changes: []const input.Change = &.{},
+    held: input.Buttons = 0,
+
+    pub fn sample(self: *LinkedGame, tick: u32) input.Buttons {
+        if (self.changes.len > 0 and self.changes[0].frame == tick) {
+            self.held = self.changes[0].buttons;
+            self.changes = self.changes[1..];
+        }
+        return self.held;
+    }
+
+    pub fn advance(self: *LinkedGame, keys: [2]input.Buttons) !void {
+        try self.cable.runFrame(keys);
+    }
+
+    pub fn digest(self: *const LinkedGame) !Digest {
+        var pixels: video.Frame = undefined;
+        var screens: [2]Digest = undefined;
+        for (self.cable.players[0..2], &screens) |player, *screen| screen.* = frameDigest(player, &pixels) orelse return error.NoFrame;
+        return hash(std.mem.asBytes(&screens));
+    }
+};
+
 const LinkAction = union(enum) {
+    play: struct { frames: u32, delay: u8, path: []const u8 },
     checkpoint,
     restore,
     step: struct { frames: u32, keys: [zaza.LinkCable.capacity]input.Buttons },
@@ -639,6 +679,12 @@ fn parseLinkInputs(line: []const u8, count: usize, local_players: usize) !LinkAc
     if (std.mem.eql(u8, line, "restore")) return .restore;
     var words = std.mem.tokenizeAny(u8, line, " \t");
     const verb = words.next() orelse return error.EmptyCommand;
+    if (std.mem.eql(u8, verb, "play")) {
+        const frames = try std.fmt.parseInt(u32, words.next() orelse return error.MissingFrameCount, 10);
+        const delay = try std.fmt.parseInt(u8, words.next() orelse return error.MissingDelay, 10);
+        if (frames == 0 or delay > scheduler.max_delay) return error.InvalidNetplayRange;
+        return .{ .play = .{ .frames = frames, .delay = delay, .path = std.mem.trim(u8, words.rest(), " \t") } };
+    }
     if (std.mem.eql(u8, verb, "step")) {
         const frames = try std.fmt.parseInt(u32, words.next() orelse return error.MissingFrameCount, 10);
         if (frames == 0) return error.InvalidFrameCount;
