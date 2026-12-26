@@ -89,7 +89,7 @@ quit
     assert replay.stdout == "ok 4\n", replay.stdout
 
 
-def check_until_poll(cli, root, extra):
+def wait_rom():
     # Cartridge entry starts on line 126. Wait until line zero of the next
     # frame, read KEYINPUT once, and use the result as the backdrop color.
     words = [
@@ -102,7 +102,10 @@ def check_until_poll(cli, root, extra):
         0xE3A00405, 0xE1C010B0,  # backdrop = r1
         0xEAFFFFFE,
     ]
-    (root / "wait.gba").write_bytes(struct.pack("<9I", *words))
+    return struct.pack("<9I", *words)
+
+
+def check_until_poll(cli, root, extra):
     commands = """run-until unknown 1
 run-until input-polled 0
 run-until input-polled 3 A A
@@ -140,6 +143,46 @@ quit
     assert (root / "early.bmp").read_bytes() == (root / "boundary.bmp").read_bytes() == (root / "replay.bmp").read_bytes()
 
 
+def check_screen_waits(cli, root, extra):
+    # The first unchanged frame must not count toward stability after the
+    # backdrop changes on frame two. Retry from the original screen as well.
+    commands = """run-until screen-stable 5 stable=0
+run-until screen-stable 5 stable=oops
+checkpoint
+run-until screen-stable 10 Right A
+polls
+screen settled.bmp
+run-until screen-changed 2
+run-until screen-stable 1 stable=2
+restore
+run-until screen-changed 2 Right A
+screen changed.bmp
+run-until screen-stable 9 stable=2
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "screens.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert run.stdout.splitlines() == [
+        "error InvalidStableCount", "error InvalidStableCount", "ok 0",
+        "ok 5 elapsed=5 reason=screen-stable", "ok 5 lag=4 polls=01000", "ok 5",
+        "ok 7 elapsed=2 reason=limit", "ok 8 elapsed=1 reason=limit", "ok 0",
+        "ok 2 elapsed=2 reason=screen-changed", "ok 2",
+        "ok 4 elapsed=2 reason=screen-stable",
+    ], run.stdout
+    assert (root / "screens.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint", "step 5 Right A", "step 2 none", "step 1 none",
+        "restore", "step 2 Right A", "step 2 none",
+    ]
+    subprocess.run(
+        [cli, "replay-session", "wait.gba", "screens.txt", "settled-replay.bmp"],
+        cwd=root, capture_output=True, timeout=15, check=True,
+    )
+    settled = (root / "settled.bmp").read_bytes()
+    assert settled == (root / "changed.bmp").read_bytes() == (root / "settled-replay.bmp").read_bytes()
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -149,6 +192,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / "stop.gba").write_bytes(stop_rom())
         extra = [] if mode == "full" else ["--render=last"]
         check_polls(cli, root, extra)
+        (root / "wait.gba").write_bytes(wait_rom())
         check_until_poll(cli, root, extra)
+        check_screen_waits(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

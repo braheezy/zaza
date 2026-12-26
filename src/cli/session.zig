@@ -71,9 +71,16 @@ pub fn run(
                 try writer.interface.flush();
                 continue;
             },
-            .until_poll => |request| {
-                const elapsed = try state.advance(arena, request.step, true);
-                const reason: []const u8 = if (machine.inputPolled()) "input-polled" else "limit";
+            .run_until => |request| {
+                var wait: Wait = .{ .event = request.event };
+                if (request.event != .@"input-polled") {
+                    machine.snapshotFrame(&wait.frames[0]) catch |err| {
+                        try replyError(&writer.interface, err);
+                        continue;
+                    };
+                }
+                const elapsed = try state.advance(arena, request.step, &wait);
+                const reason: []const u8 = if (wait.matched) @tagName(request.event) else "limit";
                 if (record_writer) |output| try output.print("step {d} {s}\n", .{ elapsed, request.inputs });
                 try writer.interface.print("ok {d} elapsed={d} reason={s}\n", .{ state.frame, elapsed, reason });
                 try writer.interface.flush();
@@ -238,7 +245,7 @@ pub fn verifyTranscript(
         }
         switch (parse(line, machine.machine.bus.rom) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
-            .screen, .polls, .until_poll, .quit => return error.InvalidTranscriptCommand,
+            .screen, .polls, .run_until, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -361,18 +368,18 @@ const State = struct {
                 self.lag = slot.lag;
                 if (self.polls) |*polls| polls.clearRetainingCapacity();
             },
-            .step => |step| _ = try self.advance(arena, step, false),
+            .step => |step| _ = try self.advance(arena, step, null),
         }
     }
 
-    fn advance(self: *State, arena: std.mem.Allocator, step: Step, until_poll: bool) !u32 {
+    fn advance(self: *State, arena: std.mem.Allocator, step: Step, wait: ?*Wait) !u32 {
         if (self.cheats_changed) {
             try self.patches.rebuild(arena, self.machine.machine.bus.rom, self.cheats);
             self.cheats_changed = false;
         }
         const m = &self.machine.machine;
-        // Any frame can be the observation frame when waiting for a poll.
-        var skip = self.render_last and !until_poll and step.frames > 1;
+        // Any frame can be the observation frame when waiting for an event.
+        var skip = self.render_last and wait == null and step.frames > 1;
         if (skip) {
             // STOP can suspend scanout halfway down the screen. Keep a separate
             // rollback point so a later wake can finish that same frame.
@@ -402,10 +409,47 @@ const State = struct {
                 try polls.append(arena, if (polled) '1' else '0');
             }
             i += 1;
-            if (until_poll and self.machine.inputPolled()) break;
+            if (wait) |w| {
+                w.matched = w.observe(self.machine);
+                if (w.matched) break;
+            }
         }
         self.frame += i;
         return i;
+    }
+};
+
+const Event = union(enum) {
+    @"input-polled",
+    @"screen-changed",
+    @"screen-stable": u32,
+};
+
+const Wait = struct {
+    event: Event,
+    matched: bool = false,
+    frames: [2]video.Frame = undefined,
+    previous: u1 = 0,
+    previous_visible: bool = true,
+    unchanged: u32 = 0,
+
+    fn observe(self: *Wait, machine: *const zaza.Emulator) bool {
+        if (self.event == .@"input-polled") return machine.inputPolled();
+
+        const before = &self.frames[self.previous];
+        const after = &self.frames[self.previous ^ 1];
+        machine.snapshotFrame(after) catch {
+            self.previous_visible = false;
+            self.unchanged = 0;
+            return false;
+        };
+        const changed = !std.mem.eql(u8, std.mem.asBytes(before), std.mem.asBytes(after));
+        if (self.event == .@"screen-changed") return changed;
+
+        self.previous ^= 1;
+        self.unchanged = if (changed or !self.previous_visible) 0 else self.unchanged + 1;
+        self.previous_visible = true;
+        return self.unchanged >= self.event.@"screen-stable";
     }
 };
 
@@ -424,7 +468,7 @@ const Control = union(enum) {
 const Command = union(enum) {
     quit,
     polls,
-    until_poll: struct { step: Step, inputs: []const u8 },
+    run_until: struct { event: Event, step: Step, inputs: []const u8 },
     control: Control,
     screen: []const u8,
 };
@@ -530,19 +574,33 @@ fn parse(line: []const u8, rom: []const u8) !Command {
     }
     const until = std.mem.eql(u8, verb, "run-until");
     if (until or std.mem.eql(u8, verb, "step")) {
+        var event: Event = .@"input-polled";
         if (until) {
-            const event = words.next() orelse return error.MissingEvent;
-            if (!std.mem.eql(u8, event, "input-polled")) return error.UnknownEvent;
+            const name = words.next() orelse return error.MissingEvent;
+            if (std.mem.eql(u8, name, "screen-changed")) {
+                event = .@"screen-changed";
+            } else if (std.mem.eql(u8, name, "screen-stable")) {
+                event = .{ .@"screen-stable" = 3 };
+            } else if (!std.mem.eql(u8, name, "input-polled")) return error.UnknownEvent;
         }
         const count = words.next() orelse return error.MissingFrameCount;
         const frames = try std.fmt.parseInt(u32, count, 10);
         if (frames == 0) return error.InvalidFrameCount;
+        if (event == .@"screen-stable") {
+            const option = words.peek() orelse "";
+            if (std.mem.startsWith(u8, option, "stable=")) {
+                _ = words.next();
+                const n = std.fmt.parseInt(u32, option["stable=".len..], 10) catch return error.InvalidStableCount;
+                if (n == 0) return error.InvalidStableCount;
+                event = .{ .@"screen-stable" = n };
+            }
+        }
         const inputs = std.mem.trim(u8, words.rest(), " \t\r");
         const held = if (until and inputs.len == 0) "none" else inputs;
         var buttons = std.mem.tokenizeAny(u8, held, " \t\r");
         const frame = try parseFrameInput(&buttons);
         const step: Step = .{ .frames = frames, .buttons = frame.buttons, .cheat_button = frame.cheat_button };
-        if (until) return .{ .until_poll = .{ .step = step, .inputs = held } };
+        if (until) return .{ .run_until = .{ .event = event, .step = step, .inputs = held } };
         return .{ .control = .{ .step = step } };
     }
     return error.UnknownCommand;

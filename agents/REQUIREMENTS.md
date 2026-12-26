@@ -732,7 +732,7 @@ Authors and agents shall be able to compare screens and inspect read-only GBA st
 
 Authors and agents shall be able to apply input until a selected event occurs or a frame limit is reached. Events shall include input polling, screen changes, visual stability and changes to watched memory. Zaza shall report why execution stopped and how many frames elapsed.
 
-[Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling. Screen changes, visual stability and memory watches remain open.
+[Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling, [screen changes and visual stability](./input.md#waiting-for-the-screen-to-change-or-settle). Memory watches remain open.
 
 - [ ] **REQ-146 — Persistent checkpoints and branches**
 

@@ -679,6 +679,8 @@ rendering so the game can resume partway through the screen.
 | `step 1 cheat-button none` | Hold only the cheat-device button for this frame. Recorded steps can also combine it with GBA buttons. |
 | `step 4 Right A` | Hold exactly Right and A for four frames. |
 | `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
+| `run-until screen-changed 60 A` | Hold A through the first visible change, up to 60 frames. |
+| `run-until screen-stable 120 stable=6` | Release all buttons and wait up to 120 frames for six consecutive unchanged frames. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
@@ -724,6 +726,26 @@ for the same starting frame. Samples spent in STOP count toward the limit.
 The session draws every frame during the wait, even with `--render=last`, so
 `screen` can capture the exact stopping frame. Recordings store the actual
 duration and buttons as a regular `step`, such as `step 3 Right`.
+
+### Waiting for the screen to change or settle
+
+Use `run-until screen-changed <limit> [buttons]` to stop on the first frame
+that differs from the screen at the start of the request. A change to any
+RGB pixel in the native 240×160 image counts.
+
+Use `run-until screen-stable <limit> [stable=N] [buttons]` to wait for
+consecutive frames that each match the preceding screen. The default is
+three unchanged frames. Set `stable=N` to a positive integer to adjust it.
+The first comparison uses the screen before the command. Any change resets
+the count. A screen that starts still can satisfy this wait immediately
+after N frames. To wait for an animation to start and finish, use
+`screen-changed` first, then `screen-stable`.
+
+Both commands follow the same button, rendering and recording rules as
+`input-polled`. A reply such as `ok 86 elapsed=6 reason=screen-stable`
+includes the final frame and elapsed samples. A match on the final allowed
+frame wins. Otherwise the wait expires with `reason=limit`. A blinking
+cursor or moving background can keep resetting the count.
 
 ### Recording and replaying a session
 
