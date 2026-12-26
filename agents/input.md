@@ -951,8 +951,19 @@ Network play starts with fresh, temporary saves. Progress disappears at exit.
 
 Both players use their mapped controller or the arrow keys, Z/X for A/B,
 A/S for L/R, Enter for Start and Delete (macOS) or Backspace (Linux) for
-Select. Switching focus releases buttons while play continues. Close the
-macOS panel or press Esc on Linux to cancel setup or leave the session.
+Select. Switching focus releases buttons while play continues.
+
+Either player can press **Space** to pause both systems or resume play.
+The request takes effect after the configured input delay. Two simultaneous
+presses count as one request. The connection stays active while paused.
+
+The title shows the player number, play status, smoothed round-trip time
+(RTT) and stall count. A gap of at least 250 ms between incoming input
+packets shows **Stalled**. The count increases when packets resume. RTT
+includes transport and scheduling delays. Your selected input delay adds
+about 16.74 ms per frame to button response.
+
+Close the macOS panel or press Esc on Linux to cancel setup or leave the session.
 A disconnect ends play for both players. To start again, host a new session.
 See [direct peer play](./netplay.md) for synchronization and recovery details.
 

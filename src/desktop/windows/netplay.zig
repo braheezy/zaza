@@ -13,7 +13,20 @@ pub fn layout(rom: []const u8) Layout {
     return Layout.effective(hash);
 }
 
-pub fn title(host: bool, playing: bool) [:0]const u8 {
-    if (!playing) return if (host) "Netplay · Waiting for Player 2…" else "Netplay · Connecting to Player 1…";
-    return if (host) "Netplay · Player 1" else "Netplay · Player 2";
+pub fn waiting(host: bool) [:0]const u8 {
+    return if (host) "Netplay · Waiting for Player 2…" else "Netplay · Connecting to Player 1…";
+}
+
+pub fn title(buf: *[160]u8, host: bool, status: Live.Control.Status) [:0]const u8 {
+    const state: []const u8 = if (status.stalled) "Stalled" else if (status.requested)
+        (if (status.paused) "Resuming…" else "Pausing…")
+    else if (status.paused) "Paused · Space to resume" else "Playing";
+    var ms: [24]u8 = undefined;
+    const latency: []const u8 = if (status.rtt_ms) |rtt|
+        if (rtt == 0) "<1 ms" else std.fmt.bufPrint(&ms, "{d} ms", .{rtt}) catch unreachable
+    else
+        "…";
+    return std.fmt.bufPrintZ(buf, "P{d} · {s} · RTT {s} · Stalls {d}", .{
+        @as(u8, if (host) 1 else 2), state, latency, status.stalls,
+    }) catch unreachable;
 }

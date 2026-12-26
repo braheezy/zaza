@@ -408,7 +408,7 @@ The macOS player connects two to four local instances with independent controls 
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.
 
-The [direct peer prototype and roadmap](./netplay.md) cover two cable players with paced input, configurable delay, stall detection and checkpoint replay after state divergence. [Desktop Host and Join](./input.md#desktop-netplay) support live controls and temporary saves on macOS and Linux. Disconnect recovery remains open.
+The [direct peer prototype and roadmap](./netplay.md) cover two cable players with paced input, configurable delay, stall detection and checkpoint replay after state divergence. [Desktop Host and Join](./input.md#desktop-netplay) support live controls, shared pause and resume, round-trip timing, stall counts and temporary saves on macOS and Linux. Disconnect recovery remains open.
 
 - [ ] **REQ-070 — Wireless Adapter**
 

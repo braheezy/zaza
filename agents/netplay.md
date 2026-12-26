@@ -20,6 +20,24 @@ Desktop peers use a separate hello fingerprint covering both cartridge
 and BIOS identities and save types, then verify the initial machine state.
 Connect desktop to desktop. CLI sessions use a separate command protocol.
 
+### Desktop controls and timing
+
+Both peers need the same desktop build. The desktop hello identifies
+revision 2 so earlier peers reject the session before reading input.
+The [control layer](../src/netplay/control.zig) extends the 10-byte input
+record with three little-endian u64 values in microseconds. Each packet
+carries its local send time, the latest received peer timestamp and the
+time that packet waited locally before the reply. A peer subtracts that
+wait from elapsed time on its local monotonic clock. Each fresh echo
+contributes one eighth of the smoothed RTT after the first measurement.
+A gap of at least 250 ms between packets counts as one stall on recovery.
+
+Bits 10 and 11 of the button word request pause and resume respectively.
+Peers apply the request at its numbered tick. Network ticks continue while
+paused, so the watchdog still detects disconnects. Only running ticks
+advance the GBAs and enter the checkpoint input log. The peers compare
+state every 60 network ticks even if both machines are paused.
+
 ## Headless sessions
 
 Build with `zig build cli`. In separate terminals, run these commands from
@@ -113,10 +131,10 @@ Initial connection, hello and manual steps can still wait indefinitely.
 ## Roadmap
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
-   to tune the initial three-frame default. Add connection health indicators.
+   to tune the initial three-frame default.
 2. Design reconnect negotiation with session identity and a bounded window
    of agreed checkpoints. Test resuming when one peer missed the final check.
-3. Coordinate pause and reset. Keep saves isolated until ownership and
+3. Coordinate reset. Keep saves isolated until ownership and
    commit rules are defined.
 4. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use

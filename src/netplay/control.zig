@@ -1,0 +1,113 @@
+//! Desktop controls travel on the input timeline. Keep exchanging records
+//! during a pause so resume, latency sampling and disconnect detection work.
+const std = @import("std");
+const Io = std.Io;
+const Peer = @import("peer.zig");
+const Control = @This();
+const pause: u16 = 1 << 10;
+const resume_flag: u16 = 1 << 11;
+const keys: u16 = 0x3ff;
+const stale_us = 250_000;
+
+pub const Status = struct {
+    paused: bool = false,
+    requested: bool = false,
+    stalled: bool = false,
+    rtt_ms: ?u32 = null,
+    stalls: u32 = 0,
+};
+
+mutex: Io.Mutex = .init,
+state: Status = .{},
+last_arrival: u64 = 0,
+last_stamp: u64 = 0,
+last_echo: u64 = 0,
+smoothed_us: ?u64 = null,
+
+fn now(io: Io) u64 {
+    return @intCast(@divTrunc(Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_us));
+}
+
+pub fn status(self: *Control, io: Io) Status {
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    var result = self.state;
+    result.stalled = self.last_arrival != 0 and now(io) -| self.last_arrival >= stale_us;
+    return result;
+}
+
+pub fn request(self: *Control, io: Io) void {
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    self.state.requested = true;
+}
+
+// The echoed timestamp is always from our clock. Remove the peer's wait
+// for its next send opportunity without comparing clocks across machines.
+fn observe(self: *Control, arrival: u64, stamp: u64, echo: u64, held: u64) void {
+    if (self.last_arrival != 0 and arrival -| self.last_arrival >= stale_us) self.state.stalls +|= 1;
+    self.last_arrival = arrival;
+    self.last_stamp = stamp;
+    if (echo <= self.last_echo or echo > arrival or held > arrival - echo) return;
+    const sample = arrival - echo - held;
+    if (sample > 5 * std.time.us_per_s) return;
+    self.last_echo = echo;
+    const average = if (self.smoothed_us) |previous| (previous * 7 + sample) / 8 else sample;
+    self.smoothed_us = average;
+    self.state.rtt_ms = @intCast((average + 500) / 1000);
+}
+
+pub fn send(self: *Control, peer: Peer, packet: *[10]u8) !void {
+    var wire: [34]u8 = undefined;
+    {
+        self.mutex.lockUncancelable(peer.io);
+        defer self.mutex.unlock(peer.io);
+        const stamp = now(peer.io);
+        var value = if (self.state.paused) @as(u16, 0) else std.mem.readInt(u16, packet[8..10], .little);
+        if (self.state.requested) value |= if (self.state.paused) resume_flag else pause;
+        std.mem.writeInt(u16, packet[8..10], value, .little);
+        wire[0..10].* = packet.*;
+        std.mem.writeInt(u64, wire[10..18], stamp, .little);
+        std.mem.writeInt(u64, wire[18..26], self.last_stamp, .little);
+        std.mem.writeInt(u64, wire[26..34], if (self.last_arrival == 0) 0 else stamp -| self.last_arrival, .little);
+    }
+    try peer.send(wire.len, wire);
+}
+
+pub fn receive(self: *Control, peer: Peer) ![10]u8 {
+    const wire = try peer.receive(34);
+    const arrival = now(peer.io);
+    self.mutex.lockUncancelable(peer.io);
+    defer self.mutex.unlock(peer.io);
+    self.observe(arrival, std.mem.readInt(u64, wire[10..18], .little), std.mem.readInt(u64, wire[18..26], .little), std.mem.readInt(u64, wire[26..34], .little));
+    return wire[0..10].*;
+}
+
+// Requests specify the destination state. Simultaneous presses count once.
+pub fn apply(self: *Control, io: Io, local: *u16, remote: *u16) !bool {
+    const command = (local.* | remote.*) & ~keys;
+    local.* &= keys;
+    remote.* &= keys;
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    const target = switch (command) {
+        0 => return self.state.paused,
+        pause => true,
+        resume_flag => false,
+        else => return error.InvalidNetplayControl,
+    };
+    if (target != self.state.paused) {
+        self.state.paused = target;
+        self.state.requested = false;
+    }
+    return target;
+}
+
+test "desktop netplay measures round trips excluding remote scheduling and counts stalls" {
+    var control: Control = .{};
+    control.observe(50000, 777, 10000, 16000);
+    try std.testing.expectEqual(24, control.state.rtt_ms.?);
+    control.observe(350000, 778, 10000, 0);
+    try std.testing.expectEqual(24, control.state.rtt_ms.?);
+    try std.testing.expectEqual(1, control.state.stalls);
+}

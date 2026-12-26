@@ -36,6 +36,7 @@ test {
     _ = @import("cli/session.zig");
     _ = @import("netplay/recovery.zig");
     _ = @import("netplay/live.zig");
+    _ = @import("netplay/control.zig");
     _ = @import("tests/wireless.zig");
     _ = @import("desktop/link_session.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("desktop/desktop_movie.zig");

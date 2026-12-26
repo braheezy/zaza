@@ -93,6 +93,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     var keys: Keys = @splat(.{});
     var focused = true;
     var paused = false;
+    var space_held = false;
     var pacing: Pacing = .{ .deadline = std.Io.Clock.awake.now(io).nanoseconds };
     defer if (app.outputs.audio_stats) pacing.report(players.len);
     while (true) {
@@ -102,6 +103,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             .focus_gained => focused = true,
             .focus_lost => {
                 focused = false;
+                space_held = false;
                 keys = @splat(.{});
             },
             .key_press, .key_release => |key| {
@@ -119,7 +121,12 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
                     pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
                     continue;
                 }
-                if (network == null and pressed and key.key == .space) paused = !paused;
+                if (key.key == .space) {
+                    if (pressed and !space_held) {
+                        if (network) |net| net.requestPause() else paused = !paused;
+                    }
+                    space_held = pressed;
+                }
                 input(&keys, switch (key.key) {
                     inline else => |k| @field(Key, @tagName(k)),
                 }, pressed);
@@ -127,8 +134,13 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             else => {},
         };
         const stopped = network == null and (paused or (!focused and app.pause_unfocused));
-        if (config) |net| {
-            try core.fmtTitle(window, "Zaza · {s} · Esc to return", .{Netplay.title(net.endpoint.host, shown > 0)});
+        var counting = !stopped;
+        if (network) |net| {
+            const state = net.status();
+            counting = shown > 0 and !state.paused and !state.stalled;
+            var title_buf: [160]u8 = undefined;
+            const label = if (shown == 0) Netplay.waiting(net.config.endpoint.host) else Netplay.title(&title_buf, net.config.endpoint.host, state);
+            try core.fmtTitle(window, "Zaza · {s} · Space pause/resume · Esc exit", .{label});
         } else try core.fmtTitle(window, "Zaza · {s} · {d} players · {s}", .{ connection, players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
         if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {
             if (network == null) host.setAudioCapture(null);
@@ -163,7 +175,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
         if (!stopped and app.outputs.audio_stats) pacing.record(ready - start, now - ready);
-        link.sample(now, focused and !stopped and (network == null or shown > 0));
+        link.sample(now, focused and counting);
         if (pacing.deadline > now) try io.sleep(.fromNanoseconds(pacing.deadline - now), .awake);
     }
 }

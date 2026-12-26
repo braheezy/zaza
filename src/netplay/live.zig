@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const gba = @import("libzaza");
 const Peer = @import("peer.zig");
+pub const Control = @import("control.zig");
 const scheduler = @import("scheduler.zig");
 const Live = @This();
 const Buttons = gba.input.Buttons;
@@ -35,6 +36,8 @@ io: Io,
 config: Config,
 cable: *gba.LinkCable,
 muted_channels: u6,
+control: Control = .{},
+was_paused: bool = false,
 worker: Io.Future(void) = undefined,
 mutex: Io.Mutex = .init,
 failure: ?anyerror = null,
@@ -69,7 +72,7 @@ fn work(self: *Live) void {
 
 fn run(self: *Live) !void {
     var hash = std.crypto.hash.Blake3.init(.{});
-    hash.update("zaza desktop cable 1");
+    hash.update("zaza desktop cable 2");
     for (self.cable.players[0..2]) |player| {
         hash.update(&gba.StateCodec.cartridgeIdentity(player, player.saveMemory().kind));
     }
@@ -77,7 +80,7 @@ fn run(self: *Live) !void {
     hash.final(&identity);
     const peer = try Peer.openReporting(self.io, self.config.endpoint, identity, &self.port);
     defer peer.close();
-    try scheduler.play(std.heap.page_allocator, peer, 0, std.math.maxInt(u32), self.config.delay, self);
+    try scheduler.play(std.heap.page_allocator, peer, 0, std.math.maxInt(u32), self.config.delay, self, &self.control);
 }
 
 pub fn sample(self: *Live, _: u32) Buttons {
@@ -108,12 +111,28 @@ pub fn advance(self: *Live, keys: [2]Buttons) !void {
     self.used += writer.end;
 }
 
+pub fn status(self: *Live) Control.Status {
+    return self.control.status(self.io);
+}
+
+pub fn requestPause(self: *Live) void {
+    self.control.request(self.io);
+}
+
 pub fn poll(self: *Live, buttons: Buttons, focused: bool, frame: *gba.video.Frame, buffer: ?*@import("../desktop/playback_buffer.zig")) !u64 {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     if (self.failure) |err| return err;
-    self.pending = if (focused) self.pending | (buttons & ~self.held) else 0;
-    self.held = if (focused) buttons else 0;
+    const paused = self.status().paused;
+    if (paused) {
+        self.used = 0;
+        if (!self.was_paused) {
+            if (buffer) |out| out.discardQueued();
+        }
+    }
+    self.was_paused = paused;
+    self.pending = if (focused and !paused) self.pending | (buttons & ~self.held) else 0;
+    self.held = if (focused and !paused) buttons else 0;
     if (self.presented > 0) frame.* = self.frame;
     if (buffer) |out| {
         if (self.used > 0) _ = out.publish(self.pcm[0..self.used]);
@@ -161,6 +180,27 @@ test "desktop netplay connects two live controllers and cancels a waiting host" 
         try io.sleep(.fromMilliseconds(10), .awake);
     } else return error.PlayTimeout;
     try std.testing.expect(audio.published.load(.acquire) > 0);
+    try std.testing.expect(host.status().rtt_ms != null and guest.status().rtt_ms != null);
+    host.requestPause();
+    guest.requestPause();
+    for (0..200) |_| {
+        if (host.status().paused and guest.status().paused) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.PauseTimeout;
+    const stopped = try host.poll(1, true, &pixels, &audio);
+    try std.testing.expectEqual(stopped, try guest.poll(2, true, &pixels, null));
+    // Stay paused past the five-second disconnect watchdog.
+    try io.sleep(.fromMilliseconds(5300), .awake);
+    try std.testing.expectEqual(stopped, try host.poll(1, true, &pixels, &audio));
+    try std.testing.expectEqual(stopped, try guest.poll(2, true, &pixels, null));
+    guest.requestPause();
+    for (0..400) |_| {
+        const h = try host.poll(1, true, &pixels, &audio);
+        const g = try guest.poll(2, true, &pixels, null);
+        if (@min(h, g) > stopped + 62) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.ResumeTimeout;
+    try std.testing.expect(!host.status().paused and !guest.status().paused);
     guest.stop();
     host.stop();
     try std.testing.expectEqual(@as(u16, 1), machines[0].machine.bus.pressed_buttons);

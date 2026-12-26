@@ -574,7 +574,7 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
                 defer init.gpa.free(changes);
                 if (changes.len > 0 and changes[changes.len - 1].frame >= play.frames) return error.InputFrameOutsideReplay;
                 var game: LinkedGame = .{ .cable = &cable, .changes = changes };
-                try scheduler.play(init.gpa, connection, frame, play.frames, play.delay, &game);
+                try scheduler.play(init.gpa, connection, frame, play.frames, play.delay, &game, null);
                 frame += @as(u64, play.frames) + play.delay;
             },
             .step => |step| {

@@ -29,6 +29,7 @@ extern "CoreGraphics" fn CGImageCreate(usize, usize, usize, usize, usize, Ref, u
 const capacity = zaza.LinkCable.capacity;
 const Keys = [capacity]zaza.input.LiveKeys;
 var scan_requested = false;
+var pause_requested = false;
 var active_keys: ?*Keys = null;
 
 // Physical macOS key codes; all layouts can be held simultaneously.
@@ -41,6 +42,7 @@ const keycodes = [capacity][10]u16{
 fn keyEvent(_: *Id, selector: Ref, event: *Id) callconv(.c) void {
     const keys = active_keys orelse return;
     const code = send(event, "keyCode", u16, .{});
+    if (code == 49 and selector == sel_registerName("keyDown:") and !send(event, "isARepeat", bool, .{})) pause_requested = true;
     if (code == 99 and selector == sel_registerName("keyDown:")) scan_requested = true; // F3
     for (keycodes, keys) |layout, *player| for (layout, 0..) |physical, i| {
         if (code == physical) {
@@ -106,6 +108,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: ca
 
 fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config: ?Live.Config, pad: *Pad, muted: u6) !void {
     scan_requested = false;
+    pause_requested = false;
     const players = link.players();
     const count = if (config != null) @as(usize, 1) else players.len;
     const rows: usize = (count + 1) / 2;
@@ -115,7 +118,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
     defer panel.release();
     @import("../player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
-    send(panel, "setTitle:", void, .{string(if (config) |net| Netplay.title(net.endpoint.host, false) else if (link.cable.wireless != null) "Local Wireless Adapter" else "Local Link Cable")});
+    send(panel, "setTitle:", void, .{string(if (config) |net| Netplay.waiting(net.endpoint.host) else if (link.cable.wireless != null) "Local Wireless Adapter" else "Local Link Cable")});
     const content = send(send(try inputView(), "alloc", *Id, .{}), "initWithFrame:", *Id, .{rect});
     defer content.release();
     send(panel, "setContentView:", void, .{content});
@@ -130,7 +133,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
     for (layers, 0..) |*layer, i| {
         const x: f64 = @floatFromInt((i % 2) * 480);
         const y: f64 = @floatFromInt((rows - 1 - i / 2) * 344);
-        const label = send(objc_getClass("NSTextField").?, "labelWithString:", *Id, .{string(if (config != null) "Arrows   ·   A/B Z/X   ·   L/R A/S   ·   Start/Select Return/Delete" else legends[i])});
+        const label = send(objc_getClass("NSTextField").?, "labelWithString:", *Id, .{string(if (config != null) "Arrows · A/B Z/X · L/R A/S · Return/Delete · Space pause/resume" else legends[i])});
         send(label, "setFrame:", void, .{Rect{ .origin = .{ .x = x + 6, .y = y + 2 }, .size = .{ .width = 470, .height = 20 } }});
         send(content, "addSubview:", void, .{label});
         const view = send(send(objc_getClass("NSView").?, "alloc", *Id, .{}), "initWithFrame:", *Id, .{Rect{ .origin = .{ .x = x, .y = y + 24 }, .size = .{ .width = 480, .height = 320 } }});
@@ -158,6 +161,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
     defer if (network) |net| net.stop();
     var frame: zaza.video.Frame = undefined;
     var shown: u64 = 0;
+    var last_status: ?Live.Control.Status = null;
     var had_focus = @import("../gamepad.zig").focused(panel);
     var deadline = std.Io.Clock.awake.now(io).nanoseconds;
     while (true) {
@@ -175,10 +179,19 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
         had_focus = focused;
         var redraw = true;
         if (network) |net| {
+            if (pause_requested) {
+                pause_requested = false;
+                net.requestPause();
+            }
             const buttons = keys[0].sample() | layout.map(pad.physical().held).buttons;
             const next = try net.poll(buttons, focused, &frame, if (audio) |p| &p.buffer else null);
             redraw = next != shown;
-            if (shown == 0 and redraw) send(panel, "setTitle:", void, .{string(Netplay.title(net.config.endpoint.host, true))});
+            const state = net.status();
+            if (next != 0 and (last_status == null or !std.meta.eql(last_status.?, state))) {
+                var title_buf: [160]u8 = undefined;
+                send(panel, "setTitle:", void, .{string(Netplay.title(&title_buf, net.config.endpoint.host, state))});
+                last_status = state;
+            }
             shown = next;
         } else {
             var buttons: [capacity]zaza.input.Buttons = undefined;
@@ -199,7 +212,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
             };
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
-        link.sample(now, focused and (network == null or shown > 0));
+        link.sample(now, focused and (network == null or (shown > 0 and !last_status.?.paused and !last_status.?.stalled)));
         deadline = @max(now, deadline + zaza.frame_period_ns);
         const date = send(objc_getClass("NSDate").?, "dateWithTimeIntervalSinceNow:", *Id, .{@as(f64, @floatFromInt(deadline - now)) / 1e9});
         send(send(objc_getClass("NSRunLoop").?, "currentRunLoop", *Id, .{}), "runUntilDate:", void, .{date});
