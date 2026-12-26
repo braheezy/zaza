@@ -73,11 +73,12 @@ frame. That frame has a distinct checkpoint number so a lost confirmation
 can fall back to the pre-reset state. Peers verify the new digest before
 committing the checkpoint and remain paused.
 
-Bit 13 signals an intentional departure. The receiver recognizes it as soon
-as the packet arrives, even if earlier inputs are still queued. The sender
-allows about 300 ms for the worker to finish before shutting down the socket.
-A peer that receives the departure exits directly. A broken connection
-without a departure packet still triggers recovery.
+Bit 13 signals an intentional departure. Receipt suppresses reconnection.
+Both schedulers freeze emulation when the delayed departure reaches the
+same input tick. They drain the remaining records through the next digest
+boundary without pacing, verify the final checkpoint and skip any queued
+reset. Window closure allows about two seconds before shutting down a
+stuck socket. A broken connection without a departure still triggers recovery.
 
 ### Desktop reconnection
 
@@ -200,9 +201,7 @@ Initial connection, hello and manual steps can still wait indefinitely.
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
    to tune the initial three-frame default.
-2. Show the latest confirmed save in the UI and verify a final checkpoint
-   before a graceful exit.
-3. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
+2. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use
    discovery and rendezvous services. Networks that prevent direct connections
    need a relay or user-provided tunnel. Keep direct LAN play independent.

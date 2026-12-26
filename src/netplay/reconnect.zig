@@ -13,6 +13,7 @@ pub const retry_ms = 20_000;
 identity: [32]u8,
 bound_port: std.atomic.Value(u16) = .init(0),
 control: *Control,
+persistent: bool = false,
 recovery: ?Recovery = null,
 boot: ?Recovery.LinkSlot = null,
 
@@ -48,6 +49,26 @@ pub fn prepare(self: *Session, allocator: std.mem.Allocator, cable: *Cable, peer
         self.recovery = recovery;
     }
     return &self.recovery.?;
+}
+
+// Both windows report whether the pair of battery images matches the
+// verified checkpoint. Dirty flags must stay intact until the files close.
+pub fn updateSaveStatus(self: *Session, io: Io, cable: *Cable) void {
+    if (!self.persistent) return;
+    var status: Control.SaveStatus = .idle;
+    for (cable.players[0..2], self.recovery.?.slot.players) |player, *saved| {
+        const current = player.saveMemory();
+        if (!current.dirty) continue;
+        const verified = &saved.state.state.bus.save;
+        if (!std.mem.eql(u8, current.bytes(), verified.bytes())) {
+            status = .pending;
+            break;
+        }
+        status = .confirmed;
+    }
+    self.control.mutex.lockUncancelable(io);
+    defer self.control.mutex.unlock(io);
+    self.control.state.save = status;
 }
 
 // Restore the agreed power-on state, including BIOS and device settings.

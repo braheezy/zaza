@@ -955,9 +955,12 @@ the host’s Player 2 slot, which can differ from the guest’s. The files are
 `<ROM hash>.netplay1.sav` and `<ROM hash>.netplay2.sav` in the profile’s
 save directory.
 
-Save in the game, then allow at least one successful state check before
-leaving. Checks normally run about once per second. On exit Zaza writes
-the last verified checkpoint’s battery contents. Newer changes are lost.
+Finish saving in the game before closing the window. In persistent modes,
+**Save pending** means at least one cartridge has changes awaiting a check.
+**Save verified** means both battery images match the verified checkpoint
+in memory. Checks normally run about once per second. Closing either window
+requests a final check before Zaza writes the selected files on exit.
+If that check fails, each computer uses its last verified checkpoint.
 Force-quitting can lose the session’s progress.
 
 1. On macOS, choose **File → Netplay…**. On Linux, first open Player 1’s

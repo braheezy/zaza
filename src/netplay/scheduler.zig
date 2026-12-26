@@ -68,6 +68,7 @@ fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: 
         break :blk &local_recovery;
     };
     defer if (session == null) local_recovery.deinit();
+    if (session) |live| live.updateSaveStatus(peer.io, game.cable);
     var history: [window]Packet = undefined;
     var deadline = Io.Clock.awake.now(peer.io).nanoseconds;
     const total = @as(usize, count) + delay;
@@ -100,8 +101,12 @@ fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: 
             if (!paused) {
                 try game.advance(keys);
                 recovery.record(keys);
+                if (session) |live| live.updateSaveStatus(peer.io, game.cable);
             }
             watch.progress.store(tick + 1, .monotonic);
+            // Freeze on the same input tick and drain the remaining records
+            // without pacing. Only then can the digest use the same stream.
+            if (control != null and control.?.finishing) continue;
             const now = Io.Clock.awake.now(peer.io).nanoseconds;
             // Rebase after stalls instead of racing through missed deadlines.
             deadline = @max(deadline + period, now);
@@ -109,7 +114,11 @@ fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: 
         }
         receiver.await(peer.io);
         try recovery.confirm(game.cable, peer);
-        if (session) |live| try live.resetIfApproved(peer, game);
+        if (session) |live| {
+            if (!live.control.finishing) try live.resetIfApproved(peer, game);
+            live.updateSaveStatus(peer.io, game.cable);
+            if (live.control.finishing) return;
+        }
         first = end;
     }
 }

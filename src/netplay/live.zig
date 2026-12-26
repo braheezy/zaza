@@ -68,7 +68,7 @@ pub fn stop(self: *Live) void {
     // Let the scheduler send the departure in order with the input stream.
     // Do not hold up window closure indefinitely if the peer is unreachable.
     self.control.leaving.store(true, .release);
-    for (0..60) |_| {
+    for (0..400) |_| {
         self.mutex.lockUncancelable(self.io);
         const playing = self.active != null;
         self.mutex.unlock(self.io);
@@ -92,7 +92,7 @@ fn work(self: *Live) void {
 
 fn run(self: *Live) !void {
     var hash = std.crypto.hash.Blake3.init(.{});
-    hash.update("zaza desktop cable 5");
+    hash.update("zaza desktop cable 6");
     hash.update(&.{ @intFromEnum(self.config.saves), self.config.delay });
     for (self.cable.players[0..2]) |player| {
         hash.update(&gba.StateCodec.cartridgeIdentity(player, Saves.family(player.saveMemory().kind)));
@@ -107,6 +107,7 @@ fn run(self: *Live) !void {
         return err;
     };
     defer session.deinit();
+    session.persistent = self.config.saves != .temporary;
     // The UI closes battery handles only after joining this worker. Never
     // publish an unconfirmed frame, even on timeout or local cancellation.
     defer if (self.config.saves != .temporary) {

@@ -11,7 +11,10 @@ const leave_flag: u16 = 1 << 13;
 const keys: u16 = 0x3ff;
 const stale_us = 250_000;
 
+pub const SaveStatus = enum { idle, pending, confirmed };
+
 pub const Status = struct {
+    save: SaveStatus = .idle,
     paused: bool = false,
     reset: enum { idle, waiting, invited, approved, complete } = .idle,
     peer_left: bool = false,
@@ -26,6 +29,8 @@ pub const Status = struct {
 mutex: Io.Mutex = .init,
 state: Status = .{},
 leaving: std.atomic.Value(bool) = .init(false),
+// Only the scheduler sets this, when the delayed departure takes effect.
+finishing: bool = false,
 vote_pending: bool = false,
 last_arrival: u64 = 0,
 last_stamp: u64 = 0,
@@ -143,7 +148,8 @@ pub fn apply(self: *Control, io: Io, local: *u16, remote: *u16) !bool {
     remote.* &= keys;
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
-    if (command & leave_flag != 0) return error.NetplayLeft;
+    if (command & leave_flag != 0) self.finishing = true;
+    if (self.finishing) return true;
     if (self.state.reset == .approved) return true;
     const target = switch (command) {
         0 => self.state.paused,

@@ -33,7 +33,12 @@ pub fn title(buf: *[160]u8, host: bool, status: Live.Control.Status) [:0]const u
         if (rtt == 0) "<1 ms" else std.fmt.bufPrint(&ms, "{d} ms", .{rtt}) catch unreachable
     else
         "…";
-    return std.fmt.bufPrintZ(buf, "P{d} · {s} · RTT {s} · Stalls {d}", .{
-        @as(u8, if (host) 1 else 2), state, latency, status.stalls,
+    const save: []const u8 = switch (status.save) {
+        .idle => "",
+        .pending => "Save pending · ",
+        .confirmed => "Save verified · ",
+    };
+    return std.fmt.bufPrintZ(buf, "P{d} · {s}{s} · RTT {s} · Stalls {d}", .{
+        @as(u8, if (host) 1 else 2), save, state, latency, status.stalls,
     }) catch unreachable;
 }
