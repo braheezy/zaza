@@ -18,6 +18,22 @@
     <div class="controls order-footer"><button id="order-cancel">Cancel</button><button class="game" id="order-play">Play with patches</button></div>
   </dialog>
   <div class="preview"><div class="showcase">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 64" preserveAspectRatio="none" aria-hidden="true" class="ridgeline" shape-rendering="crispEdges">
+  <defs>
+    <path id="fir" d="M0 0h1v4h1v2H1v1h2v3H2v1h2v3H1v4H0v-4h-3v-3h2v-1h-1V7h2V6h-1V4h1z"/>
+    <g id="grove">
+      <use href="#fir" x="3" y="14"/><use href="#fir" x="10" y="21"/>
+      <use href="#fir" x="18" y="28"/><use href="#fir" x="31" y="33"/>
+      <use href="#fir" x="42" y="38"/><use href="#fir" x="73" y="45"/>
+      <use href="#fir" x="85" y="49"/><use href="#fir" x="108" y="51"/>
+    </g>
+  </defs>
+  <path fill="currentColor" opacity=".38" d="M0 11h9v4h6v3h7v4h8v3h6v3h9v2h8v-3h6v-3h8v-3h7v3h5v2h4v2h6v3h7v4h5v3h5v2h7v2h9v-2h5v-2h9v2h7v3h5v2h6v3h8v3h7v3h67v-2h7v-3h6v-3h6v-2h8v-3h8v-3h8v-3h8v-3h7v-4h5v-3h6v3h6v4h8v3h7v2h9v-3h8v-4h6v-3h6v-4h6v-3h9v-4h8v-3h6v-2h9v-4h18V64H0z"/>
+  <g fill="currentColor">
+    <path d="M0 26h7v4h8v4h6v3h9v2h8v3h9v3h7v2h9v3h9v2h8v2h12v2h11v2h14v2h15v2h16v2H0zM400 19h-7v4h-6v4h-7v3h-9v4h-7v3h-9v4h-7v3h-9v3h-9v3h-11v2h-10v3h-9v2h-10v2h-11v2h-13v3h134z"/>
+    <use href="#grove"/><use href="#grove" transform="translate(400 -3) scale(-1 1)"/>
+  </g>
+</svg>
     <button class="neighbor previous" aria-label="Previous game"><span><b></b></span></button>
     <button class="neighbor next" aria-label="Next game"><span><b></b></span></button>
     <button id="object" aria-label="View cartridge">

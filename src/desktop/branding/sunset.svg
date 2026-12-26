@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#241d3d"/>
+      <stop offset=".28" stop-color="#624477"/>
+      <stop offset=".51" stop-color="#d36d82"/>
+      <stop offset=".69" stop-color="#ffbd78"/>
+      <stop offset="1" stop-color="#ff826a"/>
+    </linearGradient>
+    <clipPath id="mask"><rect x="2" y="2" width="60" height="60" rx="13"/></clipPath>
+    <path id="z" d="M19 10h26v7h-3v3h-4v3h-4v3h-4v2h15v6H19v-7h3v-3h4v-3h4v-3h4v-2H19z"/>
+    <path id="pine" d="M0 0h1v3h1v2H1v1h2v2H2v1h2v2H1v3H0v-3h-3V9h2V8h-1V6h2V5h-1V3h1z"/>
+  </defs>
+  <g clip-path="url(#mask)">
+    <path fill="url(#sky)" d="M2 2h60v60H2z"/>
+    <g fill="#fff5ce">
+      <path d="M11 16h1v2h2v1h-2v2h-1v-2H9v-1h2zM51 9h1v2h2v1h-2v2h-1v-2h-2v-1h2zM16 8h1v1h-1zM6 26h1v1H6zM49 22h1v1h-1zM56 25h2v2h-2zM39 6h1v1h-1z"/>
+      <path d="M29 37h6v1h2v2h2v2h1v5H24v-5h1v-2h2v-2h2z"/>
+    </g>
+    <path fill="#945478" d="M2 32h8v2h4v3h4v2h4v2h3v2h3v2h8v-2h4v-3h3v-2h4v-2h3v-2h4v-3h8v19H2z"/>
+    <path fill="#59426a" d="M2 38h10v2h5v2h3v2h4v1h4v1h8v-1h6v-2h4v-2h6v-3h10v24H2z"/>
+    <path fill="#ffab7c" d="M26 46h12v1H26zm3 2h6v1h-6zm-2 2h11v1H27zm3 2h4v1h-4zm-2 2h8v1h-8zm3 2h3v1h-3z"/>
+    <path fill="#fff5ce" d="M30 46h5v1h-5zm1 2h6v1h-6zm-2 2h4v1h-4z"/>
+    <g fill="#231d3a">
+      <path d="M2 41h7v2h3v2h4v2h3v2h3v3h3v2h3v3h8v-2h3v-3h4v-3h3v-2h4v-3h4v-3h4v-3h4v24H2z"/>
+      <use xlink:href="#pine" x="7" y="31"/><use xlink:href="#pine" x="14" y="37"/>
+      <use xlink:href="#pine" x="56" y="30"/><use xlink:href="#pine" x="49" y="38"/>
+      <use xlink:href="#z" y="2"/>
+    </g>
+    <use xlink:href="#z" fill="#fff3cb"/>
+  </g>
+</svg>

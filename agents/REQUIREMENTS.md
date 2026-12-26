@@ -440,7 +440,7 @@ The application shall support both Wayland and X11 environments.
 
 The UI shall follow modern platform conventions for typography, window behavior, controls, menus, keyboard shortcuts, and visual layout without requiring native widget frameworks.
 
-- [ ] **Desktop design and logo refresh** — Explore the [Pages player](../site/player.mjs) title screen’s sunset palette, pixel lettering and mountain silhouette for the app icon, wordmark and library. Review light and dark appearances together and keep the game screen unobstructed.
+- [x] **Desktop design and logo refresh** — The [Sunset icon](../src/desktop/branding/sunset.svg), [pixel wordmark](../src/desktop/branding/wordmark.svg) and library ridgeline take their colors and shapes from the [Pages player](../site/player.mjs). The library adapts to light and dark appearances. The artwork stays outside gameplay.
 
 - [x] **REQ-076 — Custom Zig GUI**
 

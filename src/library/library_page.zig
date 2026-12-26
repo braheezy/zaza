@@ -19,11 +19,13 @@ pub fn renderShelf(arena: std.mem.Allocator, folder: []const u8, entries: []cons
     var output: std.Io.Writer.Allocating = .init(arena);
     defer output.deinit();
     const w = &output.writer;
-    try w.writeAll(preamble ++ style ++ "</style><header><div><h1>");
+    try w.writeAll(preamble ++ style ++ "</style><header><div class=heading>");
+    if (selecting == null) try w.writeAll(@embedFile("../desktop/branding/wordmark.svg"));
+    try w.writeAll("<div><h1>");
     try w.writeAll(if (selecting != null) "Choose a base game" else "Game library");
     try w.writeAll("</h1><p>");
     try escaped(w, if (selecting) |i| entries[i].path else folder);
-    try w.writeAll("</p></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search library'><nav>");
+    try w.writeAll("</p></div></div><input id=search type=search aria-label='Search games and ROM hacks' placeholder='Search library'><nav>");
     if (@import("builtin").os.tag == .linux and selecting == null) try w.writeAll("<button data-action=open_rom aria-keyshortcuts='Control+O' title='Open ROM (Ctrl+O)'>Open ROM…</button><button data-action=open_replay>Open Replay…</button><button data-action=sessions>Sessions…</button><button data-action=players>Player Windows…</button>");
     try w.writeAll(if (selecting != null) "<button data-action=back>Back</button>" else "<button data-action=rescan>Rescan</button><button data-action=choose_folder>Change folder…</button><button data-action=settings>Settings…</button>");
     try w.writeAll("</nav></header><main>");
@@ -196,8 +198,10 @@ test "library page shows playtime, preserves search rows and restricts the base 
     try std.testing.expect(std.mem.indexOf(u8, html, "zaza-art://library/0/session") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "data-playtime='5400000' data-duration='1 h 30 min'") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "Most played") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "zaza-letters") != null);
     const filtered = try render(std.testing.allocator, "/games", &entries, .{ .row = 1 });
     defer std.testing.allocator.free(filtered);
+    try std.testing.expect(std.mem.indexOf(u8, filtered, "zaza-letters") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-action=settings") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-playtime=") == null);
     try std.testing.expect(std.mem.indexOf(u8, filtered, "data-row='0'") != null);

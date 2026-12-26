@@ -85,6 +85,12 @@ Correct structural problems before polishing colors, borders, or animations.
 
 Do not introduce unrelated redesigns when making targeted changes.
 
+## Sunset artwork
+
+The Pages demo in `site/sunset.gba` supplies the visual reference. Keep the library’s pixel lettering and ridgeline decorative. Use system fonts for game titles and controls. The wordmark yields space to search and navigation at narrow widths.
+
+Linux installs `src/desktop/branding/sunset.svg` directly. After changing that file, run `sh src/desktop/branding/build-icon.sh` on macOS with `rsvg-convert` and `iconutil` available. Commit the regenerated `Zaza.icns` with the SVG. Normal builds use the checked-in files.
+
 ## Documentation screenshots
 
 Capture actual Zaza desktop windows using the computer-use screenshot tool. Choose representative content, let artwork and animations settle, and save publication candidates in `site/screenshots/`.
