@@ -728,11 +728,11 @@ Native hosts can check `inputPolled()` after each frame. The [headless session](
 
 Authors and agents shall be able to compare screens and inspect read-only GBA state across frames and branches, including tilemaps, sprites, scrolling and changes in RAM. Evaluation harnesses shall be able to restrict observations to visuals, allow hardware inspection or include optional game-specific information.
 
-- [ ] **REQ-145 — Event-driven execution**
+- [x] **REQ-145 — Event-driven execution**
 
 Authors and agents shall be able to apply input until a selected event occurs or a frame limit is reached. Events shall include input polling, screen changes, visual stability and changes to watched memory. Zaza shall report why execution stopped and how many frames elapsed.
 
-[Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling, [screen changes and visual stability](./input.md#waiting-for-the-screen-to-change-or-settle). Memory watches remain open.
+[Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling, [screen changes and visual stability](./input.md#waiting-for-the-screen-to-change-or-settle), and [changes in work RAM](./input.md#reading-and-watching-work-ram). The [CLI test](../test/session_cli.py) verifies stop reasons, elapsed frames and replay in both rendering modes.
 
 - [ ] **REQ-146 — Persistent checkpoints and branches**
 

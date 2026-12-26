@@ -57,7 +57,7 @@ pub fn run(
             try writer.interface.flush();
             continue;
         }
-        const command = parse(line, machine.machine.bus.rom) catch |err| {
+        const command = parse(line, machine) catch |err| {
             try replyError(&writer.interface, err);
             continue;
         };
@@ -71,14 +71,22 @@ pub fn run(
                 try writer.interface.flush();
                 continue;
             },
+            .memory => |bytes| {
+                try writer.interface.print("ok {d} data={x}\n", .{ state.frame, bytes });
+                try writer.interface.flush();
+                continue;
+            },
             .run_until => |request| {
                 var wait: Wait = .{ .event = request.event };
-                if (request.event != .@"input-polled") {
-                    machine.snapshotFrame(&wait.frames[0]) catch |err| {
+                switch (request.event) {
+                    .@"input-polled" => {},
+                    .@"memory-changed" => |bytes| wait.baseline = try init.gpa.dupe(u8, bytes),
+                    .@"screen-changed", .@"screen-stable" => machine.snapshotFrame(&wait.frames[0]) catch |err| {
                         try replyError(&writer.interface, err);
                         continue;
-                    };
+                    },
                 }
+                defer if (wait.baseline) |bytes| init.gpa.free(bytes);
                 const elapsed = try state.advance(arena, request.step, &wait);
                 const reason: []const u8 = if (wait.matched) @tagName(request.event) else "limit";
                 if (record_writer) |output| try output.print("step {d} {s}\n", .{ elapsed, request.inputs });
@@ -243,9 +251,9 @@ pub fn verifyTranscript(
             }
             return state.frame;
         }
-        switch (parse(line, machine.machine.bus.rom) catch return error.InvalidTranscriptCommand) {
+        switch (parse(line, machine) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
-            .screen, .polls, .run_until, .quit => return error.InvalidTranscriptCommand,
+            .screen, .polls, .memory, .run_until, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -253,22 +261,22 @@ pub fn verifyTranscript(
 
 pub fn applyRecordedSensor(machine: *zaza.Emulator, line: []const u8) !bool {
     if (std.mem.startsWith(u8, line, "battle-chip ") or std.mem.startsWith(u8, line, "progress-chip ") or std.mem.startsWith(u8, line, "beast-chip ")) {
-        machine.machine.bus.serial.selectGate((try parse(line, machine.machine.bus.rom)).control.battle_chip);
+        machine.machine.bus.serial.selectGate((try parse(line, machine)).control.battle_chip);
         return true;
     }
     if (std.mem.startsWith(u8, line, "gyro ")) {
-        try setGyro(machine, (try parse(line, machine.machine.bus.rom)).control.gyro);
+        try setGyro(machine, (try parse(line, machine)).control.gyro);
         return true;
     }
     const prefix = "sunlight ";
     if (std.mem.startsWith(u8, line, "tilt ")) {
-        const command = try parse(line, machine.machine.bus.rom);
+        const command = try parse(line, machine);
         const sensor = if (machine.machine.bus.tilt) |*t| t else return error.NoTiltSensor;
         sensor.input = command.control.tilt;
         return true;
     }
     if (!std.mem.startsWith(u8, line, prefix)) return false;
-    const command = try parse(line, machine.machine.bus.rom);
+    const command = try parse(line, machine);
     try setSunlight(machine, command.control.sunlight);
     return true;
 }
@@ -421,6 +429,7 @@ const State = struct {
 
 const Event = union(enum) {
     @"input-polled",
+    @"memory-changed": []const u8,
     @"screen-changed",
     @"screen-stable": u32,
 };
@@ -428,13 +437,18 @@ const Event = union(enum) {
 const Wait = struct {
     event: Event,
     matched: bool = false,
+    baseline: ?[]const u8 = null,
     frames: [2]video.Frame = undefined,
     previous: u1 = 0,
     previous_visible: bool = true,
     unchanged: u32 = 0,
 
     fn observe(self: *Wait, machine: *const zaza.Emulator) bool {
-        if (self.event == .@"input-polled") return machine.inputPolled();
+        switch (self.event) {
+            .@"input-polled" => return machine.inputPolled(),
+            .@"memory-changed" => |bytes| return !std.mem.eql(u8, self.baseline.?, bytes),
+            .@"screen-changed", .@"screen-stable" => {},
+        }
 
         const before = &self.frames[self.previous];
         const after = &self.frames[self.previous ^ 1];
@@ -468,6 +482,7 @@ const Control = union(enum) {
 const Command = union(enum) {
     quit,
     polls,
+    memory: []const u8,
     run_until: struct { event: Event, step: Step, inputs: []const u8 },
     control: Control,
     screen: []const u8,
@@ -535,7 +550,29 @@ pub fn parseFrameInput(words: *std.mem.TokenIterator(u8, .any)) !struct { button
     return .{ .buttons = try input.parseButtons(words), .cheat_button = cheat_button };
 }
 
-fn parse(line: []const u8, rom: []const u8) !Command {
+// Borrow physical RAM directly so inspection never issues guest bus accesses.
+// The slice stays live while a wait advances the machine.
+fn parseMemory(machine: *const zaza.Emulator, words: *std.mem.TokenIterator(u8, .any)) ![]const u8 {
+    const token = words.next() orelse return error.MissingAddress;
+    const hex = if (std.ascii.startsWithIgnoreCase(token, "0x")) token[2..] else token;
+    const address = std.fmt.parseInt(u32, hex, 16) catch return error.InvalidAddress;
+    const ram = switch (address >> 24) {
+        2 => machine.workRam(.ewram),
+        3 => machine.workRam(.iwram),
+        else => return error.InvalidMemoryRange,
+    };
+    const offset = address & 0x00ff_ffff;
+    const option = words.peek() orelse "";
+    var length: usize = 1;
+    if (std.mem.startsWith(u8, option, "bytes=")) {
+        _ = words.next();
+        length = std.fmt.parseInt(usize, option["bytes=".len..], 10) catch return error.InvalidMemoryRange;
+    }
+    if (length == 0 or offset >= ram.len or length > ram.len - offset) return error.InvalidMemoryRange;
+    return ram[offset..][0..length];
+}
+
+fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
@@ -549,7 +586,7 @@ fn parse(line: []const u8, rom: []const u8) !Command {
         const arg = words.next() orelse return error.InvalidBattleChip;
         if (words.next() != null) return error.InvalidBattleChip;
         const id = if (std.mem.eql(u8, arg, "off")) null else try std.fmt.parseInt(u16, arg, 10);
-        return .{ .control = .{ .battle_chip = if (id) |value| .{ .id = value, .kind = if (kind == .beast) .beastForRom(rom) else kind } else null } };
+        return .{ .control = .{ .battle_chip = if (id) |value| .{ .id = value, .kind = if (kind == .beast) .beastForRom(machine.machine.bus.rom) else kind } else null } };
     }
     if (std.mem.eql(u8, verb, "gyro")) {
         const rate = std.fmt.parseInt(i8, words.next() orelse return error.InvalidGyro, 10) catch return error.InvalidGyro;
@@ -567,6 +604,11 @@ fn parse(line: []const u8, rom: []const u8) !Command {
         if (level > 100 or words.next() != null) return error.InvalidSunlight;
         return .{ .control = .{ .sunlight = level } };
     }
+    if (std.mem.eql(u8, verb, "memory")) {
+        const bytes = try parseMemory(machine, &words);
+        if (words.next() != null) return error.UnexpectedArgument;
+        return .{ .memory = bytes };
+    }
     if (std.mem.eql(u8, verb, "screen")) {
         const path = std.mem.trim(u8, words.rest(), " \t\r");
         if (path.len == 0) return error.MissingOutputPath;
@@ -577,7 +619,9 @@ fn parse(line: []const u8, rom: []const u8) !Command {
         var event: Event = .@"input-polled";
         if (until) {
             const name = words.next() orelse return error.MissingEvent;
-            if (std.mem.eql(u8, name, "screen-changed")) {
+            if (std.mem.eql(u8, name, "memory-changed")) {
+                event = .{ .@"memory-changed" = try parseMemory(machine, &words) };
+            } else if (std.mem.eql(u8, name, "screen-changed")) {
                 event = .@"screen-changed";
             } else if (std.mem.eql(u8, name, "screen-stable")) {
                 event = .{ .@"screen-stable" = 3 };

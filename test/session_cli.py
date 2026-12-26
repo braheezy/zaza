@@ -100,9 +100,11 @@ def wait_rom():
         0xE2800E13,  # ADD r0, r0, #0x130
         0xE1D010B0,  # LDRH r1, [r0]
         0xE3A00405, 0xE1C010B0,  # backdrop = r1
+        0xE3A00402, 0xE1C010B2,  # EWRAM[2:4] = r1
+        0xE3A00403, 0xE1C010B0,  # IWRAM[0:2] = r1
         0xEAFFFFFE,
     ]
-    return struct.pack("<9I", *words)
+    return struct.pack(f"<{len(words)}I", *words)
 
 
 def check_until_poll(cli, root, extra):
@@ -183,6 +185,49 @@ quit
     assert settled == (root / "changed.bmp").read_bytes() == (root / "settled-replay.bmp").read_bytes()
 
 
+def check_memory(cli, root, extra):
+    commands = """memory 0x04000130
+memory 0x0203ffff bytes=2
+memory 03000000 bytes=0
+memory 03008000
+run-until memory-changed 02040000 3
+memory 02000000 bytes=4
+checkpoint
+run-until memory-changed 0x02000000 bytes=4 10 Right A
+memory 02000000 bytes=4
+memory 03000000
+polls
+run-until memory-changed 03000000 2
+restore
+memory 03000000 bytes=2
+run-until memory-changed 03000001 2
+memory 03000000 bytes=2
+polls
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "memory.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    # KEYINPUT is active low. Right+A gives 0x03ee, released gives 0x03ff.
+    assert run.stdout.splitlines() == [
+        *["error InvalidMemoryRange"] * 5,
+        "ok 0 data=00000000", "ok 0",
+        "ok 2 elapsed=2 reason=memory-changed",
+        "ok 2 data=0000ee03", "ok 2 data=ee", "ok 2 lag=1 polls=01",
+        "ok 4 elapsed=2 reason=limit", "ok 0", "ok 0 data=0000",
+        "ok 2 elapsed=2 reason=memory-changed", "ok 2 data=ff03", "ok 2 lag=1 polls=01",
+    ], run.stdout
+    assert (root / "memory.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint", "step 2 Right A", "step 2 none", "restore", "step 2 none",
+    ]
+    replay = subprocess.run(
+        [cli, "replay-session", "wait.gba", "memory.txt"],
+        cwd=root, text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert replay.stdout == "ok 2\n", replay.stdout
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -195,5 +240,6 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / "wait.gba").write_bytes(wait_rom())
         check_until_poll(cli, root, extra)
         check_screen_waits(cli, root, extra)
+        check_memory(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

@@ -681,6 +681,8 @@ rendering so the game can resume partway through the screen.
 | `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
 | `run-until screen-changed 60 A` | Hold A through the first visible change, up to 60 frames. |
 | `run-until screen-stable 120 stable=6` | Release all buttons and wait up to 120 frames for six consecutive unchanged frames. |
+| `memory 0x02001234 bytes=2` | Read two bytes of work RAM without advancing. |
+| `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
@@ -746,6 +748,23 @@ Both commands follow the same button, rendering and recording rules as
 includes the final frame and elapsed samples. A match on the final allowed
 frame wins. Otherwise the wait expires with `reason=limit`. A blinking
 cursor or moving background can keep resetting the count.
+
+### Reading and watching work RAM
+
+Use `memory <address> [bytes=N]` to inspect a range. Addresses are hexadecimal
+with an optional `0x` prefix. The decimal byte count defaults to one. The
+entire range must fit in physical EWRAM (`0x02000000` through `0x0203ffff`)
+or IWRAM (`0x03000000` through `0x03007fff`). Mirrors and hardware registers
+are excluded. The reply lists bytes in increasing address order, so
+`ok 42 data=3412` represents the little-endian halfword `0x1234` at frame 42.
+Reads leave the frame, polling history and recording unchanged.
+
+Use `run-until memory-changed <address> [bytes=N] <limit> [buttons]` to
+compare the range with its starting contents after each input sample.
+The first difference returns `reason=memory-changed`, including on the final
+allowed frame. Otherwise the reply reports `reason=limit`. Changes that
+revert within a frame are invisible. Issue `memory` again to read the result.
+As with other waits, the transcript records only the elapsed step and buttons.
 
 ### Recording and replaying a session
 
