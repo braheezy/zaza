@@ -341,7 +341,10 @@ Tracking starts with this version. Switch it off in **Settings → Library → T
 Choose **File → Game Library…** and pick a folder. Zaza remembers the folder
 across launches, scans its subfolders, and displays games alphabetically.
 Search by title, filename, or subfolder. Browse with the arrow buttons,
-neighboring boxes, or Left and Right. Drag the center box to turn it in place,
+neighboring boxes, or Left and Right. Press **Down** in search to focus the
+matching titles without clearing the query. With the carousel controls focused,
+**Home** and **End** jump to the first and last match. **Page Up** and
+**Page Down** move by a visible page of titles. Drag the center box to turn it in place,
 or use **Flip box**. Select the box or **View cartridge** to inspect the cart.
 **Play game** launches the displayed entry.
 Choose **Favorite** to mark or unmark the displayed game. Under **Show**,

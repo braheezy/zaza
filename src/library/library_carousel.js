@@ -789,15 +789,31 @@ if (location.origin === 'https://library.zaza.invalid') {
         };
         object.onlostpointercapture = () => { drag = null; };
         document.addEventListener('keydown', event => {
-            if (openArchive || document.querySelector('dialog[open]') || event.target.matches('input,select') || !entries.length) return;
-            if (event.altKey || event.metaKey || event.ctrlKey) return;
-            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey ||
+                event.ctrlKey || event.shiftKey || openArchive || actions.open || root.hidden ||
+                !entries.length || document.querySelector('dialog[open]')) return;
+            if (event.target === search && event.key === 'ArrowDown') {
                 event.preventDefault();
-                if (entries.length > 1) {
-                    const step = event.key === 'ArrowLeft' ? -1 : 1;
-                    show(index + step, step);
-                }
+                titleList.focus();
+                return;
             }
+            // Keep native cursor movement and list paging when a field has focus.
+            if (event.target.matches('input,select,textarea') || event.target.isContentEditable) return;
+            const last = entries.length - 1;
+            const page = Math.max(1, Math.floor(titleList.clientHeight /
+                (titleList.options[index]?.offsetHeight || titleList.clientHeight || 1)));
+            let next;
+            switch (event.key) {
+                case 'ArrowLeft': next = index - 1; break;
+                case 'ArrowRight': next = index + 1; break;
+                case 'Home': next = 0; break;
+                case 'End': next = last; break;
+                case 'PageUp': next = Math.max(0, index - page); break;
+                case 'PageDown': next = Math.min(last, index + page); break;
+                default: return;
+            }
+            event.preventDefault();
+            if (last && next !== index) show(next, Math.sign(next - index));
         });
         function registerEntry(entry) {
             const row = entry.dataset.row;
