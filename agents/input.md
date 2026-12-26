@@ -1477,7 +1477,16 @@ The scanner follows [GBATEK’s register descriptions](https://rust-console.gith
 
 ## Headless link sessions
 
-Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process, with a shared cable clock. Each player starts with fresh battery memory unless you pass `--save` before `link`, which loads and persists Player 1 only.
+Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process with a shared cable clock. Supply `--save` before `link` for Player 1 and `--save2`, `--save3` or `--save4` after the ROMs for the other stations. Each player needs a distinct file to persist progress. Omitted saves start fresh and disappear at exit.
+
+To branch from one completed in-game save, close the original session and copy the file to two fresh paths. Keep the original as a recovery point. This example uses the same game twice.
+
+```sh
+zig-out/bin/zaza-cli --save left.sav link game.gba game.gba --save2 right.sav \
+  --spectate --spectator-log cable.ndjson
+```
+
+Both [spectator modes](#watching-an-agent-play) show all screens and inputs in cable order on a shared timeline, including after a restore. Use `say` for commentary. The archive can be [published separately](#publishing-and-replaying-a-spectator-session).
 
 Send one command per line on standard input. The separator in a step is a literal pipe. Provide one button group per player. For example, these commands hold Start on Player 1 and A on Player 2 for three frames, then release both and capture the two screens.
 
@@ -1517,6 +1526,19 @@ echo "$out"
 ```
 
 Check `return2.png` for “Communication Complete!” on the reader and `accepted1.png` for “Airship’s Revenge” in the game. At frame 4,621, `game1.png` shows Mario on the airship.
+
+### Reproducing the LeafGreen trade
+
+The [optional trade test](../test/leafgreen/trade.py) takes an English USA/Europe Rev 1 ROM and a new output directory. Build with `zig build cli -Doptimize=ReleaseFast` first.
+
+```sh
+python3 test/leafgreen/trade.py zig-out/bin/zaza-cli leafgreen.gba zig-out/leafgreen-run
+python3 scripts/spectator.py serve zig-out/leafgreen-run/trade.ndjson
+```
+
+Use `opening.ndjson` to watch the route from power-on. The [opening inputs](../test/leafgreen/opening.txt) obtain Bulbasaur, deliver Oak’s Parcel, collect the Pokédex, catch Pidgey and save upstairs in Viridian. The [linked inputs](../test/leafgreen/exchange.txt) take two copies into the Cable Club and exchange different party slots. Both copies have the same trainer identity. The game accepted this pairing on the tested cartridge.
+
+The test compares both spectator images to independent captures after the exchange, then reboots both saves and checks the party screens. Player 1 has two level 3 Pidgey and Player 2 has two level 6 Bulbasaur. The test replays recorded decisions and depends on the ROM revision and input timing.
 
 ## Local link cable
 

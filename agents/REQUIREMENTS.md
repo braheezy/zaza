@@ -404,6 +404,8 @@ The application shall support multiple linked GBA instances on one host, includi
 
 The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains open under REQ-067. [Local link cable](./input.md#local-link-cable)
 
+The [headless LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) exercises independent saves from a shared starting point, linked spectator playback and verification of both parties after restart.
+
 - [ ] **REQ-069 — Network multiplayer**
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.

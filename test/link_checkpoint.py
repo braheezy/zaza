@@ -1,4 +1,6 @@
 """Replay linked guest programs with different step boundaries in each SIO mode."""
+import base64
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -59,19 +61,35 @@ def check(cli, root, count, mode):
     ]:
         commands.extend(steps)
         commands.extend(f"screen {i} {name}{i}.bmp" for i in range(1, count + 1))
-    commands.extend(["checkpoint", f"step 1 {idle}", "restore", "quit"])
+    commands.extend(["checkpoint", f"step 1 {idle}", "restore"])
+    flags = []
+    if mode == "multi":
+        flags = ["--spectator-log", "link.ndjson"]
+        commands.append("say Back at frame five")
+        commands.extend(f"screen {i} final{i}.png" for i in range(1, count + 1))
+    commands.append("quit")
     result = subprocess.run(
-        [cli, "link", *paths], cwd=root, input="\n".join(commands) + "\n",
+        [cli, "link", *paths, *flags], cwd=root, input="\n".join(commands) + "\n",
         text=True, capture_output=True, timeout=30, check=True,
     )
     replies = result.stdout.splitlines()
     assert replies[:3] == ["error NoCheckpoint", "ok 1", "ok 1"], replies
-    assert replies[-3:] == ["ok 5", "ok 6", "ok 5"], replies
+    end = commands.index(f"step 1 {idle}")
+    assert replies[end-1:end+2] == ["ok 5", "ok 6", "ok 5"], replies
     assert len(replies) == len(commands) - 1 and all(r.startswith("ok ") for r in replies[1:]), replies
     for i in range(1, count + 1):
         first, other, repeat = [(root / f"{name}{i}.bmp").read_bytes()
                                 for name in ("first", "other", "repeat")]
         assert first == repeat and first != other, (mode, count, i)
+    if flags:
+        events = [json.loads(line) for line in (root / "link.ndjson").read_bytes().splitlines()]
+        first = events[3]["sample"]
+        assert [s["buttons"] for s in [first, *first["peers"]]] == [1, 2, 8, 128][:count]
+        final = events[-2]["session"]
+        assert final["frame"] == 5 and final["events"][0]["commentary"]
+        assert len(final["peers"]) == count - 1
+        for i, screen in enumerate([final, *final["peers"]], 1):
+            assert base64.b64decode(screen["image"]) == (root / f"final{i}.png").read_bytes()
 
 
 for stations in range(2, 5):

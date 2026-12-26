@@ -137,7 +137,8 @@ class Archive:
                     return None
                 state = self.read(file, latest, "session")
                 sample = self.read(file, screen, "sample")
-                state.update(frame=sample["frame"], image=sample["image"], buttons=sample["buttons"])
+                state.update(frame=sample["frame"], image=sample["image"], buttons=sample["buttons"],
+                             peers=sample.get("peers", []))
                 state.update(first=0, latest=count - 1, archive=True, ended=ended,
                              revision=revision)
                 return state

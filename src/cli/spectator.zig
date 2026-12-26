@@ -11,6 +11,7 @@ const Preview = struct { id: usize, frames: u64, inputs: []const u8, image: ?[]c
 io: Io,
 gpa: std.mem.Allocator,
 title: []const u8,
+peers: []const *gba.Emulator = &.{},
 journal: ?Io.File = null,
 jobs: Io.Group = .init,
 mutex: Io.Mutex = .init,
@@ -129,6 +130,7 @@ fn append(self: *Spectator, machine: *const gba.Emulator, frame: u64) !void {
     defer data.deinit();
     try std.json.Stringify.value(.{
         .id = self.next_sample,
+        .peers = try self.peerScreens(scratch.allocator()),
         .frame = frame,
         .buttons = machine.machine.bus.pressed_buttons,
         .image = try image(scratch.allocator(), machine),
@@ -171,6 +173,16 @@ fn snapshot(self: *Spectator, query: []const u8) ?[]const u8 {
     defer self.mutex.unlock(self.io);
     if (since == self.revision) return null;
     return self.gpa.dupe(u8, self.json) catch null;
+}
+
+const Peer = struct { buttons: u16, image: ?[]const u8 };
+
+fn peerScreens(self: *Spectator, a: std.mem.Allocator) ![]const Peer {
+    const screens = try a.alloc(Peer, self.peers.len);
+    for (self.peers, screens) |machine, *screen| {
+        screen.* = .{ .buttons = machine.machine.bus.pressed_buttons, .image = try image(a, machine) };
+    }
+    return screens;
 }
 
 fn image(a: std.mem.Allocator, machine: *const gba.Emulator) !?[]const u8 {
@@ -217,6 +229,7 @@ fn publish(self: *Spectator, state: anytype, batch: anytype, map: anytype, text:
     defer data.deinit();
     try std.json.Stringify.value(.{
         .revision = self.revision + 1,
+        .peers = try self.peerScreens(a),
         .first = self.first,
         .latest = self.next_sample -| 1,
         .game = if (std.unicode.utf8ValidateSlice(self.title)) self.title else "Game Boy Advance",

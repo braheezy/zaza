@@ -32,6 +32,9 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--sun)}
 #expand{margin-left:4px;color:var(--dim)}
 #expand svg{width:18px;height:18px}
 #stage{background:#080710;aspect-ratio:3/2;overflow:hidden;border-radius:7px;display:grid;place-items:center}
+#stage.linked{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(0,1fr);aspect-ratio:3;gap:4px}
+#stage.linked.multi{aspect-ratio:1.5}
+#stage.linked img{min-width:0}
 #stage:fullscreen{border-radius:0}
 #stage img{width:100%;height:100%;object-fit:contain;min-height:0}
 img{image-rendering:pixelated;display:block}
@@ -89,7 +92,7 @@ dialog img{width:100%;margin-top:10px}
 <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
 <span id="position"></span><button id="live">● Live</button></div>
 </div>
-<div class="controllers"><small>Input</small><div class="keys" id="keys"></div></div>
+<div class="controllers"><small id="inputLabel">Input</small><div class="keys" id="keys"></div></div>
 <div id="previews" hidden><div class="row"><h2>Candidate moves</h2><small id="count"></small></div><div id="strip"></div></div>
 </section>
 <aside>
@@ -105,9 +108,33 @@ dialog img{width:100%;margin-top:10px}
 const el = id => document.getElementById(id);
 const node = (tag,text) => {const n=document.createElement(tag);n.textContent=text;return n};
 let revision=0,entries=[];
-const keys=['←','↑','↓','→','L','R','Select','Start','B','A'].map((label,i)=>{
-  const n=node('kbd',label);el('keys').append(n);return [n,[5,6,7,4,9,8,2,3,1,0][i]];
+function makeKeys(parent){return ['←','↑','↓','→','L','R','Select','Start','B','A'].map((label,i)=>{
+  const n=node('kbd',label);parent.append(n);return [n,[5,6,7,4,9,8,2,3,1,0][i]];
 });
+}
+const keys=makeKeys(el('keys'));
+const peers=[];
+function linkedScreens(screens){
+  const stage=el('stage');
+  while(peers.length<screens.length){
+    const img=node('img',''),row=node('div',''),buttons=node('div','');
+    img.alt='Player '+(peers.length+2);stage.append(img);
+    row.className='controllers';buttons.className='keys';
+    row.append(node('small',img.alt),buttons);
+    el('previews').before(row);
+    peers.push({img,row,keys:makeKeys(buttons)});
+  }
+  stage.classList.toggle('linked',!!screens.length);
+  stage.classList.toggle('multi',screens.length>1);
+  el('inputLabel').textContent=screens.length?'Player 1':'Input';
+  peers.forEach(({img,row,keys},i)=>{
+    const peer=screens[i];
+    img.hidden=row.hidden=!peer;
+    if(!peer)return;
+    if(peer.image)img.src=url(peer.image);else img.removeAttribute('src');
+    for(const [key,bit] of keys)key.classList.toggle('on',!!(peer.buttons&(1<<bit)));
+  });
+}
 function tab(map){
   el('feedTab').setAttribute('aria-pressed',!map);
   el('mapTab').setAttribute('aria-pressed',map);
@@ -164,6 +191,7 @@ const url=data=>'data:image/png;base64,'+data;
 let latest=null,current=null,playing=true,queue=[],request=null,due=0;
 function display(s){
   current=s;
+  linkedScreens(s.peers||[]);
   el('seek').value=s.id;
   el('frame').textContent='Frame '+s.frame.toLocaleString();
   el('gameplay').hidden=!s.image;el('missing').hidden=!!s.image;

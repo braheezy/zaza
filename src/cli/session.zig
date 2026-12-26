@@ -1114,9 +1114,35 @@ const LinkSlot = struct {
     }
 };
 
-// Each station has independent cartridge state. Only the parent uses --save.
-pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [:0]const u8) !void {
+// Each station has independent cartridge state. --save belongs to Player 1.
+pub fn link(init: std.process.Init, options: cartridge.Options, args: []const [:0]const u8) !void {
+    var count: usize = 0;
+    while (count < args.len and !std.mem.startsWith(u8, args[count], "--")) count += 1;
+    const paths = args[0..count];
     if (paths.len < 2 or paths.len > zaza.LinkCable.capacity) return error.InvalidPlayerCount;
+    var outputs: [zaza.LinkCable.capacity]?[]const u8 = @splat(null);
+    outputs[0] = options.save.path;
+    var local = false;
+    var log: ?[]const u8 = null;
+    var rest = args[count..];
+    while (rest.len != 0) {
+        const flag = rest[0];
+        if (!local and std.mem.eql(u8, flag, "--spectate")) {
+            local = true;
+            rest = rest[1..];
+            continue;
+        }
+        if (rest.len < 2) return error.InvalidArguments;
+        if (log == null and std.mem.eql(u8, flag, "--spectator-log")) {
+            log = rest[1];
+        } else if (flag.len == 7 and std.mem.startsWith(u8, flag, "--save") and flag[6] >= '2' and flag[6] <= '4') {
+            const index = flag[6] - '1';
+            if (index >= count or outputs[index] != null) return error.InvalidPlayer;
+            outputs[index] = rest[1];
+        } else return error.InvalidArguments;
+        rest = rest[2..];
+    }
+    const spectate = local or log != null;
     const arena = init.arena.allocator();
     const settings = try options.emulatorOptions(init.io, arena);
     const players = try arena.alloc(*zaza.Emulator, paths.len);
@@ -1124,8 +1150,16 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
         slot.* = try arena.create(zaza.Emulator);
         try slot.*.init(try cartridge.loadRom(init.io, arena, path), settings);
     }
-    var save = try options.save.open(init.io, arena, players[0].saveMemory());
-    defer if (save) |session| session.close(init.io);
+    var saves: [zaza.LinkCable.capacity]?zaza.BatteryFile = @splat(null);
+    defer for (saves) |save| {
+        if (save) |session| session.close(init.io);
+    };
+    for (players, 0..) |player, i| {
+        if (i != 0 and outputs[i] == null) continue;
+        var config = options.save;
+        config.path = outputs[i];
+        saves[i] = try config.open(init.io, arena, player.saveMemory());
+    }
     var cable = try zaza.LinkCable.connectPlayers(players);
     defer cable.disconnect();
     var slot: ?LinkSlot = null;
@@ -1134,6 +1168,17 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
     var frame: u64 = 0;
+    var viewer: Spectator = .{ .io = init.io, .gpa = init.gpa, .title = std.fs.path.stem(paths[0]), .peers = players[1..] };
+    defer if (spectate) viewer.deinit();
+    const batch: Batch = .{};
+    const map: ExplorationMap = .{};
+    var active: State = .{ .machine = players[0], .allocator = init.gpa };
+    if (spectate) {
+        if (log) |output| try viewer.openLog(output);
+        viewer.capture(players[0], frame);
+        viewer.update(&active, &batch, &map, "", false);
+        if (local) try viewer.start();
+    }
     while (try reader.interface.takeDelimiter('\n')) |line| {
         const cmd = std.mem.trim(u8, line, " \t\r");
         if (std.mem.eql(u8, cmd, "quit")) break;
@@ -1142,6 +1187,12 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
             continue;
         };
         switch (action) {
+            .say => {
+                if (!spectate) {
+                    try replyError(&writer.interface, error.SpectatorDisabled);
+                    continue;
+                }
+            },
             .checkpoint => {
                 if (slot == null) slot = .{
                     .players = try arena.alloc(zaza.Emulator.Checkpoint, players.len),
@@ -1158,8 +1209,11 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
                 frame = saved.restore(&cable);
             },
             .step => |step| {
-                for (0..step.frames) |_| try cable.runPlayersFrame(step.keys[0..players.len]);
-                frame += step.frames;
+                for (0..step.frames) |i| {
+                    try cable.runPlayersFrame(step.keys[0..players.len]);
+                    frame += 1;
+                    if (spectate and ((i + 1) % 4 == 0 or i + 1 == step.frames)) viewer.capture(players[0], frame);
+                }
             },
             .file => |file| {
                 const machine = players[file.index];
@@ -1181,13 +1235,22 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
                 }
             },
         }
+        if (spectate and action != .file) {
+            active.frame = frame;
+            if (action == .restore) viewer.capture(players[0], frame);
+            viewer.update(&active, &batch, &map, if (action == .say) action.say else cmd, action == .say);
+        }
         try writer.interface.print("ok {d}\n", .{frame});
         try writer.interface.flush();
     }
-    if (save) |*session| try session.flush(init.io);
+    for (&saves) |*save| {
+        if (save.*) |*session| try session.flush(init.io);
+    }
+    if (log != null) try viewer.finishLog();
 }
 
 const LinkAction = union(enum) {
+    say: []const u8,
     checkpoint,
     restore,
     step: struct { frames: u32, keys: [zaza.LinkCable.capacity]input.Buttons },
@@ -1199,6 +1262,11 @@ fn parseLink(line: []const u8, count: usize) !LinkAction {
     if (std.mem.eql(u8, line, "restore")) return .restore;
     var words = std.mem.tokenizeAny(u8, line, " \t");
     const verb = words.next() orelse return error.EmptyCommand;
+    if (std.mem.eql(u8, verb, "say")) {
+        const text = std.mem.trim(u8, words.rest(), " \t");
+        if (text.len == 0 or !std.unicode.utf8ValidateSlice(text)) return error.InvalidCommentary;
+        return .{ .say = text };
+    }
     if (std.mem.eql(u8, verb, "step")) {
         const frames = try std.fmt.parseInt(u32, words.next() orelse return error.MissingFrameCount, 10);
         if (frames == 0) return error.InvalidFrameCount;

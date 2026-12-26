@@ -13,7 +13,7 @@ const web = @import("cli/web.zig");
 
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--spectate] [--spectator-log <events.ndjson>] [--watch <live.png>] [--render=last] [--resume <transcript>] [--record <transcript>]\n" ++
-    "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba]\n" ++
+    "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba] [--save2 <file>] [--save3 <file>] [--save4 <file>] [--spectate] [--spectator-log <events.ndjson>]\n" ++
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
