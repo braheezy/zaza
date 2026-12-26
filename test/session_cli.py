@@ -1,4 +1,5 @@
 """Compare session step boundaries, including a STOP partway through scanout."""
+import json
 from pathlib import Path
 import re
 import struct
@@ -596,6 +597,106 @@ quit
     assert replay.stdout == "ok 10\n", replay.stdout
 
 
+def check_graphics(cli, root, extra):
+    # A wide BG0 map and one 8x8 object wrapping across the top left.
+    # On frame two, move the sprite and change the first tile in block 1.
+    words = [
+        0xE3A00404, 0xE3A01C11, 0xE1C010B0,  # DISPCNT = BG0 + OBJ
+        0xE3A01901, 0xE1C010B8,              # BG0CNT = 64x32
+        0xE3A02407, 0xE3A01C02, 0xE3A0307F,
+        0xE1E210B8, 0xE2533001, 0x1AFFFFFC,  # disable OBJ 1..127
+        0xE3A02407, 0xE3A010FC, 0xE1C210B0,  # y = -4
+        0xE3A01C02, 0xE2411001, 0xE1C210B2,  # x = -1
+        0xE3A01007, 0xE1C210B4,              # tile 7
+        0xE1D030B6, 0xE3530000, 0x1AFFFFFC,  # wait for line zero
+        0xE2803E13, 0xE1D310B0, 0xE2011001,  # KEYINPUT & 1
+        0xE2811008, 0xE1C011B0, 0xE1C210B2,  # scroll and sprite x
+        0xE3A03406, 0xE2833B02, 0xE1C310B0,  # VRAM + 0x800
+        0xEAFFFFFE,
+    ]
+    (root / "graphics.gba").write_bytes(struct.pack(f"<{len(words)}I", *words))
+    commands = """graphics tiles 0
+graphics tiles 4
+step 1 none
+checkpoint base
+graphics
+graphics tiles 0 offset=32
+explore 1 A | 1 none
+candidate 1 graphics
+candidate 2 graphics diff 0
+graphics diff 0 from=base
+graphics diff 0
+polls
+commit 1
+graphics diff 0 from=base
+graphics tiles 0 offset=32
+polls
+restore base
+graphics
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "graphics.gba", "--record", "graphics.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:4] == ["error NoTilemap", "error InvalidLayer", "ok 1", "ok 1"], lines
+
+    def observation(index, frame):
+        prefix = f"ok {frame} "
+        assert lines[index].startswith(prefix), lines[index]
+        return json.loads(lines[index][len(prefix):])
+
+    base = observation(4, 1)
+    bg = base["backgrounds"][0]
+    assert base["mode"] == 0 and not base["forced_blank"]
+    assert (bg["width_tiles"], bg["height_tiles"], bg["scroll_x"], bg["scroll_y"]) == (64, 32, 0, 0)
+    assert len(base["sprites"]) == 1, base
+    obj = base["sprites"][0]
+    assert (obj["id"], obj["x"], obj["y"], obj["tile"], obj["width"], obj["height"]) == (0, -1, -4, 7, 8, 8)
+    page = observation(5, 1)
+    assert page["count"] == 2048 and page["next"] == 64 and len(page["cells"]) == 32
+    assert page["cells"][0] == {"x": 32, "y": 0, "entry": 0, "tile": 0}
+    future = observation(7, 2)
+    assert future["sprites"][0]["x"] == future["backgrounds"][0]["scroll_x"] == 8
+    assert observation(8, 2)["cells"] == [{"x": 32, "y": 0, "entry": 9, "before": 0, "tile": 9}]
+    assert observation(9, 1)["cells"] == []
+    assert lines[10:13] == ["error NoCheckpoint", "ok 1 lag=1 polls=0", "ok 2"]
+    assert observation(13, 2)["cells"] == [{"x": 32, "y": 0, "entry": 8, "before": 0, "tile": 8}]
+    assert observation(14, 2)["cells"][0]["tile"] == 8
+    assert lines[15:17] == ["ok 2 lag=1 polls=1", "ok 1"] and observation(17, 1) == base
+    assert (root / "graphics.txt").read_text().splitlines()[2:-1] == [
+        "step 1 none", "checkpoint base", "step 1 A", "restore base",
+    ]
+
+
+def check_graphics_modes(cli, root, extra):
+    # BG2, negative affine X reference and an 8-bit tile index.
+    for mode in (2, 3):
+        words = [
+            0xE3A00404, 0xE3A01B01, 0xE2811000 + mode, 0xE1C010B0,
+            0xE3E010FF, 0xE5801028,  # BG2X = -256
+            0xE3A02406, 0xE3A010AB, 0xE1C210B0,
+            0xEAFFFFFE,
+        ]
+        (root / "mode.gba").write_bytes(struct.pack(f"<{len(words)}I", *words))
+        run = subprocess.run(
+            [cli, "session", "mode.gba", *extra], cwd=root, text=True,
+            input="step 1 none\ngraphics\ngraphics tiles 2\nquit\n",
+            capture_output=True, timeout=15, check=True,
+        )
+        lines = run.stdout.splitlines()
+        data = json.loads(lines[1].removeprefix("ok 1 "))
+        bg, = data["backgrounds"]
+        assert bg["id"] == 2 and bg["ref_x_256"] == -256 and data["mode"] == mode
+        if mode == 2:
+            page = json.loads(lines[2].removeprefix("ok 1 "))
+            assert bg["kind"] == "affine" and page["count"] == 256
+            assert [cell["tile"] for cell in page["cells"][:2]] == [171, 0]
+        else:
+            assert bg["kind"] == "bitmap" and lines[2] == "error NoTilemap"
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -609,6 +710,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check_until_poll(cli, root, extra)
         check_screen_waits(cli, root, extra)
         check_memory(cli, root, extra)
+        check_graphics(cli, root, extra)
+        check_graphics_modes(cli, root, extra)
         check_memory_search(cli, root, extra)
         check_branches(cli, root, extra)
         check_explore(cli, root, extra)

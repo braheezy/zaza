@@ -681,6 +681,9 @@ rendering so the game can resume partway through the screen.
 | `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
 | `run-until screen-changed 60 A` | Hold A through the first visible change, up to 60 frames. |
 | `run-until screen-stable 120 stable=6` | Release all buttons and wait up to 120 frames for six consecutive unchanged frames. |
+| `graphics` | Read display mode, enabled backgrounds and sprite positions as JSON. |
+| `graphics tiles 0` | Inspect the first page of BG0 map entries. |
+| `graphics diff 0 from=fork` | Find BG0 entries that differ from checkpoint `fork`. |
 | `memory-search start u16` | Snapshot aligned 16-bit values across both work RAM regions. |
 | `memory-search changed` | Keep candidate addresses that changed since the last search sample. |
 | `memory 0x02001234 bytes=2` | Read two bytes of work RAM without advancing. |
@@ -763,6 +766,52 @@ Both commands follow the same button, rendering and recording rules as
 includes the final frame and elapsed samples. A match on the final allowed
 frame wins. Otherwise the wait expires with `reason=limit`. A blinking
 cursor or moving background can keep resetting the count.
+
+### Inspecting graphics and tilemaps
+
+Use `graphics` to inspect display registers and sprite attributes at the
+current frame. Each reply begins with `ok <frame>` followed by one JSON
+object. Queries leave the game, polling history and recording unchanged.
+For example, try moving in two directions and inspect the results before
+committing either one.
+
+```text
+checkpoint fork
+graphics
+explore 16 Right | 16 Left
+candidate 1 graphics
+candidate 2 graphics
+candidate 1 graphics diff 0
+commit 1
+graphics diff 0 from=fork
+```
+
+- `mode` and `forced_blank` describe the display. Each enabled background
+  has an `id`, `kind` and `priority`. Text layers report pixel offsets
+  `scroll_x` and `scroll_y`. Affine and bitmap layers report signed
+  reference registers `ref_x_256` and `ref_y_256` in 1/256-pixel units.
+  Tiled layers include map dimensions in tiles and byte offsets `map_base`
+  and `char_base` relative to VRAM.
+- `sprites` lists enabled objects whose canvases intersect the screen when
+  OBJ is enabled. The `id` is the OAM slot. Positions are screen pixels,
+  with negative coordinates for objects crossing the top or left edge.
+  Width and height include affine double sizing. Transparency, windows
+  and other layers can hide an object. Slots can be reused between frames.
+
+Use `graphics tiles <id> [offset=N]` to read up to 32 cells in row order.
+Coordinates are absolute tilemap indices, independent of scroll. Each
+backed cell has a raw `entry` and a decoded `tile` index. Text entries
+include flip and palette bits. A text cell outside background VRAM has
+only coordinates. Bitmap layers have no tilemap.
+
+Use `graphics diff <id> [from=name] [offset=N]` for changed entries with
+the previous raw value in `before` when available. By default, a candidate
+compares against the active game and the active game compares against
+the unnamed checkpoint. Use `from=-` to explicitly select that slot.
+Both maps must have the same kind and dimensions. Scrolling alone or
+redrawing tile artwork can change the screen without changing map entries.
+The response includes the total `count` and, if present, a `next` offset
+for the next page of results. Keep the game paused between pages.
 
 ### Reading and watching work RAM
 
@@ -886,7 +935,7 @@ reports its one-based `id`, total `elapsed` frames, `lag` frames during the
 route, `ram` bytes that differ from the starting work RAM, and a `screen`
 fingerprint (the first eight bytes of the RGB frame digest, or `unavailable`).
 Matching screens can hide different game states. Use `candidate` with
-`screen` or `memory` to inspect a result. These replies give the candidate's
+`screen`, `graphics` or `memory` to inspect a result. These replies give the candidate's
 ending frame. The active game, RAM search and checkpoints stay unchanged.
 
 `commit` adopts the selected result without replaying it. Only that route's

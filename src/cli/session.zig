@@ -9,6 +9,7 @@ const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
 const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const Graphics = @import("graphics.zig");
 const Actions = @import("actions.zig");
 const History = @import("keyframes.zig");
 const Digest = [32]u8;
@@ -98,7 +99,7 @@ pub fn run(
                 continue;
             };
             const verb = tokens.peek() orelse "";
-            if (!std.mem.eql(u8, verb, "memory") and !std.mem.eql(u8, verb, "screen")) {
+            if (!std.mem.eql(u8, verb, "memory") and !std.mem.eql(u8, verb, "screen") and !std.mem.eql(u8, verb, "graphics")) {
                 try replyError(&writer.interface, error.InvalidCandidateQuery);
                 continue;
             }
@@ -205,6 +206,21 @@ pub fn run(
                     continue;
                 };
                 try search.reply(&writer.interface, state.frame, request);
+                continue;
+            },
+            .graphics => |request| {
+                const baseline = if (request.diff) reference: {
+                    if (request.from == null and view != machine) break :reference &machine.machine;
+                    const name = request.from orelse "-";
+                    const slot = state.slots.get(if (std.mem.eql(u8, name, "-")) "" else name) orelse {
+                        try replyError(&writer.interface, error.NoCheckpoint);
+                        continue;
+                    };
+                    break :reference &slot.machine.state.state;
+                } else null;
+                Graphics.write(&writer.interface, view_frame, &view.machine, request, baseline) catch |err| {
+                    try replyError(&writer.interface, err);
+                };
                 continue;
             },
             .memory => |bytes| {
@@ -410,7 +426,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
+            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -751,6 +767,7 @@ const Command = union(enum) {
     commit: []const u8,
     checkpoints,
     polls,
+    graphics: Graphics.Request,
     memory: []const u8,
     search: MemorySearch.Request,
     advance: struct { event: ?Event, limit: ?usize, step: Step, inputs: []const u8 },
@@ -904,6 +921,7 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
         if (level > 100 or words.next() != null) return error.InvalidSunlight;
         return .{ .control = .{ .sunlight = level } };
     }
+    if (std.mem.eql(u8, verb, "graphics")) return .{ .graphics = try Graphics.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "memory-search")) return .{ .search = try MemorySearch.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "memory")) {
         const bytes = try parseMemory(machine, &words);

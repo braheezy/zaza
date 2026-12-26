@@ -728,6 +728,8 @@ Native hosts can check `inputPolled()` after each frame. The [headless session](
 
 Authors and agents shall be able to compare screens and inspect read-only GBA state across frames and branches, including tilemaps, sprites, scrolling and changes in RAM. Evaluation harnesses shall be able to restrict observations to visuals, allow hardware inspection or include optional game-specific information.
 
+[Graphics observations](./input.md#inspecting-graphics-and-tilemaps) and [work RAM search](./input.md#finding-addresses-by-comparing-work-ram) support comparing branches. Enforcing observation limits and providing optional game-specific interpretations remain open.
+
 - [x] **REQ-145 — Event-driven execution**
 
 Authors and agents shall be able to apply input until a selected event occurs or a frame limit is reached. Events shall include input polling, screen changes, visual stability and changes to watched memory. Zaza shall report why execution stopped and how many frames elapsed.

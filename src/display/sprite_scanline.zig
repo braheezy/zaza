@@ -284,6 +284,41 @@ pub fn objectCandidates(oam: *const [1024]u8, first: usize, y: u8, comptime semi
     return @intCast(@reduce(.Or, @select(u16, distance < height, selected, @as(Lanes, @splat(0)))));
 }
 
+/// OAM geometry before windowing, transparency and scanline cycle limits.
+pub const Descriptor = struct {
+    id: usize,
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    tile: u16,
+    priority: u16,
+    mode: u2,
+    affine: bool,
+    palette: ?u16,
+
+    pub fn read(oam: *const [1024]u8, index: usize) ?Descriptor {
+        if (index >= 128) return null;
+        const top = oam[index * 8];
+        const obj = Object.onLine(oam, index, top) orelse return null;
+        // Coordinates wrap at 512x256. Keep partially clipped canvases.
+        if (obj.x >= video.width and obj.x + obj.canvas_width <= 512) return null;
+        if (top >= video.height and @as(usize, top) + obj.canvas_height <= 256) return null;
+        return .{
+            .id = index,
+            .x = @as(i32, @intCast(obj.x)) - @as(i32, if (obj.x >= video.width) 512 else 0),
+            .y = @as(i32, top) - @as(i32, if (top >= video.height) 256 else 0),
+            .width = obj.canvas_width,
+            .height = obj.canvas_height,
+            .tile = obj.third & 0x3ff,
+            .priority = (obj.third >> 10) & 3,
+            .mode = obj.mode,
+            .affine = obj.matrix != null,
+            .palette = if (obj.eight_bit) null else obj.third >> 12,
+        };
+    }
+};
+
 const Object = struct {
     first: u16,
     second: u16,
