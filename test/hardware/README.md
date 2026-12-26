@@ -1,11 +1,12 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. Only `zig-out/pending/sweep.gba` is pending. It checks the extension of the DE01 fix across all reserved Thumb branch encodings.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The pending builds are `zig-out/pending/savebus.gba` and `zig-out/pending/sweep.gba`. The sweep checks the extension of the DE01 fix across all reserved Thumb branch encodings.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
 | ROM | Action and Zaza comparison |
 | --- | --- |
+| savebus | The [hardware photo](savebus.jpg) matches Zaza across all 12 read timings. With a disposable SRAM save, optionally release all buttons and hold L + R + A for two seconds, then photograph the byte test. See the [checklist](../../agents/hardware-verification.md) for expected output. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
 | dma | Immediate DMA3, two halfwords. RAM modes 2 and 3 repeat 1234. RAM mode 0 and all ROM rows give 1234 ABCD. |
 | branch | Each row seeds NZCV as one hex digit. Before the exception fix Zaza jumped and preserved all eight digits. [Hardware shows only the header](branch.jpg). |

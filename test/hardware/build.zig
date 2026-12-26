@@ -8,6 +8,12 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("sweep.zig"),
     });
     sweep.step.root_module.addAssemblyFile(b.path("sweep.s"));
+    const savebus = sdk.addExecutable(.{
+        .name = "savebus",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("savebus.zig"),
+    });
+    savebus.step.root_module.addAssemblyFile(b.path("savebus.s"));
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {
