@@ -503,6 +503,30 @@ fn parse(line: []const u8, rom: []const u8) !Command {
     return error.UnknownCommand;
 }
 
+// The players stay allocated for the session. Copying the cable preserves
+// its scheduler and any pending transfer, but only pointers to the players.
+const LinkSlot = struct {
+    cable: zaza.LinkCable,
+    players: []zaza.Emulator.Checkpoint,
+    frame: u64,
+
+    fn capture(self: *LinkSlot, cable: *const zaza.LinkCable, frame: u64) void {
+        self.cable = cable.*;
+        self.frame = frame;
+        for (cable.players[0..cable.count], self.players) |player, *saved| {
+            player.checkpoint(saved);
+        }
+    }
+
+    fn restore(self: *const LinkSlot, cable: *zaza.LinkCable) u64 {
+        cable.* = self.cable;
+        for (cable.players[0..cable.count], self.players) |player, *saved| {
+            player.restore(saved);
+        }
+        return self.frame;
+    }
+};
+
 // Each station has independent cartridge state. Only the parent uses --save.
 pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [:0]const u8) !void {
     if (paths.len < 2 or paths.len > zaza.LinkCable.capacity) return error.InvalidPlayerCount;
@@ -517,6 +541,7 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
     defer if (save) |session| session.close(init.io);
     var cable = try zaza.LinkCable.connectPlayers(players);
     defer cable.disconnect();
+    var slot: ?LinkSlot = null;
     var in_buffer: [4096]u8 = undefined;
     var out_buffer: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
@@ -530,6 +555,21 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
             continue;
         };
         switch (action) {
+            .checkpoint => {
+                if (slot == null) slot = .{
+                    .players = try arena.alloc(zaza.Emulator.Checkpoint, players.len),
+                    .cable = undefined,
+                    .frame = undefined,
+                };
+                slot.?.capture(&cable, frame);
+            },
+            .restore => {
+                const saved = if (slot) |*s| s else {
+                    try replyError(&writer.interface, error.NoCheckpoint);
+                    continue;
+                };
+                frame = saved.restore(&cable);
+            },
             .step => |step| {
                 for (0..step.frames) |_| try cable.runPlayersFrame(step.keys[0..players.len]);
                 frame += step.frames;
@@ -561,11 +601,15 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
 }
 
 const LinkAction = union(enum) {
+    checkpoint,
+    restore,
     step: struct { frames: u32, keys: [zaza.LinkCable.capacity]input.Buttons },
     file: struct { scan_card: bool, index: usize, path: []const u8 },
 };
 
 fn parseLink(line: []const u8, count: usize) !LinkAction {
+    if (std.mem.eql(u8, line, "checkpoint")) return .checkpoint;
+    if (std.mem.eql(u8, line, "restore")) return .restore;
     var words = std.mem.tokenizeAny(u8, line, " \t");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "step")) {

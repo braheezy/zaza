@@ -407,6 +407,8 @@ The emulator shall support the GBA Wireless Adapter and games that depend on its
 
 Linked sessions shall preserve correct hardware ordering and deterministic outcomes under equivalent inputs and communication events.
 
+[Headless link checkpoints](./input.md#headless-link-sessions) restore the shared timeline and all players. The [multiplayer replay test](../test/link_checkpoint.py) branches during a 9600-baud transfer and compares each screen after replay with different step sizes for two through four players. Hardware ordering across other serial modes remains open.
+
 - [x] **REQ-072 — Multiboot**
 
 The emulator shall support GBA multiboot behavior and compatible software transfers through emulated communication interfaces.

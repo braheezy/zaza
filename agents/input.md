@@ -876,6 +876,19 @@ quit
 
 Use `scan 2 path/to/level.raw` when the second player is ready for a card. The player numbers start at 1. Only `step` advances time. Successful commands report `ok` and the shared frame number. Screenshots require a new filename.
 
+Use `checkpoint` to save all players and the cable together, including any transfer in progress. Use `restore` to return to that frame as often as needed. A new checkpoint replaces the previous one. The checkpoint lasts until the CLI exits. Restoring before the first checkpoint returns `error NoCheckpoint` and leaves the session running.
+
+For example, compare two inputs from the same frame in a two-player session.
+
+```text
+checkpoint
+step 30 A | none
+screen 2 with-a.png
+restore
+step 30 none | none
+screen 2 without-a.png
+```
+
 ### Reproduce the Super Mario Advance 4 transfer
 
 Use the US Super Mario Advance 4 and US e-Reader ROMs with the bundled BIOS and fresh saves. From the repository root, set `GAME`, `READER`, and `CARD` to absolute paths, using the extracted US Airship’s Revenge raw strip for `CARD`. The [input sequence](../test/ereader-link.txt) drives both players through World-e and saves screenshots in a new temporary directory.
