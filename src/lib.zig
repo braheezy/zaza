@@ -58,7 +58,14 @@ pub const Options = struct {
     boot: enum { cartridge, bios } = .cartridge,
 };
 
+pub const EReader = @import("hardware/e_reader.zig");
+
 pub const Emulator = struct {
+    pub fn scanCard(self: *Emulator, raw: []const u8) !void {
+        const scanner = if (self.machine.bus.e_reader) |*s| s else return error.NoEReader;
+        try scanner.scan(raw);
+    }
+
     machine: Machine,
 
     /// Borrows both images for the lifetime of this emulator and its checkpoints.
@@ -72,6 +79,7 @@ pub const Emulator = struct {
             if (options.peripherals.get(device) orelse device.detected(rom))
                 @field(self.machine.bus, @tagName(device)) = .{};
         }
+        if (self.machine.bus.e_reader != null) EReader.calibrate(&self.machine.bus.save.storage);
         if (options.rtc_enabled orelse Rtc.detect(rom)) self.machine.bus.rtc = .{ .seconds = options.rtc_start };
     }
 

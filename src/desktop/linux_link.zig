@@ -94,6 +94,12 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             .key_press, .key_release => |key| {
                 const pressed = event == .key_press;
                 if (pressed and key.key == .escape) return false;
+                if (pressed and key.key == .f3) {
+                    keys = @splat(.{});
+                    @import("card.zig").scanLink(io, players) catch |err| std.log.warn("Cannot scan card ({s})", .{@errorName(err)});
+                    pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
+                    continue;
+                }
                 if (pressed and key.key == .f1) {
                     keys = @splat(.{});
                     Players.choose(io) catch |err| std.log.warn("Cannot switch players ({s})", .{@errorName(err)});

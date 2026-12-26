@@ -63,6 +63,7 @@ pub fn initCartridge(self: *Machine, rom: []const u8) void {
         .bus = .{
             .rom = rom,
             .matrix = MatrixMemory.detect(rom),
+            .e_reader = @import("../hardware/e_reader.zig").detect(rom),
             .save = .{ .kind = SaveMemory.Kind.detect(rom) },
         },
     };
@@ -97,6 +98,7 @@ pub fn initBios(self: *Machine, rom: []const u8, bios: *const [Bus.bios_size_byt
         .bus = .{
             .rom = rom,
             .matrix = MatrixMemory.detect(rom),
+            .e_reader = @import("../hardware/e_reader.zig").detect(rom),
             .save = .{ .kind = SaveMemory.Kind.detect(rom) },
             .bios = bios,
             .dispcnt = 0x0080,
@@ -814,6 +816,9 @@ fn advanceWideTimerPoll(self: *Machine, timer: u2, limit: usize, regs: WideTimer
 inline fn peripheralInterval(self: *const Machine) u64 {
     const bus = &self.bus;
     var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
+    if (bus.e_reader) |*scanner| if (scanner.active()) {
+        interval = @min(interval, scanner.remaining);
+    };
     if (bus.audio.capture != null) interval = @min(interval, @as(u64, Audio.sample_period) - bus.audio.sample_phase);
     return interval;
 }
@@ -831,6 +836,7 @@ inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
         if (channel.control & Dma.enable != 0 and
             (channel.trigger() == .immediate or channel.trigger() == .hblank)) return null;
     }
+    if (bus.e_reader != null) return null;
     var until_event = @min(frame_end - self.elapsed_cycles, bus.serial.cyclesUntilCompletion());
     if (bus.timers.cyclesUntilOverflow() < until_event) {
         until_event = @min(until_event, bus.timers.cyclesUntilIrqOrFifoRefill(bus.audio.clocksBeforeRefill()));

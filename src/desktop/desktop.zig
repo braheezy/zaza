@@ -769,6 +769,7 @@ const App = struct {
                 break :blk null;
             };
         }
+        app.menu.updateReader(if (app.game) |*g| g.session.machine.machine.bus.e_reader != null else false);
         app.menu.updateTilt(tilt_rom != null, app.tilt_pad != null);
         app.pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0;
         app.menu.checkWindowOptions(app.pause_unfocused, app.always_on_top);
@@ -1156,6 +1157,17 @@ const App = struct {
                 app.gyro_motion = !app.gyro_motion;
                 if (!app.gyro_motion and !app.use_motion) app.motion.stop();
                 app.menu.updateGyro(app.gyro_present, app.gyro_available, app.gyro_motion);
+            },
+            .scan_card => {
+                const raw = try @import("card.zig").choose(app.core.io) orelse return;
+                defer std.heap.page_allocator.free(raw);
+                app.game_mutex.lockUncancelable(app.core.io);
+                defer app.game_mutex.unlock(app.core.io);
+                const game = if (app.game) |*g| g else return;
+                if (game.recording != null) return error.ScanDuringRecording;
+                if (game.session.history.cursor != null) app.finishRewindLocked(game);
+                try game.session.machine.scanCard(raw);
+                game.session.history.clear();
             },
             .battle_chip_gate, .progress_chip_gate, .beast_link_gate => {
                 app.game_mutex.lockUncancelable(app.core.io);

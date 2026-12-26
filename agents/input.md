@@ -847,6 +847,19 @@ With no settings, guest messages at every level and the host's normal
 build-mode diagnostics are visible. Embedders retain their own root
 `std_options` and logging policy.
 
+## Nintendo e-Reader
+
+Open the US e-Reader cartridge (PSAE), choose **Scan Card**, and wait for **Scan Dot Code**. On macOS choose **Emulation → Accessories → Scan e-Reader Card…**. On Linux press **F3**. Pick one extracted strip at a time. For multi-strip games, wait for the next prompt and press A to start the scanner again. The firmware identifies the card and checks the data.
+
+- A raw strip contains 1,872 or 2,912 bytes. Extract the individual `.raw` files from any nested ZIPs first.
+- A bitmap must be an uncompressed 1-bit Windows BMP with one pixel per dot. Use 635 × 40 or 985 × 40 pixels, or add a two-pixel margin on all sides for 639 × 44 or 989 × 44. Photos and full card artwork need conversion first.
+- In a local link window press **F3** to send a strip to the first e-Reader. A complete transfer to a second game still needs verification.
+- In a CLI session enter `scan path/to/strip.raw` on a separate line and advance with `step`. Paths may contain spaces. Stop input recording before scanning. Save states include the current swipe.
+
+Fresh flash includes synthetic camera calibration. Loading an existing battery save replaces it. If an old save lacks calibration, try a separate fresh save and keep the original.
+
+The scanner follows [GBATEK’s register descriptions](https://rust-console.github.io/gbatek-gbaonly/#gba-cart-e-reader-io-ports) and [dot-code format](https://rust-console.github.io/gbatek-gbaonly/#gba-cart-e-reader-dotcode-format). It approximates exposure and swipe timing. The US firmware was tested with the short Aipom strip and both Air Hockey-e strips.
+
 ## Local link cable
 
 On Linux, open the game for Player 1. Choose F1 → Local Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.

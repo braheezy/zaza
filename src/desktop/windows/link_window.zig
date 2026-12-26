@@ -25,6 +25,7 @@ extern "CoreGraphics" fn CGImageCreate(usize, usize, usize, usize, usize, Ref, u
 
 const capacity = zaza.LinkCable.capacity;
 const Keys = [capacity]zaza.input.LiveKeys;
+var scan_requested = false;
 var active_keys: ?*Keys = null;
 
 // Physical macOS key codes; all layouts can be held simultaneously.
@@ -37,6 +38,7 @@ const keycodes = [capacity][10]u16{
 fn keyEvent(_: *Id, selector: Ref, event: *Id) callconv(.c) void {
     const keys = active_keys orelse return;
     const code = send(event, "keyCode", u16, .{});
+    if (code == 99 and selector == sel_registerName("keyDown:")) scan_requested = true; // F3
     for (keycodes, keys) |layout, *player| for (layout, 0..) |physical, i| {
         if (code == physical) {
             const b: zaza.input.Button = @enumFromInt(i);
@@ -100,6 +102,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: ca
 }
 
 fn play(io: std.Io, link: *Link, audio: ?*Playback) !void {
+    scan_requested = false;
     const players = link.players();
     const rows: usize = (players.len + 1) / 2;
     const rect = Rect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 960, .height = @floatFromInt(rows * 344) } };
@@ -152,6 +155,12 @@ fn play(io: std.Io, link: *Link, audio: ?*Playback) !void {
         const pool = send(objc_getClass("NSAutoreleasePool").?, "new", *Id, .{});
         defer pool.release();
         if (send(app, "runModalSession:", isize, .{session}) != -1002 or !send(panel, "isVisible", bool, .{})) break;
+        if (scan_requested) {
+            scan_requested = false;
+            keys = @splat(.{});
+            @import("../card.zig").scanLink(io, players) catch |err| std.log.warn("Cannot scan card ({s})", .{@errorName(err)});
+            deadline = std.Io.Clock.awake.now(io).nanoseconds;
+        }
         const focused = @import("../gamepad.zig").focused(panel);
         if (had_focus and !focused) keys = @splat(.{});
         had_focus = focused;

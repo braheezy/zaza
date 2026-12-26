@@ -82,7 +82,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
     }
     const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
-    const version: u8 = if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -116,6 +116,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         try transfer(writer, gate);
     }
     if (version >= 14) try transfer(writer, &bus.display_registers.affine_bias);
+    if (bus.e_reader) |*scanner| try transfer(writer, scanner);
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -138,7 +139,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 14) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 15) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -231,6 +232,11 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
             }
         }
     }
+    if (version >= 15) {
+        const scanner = if (bus.e_reader) |*s| s else return error.InvalidState;
+        try transfer(&reader, scanner);
+        if (!scanner.valid()) return error.InvalidState;
+    } else if (bus.e_reader) |*scanner| scanner.* = .{};
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
@@ -295,7 +301,7 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) @field(value.*, f.name) = 0;
             } else if (comptime !(T == Bus and
                 (std.mem.eql(u8, f.name, "rom") or std.mem.eql(u8, f.name, "bios") or
-                    std.mem.eql(u8, f.name, "gyro") or std.mem.eql(u8, f.name, "rumble") or std.mem.eql(u8, f.name, "tilt") or std.mem.eql(u8, f.name, "solar") or std.mem.eql(u8, f.name, "matrix") or std.mem.eql(u8, f.name, "rtc"))) and
+                    std.mem.eql(u8, f.name, "e_reader") or std.mem.eql(u8, f.name, "gyro") or std.mem.eql(u8, f.name, "rumble") or std.mem.eql(u8, f.name, "tilt") or std.mem.eql(u8, f.name, "solar") or std.mem.eql(u8, f.name, "matrix") or std.mem.eql(u8, f.name, "rtc"))) and
                 !(T == Audio and std.mem.eql(u8, f.name, "capture")))
             {
                 try transfer(stream, &@field(value.*, f.name));
@@ -695,4 +701,33 @@ test "public state bytes round trip, reject damage and keep the audio sink" {
     try std.testing.expect(emu.machine.bus.audio.capture == &capture);
     try emu.init(&.{ 0xfe, 0xff, 0xff, 0xea, 1, 0, 0, 0 }, .{});
     try std.testing.expectError(error.DifferentCartridge, StateCodec.init(emu).load(a, bytes));
+}
+
+test "e-Reader restores a pending scanline and keeps bank zero accessible" {
+    const a = std.testing.allocator;
+    const emu = try a.create(Emulator);
+    defer a.destroy(emu);
+    var rom = [_]u8{0} ** 256;
+    @memcpy(rom[0xac..0xb0], "PSAE");
+    try emu.init(&rom, .{});
+    const bus = &emu.machine.bus;
+    const base = 0x0e00ffb0;
+    try std.testing.expectEqual(0xff, bus.readData(u8, base));
+    bus.save.flash.bank = 1;
+    bus.writeData(u8, base, 0x78);
+    try std.testing.expectError(error.InvalidDotCode, emu.scanCard(&.{}));
+    try emu.scanCard(&(@as([1872]u8, @splat(0x55))));
+    try std.testing.expectError(error.ScannerBusy, emu.scanCard(&(@as([2912]u8, @splat(0)))));
+    try std.testing.expect(bus.e_reader.?.advance(1032));
+    const id = [_]u8{0} ** 32;
+    var encoded: std.Io.Writer.Allocating = .init(a);
+    defer encoded.deinit();
+    try encode(&encoded, id, emu);
+    const saved = bus.e_reader.?;
+    bus.e_reader = .{};
+    try decode(a, id, emu, encoded.written());
+    try std.testing.expectEqualDeep(saved, bus.e_reader.?);
+    try std.testing.expectEqual(0x82, bus.readData(u8, base + 1));
+    bus.writeData(u8, base + 1, 0);
+    try std.testing.expectEqual(0x80, bus.readData(u8, base + 1));
 }

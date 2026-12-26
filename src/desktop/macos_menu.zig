@@ -15,6 +15,7 @@ pub const Action = enum(isize) {
     audio_settings,
     retry_audio,
     preview_volume,
+    scan_card,
     battle_chip_gate,
     progress_chip_gate,
     beast_link_gate,
@@ -89,6 +90,7 @@ top_item: *Id,
 quick_item: *Id,
 interface_size_items: [InterfaceSize.percentages.len]*Id,
 icon_items: [4]*Id,
+scan_item: *Id,
 gate_item: *Id,
 progress_gate_item: *Id,
 beast_gate_item: *Id,
@@ -227,6 +229,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(rumble_item, "setEnabled:", void, .{false});
     const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     send(accessories, "setAutoenablesItems:", void, .{false});
+    const scan_item = addCommand(accessories, target, action, .scan_card, "Scan e-Reader Card…", "");
     const gate_item = addCommand(accessories, target, action, .battle_chip_gate, "BattleChip Gate…", "");
     const progress_gate_item = addCommand(accessories, target, action, .progress_chip_gate, "Progress Chip Gate…", "");
     const beast_gate_item = addCommand(accessories, target, action, .beast_link_gate, "Beast Link Gate…", "");
@@ -337,6 +340,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .recent_menu_item = recent_menu_item,
         .resume_item = resume_item,
         .auto_resume_item = auto_resume_item,
+        .scan_item = scan_item,
         .gate_item = gate_item,
         .progress_gate_item = progress_gate_item,
         .beast_gate_item = beast_gate_item,
@@ -522,6 +526,10 @@ pub fn updateGyro(menu: *@This(), present: bool, available: bool, enabled: bool)
     send(menu.gyro_item, "setState:", void, .{@as(isize, @intFromBool(available and enabled))});
 }
 
+pub fn updateReader(menu: @This(), enabled: bool) void {
+    send(menu.scan_item, "setEnabled:", void, .{enabled});
+}
+
 pub fn updateTilt(menu: @This(), available: bool, shown: bool) void {
     send(menu.tilt_item, "setHidden:", void, .{!available});
     send(menu.tilt_item, "setState:", void, .{@as(isize, @intFromBool(shown))});
@@ -644,9 +652,10 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background, card }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
+        .card => "Scan e-Reader Card",
         .background => "Choose Game Background",
         .rom => "Open ROM",
         .backup => "Restore Zaza Backup",
@@ -669,8 +678,9 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, 
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .card) "raw" else if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
+    if (kind == .card) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bmp")})});
     if (kind == .background) for ([_][:0]const u8{ "jpg", "jpeg" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     send(panel, "setAllowedContentTypes:", void, .{types});

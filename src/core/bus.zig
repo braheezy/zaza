@@ -125,6 +125,7 @@ obj_vram_revision: u64 = 0,
 // Track OAM writes while the frame runner owns the bus. Between public
 // calls the caller can also change the backing bytes directly.
 oam_latch: enum { untracked, dirty, clean } = .untracked,
+e_reader: ?@import("../hardware/e_reader.zig") = null,
 tilt: ?@import("../hardware/tilt.zig") = null,
 gyro: ?@import("../hardware/gyro.zig") = null,
 rumble: ?@import("../hardware/rumble.zig") = null,
@@ -311,13 +312,16 @@ noinline fn advanceCartridge(self: *Bus, cycles: u64) void {
     if (self.rtc) |*rtc| {
         if (rtc.advance(cycles)) self.requestInterrupt(1 << 13);
     }
+    if (self.e_reader) |*scanner| if (scanner.advance(cycles)) {
+        self.requestInterrupt(1 << 13);
+    };
     self.save.advance(cycles);
 }
 
 fn advancePeripherals(self: *Bus, cycles: u64) void {
     self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
     // Most device intervals have neither a clock nor a pending cartridge operation.
-    if (self.rtc != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
+    if (self.rtc != null or self.e_reader != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
         self.advanceCartridge(cycles);
     self.advanceTimers(cycles - self.timer_elapsed);
     self.timer_elapsed = 0;
@@ -1002,6 +1006,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
 // change its result as devices advance, so that read needs the timed bus.
 pub fn stableSaveByte(self: *const Bus, address: u32) ?u8 {
     if (!SaveMemory.containsParallel(address) or self.save.flash.pending_erase != null) return null;
+    if (self.e_reader != null and self.save.flash.bank == 1 and address & 0xffff >= 0xff80) return null;
     if (self.tilt) |tilt| if (tilt.read(address)) |byte| return byte;
     return self.save.readParallel(address);
 }
@@ -1049,8 +1054,17 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     }
     if (SaveMemory.containsParallel(address)) {
         const repeats = std.math.maxInt(T) / 0xFF;
+        if (self.e_reader) |*scanner| if (self.save.flash.bank == 1 and address & 0xffff >= 0xff80) return @as(T, scanner.read(address)) * repeats;
         if (self.tilt) |tilt| if (tilt.read(address)) |byte| return @as(T, byte) * repeats;
         return @as(T, self.save.readParallel(address)) * repeats;
+    }
+    if (self.e_reader) |*scanner| {
+        if (aligned_address >= 0xdf80000 and aligned_address < 0xdfe0000) {
+            const low = scanner.port(aligned_address);
+            if (T == u8) return @truncate(low >> @intCast((address & 1) * 8));
+            if (T == u16) return low;
+            return @as(T, scanner.port(aligned_address + 2)) << 16 | low;
+        }
     }
     if (T == u16 and self.hasEepromAt(address)) return self.save.eepromReady();
     if (aligned_address < bios_size_bytes) {
@@ -1140,12 +1154,17 @@ pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     if (SaveMemory.containsParallel(address)) {
         const shift: std.math.Log2Int(T) = @intCast((address - aligned_address) * 8);
         const byte: u8 = @truncate(value >> shift);
+        if (self.e_reader) |*scanner| if (self.save.flash.bank == 1 and address & 0xffff >= 0xff80) return scanner.write(address, byte);
         if (self.tilt) |*tilt| if (tilt.write(address, byte)) return;
         self.save.writeParallel(address, byte);
         return;
     }
     if (self.hasEepromAt(address)) return; // Commands arrive as a DMA3 bitstream.
     if (romWindow(aligned_address) != null) {
+        if (self.e_reader) |*scanner| {
+            if (address >= 0xdf80000 and address < 0xdfa0000) scanner.aux = @truncate(value);
+            if (address >= 0xdfa0000 and address < 0xdfc0000) scanner.reset = @truncate((@as(u32, value) & 0x10a) | 4);
+        }
         if (T != u8 and self.gpioRegister(aligned_address)) {
             self.flushDeferred();
             self.batch_deadline = 0;

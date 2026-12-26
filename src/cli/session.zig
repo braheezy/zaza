@@ -48,6 +48,15 @@ pub fn run(
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
     var state: State = .{ .machine = machine, .render_last = render_last };
     while (try reader.interface.takeDelimiter('\n')) |line| {
+        if (std.mem.startsWith(u8, line, "scan ")) {
+            scan(init, machine, line[5..], record_writer != null) catch |err| {
+                try replyError(&writer.interface, err);
+                continue;
+            };
+            try writer.interface.print("ok {d}\n", .{state.frame});
+            try writer.interface.flush();
+            continue;
+        }
         const command = parse(line, machine.machine.bus.rom) catch |err| {
             try replyError(&writer.interface, err);
             continue;
@@ -89,6 +98,13 @@ pub fn run(
         try file.link(init.io);
     }
     if (save) |*session| try session.flush(init.io);
+}
+
+fn scan(init: std.process.Init, machine: *zaza.Emulator, path: []const u8, recording: bool) !void {
+    if (recording) return error.ScanDuringRecording;
+    const raw = try std.Io.Dir.cwd().readFileAlloc(init.io, path, init.gpa, .limited(zaza.EReader.max_file + 1));
+    defer init.gpa.free(raw);
+    try machine.scanCard(raw);
 }
 
 pub fn replayTranscript(

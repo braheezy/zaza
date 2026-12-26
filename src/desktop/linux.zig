@@ -256,7 +256,7 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 fn allowedInReplay(command: Command) bool {
     return switch (command) {
         .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
@@ -491,6 +491,7 @@ const App = struct {
                         keys.gyro_right = pressed;
                     } else if (pressed) switch (physical) {
                         .f1 => cmd = .menu,
+                        .f3 => cmd = .scan_card,
                         .f2 => session.speed = session.speed.cycleFastForward(),
                         .f4 => session.speed = if (session.speed == .half) .normal else .half,
                         .f11 => cmd = .report,
@@ -958,6 +959,14 @@ const App = struct {
                 try app.capture.screenshot(io, selected, if (app.viewer) |viewer| viewer.machine else app.session.machine, options, samples);
             },
             .toggle_pause => app.paused = !app.paused,
+            .scan_card => {
+                if (app.viewer != null or app.session.machine.machine.bus.e_reader == null) return false;
+                if (app.capture.recording != null) return error.ScanDuringRecording;
+                const raw = try @import("card.zig").choose(io) orelse return false;
+                defer a.free(raw);
+                try app.session.machine.scanCard(raw);
+                app.session.history.clear();
+            },
             .save_state => {
                 if (app.slot != 0) {
                     app.session.states.refresh(io);

@@ -299,6 +299,8 @@ The original Gate works in single-player Operation Battle. Verified headlessly w
 
 The emulator shall accept user-provided e-Reader card images and raw dot-code files, emulate scanning one or more cards in sequence, and allow the emulated e-Reader to exchange data with compatible GBA games over an emulated Game Link Cable.
 
+The US cartridge accepts short and long raw strips and monochrome dot-code bitmaps. Local link sessions can feed a strip to the reader. Verification of a full transfer to a compatible game remains open. [Scanning instructions](./input.md#nintendo-e-reader)
+
 - [x] **REQ-052 — ROM patching**
 
 The emulator shall support common patch formats, including IPS, UPS, and BPS, without requiring modification of the original ROM.
@@ -489,11 +491,7 @@ Application and per-game preferences shall persist across sessions using a docum
 
 Desktop settings are saved to a user-level INI with global defaults and per-ROM overrides. [File location and format](./input.md#portable-desktop-settings)
 
-## 10. Profiling and Automation
-
-- [ ] **REQ-093 — Profiling**
-
-The emulator shall expose CPU hot paths, emulated instruction counts, performance bottlenecks, GPU workloads, and frame-time measurements.
+## 10. Headless execution and automation
 
 - [x] **REQ-094 — Headless execution**
 
