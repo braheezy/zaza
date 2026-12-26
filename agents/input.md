@@ -886,6 +886,8 @@ The scanner follows [GBATEK’s register descriptions](https://rust-console.gith
 
 ## Headless link sessions
 
+For two separate processes, see [direct peer play](./netplay.md).
+
 Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process, with a shared cable clock. Each player starts with fresh battery memory unless you pass `--save` before `link`, which loads and persists Player 1 only.
 
 Send one command per line on standard input. The separator in a step is a literal pipe. Provide one button group per player. For example, these commands hold Start on Player 1 and A on Player 2 for three frames, then release both and capture the two screens.

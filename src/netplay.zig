@@ -1,0 +1,72 @@
+//! Two peers run identical local link sessions. Only local input crosses
+//! the wire, plus configuration and display fingerprints.
+const std = @import("std");
+const Io = std.Io;
+const Buttons = @import("libzaza").input.Buttons;
+const Peer = @This();
+const Digest = [32]u8;
+
+io: Io,
+stream: Io.net.Stream,
+host: bool,
+
+pub const Endpoint = struct {
+    host: bool,
+    address: Io.net.IpAddress,
+
+    pub fn parse(role: []const u8, ip: []const u8, port: []const u8) !Endpoint {
+        const host = if (std.mem.eql(u8, role, "host")) true else if (std.mem.eql(u8, role, "join")) false else return error.InvalidRole;
+        const number = try std.fmt.parseInt(u16, port, 10);
+        if (!host and number == 0) return error.InvalidPort;
+        return .{ .host = host, .address = try Io.net.IpAddress.parseIp4(ip, number) };
+    }
+};
+
+pub fn open(io: Io, endpoint: Endpoint, fingerprint: Digest) !Peer {
+    const stream = if (endpoint.host) accept: {
+        var server = try endpoint.address.listen(io, .{ .reuse_address = true });
+        defer server.deinit(io);
+        std.debug.print("Netplay listening on {f}\n", .{server.socket.address});
+        break :accept try server.accept(io);
+    } else try endpoint.address.connect(io, .{ .mode = .stream });
+    const peer: Peer = .{ .io = io, .stream = stream, .host = endpoint.host };
+    errdefer peer.close();
+    const hello = "ZAZALNK\x01".* ++ fingerprint;
+    const remote = try peer.exchange(hello.len, hello);
+    if (!std.mem.eql(u8, &hello, &remote)) return error.NetplayConfigMismatch;
+    return peer;
+}
+
+pub fn close(self: Peer) void {
+    self.stream.close(self.io);
+}
+
+// Each phase exchanges exactly one fixed-size record in each direction.
+// Never read ahead into the next phase when discarding the temporary reader.
+fn exchange(self: Peer, comptime size: usize, message: [size]u8) ![size]u8 {
+    var out: [size]u8 = undefined;
+    var writer = self.stream.writer(self.io, &out);
+    try writer.interface.writeAll(&message);
+    try writer.interface.flush();
+    var in: [size]u8 = undefined;
+    var reader = self.stream.reader(self.io, &in);
+    var remote: [size]u8 = undefined;
+    try reader.interface.readSliceAll(&remote);
+    return remote;
+}
+
+pub fn inputs(self: Peer, frame: u64, count: u32, local: Buttons) ![2]Buttons {
+    var packet: [14]u8 = undefined;
+    std.mem.writeInt(u64, packet[0..8], frame, .little);
+    std.mem.writeInt(u32, packet[8..12], count, .little);
+    std.mem.writeInt(u16, packet[12..14], local, .little);
+    const remote = try self.exchange(packet.len, packet);
+    if (!std.mem.eql(u8, packet[0..12], remote[0..12])) return error.NetplayStepMismatch;
+    const keys = std.math.cast(Buttons, std.mem.readInt(u16, remote[12..14], .little)) orelse return error.InvalidButtons;
+    return if (self.host) .{ local, keys } else .{ keys, local };
+}
+
+pub fn verify(self: Peer, digest: Digest) !void {
+    const remote = try self.exchange(digest.len, digest);
+    if (!std.mem.eql(u8, &digest, &remote)) return error.NetplayScreenMismatch;
+}

@@ -408,6 +408,8 @@ The macOS player connects two to four local instances with independent controls 
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.
 
+The [direct peer prototype and roadmap](./netplay.md) cover two headless cable players. Real-time input scheduling, disconnect recovery and desktop integration remain open.
+
 - [ ] **REQ-070 — Wireless Adapter**
 
 The emulator shall support the GBA Wireless Adapter and games that depend on its communication behavior.

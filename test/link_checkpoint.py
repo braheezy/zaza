@@ -74,7 +74,8 @@ def check(cli, root, count, mode):
         assert first == repeat and first != other, (mode, count, i)
 
 
-for stations in range(2, 5):
-    for mode in ("normal8", "normal32", "multi"):
-        with tempfile.TemporaryDirectory() as folder:
-            check(Path(sys.argv[1]).resolve(), Path(folder), stations, mode)
+if __name__ == "__main__":
+    for stations in range(2, 5):
+        for mode in ("normal8", "normal32", "multi"):
+            with tempfile.TemporaryDirectory() as folder:
+                check(Path(sys.argv[1]).resolve(), Path(folder), stations, mode)
