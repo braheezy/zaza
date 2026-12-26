@@ -245,6 +245,30 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     machine.* = next.*;
 }
 
+/// Canonical cable state for two peers with matching immutable images.
+/// Standalone state files omit the live serial ports and cable timeline.
+pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
+    if (cable.count != 2 or cable.wireless != null) return error.InvalidCable;
+    var data: std.Io.Writer.Allocating = .init(allocator);
+    defer data.deinit();
+    const writer = &data.writer;
+    try transfer(writer, &cable.target);
+    try transfer(writer, &cable.clocks);
+    try transfer(writer, &cable.transfer);
+    for (cable.players[0..2]) |player| {
+        const bus = &player.machine.bus;
+        try transferMachine(writer, &player.machine);
+        try transfer(writer, &bus.serial.link);
+        try transfer(writer, &bus.display_registers.affine_bias);
+        inline for (.{ "rtc", "solar", "tilt", "rumble", "gyro", "e_reader" }) |name| {
+            try transfer(writer, &@field(bus, name));
+        }
+    }
+    var digest: [32]u8 = undefined;
+    Hash.hash(data.written(), &digest, .{});
+    return digest;
+}
+
 fn transferMachine(stream: anytype, machine: *Machine) !void {
     try transfer(stream, machine);
     try transferMapper(stream, machine);

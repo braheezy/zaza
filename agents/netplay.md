@@ -57,14 +57,14 @@ roughly five seconds without frame progress shuts down the stream and
 returns `NetplayTimeout`. A closed connection returns `NetplayDisconnected`.
 Initial connection, hello and manual steps can still wait indefinitely.
 
-## Boundaries and protocol v2
+## Boundaries and protocol v3
 
 - The CLI owns local files and commands. The peer module owns TCP and wire
   validation. The existing LinkCable scheduler owns transfer timing and IRQs.
   All serial traffic stays within the local simulation, even for games that
   transfer many words per frame.
 - Both peers send before reading in each phase. The hello is seven ASCII
-  bytes `ZAZALNK`, version byte 2 and a 32-byte BLAKE3 fingerprint of the two
+  bytes `ZAZALNK`, version byte 3 and a 32-byte BLAKE3 fingerprint of the two
   ordered transcript header digests. This covers ROM, BIOS, boot, initial
   save type and contents, and active RTC epoch. No ROM or save data is sent.
 - A step carries little-endian start frame (u64), duration (u32) and local
@@ -74,24 +74,37 @@ Initial connection, hello and manual steps can still wait indefinitely.
   A mismatch or stream failure ends the run.
 - Timed runs use the same 14-byte negotiation record with bit 15 set in the
   button field and delay in the low byte. Peers must agree on mode, delay,
-  start and count. Each 42-byte record carries the absolute application
-  frame (u64), local buttons (u16) and a 32-byte screen digest. The digest
-  covers both screens just before sampling at ticks 60, 120 and subsequent
-  multiples of 60. Other ticks carry zeros. A final digest exchange after
-  the last delayed input checks the end of the run.
+  start and count. Each 10-byte input record carries the absolute application
+  frame (u64) and local buttons (u16). Version 3 requires both peers to upgrade.
+- Timed play starts by comparing 32-byte BLAKE3 digests of both machines and
+  the cable. A mismatch stops the run before either player advances. The
+  [state codec](../src/state/codec.zig) encodes CPU, RAM, display, audio,
+  cartridge hardware, serial port state, pending transfer and cable clocks
+  without host pointers or struct padding.
+- Every 60 emulated frames and at the end of a shorter interval, both peers
+  wait for a digest comparison. This synchronization point can add network
+  delay. The digest covers the state, absolute frame and all applied input
+  pairs since the last check. Queued future inputs stay outside the replay.
+- On disagreement, [recovery](../src/netplay/recovery.zig) restores each
+  peer's last agreed local checkpoint and replays the recorded input pairs
+  once. A matching second digest allows play to resume. Otherwise both
+  restore the checkpoint and exit with `NetplayRecoveryFailed`. This handles
+  transient divergence while connected. It cannot repair conflicting input
+  histories or resume a broken connection. No checkpoint crosses the network.
 - Run `python3 -B test/netplay.py zig-out/bin/zaza-cli` to compare independent
   peers with a local cable in all three serial modes. Timed multiplayer tests
   cover delays of 0, 3 and 8 frames, mismatched delay, burst delivery,
-  disconnect and timeout.
+  recovery, conflicting digests, disconnect and timeout. Run
+  `zig build test -Dtest-filter="netplay recovery"` to exercise invisible
+  RAM and clock drift, replay and rollback after conflicting input.
 
 ## Roadmap
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
    before choosing a desktop default. Extend cancellation to setup and
    manual commands, and support user-initiated cancellation during play.
-2. Add deterministic state checks covering CPU, memory, peripherals and cable
-   state. Retain local checkpoints and agreed input history. Test resuming from
-   the last common checkpoint, replay and clean abort if agreement fails.
+2. Design reconnect negotiation with session identity and a bounded window
+   of agreed checkpoints. Test resuming when one peer missed the final check.
 3. Add desktop Host and Join to the link window, assign one local controller
    and display per peer, and show connection health. Coordinate pause and
    reset. Keep saves isolated until ownership and commit rules are defined.

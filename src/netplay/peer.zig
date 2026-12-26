@@ -1,5 +1,5 @@
 //! Two peers run identical local link sessions. Only local input crosses
-//! the wire, plus configuration and display fingerprints.
+//! the wire, plus configuration and state fingerprints.
 const std = @import("std");
 const Io = std.Io;
 const Buttons = @import("libzaza").input.Buttons;
@@ -31,7 +31,7 @@ pub fn open(io: Io, endpoint: Endpoint, fingerprint: Digest) !Peer {
     } else try endpoint.address.connect(io, .{ .mode = .stream });
     const peer: Peer = .{ .io = io, .stream = stream, .host = endpoint.host };
     errdefer peer.close();
-    const hello = "ZAZALNK\x02".* ++ fingerprint;
+    const hello = "ZAZALNK\x03".* ++ fingerprint;
     const remote = try peer.exchange(hello.len, hello);
     if (!std.mem.eql(u8, &hello, &remote)) return error.NetplayConfigMismatch;
     return peer;
@@ -90,7 +90,11 @@ fn begin(self: Peer, frame: u64, count: u32, mode: u16) !u16 {
     return other;
 }
 
-pub fn verify(self: Peer, digest: Digest) !void {
+pub fn agrees(self: Peer, digest: Digest) !bool {
     const remote = try self.exchange(digest.len, digest);
-    if (!std.mem.eql(u8, &digest, &remote)) return error.NetplayScreenMismatch;
+    return std.mem.eql(u8, &digest, &remote);
+}
+
+pub fn verify(self: Peer, digest: Digest) !void {
+    if (!try self.agrees(digest)) return error.NetplayScreenMismatch;
 }

@@ -11,3 +11,5 @@ Run the smallest set of tests that covers the changed behavior through its norma
 If using zaza on the command line and you need more functionality, flag it as a feature idea.
 
 After project edits, suggest a short commit message. Identify the next meaningful chunk of work.
+
+When a change primarily touches one subsystem, prefix the suggested commit message with that subsystem using `<system>: <message>`, for example `netplay: Recover from state divergence`.

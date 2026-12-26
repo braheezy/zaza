@@ -91,30 +91,42 @@ def simulated_peer(root, paths, behavior):
 
                 guest.stdin.write("play 10 2\nscreen 1 jitter.bmp\nquit\n")
                 guest.stdin.flush()
-                for size in (40, 14):
+                for size in (40, 14, 32):
                     data = receive(size)
                     assert len(data) == size
                     conn.sendall(data)
-                if behavior == "jitter":
+                if behavior in ("jitter", "recover", "diverge"):
                     for i in range(5):
                         # Wait for two inputs before replying. A per-frame
                         # request/response implementation would deadlock here.
-                        pair = receive(84)
-                        assert len(pair) == 84
+                        pair = receive(20)
+                        assert len(pair) == 20
                         time.sleep([0.004, 0.011, 0.045, 0.002, 0.008][i])
                         conn.sendall(pair)
-                    conn.sendall(receive(32))
+                    original = receive(32)
+                    if behavior == "jitter":
+                        conn.sendall(original)
+                    else:
+                        different = bytearray(original)
+                        different[0] ^= 1
+                        conn.sendall(different)
+                        replay = receive(32)
+                        assert replay == original
+                        conn.sendall(replay if behavior == "recover" else different)
                 elif behavior == "disconnect":
                     conn.shutdown(socket.SHUT_RDWR)
                 _, err = guest.communicate(timeout=9)
-                if behavior == "jitter":
+                if behavior in ("jitter", "recover"):
+                    if behavior == "recover":
+                        assert "Netplay recovered at frame 12" in err, err
                     assert guest.returncode == 0, err
                     subprocess.run([cli, "link", *paths], cwd=root, check=True, timeout=10,
                                    input="step 12 none | none\nscreen 1 idle.bmp\nquit\n",
                                    text=True, capture_output=True)
                     assert (root / "idle.bmp").read_bytes() == (root / "jitter.bmp").read_bytes()
                 else:
-                    reason = "NetplayTimeout" if behavior == "stall" else "NetplayDisconnected"
+                    reason = {"stall": "NetplayTimeout", "disconnect": "NetplayDisconnected",
+                              "diverge": "NetplayRecoveryFailed"}[behavior]
                     assert guest.returncode and reason in err, err
         finally:
             if guest.poll() is None:
@@ -141,5 +153,6 @@ for mode in ("normal8", "normal32", "multi"):
             peers(root, paths, ["play 4 0\n", "play 4 1\n"], "Step")
             for delay in (0, 3, 8):
                 timed(root, paths, delay)
-            for behavior in ("jitter", "disconnect", "stall"):
-                simulated_peer(root, paths, behavior)
+            for behavior in ("jitter", "recover", "diverge", "disconnect", "stall"):
+                with tempfile.TemporaryDirectory(dir=root) as session:
+                    simulated_peer(Path(session), paths, behavior)

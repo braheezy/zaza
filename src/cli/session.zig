@@ -504,29 +504,7 @@ fn parse(line: []const u8, rom: []const u8) !Command {
     return error.UnknownCommand;
 }
 
-// The players stay allocated for the session. Copying the cable preserves
-// its scheduler and any pending transfer, but only pointers to the players.
-const LinkSlot = struct {
-    cable: zaza.LinkCable,
-    players: []zaza.Emulator.Checkpoint,
-    frame: u64,
-
-    fn capture(self: *LinkSlot, cable: *const zaza.LinkCable, frame: u64) void {
-        self.cable = cable.*;
-        self.frame = frame;
-        for (cable.players[0..cable.count], self.players) |player, *saved| {
-            player.checkpoint(saved);
-        }
-    }
-
-    fn restore(self: *const LinkSlot, cable: *zaza.LinkCable) u64 {
-        cable.* = self.cable;
-        for (cable.players[0..cable.count], self.players) |player, *saved| {
-            player.restore(saved);
-        }
-        return self.frame;
-    }
-};
+const LinkSlot = @import("../netplay/recovery.zig").LinkSlot;
 
 // Each station has independent cartridge state. Only the parent uses --save.
 pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [:0]const u8, endpoint: ?Peer.Endpoint) !void {
@@ -596,7 +574,7 @@ pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [
                 defer init.gpa.free(changes);
                 if (changes.len > 0 and changes[changes.len - 1].frame >= play.frames) return error.InputFrameOutsideReplay;
                 var game: LinkedGame = .{ .cable = &cable, .changes = changes };
-                try scheduler.play(connection, frame, play.frames, play.delay, &game);
+                try scheduler.play(init.gpa, connection, frame, play.frames, play.delay, &game);
                 frame += @as(u64, play.frames) + play.delay;
             },
             .step => |step| {

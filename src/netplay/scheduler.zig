@@ -5,17 +5,16 @@ const Io = std.Io;
 const zaza = @import("libzaza");
 const Peer = @import("peer.zig");
 const Buttons = zaza.input.Buttons;
-const Digest = [32]u8;
-const Packet = [42]u8;
+const Recovery = @import("recovery.zig");
+const Packet = [10]u8;
 pub const max_delay = 8;
 const window = max_delay + 1;
 const Queue = Io.Queue(Packet);
 const period = zaza.cycles_per_frame * std.time.ns_per_s / (1 << 24);
 
 fn readAhead(peer: Peer, queue: *Queue, count: u32) void {
-    defer queue.close(peer.io);
     for (0..count) |_| {
-        const packet = peer.receive(42) catch return;
+        const packet = peer.receive(@sizeOf(Packet)) catch return queue.close(peer.io);
         queue.putOne(peer.io, packet) catch return;
     }
 }
@@ -42,12 +41,12 @@ const Watch = struct {
     }
 };
 
-pub fn play(peer: Peer, start: u64, count: u32, delay: u8, game: anytype) !void {
+pub fn play(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype) !void {
     if (count == 0 or delay > max_delay) return error.InvalidNetplayRange;
     var watch: Watch = .{};
     var timer = try peer.io.concurrent(Watch.monitor, .{ &watch, peer });
     defer timer.cancel(peer.io);
-    run(peer, start, count, delay, game, &watch) catch |err| {
+    run(allocator, peer, start, count, delay, game, &watch) catch |err| {
         if (watch.expired.load(.acquire)) return error.NetplayTimeout;
         return switch (err) {
             error.EndOfStream, error.ReadFailed, error.WriteFailed, error.Closed => error.NetplayDisconnected,
@@ -56,38 +55,48 @@ pub fn play(peer: Peer, start: u64, count: u32, delay: u8, game: anytype) !void 
     };
 }
 
-fn run(peer: Peer, start: u64, count: u32, delay: u8, game: anytype, watch: *Watch) !void {
+fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype, watch: *Watch) !void {
     try peer.beginPlay(start, count, delay);
     var storage: [window]Packet = undefined;
     var queue = Queue.init(&storage);
-    var receiver = try peer.io.concurrent(readAhead, .{ peer, &queue, count });
-    defer receiver.cancel(peer.io);
+    var recovery = try Recovery.init(allocator, game.cable, start, peer);
+    defer recovery.deinit();
     var history: [window]Packet = undefined;
     var deadline = Io.Clock.awake.now(peer.io).nanoseconds;
-    for (0..@as(u64, count) + delay) |tick| {
-        if (tick < count) {
-            const packet = &history[tick % window];
-            std.mem.writeInt(u64, packet[0..8], start + tick + delay, .little);
-            std.mem.writeInt(u16, packet[8..10], game.sample(@intCast(tick)), .little);
-            // Compare the same past screen on both sides without a barrier.
-            packet[10..42].* = if (tick != 0 and tick % 60 == 0) try game.digest() else @splat(0);
-            try peer.send(packet.len, packet.*);
+    const total = @as(usize, count) + delay;
+    var first: usize = 0;
+    while (first < total) {
+        const end = @min(first + Recovery.interval, total);
+        // Pause the reader at the digest boundary. The queue retains up to
+        // delay future inputs across intervals, including during a replay.
+        const incoming = @min(end, count) - @min(first, count);
+        var receiver = try peer.io.concurrent(readAhead, .{ peer, &queue, @as(u32, @intCast(incoming)) });
+        defer receiver.cancel(peer.io);
+        for (first..end) |tick| {
+            if (tick < count) {
+                const packet = &history[tick % window];
+                std.mem.writeInt(u64, packet[0..8], start + tick + delay, .little);
+                std.mem.writeInt(u16, packet[8..10], game.sample(@intCast(tick)), .little);
+                try peer.send(packet.len, packet.*);
+            }
+            var keys: [2]Buttons = .{ 0, 0 };
+            if (tick >= delay) {
+                const local = history[(tick - delay) % window];
+                const remote = try queue.getOne(peer.io);
+                if (!std.mem.eql(u8, local[0..8], remote[0..8])) return error.NetplayFrameMismatch;
+                const buttons = std.math.cast(Buttons, std.mem.readInt(u16, remote[8..10], .little)) orelse return error.InvalidButtons;
+                keys = peer.order(@intCast(std.mem.readInt(u16, local[8..10], .little)), buttons);
+            }
+            try game.advance(keys);
+            recovery.record(keys);
+            watch.progress.store(tick + 1, .monotonic);
+            const now = Io.Clock.awake.now(peer.io).nanoseconds;
+            // Rebase after stalls instead of racing through missed deadlines.
+            deadline = @max(deadline + period, now);
+            if (deadline > now) try peer.io.sleep(.fromNanoseconds(deadline - now), .awake);
         }
-        var keys: [2]Buttons = .{ 0, 0 };
-        if (tick >= delay) {
-            const local = history[(tick - delay) % window];
-            const remote = try queue.getOne(peer.io);
-            if (!std.mem.eql(u8, local[0..8], remote[0..8])) return error.NetplayFrameMismatch;
-            if (!std.mem.eql(u8, local[10..], remote[10..])) return error.NetplayScreenMismatch;
-            const buttons = std.math.cast(Buttons, std.mem.readInt(u16, remote[8..10], .little)) orelse return error.InvalidButtons;
-            keys = peer.order(@intCast(std.mem.readInt(u16, local[8..10], .little)), buttons);
-        }
-        try game.advance(keys);
-        watch.progress.store(tick + 1, .monotonic);
-        const now = Io.Clock.awake.now(peer.io).nanoseconds;
-        // Rebase after stalls instead of racing through missed deadlines.
-        deadline = @max(deadline + period, now);
-        if (deadline > now) try peer.io.sleep(.fromNanoseconds(deadline - now), .awake);
+        receiver.await(peer.io);
+        try recovery.confirm(game.cable, peer);
+        first = end;
     }
-    try peer.verify(try game.digest());
 }
