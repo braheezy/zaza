@@ -89,6 +89,57 @@ quit
     assert replay.stdout == "ok 4\n", replay.stdout
 
 
+def check_until_poll(cli, root, extra):
+    # Cartridge entry starts on line 126. Wait until line zero of the next
+    # frame, read KEYINPUT once, and use the result as the backdrop color.
+    words = [
+        0xE3A00404,  # MOV r0, #0x04000000
+        0xE1D010B6,  # LDRH r1, [r0, #6] (VCOUNT)
+        0xE3510000,  # CMP r1, #0
+        0x1AFFFFFC,  # BNE back to VCOUNT
+        0xE2800E13,  # ADD r0, r0, #0x130
+        0xE1D010B0,  # LDRH r1, [r0]
+        0xE3A00405, 0xE1C010B0,  # backdrop = r1
+        0xEAFFFFFE,
+    ]
+    (root / "wait.gba").write_bytes(struct.pack("<9I", *words))
+    commands = """run-until unknown 1
+run-until input-polled 0
+run-until input-polled 3 A A
+checkpoint
+run-until input-polled 10 Right A
+polls
+screen early.bmp
+run-until input-polled 3
+polls
+restore
+run-until input-polled 1
+run-until input-polled 1 Right A
+polls
+screen boundary.bmp
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "wait.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert run.stdout.splitlines() == [
+        "error UnknownEvent", "error InvalidFrameCount", "error DuplicateButton",
+        "ok 0", "ok 2 elapsed=2 reason=input-polled", "ok 2 lag=1 polls=01",
+        "ok 2", "ok 5 elapsed=3 reason=limit", "ok 5 lag=4 polls=000",
+        "ok 0", "ok 1 elapsed=1 reason=limit", "ok 2 elapsed=1 reason=input-polled",
+        "ok 2 lag=1 polls=1", "ok 2",
+    ], run.stdout
+    assert (root / "wait.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint", "step 2 Right A", "step 3 none", "restore", "step 1 none", "step 1 Right A",
+    ]
+    subprocess.run(
+        [cli, "replay-session", "wait.gba", "wait.txt", "replay.bmp"],
+        cwd=root, capture_output=True, timeout=15, check=True,
+    )
+    assert (root / "early.bmp").read_bytes() == (root / "boundary.bmp").read_bytes() == (root / "replay.bmp").read_bytes()
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -98,5 +149,6 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / "stop.gba").write_bytes(stop_rom())
         extra = [] if mode == "full" else ["--render=last"]
         check_polls(cli, root, extra)
+        check_until_poll(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

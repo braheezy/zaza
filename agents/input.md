@@ -678,6 +678,7 @@ rendering so the game can resume partway through the screen.
 | `step 60 none` | Advance 60 frames with all buttons released. |
 | `step 1 cheat-button none` | Hold only the cheat-device button for this frame. Recorded steps can also combine it with GBA buttons. |
 | `step 4 Right A` | Hold exactly Right and A for four frames. |
+| `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
@@ -707,6 +708,22 @@ during animations and still ignore a button press.
 `restore` rolls back that count and clears the step history. Before the first
 step and immediately after a restore, the reply shows `polls=-`. Queries
 leave the history intact and are omitted from recordings.
+
+### Waiting for an input poll
+
+Send `run-until input-polled <limit> [buttons]` with a positive frame limit.
+Omit the buttons to release all keys or use the same button names as `step`.
+Each request advances at least one input sample. It stops at the end of the
+first sample that reads KEYINPUT, even if that sample is the last one allowed.
+
+For example, starting from frame 20, `run-until input-polled 60 Right` might
+return `ok 23 elapsed=3 reason=input-polled`. A subsequent `polls` would show
+`polls=001`. If no poll occurs, the reply is `ok 80 elapsed=60 reason=limit`
+for the same starting frame. Samples spent in STOP count toward the limit.
+
+The session draws every frame during the wait, even with `--render=last`, so
+`screen` can capture the exact stopping frame. Recordings store the actual
+duration and buttons as a regular `step`, such as `step 3 Right`.
 
 ### Recording and replaying a session
 
