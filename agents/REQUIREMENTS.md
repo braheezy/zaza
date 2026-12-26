@@ -734,9 +734,11 @@ Authors and agents shall be able to apply input until a selected event occurs or
 
 [Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling, [screen changes and visual stability](./input.md#waiting-for-the-screen-to-change-or-settle), and [changes in work RAM](./input.md#reading-and-watching-work-ram). The [CLI test](../test/session_cli.py) verifies stop reasons, elapsed frames and replay in both rendering modes.
 
-- [ ] **REQ-146 — Persistent checkpoints and branches**
+- [x] **REQ-146 — Persistent checkpoints and branches**
 
 Authors and agents shall be able to name checkpoints, revisit earlier decisions and resume alternative input histories across sessions without losing other branches.
+
+[Headless sessions](./input.md#named-checkpoints-and-branches) can save, list, restore and drop named checkpoints. The [CLI test](../test/session_cli.py) resumes a recorded session, compares two branches at the same frame and verifies the continued recording.
 
 - [ ] **REQ-147 — Batched exploration**
 

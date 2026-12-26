@@ -280,6 +280,75 @@ quit
     ]
 
 
+def check_branches(cli, root, extra):
+    def session(commands, *args):
+        return subprocess.run(
+            [cli, "session", "wait.gba", *extra, *args], cwd=root, input=commands,
+            text=True, capture_output=True, timeout=15, check=True,
+        ).stdout.splitlines()
+
+    first = session("""checkpoints
+checkpoint
+checkpoint start
+step 2 Right A
+checkpoint right
+restore start
+step 2 none
+checkpoint idle
+step 1 none
+checkpoints
+quit
+""", "--record", "branches.txt")
+    assert first == [
+        "ok 0 count=0", "ok 0", "ok 0", "ok 2", "ok 2", "ok 0", "ok 2", "ok 2",
+        "ok 3", "ok 3 count=4 -=0 start=0 right=2 idle=2",
+    ], first
+    original = (root / "branches.txt").read_bytes()
+    second = session("""polls
+checkpoints
+restore right
+memory 03000000
+polls
+memory-search start
+restore idle
+memory-search increased
+checkpoint bad name
+restore missing
+drop start
+restore start
+checkpoint idle
+restore
+checkpoint idle
+checkpoints
+restore right
+step 2 none
+quit
+""", "--resume", "branches.txt", "--record", "continued.txt")
+    assert second == [
+        "ok 3 lag=2 polls=-", "ok 3 count=4 -=0 start=0 right=2 idle=2",
+        "ok 2", "ok 2 data=ee", "ok 2 lag=1 polls=-", "ok 2 count=294912", "ok 2",
+        "ok 2 count=2 0x02000002=238->255 0x03000000=238->255",
+        "error InvalidCheckpointName", "error NoCheckpoint", "ok 2", "error NoCheckpoint",
+        "ok 2", "ok 0", "ok 0", "ok 0 count=3 -=0 right=2 idle=0", "ok 2", "ok 4",
+    ], second
+    assert (root / "branches.txt").read_bytes() == original
+    assert session("checkpoints\nrestore idle\nrestore right\n", "--resume", "continued.txt") == [
+        "ok 4 count=3 -=0 right=2 idle=0", "ok 0", "ok 2",
+    ]
+    replay = subprocess.run(
+        [cli, "replay-session", "wait.gba", "continued.txt"], cwd=root,
+        text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert replay.stdout == "ok 4\n", replay.stdout
+    (root / "broken.txt").write_bytes(original.replace(b"end 3 ", b"end 9 "))
+    failed = subprocess.run(
+        [cli, "session", "wait.gba", "--resume", "broken.txt", "--record", "invalid.txt"],
+        cwd=root, input="step 1 none\n", text=True, capture_output=True, timeout=15,
+    )
+    assert failed.returncode and "TranscriptResultMismatch" in failed.stderr, failed
+    assert not failed.stdout and not (root / "invalid.txt").exists()
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -294,5 +363,6 @@ with tempfile.TemporaryDirectory() as tmp:
         check_screen_waits(cli, root, extra)
         check_memory(cli, root, extra)
         check_memory_search(cli, root, extra)
+        check_branches(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

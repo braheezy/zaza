@@ -687,12 +687,14 @@ rendering so the game can resume partway through the screen.
 | `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
-| `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
-| `restore` | Return to the remembered frame. The checkpoint remains available until replaced or the session exits. |
+| `checkpoint [name]` | Save the machine, frame and lag count. Reusing a name replaces that checkpoint. |
+| `restore [name]` | Return to a checkpoint, keeping every saved branch available. |
+| `checkpoints` | List checkpoint names and frame numbers without advancing. |
+| `drop [name]` | Free a checkpoint without changing the active game. |
 | `quit` or end of input | Flush any configured cartridge save and exit. |
 
-Step, screen, checkpoint, and restore reply on stdout with `ok <current frame>`.
-Restoring before the first checkpoint returns `error NoCheckpoint` and leaves the game running.
+Step, screen, checkpoint, restore and drop reply on stdout with `ok <current frame>`.
+Restoring or dropping a missing checkpoint returns `error NoCheckpoint` and leaves the game running.
 Invalid commands and capture errors reply with `error <reason>`; the session
 stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
 
@@ -806,6 +808,47 @@ Searches stay in the current session across checkpoint restores. They leave
 emulation, polling history and recordings unchanged. Use `memory` to read a
 live value or `run-until memory-changed` to watch a discovered address.
 
+### Named checkpoints and branches
+
+Save a decision point and each outcome you want to revisit. For example,
+send these commands to a session started with `--record routes.txt`.
+
+```text
+checkpoint fork
+step 20 Right
+checkpoint east
+restore fork
+step 20 Left
+checkpoint west
+checkpoints
+restore east
+quit
+```
+
+The list replies `ok 20 count=3 fork=0 east=20 west=20` when starting at
+frame zero. Names are case-sensitive and accept ASCII letters, digits,
+dots, underscores and hyphens. A single `-` in the list denotes the unnamed
+slot. Omit the name to use that slot. Each slot holds a machine snapshot
+in memory. Use `drop west` to release one. Restoring a slot discards any
+unsaved progress since the last checkpoint and keeps RAM search results.
+
+To continue in a new process, use the same starting ROM, BIOS, boot mode
+and initial battery data as the original recording.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --resume routes.txt --record continued.txt
+```
+
+Zaza replays the headless transcript and checks the final frame and screen
+digest before accepting commands. Startup time depends on the full recorded
+history. Send `checkpoints` to see the restored slots and `restore west` to
+continue the other route. The lag count resumes with the active branch.
+The last-step polling history and RAM search start empty.
+
+The optional new recording includes the original commands and the continuation.
+The source transcript stays unchanged. Without a recording, new checkpoints
+last until exit. Desktop recordings and replay ZIPs cannot be resumed this way.
+
 ### Recording and replaying a session
 
 Add `--record` after the ROM to save the session's execution commands to a new
@@ -819,7 +862,7 @@ zig-out/bin/zaza-cli replay-session game.gba attempt.zaza-session final.png
 ```
 
 The transcript is published on `quit` or end of input and requires a fresh
-path. It contains successful `step`, `checkpoint`, and `restore` commands in
+path. It includes successful `step`, `checkpoint`, `restore` and `drop` commands in
 order. `screen` commands and their output paths are omitted. Replay prints one
 `ok <current frame>` after verification. Omit the image path to verify without
 writing an image.

@@ -18,15 +18,33 @@ pub fn run(
     options: cartridge.Options,
     path: []const u8,
     record_path: ?[]const u8,
+    resume_path: ?[]const u8,
     render_last: bool,
 ) !void {
     const arena = init.arena.allocator();
     const machine = try arena.create(zaza.Emulator);
     const rom = try cartridge.loadRom(init.io, arena, path);
-    const emulator_options = try options.emulatorOptions(init.io, arena);
+    var emulator_options = try options.emulatorOptions(init.io, arena);
+    const source = if (resume_path) |input_path| try std.Io.Dir.cwd().openFile(init.io, input_path, .{}) else null;
+    defer if (source) |file| file.close(init.io);
+    var source_buffer: [4096]u8 = undefined;
+    var source_reader: std.Io.File.Reader = undefined;
+    const start_header = if (source) |file| header: {
+        source_reader = file.reader(init.io, &source_buffer);
+        const reader = &source_reader.interface;
+        const version = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
+        if (!std.mem.eql(u8, version, transcript_version)) return error.UnsupportedTranscriptVersion;
+        const line = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
+        try restoreClockOptions(options, &emulator_options, line);
+        break :header line;
+    } else null;
     try machine.init(rom, emulator_options);
     var save = try options.save.open(init.io, arena, machine.saveMemory());
     defer if (save) |session| session.close(init.io);
+
+    var header_buffer: [256]u8 = undefined;
+    const header = if (record_path != null or start_header != null) try transcriptHeader(&header_buffer, rom, emulator_options, machine) else "";
+    if (start_header) |expected| if (!std.mem.eql(u8, expected, header)) return error.TranscriptStartMismatch;
 
     var recording = if (record_path) |output|
         try std.Io.Dir.cwd().createFileAtomic(init.io, output, .{ .replace = false })
@@ -37,8 +55,6 @@ pub fn run(
     var record_file_writer: std.Io.File.Writer = undefined;
     const record_writer = if (recording) |*file| writer: {
         record_file_writer = file.file.writer(init.io, &record_buffer);
-        var header_buffer: [256]u8 = undefined;
-        const header = try transcriptHeader(&header_buffer, rom, emulator_options, machine);
         try record_file_writer.interface.print("{s}\n{s}\n", .{ transcript_version, header });
         break :writer &record_file_writer.interface;
     } else null;
@@ -49,7 +65,10 @@ pub fn run(
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
     var search: MemorySearch = .{};
     defer search.deinit(init.gpa);
-    var state: State = .{ .machine = machine, .render_last = render_last, .polls = .empty };
+    var state: State = .{ .machine = machine, .allocator = init.gpa, .render_last = render_last };
+    defer state.deinit();
+    if (source != null) _ = try replayBody(init, &source_reader.interface, &state, false, null, record_writer);
+    state.polls = .empty;
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
             scan(init, machine, line[5..], record_writer != null) catch |err| {
@@ -66,6 +85,15 @@ pub fn run(
         };
         switch (command) {
             .quit => break,
+            .checkpoints => {
+                try writer.interface.print("ok {d} count={d}", .{ state.frame, state.slots.count() });
+                for (state.slots.keys(), state.slots.values()) |name, slot| {
+                    try writer.interface.print(" {s}={d}", .{ if (name.len == 0) "-" else name, slot.frame });
+                }
+                try writer.interface.writeByte('\n');
+                try writer.interface.flush();
+                continue;
+            },
             .polls => {
                 const samples = state.polls.?.items;
                 try writer.interface.print("ok {d} lag={d} polls={s}\n", .{
@@ -149,6 +177,16 @@ fn scan(init: std.process.Init, machine: *zaza.Emulator, path: []const u8, recor
     try machine.scanCard(raw);
 }
 
+fn restoreClockOptions(options: cartridge.Options, emulator_options: *zaza.Options, header: []const u8) !void {
+    if (std.mem.indexOf(u8, header, " rtc=")) |index| {
+        const seed = std.fmt.parseInt(i64, header[index + 5 ..], 10) catch return error.InvalidTranscriptCommand;
+        if (options.rtc_enabled == false or (options.rtc_start != null and options.rtc_start.? != seed))
+            return error.TranscriptStartMismatch;
+        emulator_options.rtc_enabled = true;
+        emulator_options.rtc_start = seed;
+    } else if (options.rtc_enabled == null) emulator_options.rtc_enabled = false;
+}
+
 pub fn replayTranscript(
     init: std.process.Init,
     options: cartridge.Options,
@@ -205,15 +243,7 @@ pub fn verifyTranscript(
         try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript
     else
         null;
-    if (start_header) |header| {
-        if (std.mem.indexOf(u8, header, " rtc=")) |index| {
-            const seed = std.fmt.parseInt(i64, header[index + 5 ..], 10) catch return error.InvalidTranscriptCommand;
-            if (options.rtc_enabled == false or (options.rtc_start != null and options.rtc_start.? != seed))
-                return error.TranscriptStartMismatch;
-            emulator_options.rtc_enabled = true;
-            emulator_options.rtc_start = seed;
-        } else if (options.rtc_enabled == null) emulator_options.rtc_enabled = false;
-    }
+    if (start_header) |header| try restoreClockOptions(options, &emulator_options, header);
     const machine = try arena.create(zaza.Emulator);
     try machine.init(rom, emulator_options);
     if (!desktop_recording) try options.save.loadInitial(init.io, arena, machine.saveMemory());
@@ -240,8 +270,15 @@ pub fn verifyTranscript(
         if (!std.mem.eql(u8, start_header.?, expected_header)) return error.TranscriptStartMismatch;
     }
 
+    var state: State = .{ .machine = machine, .allocator = init.gpa };
+    defer state.deinit();
+    return replayBody(init, reader, &state, desktop_recording, paths.image, null);
+}
+
+fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, desktop_recording: bool, image: ?[]const u8, record: ?*std.Io.Writer) !u64 {
+    const arena = init.arena.allocator();
+    const machine = state.machine;
     var freezes: std.ArrayList(Operation) = .empty;
-    var state: State = .{ .machine = machine };
     while (try reader.takeDelimiter('\n')) |line| {
         if (desktop_recording and try RecordedClock.apply(machine, line)) continue;
         if (desktop_recording and try recordedCheats(arena, &freezes, line)) {
@@ -256,15 +293,18 @@ pub fn verifyTranscript(
             const expected_footer = try transcriptFooter(&footer_buffer, state.frame, digest);
             if (!std.mem.eql(u8, line, expected_footer)) return error.TranscriptResultMismatch;
             if (try reader.takeDelimiter('\n') != null) return error.TrailingTranscriptData;
-            if (paths.image) |output| {
+            if (image) |output| {
                 if (digest == null) return error.UnsupportedDisplayMode;
                 try screenshot.write(init.io, init.gpa, output, &pixels, .exclusive);
             }
             return state.frame;
         }
         switch (parse(line, machine) catch return error.InvalidTranscriptCommand) {
-            .control => |control| try state.apply(arena, control),
-            .screen, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
+            .control => |control| {
+                try state.apply(arena, control);
+                if (record) |writer| try writer.print("{s}\n", .{line});
+            },
+            .screen, .checkpoints, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -359,10 +399,29 @@ const State = struct {
     lag: u64 = 0,
     // Only interactive sessions retain the latest step for inspection.
     polls: ?std.ArrayList(u8) = null,
-    checkpoint: ?*Slot = null,
+    allocator: std.mem.Allocator,
+    slots: std.StringArrayHashMapUnmanaged(*Slot) = .empty,
     step_start: ?*zaza.Emulator.Checkpoint = null,
 
     const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64, lag: u64 };
+
+    fn deinit(self: *State) void {
+        for (self.slots.keys(), self.slots.values()) |name, slot| {
+            self.allocator.free(name);
+            self.allocator.destroy(slot);
+        }
+        self.slots.deinit(self.allocator);
+    }
+
+    fn getSlot(self: *State, name: []const u8) !*Slot {
+        if (self.slots.get(name)) |slot| return slot;
+        const key = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(key);
+        const slot = try self.allocator.create(Slot);
+        errdefer self.allocator.destroy(slot);
+        try self.slots.put(self.allocator, key, slot);
+        return slot;
+    }
 
     fn apply(self: *State, arena: std.mem.Allocator, control: Control) !void {
         switch (control) {
@@ -373,15 +432,19 @@ const State = struct {
                 sensor.input = axes;
             },
             .sunlight => |level| try setSunlight(self.machine, level),
-            .checkpoint => {
-                const slot = self.checkpoint orelse try arena.create(Slot);
+            .checkpoint => |name| {
+                const slot = try self.getSlot(name);
                 self.machine.checkpoint(&slot.machine);
                 slot.frame = self.frame;
                 slot.lag = self.lag;
-                self.checkpoint = slot;
             },
-            .restore => {
-                const slot = self.checkpoint orelse return error.NoCheckpoint;
+            .drop => |name| {
+                const item = self.slots.fetchOrderedRemove(name) orelse return error.NoCheckpoint;
+                self.allocator.free(item.key);
+                self.allocator.destroy(item.value);
+            },
+            .restore => |name| {
+                const slot = self.slots.get(name) orelse return error.NoCheckpoint;
                 self.machine.restore(&slot.machine);
                 self.frame = slot.frame;
                 self.lag = slot.lag;
@@ -422,9 +485,9 @@ const State = struct {
                 i = 0;
                 continue;
             }
+            const polled = self.machine.inputPolled();
+            if (!polled) self.lag += 1;
             if (self.polls) |*polls| {
-                const polled = self.machine.inputPolled();
-                if (!polled) self.lag += 1;
                 try polls.append(arena, if (polled) '1' else '0');
             }
             i += 1;
@@ -485,13 +548,15 @@ const Control = union(enum) {
     tilt: zaza.Tilt.Axes,
     battle_chip: ?zaza.BattleChipGate.Selection,
     sunlight: u8,
-    checkpoint,
-    restore,
+    checkpoint: []const u8,
+    restore: []const u8,
+    drop: []const u8,
     step: Step,
 };
 
 const Command = union(enum) {
     quit,
+    checkpoints,
     polls,
     memory: []const u8,
     search: MemorySearch.Request,
@@ -589,8 +654,17 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
     if (std.mem.eql(u8, verb, "polls") and words.next() == null) return .polls;
-    if (std.mem.eql(u8, verb, "checkpoint") and words.next() == null) return .{ .control = .checkpoint };
-    if (std.mem.eql(u8, verb, "restore") and words.next() == null) return .{ .control = .restore };
+    if (std.mem.eql(u8, verb, "checkpoints") and words.next() == null) return .checkpoints;
+    inline for (.{ "checkpoint", "restore", "drop" }) |action| {
+        if (std.mem.eql(u8, verb, action)) {
+            const name = words.next() orelse "";
+            if (words.next() != null or std.mem.eql(u8, name, "-")) return error.InvalidCheckpointName;
+            for (name) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.') return error.InvalidCheckpointName;
+            }
+            return .{ .control = @unionInit(Control, action, name) };
+        }
+    }
     const gates = std.StaticStringMap(zaza.BattleChipGate.Kind).initComptime(.{
         .{ "battle-chip", .original }, .{ "progress-chip", .progress }, .{ "beast-chip", .beast },
     });

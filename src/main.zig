@@ -12,7 +12,7 @@ const bundles = @import("cli/replay_bundle.zig");
 const web = @import("cli/web.zig");
 
 const usage =
-    "Usage: zaza-cli [options] session <game.gba> [--render=last] [--record <transcript>]\n" ++
+    "Usage: zaza-cli [options] session <game.gba> [--render=last] [--resume <transcript>] [--record <transcript>]\n" ++
     "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba]\n" ++
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
@@ -59,18 +59,22 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, command, "session")) {
             if (args.len < 2) return error.InvalidArguments;
             var record: ?[]const u8 = null;
+            var resume_path: ?[]const u8 = null;
             var render_last = false;
             var rest = args[2..];
             while (rest.len != 0) {
                 if (!render_last and std.mem.eql(u8, rest[0], "--render=last")) {
                     render_last = true;
                     rest = rest[1..];
+                } else if (resume_path == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--resume")) {
+                    resume_path = rest[1];
+                    rest = rest[2..];
                 } else if (record == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--record")) {
                     record = rest[1];
                     rest = rest[2..];
                 } else return error.InvalidArguments;
             }
-            return session_cli.run(init, options, args[1], record, render_last);
+            return session_cli.run(init, options, args[1], record, resume_path, render_last);
         }
         if (std.mem.eql(u8, command, "replay-session") and (args.len == 3 or args.len == 4)) {
             const output = if (args.len == 4) args[3] else null;
