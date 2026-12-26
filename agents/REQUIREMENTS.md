@@ -410,6 +410,10 @@ Linked systems shall be capable of communicating across a network with synchroni
 
 The emulator shall support the GBA Wireless Adapter and games that depend on its communication behavior.
 
+The [local adapter implementation](../src/core/wireless.zig) supports two to four cartridges. It models timed serial login, discovery, client slots, host-driven packet exchange, clock reversal and disconnects using the [documented adapter protocol](https://github.com/afska/gba-link-connection/blob/master/docs/wireless_adapter.md). On macOS, two copies of Classic NES Series Ice Climber reached the bonus stage with different inputs. [Desktop setup and optional ROM test](./input.md#local-wireless-adapter) · [Protocol tests](../src/tests/wireless.zig)
+
+Wireless multiboot, five-player sessions, physical timing checks and broader game compatibility remain open.
+
 - [ ] **REQ-071 — Multiplayer determinism**
 
 Linked sessions shall preserve correct hardware ordering and deterministic outcomes under equivalent inputs and communication events.

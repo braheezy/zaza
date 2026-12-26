@@ -12,6 +12,7 @@ count: usize,
 clocks: [capacity]u64 = @splat(0),
 target: u64 = 0,
 transfer: ?Transfer = null,
+wireless: ?@import("wireless.zig") = null,
 
 const Transfer = struct {
     mode: u2,
@@ -42,6 +43,13 @@ pub fn connectPlayers(players: []const *Emulator) !Cable {
     return cable;
 }
 
+pub fn connectWireless(players: []const *Emulator) !Cable {
+    var session = try connectPlayers(players);
+    session.wireless = .{};
+    for (players) |p| p.machine.bus.serial.link = .{ .child = false };
+    return session;
+}
+
 pub fn disconnect(self: *Cable) void {
     for (self.players[0..self.count]) |player| {
         const port = &player.machine.bus.serial;
@@ -49,6 +57,7 @@ pub fn disconnect(self: *Cable) void {
         port.registers[8] &= 0x7f;
     }
     self.transfer = null;
+    self.wireless = null;
 }
 
 fn mode(player: *Emulator) ?u2 {
@@ -173,10 +182,14 @@ pub fn runPlayersFrame(self: *Cable, buttons: []const Buttons) !void {
             if (clock < self.clocks[i]) i = n;
         }
         if (self.clocks[i] >= next_service) {
-            const busy = self.transfer != null;
-            self.service(self.clocks[i]);
-            // After completion or cancellation another parent may be waiting.
-            next_service = if (self.transfer) |t| t.end else if (busy) 0 else std.math.maxInt(u64);
+            if (self.wireless) |*network| {
+                next_service = network.service(self.players[0..self.count], self.clocks[0..self.count], self.clocks[i]);
+            } else {
+                const busy = self.transfer != null;
+                self.service(self.clocks[i]);
+                // After completion or cancellation another parent may be waiting.
+                next_service = if (self.transfer) |t| t.end else if (busy) 0 else std.math.maxInt(u64);
+            }
         }
         if (self.clocks[i] >= self.target) break;
         const m = &self.players[i].machine;

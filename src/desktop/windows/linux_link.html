@@ -10,7 +10,11 @@ th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--border)}
 th,p{color:var(--muted)}
 footer{text-align:right}
 </style>
-<h2>Local Link Cable</h2>
+<h2>Local Multiplayer</h2>
+<label>Connection<select id="connection" onchange="refresh()">
+<option value="cable">Link Cable</option>
+<option value="wireless">Wireless Adapter · Experimental</option>
+</select></label>
 <label>Players<select id="count" onchange="refresh()"><option>2</option><option>3</option><option>4</option></select></label>
 <label>Cartridges<select id="mode" onchange="refresh()">
 <option value="same">Same game for all players</option>
@@ -28,10 +32,14 @@ footer{text-align:right}
 </tbody></table>
 <p>Each player has a separate save. Press Space to pause or Esc to return to your current game.</p>
 <footer><button onclick="document.title='cancel'">Cancel</button>
-<button id="start" autofocus onclick="document.title='link:'+JSON.stringify({count:Number(players.value),mode:mode.value})">Start Link Session</button></footer>
+<button id="start" autofocus onclick="document.title='link:'+JSON.stringify({count:Number(players.value),mode:mode.value,connection:connection.value})">Start Link Session</button></footer>
 <script>
+const connection=document.getElementById('connection');
 const players=document.getElementById('count'), mode=document.getElementById('mode');
 function refresh(){
+ const single=mode.querySelector('[value="single"]');
+ single.disabled=connection.value==='wireless';
+ if(single.disabled && mode.value==='single') mode.value='same';
  document.querySelectorAll('tbody tr').forEach((row,i)=>row.hidden=i>=Number(players.value));
  document.getElementById('hint').textContent={
  same:'Each player starts a fresh copy of the current game.',

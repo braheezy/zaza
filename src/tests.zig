@@ -30,6 +30,7 @@ test {
     _ = @import("tests/fuzz.zig");
     _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
+    _ = @import("tests/wireless.zig");
     _ = @import("desktop/link_session.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("desktop/desktop_movie.zig");
     _ = @import("desktop/desktop_config.zig");
