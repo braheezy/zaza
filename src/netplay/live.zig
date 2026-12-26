@@ -5,6 +5,7 @@ const Io = std.Io;
 const gba = @import("libzaza");
 const Peer = @import("peer.zig");
 pub const Control = @import("control.zig");
+const Saves = @import("saves.zig");
 const Session = @import("reconnect.zig");
 const scheduler = @import("scheduler.zig");
 const Live = @This();
@@ -14,6 +15,7 @@ pub const Config = struct {
     endpoint: Peer.Endpoint,
     delay: u8,
     same: bool,
+    saves: Saves.Policy = .temporary,
 
     pub fn parse(a: std.mem.Allocator, json: []const u8) !Config {
         const form = try std.json.parseFromSliceLeaky(struct {
@@ -22,10 +24,11 @@ pub const Config = struct {
             port: []const u8,
             delay: u8,
             same: bool,
+            saves: Saves.Policy = .temporary,
         }, a, json, .{});
         const endpoint = try Peer.Endpoint.parse(form.role, form.address, form.port);
         if (endpoint.address.getPort() == 0 or form.delay > scheduler.max_delay) return error.InvalidNetplaySettings;
-        return .{ .endpoint = endpoint, .delay = form.delay, .same = form.same };
+        return .{ .endpoint = endpoint, .delay = form.delay, .same = form.same, .saves = form.saves };
     }
 
     pub fn index(self: Config) usize {
@@ -89,9 +92,10 @@ fn work(self: *Live) void {
 
 fn run(self: *Live) !void {
     var hash = std.crypto.hash.Blake3.init(.{});
-    hash.update("zaza desktop cable 4");
+    hash.update("zaza desktop cable 5");
+    hash.update(&.{ @intFromEnum(self.config.saves), self.config.delay });
     for (self.cable.players[0..2]) |player| {
-        hash.update(&gba.StateCodec.cartridgeIdentity(player, player.saveMemory().kind));
+        hash.update(&gba.StateCodec.cartridgeIdentity(player, Saves.family(player.saveMemory().kind)));
     }
     var identity: [32]u8 = undefined;
     hash.final(&identity);
@@ -103,6 +107,15 @@ fn run(self: *Live) !void {
         return err;
     };
     defer session.deinit();
+    // The UI closes battery handles only after joining this worker. Never
+    // publish an unconfirmed frame, even on timeout or local cancellation.
+    defer if (self.config.saves != .temporary) {
+        if (session.recovery) |*history| _ = history.slot.restore(self.cable);
+    };
+    Saves.sync(peer, self.config.saves, self.cable) catch |err| {
+        peer.close();
+        return err;
+    };
     var first: u64 = 0;
     while (true) {
         self.mutex.lockUncancelable(self.io);
@@ -317,4 +330,57 @@ test "desktop netplay connects two live controllers and cancels a waiting host" 
     _ = try waiting.poll(2, false, &pixels, null);
     try std.testing.expectEqual(0, waiting.sample(2));
     try io.sleep(.fromMilliseconds(40), .awake);
+}
+
+test "netplay saves require matching policies before transferring EEPROM and flash" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var config = try Config.parse(a,
+        \\{"role":"host","address":"127.0.0.1","port":"8765","delay":2,"same":false,"saves":"host"}
+    );
+    config.endpoint.address.setPort(0);
+    for ([_]bool{ false, true }) |match| {
+        const machines = try a.alloc(gba.Emulator, 4);
+        for (machines, 0..) |*machine, i| {
+            try machine.init(if (i % 2 == 0) "\xfe\xff\xff\xeaEEPROM_V110" else "\xfe\xff\xff\xeaFLASH1M_V103", .{});
+        }
+        try machines[0].saveMemory().load(&([_]u8{7} ** 512));
+        machines[1].saveMemory().storage[131071] = 19;
+        var left = try gba.LinkCable.connect(&machines[0], &machines[1]);
+        defer left.disconnect();
+        var right = try gba.LinkCable.connect(&machines[2], &machines[3]);
+        defer right.disconnect();
+        const host = try start(a, io, config, &left, 0);
+        defer host.stop();
+        var pixels: gba.video.Frame = undefined;
+        for (0..300) |_| {
+            _ = try host.poll(0, true, &pixels, null);
+            if (host.port.load(.acquire) != 0) break;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.ListenerTimeout;
+        var join = config;
+        join.endpoint.host = false;
+        join.endpoint.address.setPort(host.port.load(.acquire));
+        if (!match) join.saves = .temporary;
+        const guest = try start(a, io, join, &right, 0);
+        defer guest.stop();
+        for (0..300) |_| {
+            const n = guest.poll(0, true, &pixels, null) catch |err| {
+                if (match or err != error.NetplayConfigMismatch) return err;
+                break;
+            };
+            if (n != 0) {
+                try std.testing.expect(match);
+                break;
+            }
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.PlayTimeout;
+        guest.stop();
+        host.stop();
+        try std.testing.expectEqual(if (match) gba.SaveMemory.Kind.eeprom512 else .eeprom, machines[2].saveMemory().kind);
+        try std.testing.expectEqual(if (match) @as(u8, 7) else 255, machines[2].saveMemory().storage[0]);
+        try std.testing.expectEqual(if (match) @as(u8, 19) else 255, machines[3].saveMemory().storage[131071]);
+    }
 }

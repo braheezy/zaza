@@ -17,13 +17,38 @@ the cable on a background thread, samples local controls and publishes
 the latest local frame and buffered PCM to the UI. The UI stays responsive
 during setup and can cancel the worker before freeing the machines.
 Desktop peers use a separate hello fingerprint covering both cartridge
-and BIOS identities and save types, then verify the initial machine state.
+and BIOS identities, save hardware families, input delay and save mode.
+They verify the initial machine state after synchronizing battery data.
 Connect desktop to desktop. CLI sessions use a separate command protocol.
+
+### Save ownership
+
+The [desktop setup guide](./input.md#desktop-netplay) describes all three
+modes. Temporary sessions skip file access and save exchange. For persistent
+sessions the [link session](../src/desktop/link_session.zig) locks just the
+local writer’s netplay files. Each lock lasts until shutdown. A second
+writer cannot open a locked slot.
+
+After the hello matches, [save synchronization](../src/netplay/saves.zig)
+visits Player 1 then Player 2. For each cartridge with save hardware,
+the designated writer sends a little-endian u32 length and the initial
+battery contents. The receiver checks the size against the local cartridge
+before reading into its fixed storage. EEPROM may start undetected with
+zero bytes or resolve to 512 or 8,192 bytes. Both peers need the same
+starting bytes because each simulates both machines.
+
+Reconnect uses the local checkpoint history without repeating the save
+exchange. Before releasing the machines, the worker restores its latest
+confirmed checkpoint. The UI joins the worker, atomically replaces each
+changed local file and releases its lock. A crash before exit can lose
+session progress. File writes are atomic per slot. There is no transaction
+spanning the two players or a guarantee that both computers write the same
+checkpoint if the final confirmation is lost and reconnection fails.
 
 ### Desktop controls and timing
 
 Both peers need the same desktop build. The desktop hello identifies
-revision 4 so earlier peers reject the session before reading input.
+revision 5 so earlier peers reject the session before reading input.
 The [control layer](../src/netplay/control.zig) extends the 10-byte input
 record with three little-endian u64 values in microseconds. Each packet
 carries its local send time, the latest received peer timestamp and the
@@ -130,7 +155,7 @@ roughly five seconds without frame progress shuts down the stream and
 returns `NetplayTimeout`. A closed connection returns `NetplayDisconnected`.
 Initial connection, hello and manual steps can still wait indefinitely.
 
-## Boundaries and protocol v3
+## Headless protocol v3
 
 - The CLI owns local files and commands. The peer module owns TCP and wire
   validation. The existing LinkCable scheduler owns transfer timing and IRQs.
@@ -139,7 +164,7 @@ Initial connection, hello and manual steps can still wait indefinitely.
 - Both peers send before reading in each phase. The hello is seven ASCII
   bytes `ZAZALNK`, version byte 3 and a 32-byte BLAKE3 fingerprint of the two
   ordered transcript header digests. This covers ROM, BIOS, boot, initial
-  save type and contents, and active RTC epoch. No ROM or save data is sent.
+  save type and contents, and active RTC epoch. The CLI sends neither ROMs nor save files.
 - A step carries little-endian start frame (u64), duration (u32) and local
   buttons (u16, low ten bits). Reject mismatched ranges before advancing.
   Both run the same ordered inputs, then exchange a 32-byte BLAKE3 digest
@@ -175,7 +200,8 @@ Initial connection, hello and manual steps can still wait indefinitely.
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
    to tune the initial three-frame default.
-2. Define ownership and commit rules before allowing netplay to persist saves.
+2. Show the latest confirmed save in the UI and verify a final checkpoint
+   before a graceful exit.
 3. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use
    discovery and rendezvous services. Networks that prevent direct connections

@@ -3,7 +3,7 @@ const Live = @import("../../netplay/live.zig");
 const Layout = @import("../controller_layout.zig");
 
 pub fn choose(a: std.mem.Allocator) !?Live.Config {
-    const reply = try @import("web_dialog.zig").run(a, "Netplay", .{ .width = 510, .height = 500 }, @embedFile("netplay.html"), "netplay:") orelse return null;
+    const reply = try @import("web_dialog.zig").run(a, "Netplay", .{ .width = 510, .height = 568 }, @embedFile("netplay.html"), "netplay:") orelse return null;
     return try Live.Config.parse(a, reply);
 }
 

@@ -160,7 +160,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
     const space = CGColorSpaceCreateDeviceRGB() orelse return error.OutOfMemory;
     defer CFRelease(space);
     send(panel, "makeKeyAndOrderFront:", void, .{@as(?*Id, null)});
-    const network = if (config) |net| try Live.start(a, io, net, &link.cable, muted) else null;
+    const network = if (config) |net| try link.startNetplay(a, net, muted) else null;
     defer if (network) |net| net.stop();
     var frame: zaza.video.Frame = undefined;
     var shown: u64 = 0;

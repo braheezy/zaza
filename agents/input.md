@@ -935,7 +935,30 @@ Connect two desktop players on a trusted LAN or VPN. The connection has no
 authentication or encryption. Keep the listener off the public Internet.
 Both players need matching Zaza builds, BIOS and startup settings, and the
 same cartridges in Player 1 and Player 2 order. Each machine runs both GBAs.
-Network play starts with fresh, temporary saves. Progress disappears at exit.
+**Game saves** defaults to **Temporary** each time you open setup. Both
+players must choose the same mode.
+
+| Mode | Starting saves | Where progress goes on exit |
+| --- | --- | --- |
+| Temporary | Both games start fresh | Discarded |
+| Each player keeps their slot | Each computer supplies its local player’s netplay save | Host writes Player 1 and guest writes Player 2 |
+| Host keeps both slots | Host supplies both netplay saves | Host writes both slots and guest writes neither |
+
+Persistent modes send the starting cartridge save bytes to the other
+computer over the unencrypted connection. Use them only with a trusted
+player. A missing slot starts fresh. Single-player and local multiplayer
+save files stay separate.
+
+Slots follow the ROM, local profile and player number. Use the same roles
+next time to continue. Switching from individual saves to host storage uses
+the host’s Player 2 slot, which can differ from the guest’s. The files are
+`<ROM hash>.netplay1.sav` and `<ROM hash>.netplay2.sav` in the profile’s
+save directory.
+
+Save in the game, then allow at least one successful state check before
+leaving. Checks normally run about once per second. On exit Zaza writes
+the last verified checkpoint’s battery contents. Newer changes are lost.
+Force-quitting can lose the session’s progress.
 
 1. On macOS, choose **File → Netplay…**. On Linux, first open Player 1’s
    game on **both computers**, then press **F1 → Netplay…**.
@@ -962,7 +985,7 @@ The other player presses **F5** to agree. Before both votes arrive, either
 player can press **Space** to cancel and resume. Once approved, the reset
 takes effect at the next state check. Wait for **Reset complete** and press
 **Space** to play. Unsaved progress is lost. In-game saves survive the reset
-but disappear when the network session ends.
+in all three modes.
 
 The title shows the player number, play status, smoothed round-trip time
 (RTT) and stall count. A gap of at least 250 ms between incoming input

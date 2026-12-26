@@ -7,6 +7,7 @@ const saves = @import("../state/save_file.zig");
 const Prefs = @import("preferences.zig");
 const Playtime = @import("../library/playtime.zig").Timer;
 const Link = @This();
+const Live = @import("../netplay/live.zig");
 const capacity = zaza.LinkCable.capacity;
 
 io: std.Io,
@@ -76,6 +77,28 @@ pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cart
     };
     self.next_flush = std.Io.Clock.awake.now(io).nanoseconds + std.time.ns_per_min;
     return self;
+}
+
+/// Network slots start empty and never inherit a solo or local cable file.
+/// The caller closes the link even when opening the second lock fails.
+fn openNetworkFiles(self: *Link, a: std.mem.Allocator, config: Live.Config) !void {
+    if (config.saves == .temporary) return;
+    const directory = try std.fs.path.join(a, &.{ self.profile, if (@import("builtin").os.tag == .linux) "saves" else "Saves" });
+    for (self.players(), 0..) |player, i| {
+        if (!config.saves.owns(config.endpoint.host, i)) continue;
+        const memory = player.saveMemory();
+        if (memory.kind == .none) continue;
+        try std.Io.Dir.cwd().createDirPath(self.io, directory);
+        var hash: [32]u8 = undefined;
+        std.crypto.hash.Blake3.hash(player.machine.bus.rom, &hash, .{});
+        const path = try std.fmt.allocPrint(a, "{s}/{x}.netplay{d}.sav", .{ directory, &hash, i + 1 });
+        self.files[i] = try (saves.Options{ .path = path }).open(self.io, a, memory);
+    }
+}
+
+pub fn startNetplay(self: *Link, a: std.mem.Allocator, config: Live.Config, muted: u6) !*Live {
+    try self.openNetworkFiles(a, config);
+    return Live.start(a, self.io, config, &self.cable, muted);
 }
 
 pub fn players(self: *Link) []*zaza.Emulator {
@@ -148,4 +171,80 @@ test "link sessions share player slots across cable and wireless and isolate Sin
     }
     try single.cable.runPlayersFrame(&.{ 0, 0, 0 });
     try single.close();
+}
+
+test "netplay saves synchronize owner data and persist only verified local slots" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const prefs: Prefs = .{ .io = io, .allocator = a, .path = "" };
+    // Repeat KEYINPUT -> SRAM byte 0. Byte 1 identifies the starting save.
+    const words = [_]u32{ 0xe3a00301, 0xe3a0140e, 0xe5902130, 0xe5c12000, 0xeafffffc };
+    var rom: [256]u8 = @splat(0);
+    for (words, 0..) |word, i| std.mem.writeInt(u32, rom[i * 4 ..][0..4], word, .little);
+    rom[64..74].* = "SRAM_V110 ".*;
+    const roms = [_]?[]const u8{ &rom, &rom };
+    for ([_]@import("../netplay/saves.zig").Policy{ .each, .host }) |policy| {
+        const folder = try std.fs.path.join(a, &.{ root, @tagName(policy) });
+        var configs = [_]Live.Config{
+            .{ .endpoint = try @import("../netplay/peer.zig").Endpoint.parse("host", "127.0.0.1", "0"), .same = true, .delay = 2, .saves = policy },
+            .{ .endpoint = try @import("../netplay/peer.zig").Endpoint.parse("join", "127.0.0.1", "8765"), .same = true, .delay = 2, .saves = policy },
+        };
+        // Use the same profile to exercise the independent station locks.
+        var seed = try Link.open(a, io, folder, .{}, &prefs, &roms, .network);
+        var both = configs[0];
+        both.saves = .host;
+        try seed.openNetworkFiles(a, both);
+        for (seed.players(), 0..) |p, i| p.saveMemory().writeParallel(1, @intCast(70 + i));
+        try seed.close();
+        {
+            var host = try Link.open(a, io, folder, .{}, &prefs, &roms, .network);
+            defer host.close() catch unreachable;
+            var guest = try Link.open(a, io, folder, .{}, &prefs, &roms, .network);
+            defer guest.close() catch unreachable;
+            const h = try host.startNetplay(a, configs[0], 0);
+            defer h.stop();
+            var pixels: zaza.video.Frame = undefined;
+            for (0..300) |_| {
+                _ = try h.poll(1, true, &pixels, null);
+                if (h.port.load(.acquire) != 0) break;
+                try io.sleep(.fromMilliseconds(10), .awake);
+            } else return error.ListenerTimeout;
+            configs[1].endpoint.address.setPort(h.port.load(.acquire));
+            const g = try guest.startNetplay(a, configs[1], 0);
+            defer g.stop();
+            try std.testing.expect(host.files[0] != null and guest.files[0] == null);
+            try std.testing.expectEqual(policy == .host, host.files[1] != null);
+            try std.testing.expectEqual(policy == .each, guest.files[1] != null);
+            for (0..600) |_| {
+                const frame = try h.poll(1, true, &pixels, null);
+                _ = try g.poll(2, true, &pixels, null);
+                if (frame > 62) break;
+                try io.sleep(.fromMilliseconds(10), .awake);
+            } else return error.PlayTimeout;
+            // Change both inputs after confirmation. These writes must not leak to disk.
+            for (0..200) |_| {
+                const frame = try h.poll(4, true, &pixels, null);
+                _ = try g.poll(8, true, &pixels, null);
+                if (frame > 72) break;
+                try io.sleep(.fromMilliseconds(10), .awake);
+            } else return error.PlayTimeout;
+            g.stop();
+            h.stop();
+            for ([_]*Link{ &host, &guest }) |link| {
+                for (link.players(), 0..) |p, i| try std.testing.expectEqual(70 + i, p.saveMemory().bytes()[1]);
+            }
+        }
+        var loaded = try Link.open(a, io, folder, .{}, &prefs, &roms, .network);
+        defer loaded.close() catch unreachable;
+        try loaded.openNetworkFiles(a, both);
+        for (loaded.players(), 0..) |p, i| {
+            try std.testing.expectEqual(254 - i, p.saveMemory().bytes()[0]);
+            try std.testing.expectEqual(70 + i, p.saveMemory().bytes()[1]);
+        }
+    }
 }

@@ -86,7 +86,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     }
     if (app.audio) |audio| try audio.player.play();
     const layout = Netplay.layout(players[if (config) |net| net.index() else 0].machine.bus.rom);
-    const network = if (config) |net| try Live.start(a, io, net, &link.cable, app.mix.muted_channels) else null;
+    const network = if (config) |net| try link.startNetplay(a, net, app.mix.muted_channels) else null;
     defer if (network) |net| net.stop();
     if (network != null) @memset(std.mem.sliceAsBytes(frames), 0);
     var shown: u64 = 0;
