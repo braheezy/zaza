@@ -35,6 +35,12 @@ button:focus-visible,select:focus-visible{outline:2px solid var(--sun)}
 #stage:fullscreen{border-radius:0}
 #stage img{width:100%;height:100%;object-fit:contain;min-height:0}
 img{image-rendering:pixelated;display:block}
+#transport{padding-top:11px}
+#seek{display:block;width:100%;margin:0 0 4px;accent-color:var(--sun);cursor:pointer}
+#transport .row{justify-content:flex-start;gap:4px;flex-wrap:wrap;font-size:13px}
+#speed{margin:0;padding:4px}
+#live{margin-left:auto;color:var(--mint)}
+#position{color:var(--dim);padding-left:6px}
 .controllers{justify-content:space-between;padding:15px 0;border-bottom:1px solid var(--edge);gap:10px;flex-wrap:wrap}
 .keys{gap:5px;flex-wrap:wrap}
 kbd{font:600 12px var(--mono);color:var(--dim);background:#262235;min-width:27px;padding:4px 7px;border:1px solid #423c55;border-bottom-width:3px;border-radius:5px;text-align:center}
@@ -77,10 +83,17 @@ dialog img{width:100%;margin-top:10px}
 <section>
 <div class="row heading"><h1 id="game">Game Boy Advance</h1><div class="row"><span id="frame"></span><button id="expand" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="2"><path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6"/></svg></button></div></div>
 <div id="stage"><img id="gameplay" alt="Current game screen" hidden><span id="missing" class="dim">Waiting for a screen</span></div>
-<div class="controllers"><small>Last input</small><div class="keys" id="keys"></div></div>
+<div id="transport" hidden>
+<input type="range" id="seek" aria-label="Playback position" min="0" max="0" value="0">
+<div class="row"><button id="restart">↤ From start</button><button id="toggle">Pause</button>
+<select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+<span id="position"></span><button id="live">● Live</button></div>
+</div>
+<div class="controllers"><small>Input</small><div class="keys" id="keys"></div></div>
 <div id="previews" hidden><div class="row"><h2>Candidate moves</h2><small id="count"></small></div><div id="strip"></div></div>
 </section>
 <aside>
+<small id="context" hidden>Activity, map and candidates show the live session.</small>
 <nav><button id="feedTab" aria-pressed="true">Agent activity</button><button id="mapTab" aria-pressed="false">Map</button></nav>
 <div id="activity"></div>
 <div id="atlas" hidden><p id="noMap" class="empty">No discoveries recorded yet.</p><div id="mapped" hidden><select id="areas" aria-label="Area"></select><canvas id="grid" width="720" height="520" aria-label="Recorded paths and landmarks"></canvas><small>Green paths · red barriers · numbered landmarks</small><div id="places"></div></div></div>
@@ -147,13 +160,86 @@ function drawMap(){
     list.append(p);
   }
 }
-function render(s){
-  el('game').textContent=s.game;document.title=s.game+' · Zaza Spectator';
+const url=data=>'data:image/png;base64,'+data;
+let latest=null,current=null,playing=true,queue=[],request=null,due=0;
+function display(s){
+  current=s;
+  el('seek').value=s.id;
   el('frame').textContent='Frame '+s.frame.toLocaleString();
-  const url=data=>'data:image/png;base64,'+data;
   el('gameplay').hidden=!s.image;el('missing').hidden=!!s.image;
   if(s.image)el('gameplay').src=url(s.image);
   for(const [key,bit] of keys)key.classList.toggle('on',!!(s.buttons&(1<<bit)));
+  controls();
+}
+function controls(){
+  const live=current.id===latest.latest;
+  el('toggle').textContent=playing?'Pause':'Play';
+  el('live').textContent=live && playing?'● Live':'Go live';
+  el('position').textContent=current.id<latest.first?'Expired':!playing?'Paused':live?'':'Replay';
+  el('seek').setAttribute('aria-valuetext','Frame '+current.frame);
+  el('context').hidden=live;
+}
+function cancelLoad(){
+  if(request)request.abort();
+  request=null;queue=[];due=0;
+}
+async function load(from,seek=false){
+  const pending=new AbortController();
+  request=pending;
+  try{
+    const res=await fetch('/playback.json?from='+from,{signal:pending.signal});
+    if(!res.ok||res.status===204)throw Error();
+    const samples=await res.json();
+    if(request!==pending)return;
+    queue=samples;
+    if(seek)display(queue.shift());
+  }catch{
+    if(request===pending){
+      playing=false;controls();el('position').textContent='Replay unavailable';
+    }
+  }finally{if(request===pending)request=null}
+}
+function seek(id,play){
+  cancelLoad();playing=play;controls();
+  load(Math.max(latest.first,id),true);
+}
+el('seek').oninput=()=>seek(Number(el('seek').value),false);
+el('restart').onclick=()=>seek(latest.first,true);
+el('toggle').onclick=()=>{playing=!playing;due=0;controls()};
+el('speed').onchange=()=>{due=0};
+el('live').onclick=()=>{
+  cancelLoad();playing=true;
+  display({...latest,id:latest.latest});
+};
+function tick(now){
+  requestAnimationFrame(tick);
+  if(!playing||!current||current.id>=latest.latest)return;
+  if(!queue.length){
+    if(!request)load(current.id+1);
+    return;
+  }
+  // Restores and committed branches may jump in either direction.
+  let next=current;
+  if(!due)due=now;
+  while(queue.length && queue[0].id<=latest.latest){
+    const delta=queue[0].frame-next.frame;
+    const interval=(delta>0 && delta<=4?delta:4)*1000/(59.73*Number(el('speed').value));
+    if(now<due+interval)break;
+    due+=interval;
+    next=queue.shift();
+  }
+  if(next!==current)display(next);
+  if(current.id===latest.latest)due=0;
+}
+requestAnimationFrame(tick);
+function render(s){
+  latest=s;
+  el('game').textContent=s.game;document.title=s.game+' · Zaza Spectator';
+  el('transport').hidden=false;
+  el('seek').min=s.first;el('seek').max=s.latest;
+  el('restart').textContent=s.first?'↤ Earliest':'↤ From start';
+  if(!current)display({...s,id:s.latest});
+  else controls();
   const feed=el('activity');feed.replaceChildren();
   for(const e of s.events){
     const item=node('article',''),time=node('time','F '+e.frame);

@@ -68,6 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
             command("candidate 1 map mark hill 0 0 First ledge")
             pending = state()
             assert pending["frame"] == 4 and pending["buttons"] == 17
+            assert pending["first"] == 0 and pending["latest"] == 1
             assert pending["events"][1] == {"frame": 4, "text": "Checking <left> & right", "commentary": True}
             assert pending["map"][0]["origin"]["candidate"] == 1
             assert pending["count"] == 2 and pending["candidates"][0]["inputs"] == "2 Left"
@@ -79,16 +80,33 @@ with tempfile.TemporaryDirectory() as tmp:
             assert chosen["image"] == pending["candidates"][0]["image"]
             command("restore ridge")
             assert state()["frame"] == 4
+            command("act 10 A, 2 Right")
+            live = state()
+            samples = json.loads(fetch("/playback.json?from=0"))
+            assert [s["id"] for s in samples] == list(range(8))
+            assert [s["frame"] for s in samples] == [0, 4, 6, 4, 8, 12, 14, 16]
+            assert [s["buttons"] for s in samples[4:]] == [1, 1, 1, 16]
+            assert samples[1]["image"] == samples[3]["image"] == pending["image"]
+            assert samples[2]["image"] == chosen["image"]
+            assert samples[-1]["image"] == live["image"]
+            assert json.loads(fetch("/playback.json?from=5")) == samples[5:]
+            fetch("/playback.json?from=8", 204)
+            assert state() == live
             for i in range(14):
                 command(f"say Message {i}")
             assert [e["text"] for e in state()["events"]] == [
                 f"Message {i}" for i in range(13, 1, -1)
             ]
+            assert state()["latest"] == 7
+            command("step 100 none")
+            assert len(json.loads(fetch("/playback.json?from=0"))) == 24
+            assert json.loads(fetch("/playback.json?from=24"))[-1]["frame"] == 116
             proc.stdin.write(b"quit\n")
             proc.stdin.flush()
             assert proc.wait(timeout=10) == 0, proc.stderr.read()
             assert (root / "run.txt").read_text().splitlines()[2:-1] == [
                 "step 4 Right A", "checkpoint ridge", "step 2 Left", "restore ridge",
+                "step 10 A", "step 2 Right", "step 100 none",
             ]
         finally:
             if proc.poll() is None:

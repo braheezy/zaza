@@ -743,16 +743,37 @@ candidate 1 map mark room -1 0 Left exit
 commit 1
 ```
 
-The main screen shows committed play and the last buttons held. Click a
+The main screen shows committed play and the buttons at the displayed frame. Click a
 candidate to enlarge it without choosing it. The page shows up to 12
 previews, the latest 12 actions and messages, and the agent’s map by area.
 Map annotations retain their source frame and candidate. Messages from
 `say` stay out of replay transcripts.
 
+Use **From start** to replay the session, or drag the slider to a screen
+and press **Play**. Speeds range from 0.5× to 8×. **Go live** skips to the
+latest screen. Each viewer can pause and seek independently. Activity,
+candidate screens and map entries stay live during replay.
+
+Zaza keeps up to 1,800 screens or 64 MiB of playback data in memory.
+Once older screens expire, **Earliest** starts at the oldest remaining
+screen. History begins when the viewer service starts, including when
+resuming a transcript. It ends when the session closes.
+
+Normal steps sample every fourth frame and at the end of each input.
+The page picks up new samples when the command finishes and plays them
+at game speed, skipping time spent waiting for the next command.
+Checkpoint restores and branch commits jump to the resulting screen.
+With `--render=last`, steps that skip rendering show only the final screen.
+There is no audio.
+
 The page polls `/session.json` for the latest snapshot. Append
-`?since=<revision>` to receive HTTP 204 when unchanged. Updates happen at
-command boundaries, so fast commands can skip past the viewer. There is
-no audio. Anyone with access to the local port can see the game name,
+`?since=<revision>` to receive HTTP 204 when unchanged. The `first` and
+`latest` fields are inclusive sample IDs in viewing order. Fetch
+`/playback.json?from=<id>` for up to 24 samples, starting at the earliest
+available ID if the requested sample expired. HTTP 204 means no samples
+are available from that ID.
+
+Anyone with access to the local port can see the game name,
 screens, displayed commands, messages and annotations. The listener
 serves no ROM or save files and stops when the session exits.
 

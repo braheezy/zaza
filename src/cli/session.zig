@@ -95,6 +95,8 @@ pub fn run(
     var viewer: Spectator = .{ .io = init.io, .gpa = init.gpa, .title = std.fs.path.stem(path) };
     defer if (spectate) viewer.deinit();
     if (spectate) {
+        state.viewer = &viewer;
+        viewer.capture(machine, state.frame);
         viewer.update(&state, &batch, &map, "", false);
         try viewer.start();
     }
@@ -105,6 +107,7 @@ pub fn run(
                 continue;
             };
             batch.clear();
+            if (spectate) viewer.capture(machine, state.frame);
             if (spectate) viewer.update(&state, &batch, &map, "", false);
             try writer.interface.print("ok {d}\n", .{state.frame});
             try writer.interface.flush();
@@ -223,6 +226,7 @@ pub fn run(
                 machine.* = selected.machine.*;
                 refreshWatch(init, machine, watch);
                 state.frame = selected.frame;
+                if (spectate) viewer.capture(machine, state.frame);
                 state.lag = selected.lag;
                 state.polls.?.clearRetainingCapacity();
                 try state.polls.?.appendSlice(arena, selected.polls);
@@ -327,6 +331,7 @@ pub fn run(
                     },
                     else => return err,
                 };
+                if (spectate and control == .restore) viewer.capture(machine, state.frame);
                 if (control != .checkpoint and control != .drop) batch.clear();
                 if (control == .step or control == .restore) {
                     history.clear(init.gpa);
@@ -593,6 +598,7 @@ pub fn recordedCheats(arena: std.mem.Allocator, freezes: *std.ArrayList(Operatio
 }
 
 const State = struct {
+    viewer: ?*Spectator = null,
     render_last: bool = false,
     machine: *zaza.Emulator,
     patches: Operation.RomPatches = .{},
@@ -701,8 +707,12 @@ const State = struct {
             if (history) |capture| capture.observe(self.machine, i);
             if (wait) |w| {
                 w.matched = w.observe(self.machine);
-                if (w.matched) break;
             }
+            const done = i == step.frames or (wait != null and wait.?.matched);
+            if (self.viewer) |viewer| {
+                if (done or (!skip and i % 4 == 0)) viewer.capture(self.machine, self.frame + i);
+            }
+            if (done) break;
         }
         self.frame += i;
         return i;

@@ -17,6 +17,11 @@ revision: u64 = 0,
 json: []const u8 = "",
 log: [12]Event = undefined,
 len: usize = 0,
+// Sequence numbers follow viewing order even across checkpoint restores.
+samples: [1800][]const u8 = undefined,
+first: u64 = 0,
+next_sample: u64 = 0,
+sample_bytes: usize = 0,
 
 pub fn start(self: *Spectator) !void {
     const address = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
@@ -30,6 +35,7 @@ pub fn start(self: *Spectator) !void {
 pub fn deinit(self: *Spectator) void {
     self.jobs.cancel(self.io);
     self.gpa.free(self.json);
+    while (self.first < self.next_sample) self.evict();
     for (self.log[0..self.len]) |event| self.gpa.free(event.text);
 }
 
@@ -58,9 +64,10 @@ fn respond(self: *Spectator, stream: Io.net.Stream) void {
     const target = request.head.target;
     const path = std.mem.sliceTo(target, '?');
     const page = std.mem.eql(u8, path, "/");
-    if (!page and !std.mem.eql(u8, path, "/session.json"))
+    const playback = std.mem.eql(u8, path, "/playback.json");
+    if (!page and !playback and !std.mem.eql(u8, path, "/session.json"))
         return request.respond("", .{ .status = .not_found, .keep_alive = false }) catch {};
-    const bytes = if (page) @embedFile("spectator.html") else self.snapshot(target[path.len..]) orelse
+    const bytes = if (page) @embedFile("spectator.html") else (if (playback) self.chunk(target[path.len..]) catch return else self.snapshot(target[path.len..])) orelse
         return request.respond("", .{ .status = .no_content, .keep_alive = false, .extra_headers = &.{
             .{ .name = "cache-control", .value = "no-store" },
         } }) catch {};
@@ -70,6 +77,58 @@ fn respond(self: *Spectator, stream: Io.net.Stream) void {
         .{ .name = "cache-control", .value = "no-store" },
         .{ .name = "x-content-type-options", .value = "nosniff" },
     } }) catch {};
+}
+
+fn evict(self: *Spectator) void {
+    const bytes = self.samples[self.first % self.samples.len];
+    self.sample_bytes -= bytes.len;
+    self.gpa.free(bytes);
+    self.first += 1;
+}
+
+pub fn capture(self: *Spectator, machine: *const gba.Emulator, frame: u64) void {
+    self.append(machine, frame) catch |err| std.log.warn("spectator capture failed: {s}", .{@errorName(err)});
+}
+
+fn append(self: *Spectator, machine: *const gba.Emulator, frame: u64) !void {
+    var scratch = std.heap.ArenaAllocator.init(self.gpa);
+    defer scratch.deinit();
+    var data: Io.Writer.Allocating = .init(self.gpa);
+    defer data.deinit();
+    try std.json.Stringify.value(.{
+        .id = self.next_sample,
+        .frame = frame,
+        .buttons = machine.machine.bus.pressed_buttons,
+        .image = try image(scratch.allocator(), machine),
+    }, .{}, &data.writer);
+    const bytes = try data.toOwnedSlice();
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    while (self.next_sample - self.first >= self.samples.len or self.sample_bytes + bytes.len > 64 * 1024 * 1024)
+        self.evict();
+    self.samples[self.next_sample % self.samples.len] = bytes;
+    self.sample_bytes += bytes.len;
+    self.next_sample += 1;
+}
+
+fn chunk(self: *Spectator, query: []const u8) !?[]const u8 {
+    const prefix = "?from=";
+    if (!std.mem.startsWith(u8, query, prefix)) return null;
+    const from = std.fmt.parseInt(u64, query[prefix.len..], 10) catch return null;
+    var data: Io.Writer.Allocating = .init(self.gpa);
+    defer data.deinit();
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    const begin = @max(self.first, from);
+    if (begin >= self.next_sample) return null;
+    try data.writer.writeByte('[');
+    var i = begin;
+    while (i < self.next_sample and i - begin < 24) : (i += 1) {
+        if (i != begin) try data.writer.writeByte(',');
+        try data.writer.writeAll(self.samples[i % self.samples.len]);
+    }
+    try data.writer.writeByte(']');
+    return try data.toOwnedSlice();
 }
 
 fn snapshot(self: *Spectator, query: []const u8) ?[]const u8 {
@@ -125,6 +184,8 @@ fn publish(self: *Spectator, state: anytype, batch: anytype, map: anytype, text:
     defer data.deinit();
     try std.json.Stringify.value(.{
         .revision = self.revision + 1,
+        .first = self.first,
+        .latest = self.next_sample -| 1,
         .game = if (std.unicode.utf8ValidateSlice(self.title)) self.title else "Game Boy Advance",
         .frame = state.frame,
         .buttons = state.machine.machine.bus.pressed_buttons,

@@ -780,7 +780,7 @@ An agent shall be able to build, query and revise maps, landmarks, routes and le
 
 - [x] **REQ-155 — Spectating agent play**
 
-Viewers shall be able to follow the active game and see the observations behind an agent’s decisions during play. The presentation shall distinguish speculative outcomes from committed progress without controlling the session.
+Viewers shall be able to follow the active game and see the observations behind an agent’s decisions during play. The presentation shall distinguish speculative outcomes from committed progress without controlling the session. Each viewer shall be able to pause, replay from any retained point at different speeds and return to live play independently.
 
 The [local spectator page](./input.md#watching-an-agent-play) shows the active screen, inputs, candidate outcomes, agent messages and map discoveries. The [spectator test](../test/spectator_cli.py) checks that previews stay separate until committed and commentary stays out of replays.
 
