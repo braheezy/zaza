@@ -2,7 +2,7 @@
 const std = @import("std");
 const video = @import("video.zig");
 const Display = @import("compositor.zig").Display;
-const Bus = @import("../core/bus.zig");
+pub const Revisions = struct { bg: u64, obj: u64 };
 const Rows = @This();
 const Valid = std.StaticBitSet(video.height);
 const Key = struct {
@@ -105,30 +105,30 @@ noinline fn revalidateDependencies(self: *Rows, key: *Key, display: Display, y: 
 
 // After a write during visible drawing, give the next frame a cheap stability
 // check. Streaming scenes then pay for two revision checks per frame.
-pub fn startFrame(self: *Rows, bus: *const Bus) void {
+pub fn startFrame(self: *Rows, revisions: Revisions) void {
     self.skip_frame = self.visible_vram_write;
     self.visible_vram_write = false;
     self.frame_snapshot_ready = false;
     if (self.skip_frame) {
         self.valid = .initEmpty();
-        self.frame_bg_revision = bus.bg_vram_revision;
-        self.frame_obj_revision = bus.obj_vram_revision;
+        self.frame_bg_revision = revisions.bg;
+        self.frame_obj_revision = revisions.obj;
     }
 }
 
-pub fn finishFrame(self: *Rows, bus: *const Bus) void {
-    if (self.skip_frame) self.visible_vram_write = self.vramChanged(bus);
+pub fn finishFrame(self: *Rows, revisions: Revisions) void {
+    if (self.skip_frame) self.visible_vram_write = self.vramChanged(revisions);
 }
 
-fn vramChanged(self: *const Rows, bus: *const Bus) bool {
-    return self.frame_bg_revision != bus.bg_vram_revision or self.frame_obj_revision != bus.obj_vram_revision;
+fn vramChanged(self: *const Rows, revisions: Revisions) bool {
+    return self.frame_bg_revision != revisions.bg or self.frame_obj_revision != revisions.obj;
 }
 
-fn begin(self: *Rows, bus: *const Bus, display: Display) void {
+fn begin(self: *Rows, revisions: Revisions, display: Display) void {
     self.frame_snapshot_ready = true;
     self.text_snapshot_ready = display.control & 0x1007 == 0x1000 and display.control & 0x0f00 != 0;
-    self.frame_bg_revision = bus.bg_vram_revision;
-    self.frame_obj_revision = bus.obj_vram_revision;
+    self.frame_bg_revision = revisions.bg;
+    self.frame_obj_revision = revisions.obj;
     if (!self.has_snapshot) {
         self.vram = display.vram.*;
         self.objects.update(display.oam);
@@ -190,13 +190,13 @@ fn registersMatch(key: *const Key, display: Display) bool {
     return std.mem.eql(u16, a[34..39], b[34..39]);
 }
 
-pub fn reuse(self: *Rows, bus: *const Bus, display: Display, y: usize, latch: *u16) bool {
+pub fn reuse(self: *Rows, revisions: Revisions, display: Display, y: usize, latch: *u16) bool {
     if (display.control & 7 > 5 or display.control & 0x80 != 0 or display.bg_pixel_mask != null) {
         self.valid.unset(y);
         return false;
     }
-    if (!self.frame_snapshot_ready) self.begin(bus, display);
-    if (self.vramChanged(bus)) self.visible_vram_write = true;
+    if (!self.frame_snapshot_ready) self.begin(revisions, display);
+    if (self.vramChanged(revisions)) self.visible_vram_write = true;
     if (self.visible_vram_write or !std.mem.eql(u8, &self.palette, display.palette) or
         (display.control & 0x1000 != 0 and !self.objects.matchesRow(display.oam, y)))
     {

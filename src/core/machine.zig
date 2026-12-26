@@ -1,6 +1,7 @@
 //! Coordinates CPU execution, device timing and scanline rendering on the GBA clock.
 
 const ScanlineCache = @import("../display/scanline_cache.zig");
+const VideoWorker = @import("../display/worker.zig");
 const CartridgeProfile = @import("../hardware/cartridge_profile.zig").Profile;
 const Cpu = @import("cpu.zig");
 const Bus = @import("bus.zig");
@@ -230,6 +231,9 @@ pub fn runToVBlank(self: *Machine, instruction_budget: usize) !void {
     }
     self.bus.oam_latch = .dirty;
     defer self.bus.oam_latch = .untracked;
+    const rows = &self.scanline_cache;
+    if (!rows.skip_pixels and rows.light_frames < 2) rows.worker = VideoWorker.current();
+    defer self.finishDrawing();
     return switch (self.cartridge_profile) {
         inline else => |profile| self.runProfiledToVBlank(instruction_budget, profile),
     };
@@ -1471,8 +1475,19 @@ fn renderVisibleLines(self: *Machine, end: u64) u64 {
 inline fn latchOam(self: *Machine) void {
     if (self.bus.oam_latch == .clean) return;
     self.line_oam = self.bus.oam;
-    self.scanline_cache.tiled.objects.onLatch();
+    if (self.scanline_cache.worker) |worker| {
+        worker.latchOam();
+    } else self.scanline_cache.tiled.objects.onLatch();
     if (self.bus.oam_latch == .dirty) self.bus.oam_latch = .clean;
+}
+
+fn finishDrawing(self: *Machine) void {
+    if (self.scanline_cache.worker) |worker| {
+        worker.finish();
+        // A latch after the last submitted row still invalidates OBJ coverage.
+        self.scanline_cache.tiled.objects.onLatch();
+        self.scanline_cache.worker = null;
+    }
 }
 
 fn renderAtHBlank(self: *Machine, edge: u64) void {
@@ -1483,12 +1498,20 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     if (line == timing.lines_per_frame - 1) self.latchOam();
     if (line >= video.height) return;
     defer self.latchOam();
+    const revisions: ScanlineCache.Revisions = .{ .bg = self.bus.bg_vram_revision, .obj = self.bus.obj_vram_revision };
     if (line == 0) {
         self.rendered_lines = 0;
-        if (!self.scanline_cache.skip_pixels) self.scanline_cache.tiled.startFrame(&self.bus);
+        self.scanline_cache.composited_rows = 0;
+        self.scanline_cache.active_rows = 0;
+        if (!self.scanline_cache.skip_pixels) self.scanline_cache.tiled.startFrame(revisions);
     }
     const cache = &self.scanline_cache;
-    defer if (!cache.skip_pixels and line == video.height - 1) cache.tiled.finishFrame(&self.bus);
+    defer if (!cache.skip_pixels and line == video.height - 1) {
+        self.finishDrawing();
+        cache.tiled.finishFrame(revisions);
+        const extra = if (self.affine_output) |out| out.rows.count() else 0;
+        cache.finishWorkload(extra);
+    };
     if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
     self.rendered_lines += 1;
     if (cache.skip_pixels) {
@@ -1501,18 +1524,9 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     }
     if (self.rendered_lines == video.height) self.rendered_frame_number = edge / timing.cycles_per_frame;
 
-    if (control & 0x80 != 0) {
-        if (!cache.forced_blank.isSet(line)) {
-            self.rendered_frame[line] = @splat(video.decodeColor(0x7FFF));
-            cache.forced_blank.set(line);
-            // Every other row cache describes pixels that the white fill replaced.
-            cache.valid.unset(line);
-            cache.tiled.valid.unset(line);
-            cache.effects.valid.unset(line);
-        }
-        return;
-    }
-    cache.forced_blank.unset(line);
+    // A single scheduler advance spanning many HBlanks is usually an idle poll.
+    if (self.bus.power_mode == .running and edge - self.elapsed_cycles < timing.cycles_per_line)
+        cache.active_rows += 1;
 
     // Sample the visible line before the bus applies HBlank DMA writes.
     var display = self.currentDisplay();
@@ -1520,43 +1534,20 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     display.affine_bias = self.bus.display_registers.affine_bias;
     if (self.bus.bg_pixels_changed) display.bg_pixel_mask = &self.bus.bg_pixel_mask;
     display.oam = &self.line_oam;
-    display.objects = &cache.tiled.objects;
-    if (self.affine_output) |out| display.renderAffineSamples(line, out, self.text_bg_latch);
-    // A validated tiled row already contains its final pixels and outgoing VRAM latch.
-    // Check it before fetching a single text background again on the next frame.
-    // Sprite evaluation is the extra cost that favors the composited cache here.
-    const early_tiled = control & 0x1007 == 0x1000 and !cache.tiled.skip_frame;
-    if (early_tiled and cache.tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) return;
-    defer if (early_tiled) cache.tiled.recordLatch(line, self.text_bg_latch);
-    var text_pixels: [4][video.width]u8 = undefined;
-    var text_cache: Display.TextRowCache = .{
-        .revision = self.bus.bg_vram_revision,
-        .previous = if (self.scanline_cache.format == .indexed and
-            self.scanline_cache.valid.isSet(line)) self.scanline_cache.aligned_text[line] else null,
-        .pixels = self.scanline_cache.source_bytes[line * video.width ..][0..video.width],
+    const output: ScanlineCache.Output = .{
+        .cache = cache,
+        .frame = &self.rendered_frame,
+        .affine = self.affine_output,
+        .latch = &self.text_bg_latch,
     };
-    const source = display.plainRowSource(line, &text_pixels, &self.text_bg_latch, &text_cache, &cache.tiled.objects);
-    self.scanline_cache.aligned_text[line] = text_cache.next;
-    if (source != null) {
-        self.scanline_cache.effects.valid.unset(line);
-        if (!early_tiled) self.scanline_cache.tiled.valid.unset(line);
+    if (cache.worker) |worker| {
+        if (worker.submit(line, display, revisions, output)) return;
+        // Streaming VRAM exhausted the snapshot budget. Resume in order.
+        self.finishDrawing();
+        cache.streaming_vram = true;
+        self.bus.bg_palette_dirty = true;
     }
-    if (!self.scanline_cache.reuse(line, source, &self.bus)) {
-        const row = &self.rendered_frame[line];
-        if (source) |plain| {
-            display.renderPlainRow(row, plain);
-        } else {
-            const tiled = &self.scanline_cache.tiled;
-            if (early_tiled or tiled.skip_frame or !tiled.reuse(&self.bus, display, line, &self.text_bg_latch)) {
-                var lookup = self.scanline_cache.effects.begin(line);
-                display.effects_row = &lookup;
-                if (early_tiled and cache.track_palette_writes and tiled.text_snapshot_ready and tiled.frame_snapshot_ready and !tiled.visible_vram_write)
-                    display.text_generation = tiled.text_generation;
-                display.renderLine(line, row, &self.text_bg_latch);
-                if (!early_tiled and !tiled.skip_frame) tiled.recordLatch(line, self.text_bg_latch);
-            }
-        }
-    }
+    output.draw(line, display, revisions, &self.bus.bg_palette_dirty);
 }
 
 test "ARM cartridge loops preserve pixel writes and observe a changed RAM poll" {

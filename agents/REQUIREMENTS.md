@@ -181,6 +181,15 @@ The accelerated renderer shall produce results equivalent to the reference rende
 
 On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
 
+The [desktop player](input.md#threaded-video) saves a global default and
+per-game overrides in Settings → Display. Both the player and CLI accept
+`--threaded-video` for one launch.
+[Native hosts](embedding.md) can bind a Zig worker for ordinary frame calls.
+On Apple Silicon the [paired benchmark](profiling.md#threaded-video) verified
+native and enhanced pixels. [Machine tests](../src/tests/machine_display_tests.zig)
+compare mid-frame DMA, IRQ state, timing, audio and scanout. Linux runtime
+verification remains open.
+
 - [x] **REQ-032 — Original display output**
 
 The emulator shall accurately render the original 240×160 display at native resolution, without mandatory filtering, interpolation, or color modification.
@@ -593,7 +602,7 @@ The emulator shall support hardware-compliant homebrew software, demos, and diag
 
 Previously verified hardware behaviors and game compatibility results shall be protected by automated regression tests.
 
-[CI](../.github/workflows/ci.yml) runs unit and differential tests. When a game exposes a hardware bug, a focused test can reproduce it without the ROM. For example, Carrera Power Slide exposed an early EEPROM write completion. The [DMA3 test](../src/core/bus.zig#L2008) checks both EEPROM sizes one cycle before completion and on the exact cycle the device becomes ready. Periodic [library benchmarks](./profiling.md#benchmark-multiple-emulators) check for crashes across more games.
+[CI](../.github/workflows/ci.yml) runs unit and differential tests. When a game exposes a hardware bug, a focused test can reproduce it without the ROM. For example, Carrera Power Slide exposed an early EEPROM write completion. The [DMA3 test](../src/core/bus.zig#L2022) checks both EEPROM sizes one cycle before completion and on the exact cycle the device becomes ready. Periodic [library benchmarks](./profiling.md#benchmark-multiple-emulators) check for crashes across more games.
 
 - [x] **REQ-119 — Differential validation**
 
@@ -611,9 +620,13 @@ The [console captures](./hardware-verification.md) informed fixes for DMA source
 
 Emulated machine behavior shall be identical across supported operating systems and CPU architectures for equivalent configurations.
 
-- [ ] **REQ-123 — Fuzz testing**
+- [x] **REQ-123 — Fuzz testing**
 
 ROM parsing, save-state loading, instruction decoding, memory access, cartridge handling, and other relevant inputs shall be subject to automated robustness testing.
+
+`zig build test` replays the [fuzz corpus](../src/tests/fuzz.zig) for ROM initialization, save chip detection, ARM and Thumb execution, bus accesses, save-state decoding and EEPROM commands. The state tests also recompute the payload digest to reach the decoder and check that rejected loads leave the running state unchanged.
+
+On macOS, `zig build test -Dtest-filter=fuzz --fuzz=1K` explores new inputs. Use a narrower filter such as `-Dtest-filter='fuzz bus'` to focus on one target. Check the fuzzing report for crashes even when the pinned Zig build runner exits successfully. The first run exposed a crash on an unused I/O write at `0x04B01C1C`, now covered by a [bus regression test](../src/core/bus.zig#L1642).
 
 - [ ] **REQ-124 — Performance regression testing**
 

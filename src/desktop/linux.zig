@@ -56,14 +56,14 @@ const Sessions = @import("linux_sessions.zig");
 const Start = enum { automatic, library, resume_last };
 const Exit = union(enum) { quit, library, stop, open: Sessions.Request };
 
-pub fn openReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
-    watchReplay(init, options, path, volume, audio_stats) catch |err| {
+pub fn openReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, flags: Settings.Launch, audio_stats: bool) !void {
+    watchReplay(init, options, path, flags, audio_stats) catch |err| {
         try Menu.showError(err);
         return err;
     };
 }
 
-fn watchReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, volume: ?u8, audio_stats: bool) !void {
+fn watchReplay(init: std.process.Init, options: cartridge.Options, path: []const u8, flags: Settings.Launch, audio_stats: bool) !void {
     const Viewer = @import("linux_replay.zig");
     const profile = try Profile.open(init);
     defer profile.close();
@@ -75,7 +75,7 @@ fn watchReplay(init: std.process.Init, options: cartridge.Options, path: []const
     while (true) {
         var attempt = std.heap.ArenaAllocator.init(init.gpa);
         defer attempt.deinit();
-        _ = runGame(init, attempt.allocator(), root, launch, game, volume, audio_stats, bundle) catch |err| {
+        _ = runGame(init, attempt.allocator(), root, launch, game, flags, audio_stats, bundle) catch |err| {
             if (err != error.DifferentCartridge and err != error.InvalidBiosSize) return err;
             launch.bios_path = try Viewer.chooseBios(a, bundle) orelse return;
             continue;
@@ -84,7 +84,7 @@ fn watchReplay(init: std.process.Init, options: cartridge.Options, path: []const
     }
 }
 
-pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, volume: ?u8, audio_stats: bool, replay: ?[]const u8, start: Start) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const u8, flags: Settings.Launch, audio_stats: bool, replay: ?[]const u8, start: Start) !void {
     const profile = try Profile.open(init);
     defer profile.close();
     const root = profile.paths.root;
@@ -101,7 +101,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, direct: ?[]const
         } else null;
         const game = saved orelse if (direct) |file| try Library.direct(a, init.io, file) else try Library.choose(a, init.io, profile) orelse return;
         const bundle = if (replay) |path| try Replay.Bundle.open(a, init.io, path) else null;
-        const next = runGame(init, a, root, options, game, volume, audio_stats, bundle) catch |err| {
+        const next = runGame(init, a, root, options, game, flags, audio_stats, bundle) catch |err| {
             if (direct != null) return err;
             try Menu.showError(err);
             continue;
@@ -161,7 +161,7 @@ fn loadGameFiles(arena: std.mem.Allocator, io: std.Io, root: []const u8, game: L
     return .{ .paused = checkpoint.meta.paused, .reused = reused };
 }
 
-fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, volume: ?u8, audio_stats: bool, replay: ?Replay.Bundle) !Exit {
+fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, launch_options: cartridge.Options, game: Library.Game, flags: Settings.Launch, audio_stats: bool, replay: ?Replay.Bundle) !Exit {
     const rom = game.rom;
     var start = try gameStartup(arena, root, game, launch_options);
     const digest = start.digest;
@@ -170,9 +170,9 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
     const config = try Config.load(init.io, arena, Prefs.user.text);
     // Open the sound device while the main thread prepares the cartridge and save file.
     // Playback must stay at a stable address for the entire callback lifetime.
-    var outputs: Outputs = .{ .allocator = init.gpa, .enabled = volume != 0, .audio_stats = audio_stats };
+    var outputs: Outputs = .{ .allocator = init.gpa, .enabled = flags.muted != true, .audio_stats = audio_stats };
     defer outputs.deinit();
-    var opening = if (outputs.enabled) init.io.async(openAudio, .{ &outputs, settings.playback(.fromFlag(volume)) }) else null;
+    var opening = if (outputs.enabled) init.io.async(openAudio, .{ &outputs, settings.playback(flags) }) else null;
     errdefer if (opening) |*task| {
         _ = task.await(init.io);
     };
@@ -211,9 +211,9 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
         .options = options,
         .paused = paused,
         .capture = try Capture.init(arena, root, game, session, settings),
-        .launch = .fromFlag(volume),
+        .launch = flags,
         .outputs = &outputs,
-        .mix = settings.playback(.fromFlag(volume)),
+        .mix = settings.playback(flags),
         .pause_unfocused = (Prefs.user.number(null, "pause_unfocused") orelse 0) != 0,
         .settings = settings,
         .config = config,
@@ -236,6 +236,8 @@ fn runGame(init: std.process.Init, arena: std.mem.Allocator, root: []const u8, l
     }
     defer app.capture.close(init.io);
     defer app.capture.finishMovie() catch |err| std.log.err("Could not finish movie ({s})", .{@errorName(err)});
+    app.video_thread.configure(init.io, init.gpa, settings, flags);
+    defer app.video_thread.deinit();
     modules.get(.app).run(.main);
     try app.capture.finishMovie();
     if (app.failure) |err| return err;
@@ -283,6 +285,7 @@ const App = struct {
     capture: Capture,
     mix: AudioSettings,
     launch: Settings.Launch,
+    video_thread: @import("video_thread.zig") = .{},
     pause_unfocused: bool,
     fps: Fps = .{},
     meters: bool = false,
@@ -586,6 +589,8 @@ const App = struct {
                 audio.capture.peaks = if (app.meters) @splat(0) else null;
                 machine.setAudioCapture(if (rate == 0) null else &audio.capture);
             }
+            if (app.video_thread.worker) |worker| worker.bind();
+            defer if (app.video_thread.worker) |worker| worker.unbind();
             if (app.affine) |samples| samples.rows = .initEmpty();
             if (rewinding) {
                 if (session.advanceRewind(std.Io.Clock.awake.now(io).nanoseconds) or redraw_strip) {
@@ -811,6 +816,7 @@ const App = struct {
             session.gpa.destroy(buffer);
             app.affine = null;
         }
+        app.video_thread.configure(Prefs.user.io, session.gpa, next, app.launch);
         app.settings = next;
         app.capture.manifest.display = Replay.Display.from(next);
         app.mix = next.playback(app.launch);

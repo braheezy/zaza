@@ -1,5 +1,6 @@
 pub const Cpu = @import("core/cpu.zig");
 const api = @import("lib.zig");
+pub const VideoWorker = api.VideoWorker;
 pub const video = api.video;
 pub const LinkCable = api.LinkCable;
 pub const input = api.input;
@@ -28,6 +29,7 @@ test {
     _ = @import("hardware/e_reader.zig");
     _ = @import("state/codec.zig");
     _ = @import("tests/machine_tests.zig");
+    _ = @import("tests/fuzz.zig");
     _ = @import("display/compositor.zig");
     _ = @import("core/link_cable.zig");
     _ = @import("cli/session.zig");

@@ -8,6 +8,72 @@ alternating pairs, including process startup and shutdown. This is a
 fresh-start comparison. Workloads that stay on a title screen need a separate
 gameplay replay.
 
+## Threaded video
+
+Run the built-in ARM cartridge or supply a ROM, a warmup frame count and
+a measured frame count. Add `--affine` to request the desktop player's
+extra samples for transformed backgrounds.
+
+```sh
+zig build bench-video -Doptimize=ReleaseFast
+zig build bench-video -Doptimize=ReleaseFast -- "game.gba" 600 1200 --affine
+```
+
+The [benchmark](../test/bench_video.zig) starts at cartridge entry with no
+input. It compares every native frame, text fetch latch and enabled affine
+sample in a separate verification pass. It then restores the same checkpoint
+before each run and reports median wall-clock FPS for three alternating
+pairs. Timings include CPU, devices, drawing and worker synchronization.
+They exclude startup, snapshot copies for comparison, GPU presentation and
+audio playback. The worker row count shows how much drawing was delegated
+during verification.
+
+The built-in cartridge keeps the ARM CPU busy scrolling one affine layer
+over another with alpha blending and mosaic. It exercises sustained overlap.
+A game that waits for VBlank during scanout has less work to overlap.
+The [worker](../src/display/worker.zig) starts after four lines and takes
+the next lines in groups of 16. A full frame requires 11 notifications,
+down from 21. Each row uses registers, pixel masks, palette, latched OAM
+and VRAM captured before HBlank DMA. Unchanged snapshots are shared within
+a frame. If a fourth VRAM image is needed, the frame runner drains queued
+lines and resumes inline drawing while VRAM keeps changing during scanout.
+
+The [scheduler](../src/display/scanline_cache.zig) looks for both CPU work
+and drawing during visible lines. It discounts HALT and long idle polls.
+Each enhanced row contributes three additional samples per pixel. After two
+light frames the worker sleeps until emulation and drawing are busy again.
+
+### Apple Silicon results
+
+The updated scheduler verified all 8,400 frames below on macOS. It reduced
+worker rows from 48,480 to 960 for Mario Kart and from 159,360 to 128,800
+for native Castlevania. The built-in scroll gained 48.5%, Castlevania at
+2× gained 14.4%, and Advance Wars 2 gained 7.7% over inline drawing in
+this run. Mario Kart lost 3.4%. Native Castlevania lost 13.1% in that
+panel and 1.4% in a repeat alongside the previous build. These are
+scene-specific measurements. Fewer handoffs do not guarantee higher FPS.
+
+The following table records the first implementation at `a3b77d2` in
+ReleaseFast on macOS, with other builds idle. All 8,400 measured frames
+matched in the verification pass. The worker column counts scanlines
+regardless of the number of samples per pixel. Only the second row requests 2× affine sampling.
+
+| Scene | Warmup | Frames | Worker rows | Single FPS | Threaded FPS | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Built-in ARM scroll | 4 | 600 | 96,000 | 1,034 | 1,569 | +51.7% |
+| Castlevania – Aria of Sorrow (USA), 2× affine | 600 | 1,200 | 192,000 | 1,297 | 1,592 | +22.8% |
+| Castlevania – Aria of Sorrow (USA) | 600 | 1,200 | 159,360 | 2,506 | 2,499 | −0.3% |
+| Mario Kart – Super Circuit (USA) | 600 | 1,200 | 48,480 | 7,679 | 7,490 | −2.5% |
+| Advance Wars 2 – Black Hole Rising (USA) | 0 | 3,000 | 323,514 | 6,026 | 5,947 | −1.3% |
+| ziggba bgAffine | 600 | 1,200 | 0 | 33,780 | 33,664 | −0.3% |
+
+For a separate stock comparison, three alternating 1,800-frame CLI sessions
+on the same ARM scroll cartridge measured 1,026 FPS at `008208f`, 1,045 FPS
+with the new default and 1,566 FPS with `--threaded-video`. The final BMP
+and full WAV matched stock for 1,800-frame replays of the scroll, Castlevania
+and Advance Wars 2. The simulated workload shows what sustained parallel
+work can achieve. The game results support keeping the option off by default.
+
 ## Time a desktop bug report
 
 Build the headless runner with `zig build cli -Doptimize=ReleaseFast`, then run `zig-out/bin/zaza-cli replay-bundle report.zip --runs 5`. The runner resolves the game once, restores the captured checkpoint for each sample, and verifies every run. Compare `run_ns` or `median_ns` from equivalent builds against the same bundle. The JSON identifies the runner revision, optimization mode, architecture, block JIT setting, and verified endpoint. See [diagnostic bundle playback](input.md#run-a-diagnostic-bundle-headlessly) for library selection, patch stacks and BIOS matching.

@@ -5,12 +5,13 @@ const Settings = @This();
 pub const Background = @import("background_path.zig");
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, affine_2x, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, run_ahead };
+pub const Field = enum { profile, affine_2x, threaded_video, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, run_ahead };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
     .vsync = .{ .max = 1, .initial = 1 },
     .affine_2x = .{ .max = 1 },
+    .threaded_video = .{ .max = 1 },
     .scaling = .{ .max = 1 },
     .filtering = .{ .max = @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx) },
     .pixel_grid = .{ .max = 2 },
@@ -79,6 +80,7 @@ pub fn validate(self: Settings) !void {
 pub const Launch = struct {
     volume: ?u8 = null,
     muted: ?bool = null,
+    threaded_video: bool = false,
 
     pub fn fromFlag(flag: ?u8) Launch {
         const v = flag orelse return .{};
@@ -138,7 +140,7 @@ pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem
     }
 }
 
-test "desktop audio filter, run-ahead and VSync defaults and overrides" {
+test "desktop audio filter, run-ahead, threaded video and VSync defaults and overrides" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -150,6 +152,24 @@ test "desktop audio filter, run-ahead and VSync defaults and overrides" {
         Prefs.user = undefined;
     }
     const game = [_]u8{1} ** 32;
+    var video: @import("video_thread.zig") = .{};
+    defer video.deinit();
+    try std.testing.expectEqual(0, load(game).effective(.threaded_video));
+    video.configure(std.testing.io, a, load(game), .{ .threaded_video = true });
+    const initial = video.worker orelse return error.MissingWorker;
+    try store(.threaded_video, null, 1);
+    try store(.threaded_video, game, 0);
+    try Prefs.user.reload();
+    try std.testing.expectEqual(1, load(null).effective(.threaded_video));
+    video.configure(std.testing.io, a, load(null), .{});
+    try std.testing.expectEqual(initial, video.worker.?);
+    video.configure(std.testing.io, a, load(game), .{});
+    try std.testing.expect(video.worker == null);
+    try std.testing.expectEqual(0, load(game).effective(.threaded_video));
+    try store(.threaded_video, game, null);
+    try std.testing.expectEqual(1, load(game).effective(.threaded_video));
+    video.configure(std.testing.io, a, load(game), .{});
+    try std.testing.expect(video.worker != null);
     try std.testing.expectEqual(0, load(game).effective(.run_ahead));
     try std.testing.expectEqual(1, load(game).effective(.vsync));
     try std.testing.expectEqual(AudioSettings.Filter.off, load(game).playback(.{}).filter);

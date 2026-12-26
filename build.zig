@@ -77,6 +77,10 @@ pub fn build(b: *Build) void {
     if (target.result.os.tag == .linux) cli.root_module.link_libc = false;
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
+    const video_module = frontendModule(b, target, optimize, "test/bench_video.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const video_bench = emulatorExecutable(b, "zaza-bench-video", video_module);
+    runStep(b, "bench-video", "Verify and time single-threaded and threaded software video", b.addRunArtifact(video_bench));
+
     const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
     const branches = emulatorExecutable(b, "zaza-bench-branches", branch_module);
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
@@ -373,6 +377,14 @@ fn addNativeBackend(b: *Build, module: *Module, target: Build.ResolvedTarget, bl
     module.addOptions("jit_options", options);
     if (target.result.os.tag == .macos and @import("src/core/jit/target.zig").supports(target.result)) {
         module.link_libc = true;
-        module.addCSourceFile(.{ .file = b.path("src/core/jit/macos.c") });
+        // Clang's coverage tables are incompatible with Zig's fuzzer.
+        // Compile the macOS JIT host services outside the instrumented test.
+        const host = b.createModule(.{
+            .target = target,
+            .optimize = module.optimize,
+            .link_libc = true,
+        });
+        host.addCSourceFile(.{ .file = b.path("src/core/jit/macos.c") });
+        module.addObject(b.addObject(.{ .name = "jit-macos", .root_module = host }));
     }
 }
