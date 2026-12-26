@@ -293,6 +293,8 @@ pub const AdvanceWarsPollTrace = struct {
         const edge_step = (last_cycle / loop.cycles) * loop.steps + self.boundary[cycle_in_loop];
         const absolute_step = start + @min(limit, edge_step - start);
         const laps = absolute_step / loop.steps;
+        // Each lap ends with the KEYINPUT load at the sampling boundary.
+        if (laps != 0) machine.bus.input_polled = true;
         const end: u8 = @intCast(absolute_step % loop.steps);
         const dest = &self.phases[end];
         const Costs = @Vector(4, u64);

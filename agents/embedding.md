@@ -31,6 +31,9 @@ try emu.snapshotFrame(&pixels);
 // pixels[y][x] has red, green and blue fields. The host owns the copy.
 ```
 
+After each frame, `emu.inputPolled()` reports whether the guest read KEYINPUT
+during that input sample. See [input polling and lag frames](./input.md#input-polling-and-lag-frames).
+
 Pass the complete held-button mask each frame, or zero to release all buttons.
 One call advances to the next VBlank or returns when the ROM enters STOP.
 Keep supplying input at the usual cadence during STOP. The CPU, display and

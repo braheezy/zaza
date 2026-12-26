@@ -711,3 +711,59 @@ The project shall provide a loadable libretro core backed by libzaza. A frontend
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
 
 [Headless sessions](./input.md#operating-a-game-from-an-agent) accept `--render=last`. [Machine tests](../src/tests/machine_display_tests.zig) compare CPU and bus state, audio samples, and observed frames with HBlank DMA active. A [CLI test](../test/session_cli.py) checks STOP, wake, checkpoint restore, and recording without a commercial ROM.
+
+## 16. Tool-assisted speedrunning (TAS) and headless agent control
+
+Prioritize the controls, observations and replay capabilities shared by TAS authors and agents. An agent shall be able to learn how an unfamiliar game works through play without requiring a human to script the game or supply a memory map.
+
+### Shared controls, exploration and replay
+
+- [x] **REQ-144 — Input polling and lag frames**
+
+Zaza shall report which frames the game polled for input and identify lag frames. A poll alone shall not imply that the game can act on input.
+
+Native hosts can check `inputPolled()` after each frame. The [headless session](./input.md#input-polling-and-lag-frames) reports each step’s polling history and cumulative lag count. The [CLI test](../test/session_cli.py) checks both rendering modes, checkpoint restores and replay.
+
+- [ ] **REQ-148 — Selectable observations**
+
+Authors and agents shall be able to compare screens and inspect read-only GBA state across frames and branches, including tilemaps, sprites, scrolling and changes in RAM. Evaluation harnesses shall be able to restrict observations to visuals, allow hardware inspection or include optional game-specific information.
+
+- [ ] **REQ-145 — Event-driven execution**
+
+Authors and agents shall be able to apply input until a selected event occurs or a frame limit is reached. Events shall include input polling, screen changes, visual stability and changes to watched memory. Zaza shall report why execution stopped and how many frames elapsed.
+
+- [ ] **REQ-146 — Persistent checkpoints and branches**
+
+Authors and agents shall be able to name checkpoints, revisit earlier decisions and resume alternative input histories across sessions without losing other branches.
+
+- [ ] **REQ-147 — Batched exploration**
+
+Authors and agents shall be able to try multiple input sequences from the same checkpoint in one request, compare their outcomes and continue from a selected result. Trying alternatives shall leave the active game unchanged until selection.
+
+- [ ] **REQ-149 — Compact visual comparisons**
+
+Authors and agents shall be able to request visual summaries of changes over time or across branches, including highlighted differences, keyframes and side-by-side outcomes.
+
+- [ ] **REQ-153 — Compact action language**
+
+The headless interface shall let authors and agents express movement and other actions concisely using timed button combinations, waits, repetition and named sequences. They shall be able to compose, replay and shorten sequences while checking that they still reach the intended outcome.
+
+- [ ] **REQ-151 — Verifiable input movies**
+
+Authors and agents shall be able to export a selected route as uninterrupted frame-by-frame inputs, excluding discarded attempts and session commands. A documented movie format shall specify initial conditions and input timing so users can calculate duration independently and reproduce a run from power-on. Automated replay checks shall compare machine state at regular intervals across supported platforms and report the first mismatch.
+
+### Headless agent learning and memory
+
+- [ ] **REQ-154 — Learning from play**
+
+An agent shall be able to relate actions to changes in graphics and memory, test its interpretations by replaying alternative actions and define reusable movements from the results. For example, it could learn how to move one tile and distinguish a blocked path from a change in facing direction.
+
+- [ ] **REQ-152 — Persistent maps and game knowledge**
+
+An agent shall be able to build, query and revise maps, landmarks, routes and learned game rules as it plays. It shall be able to retain discoveries across restores and sessions while distinguishing what it learned on other branches from the current game state.
+
+### Desktop TAS authoring
+
+- [ ] **REQ-150 — TAS timeline editor**
+
+A desktop timeline editor shall let authors inspect and edit frame-by-frame inputs, see lag frames, rerecord from earlier frames and compare branches.

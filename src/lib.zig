@@ -94,6 +94,11 @@ pub const Emulator = struct {
         if (self.machine.bus.audio.capture) |sink| if (sink.failure) |err| return err;
     }
 
+    /// Did the last frame sample KEYINPUT? A read need not affect gameplay.
+    pub fn inputPolled(self: *const Emulator) bool {
+        return self.machine.bus.input_polled;
+    }
+
     /// Advance one frame and return the filled prefix of buffer. A temporary
     /// capture replaces any streaming sink for this call only. Pass null for
     /// silent advancement. STOP can produce an empty slice.

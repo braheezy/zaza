@@ -60,6 +60,8 @@ timers: Timers = .{},
 audio: Audio = .{},
 sound_dma_requests: u2 = 0,
 pressed_buttons: u10 = 0,
+// Host observation for the current input sample, independent of keypad IRQs.
+input_polled: bool = false,
 keypad_control: u16 = 0,
 // Aligned register word where an active cartridge profile inspects the next PC.
 observed_read: ?u32 = null,
@@ -169,6 +171,7 @@ pub fn requestInterrupt(self: *Bus, sources: u14) void {
 /// Inject a complete button snapshot between instructions. A set bit means pressed.
 /// Bit order is A, B, Select, Start, Right, Left, Up, Down, R, L.
 pub fn setPressedButtons(self: *Bus, pressed: u10) void {
+    self.input_polled = false;
     const previous_match = self.keypadIrqCondition();
     self.pressed_buttons = pressed;
     if (previous_match or !self.keypadIrqCondition()) return;
@@ -1020,10 +1023,13 @@ pub inline fn readEndsBatch(self: *const Bus, address: u32) bool {
 }
 
 /// These registers change on a write or frontend input. Reading them has no
-/// side effect and does not require advancing any device to the data beat.
-pub inline fn readPassiveIo(self: *const Bus, comptime T: type, aligned: u32) ?T {
+/// guest-visible side effect. Call only after committing to the access.
+pub inline fn readPassiveIo(self: *Bus, comptime T: type, aligned: u32) ?T {
     const word: u32 = switch (aligned & ~@as(u32, 3)) {
-        keyinput_address => @as(u10, ~self.pressed_buttons) | (@as(u32, self.keypad_control) << 16),
+        keyinput_address => blk: {
+            if (aligned < keycnt_address) self.input_polled = true;
+            break :blk @as(u10, ~self.pressed_buttons) | (@as(u32, self.keypad_control) << 16);
+        },
         dispcnt_address => @as(u32, self.dispcnt) | (@as(u32, self.greenswap) << 16),
         else => return null,
     };
@@ -2089,6 +2095,22 @@ test "DMA3 writes and reads both EEPROM capacities over the Game Pak bus" {
             try std.testing.expectEqual(payload, received);
         }
     }
+}
+
+test "keypad polling tracks the input lanes once per sample" {
+    var bus: Bus = .{ .rom = &.{} };
+    for ([_]u32{ keyinput_address, keyinput_address + 1 }) |address| {
+        bus.setPressedButtons(1);
+        bus.writeData(u32, keyinput_address, 0x40010000);
+        _ = bus.readData(u16, keycnt_address);
+        _ = bus.readData(u8, keycnt_address + 1);
+        try std.testing.expect(!bus.input_polled);
+        _ = bus.readData(u8, address);
+        try std.testing.expect(bus.input_polled);
+    }
+    bus.setPressedButtons(0);
+    _ = bus.readData(u32, keycnt_address); // Word access aligns down to KEYINPUT.
+    try std.testing.expect(bus.input_polled);
 }
 
 test "keypad word accesses pair active-low input with masked control" {

@@ -678,6 +678,7 @@ rendering so the game can resume partway through the screen.
 | `step 60 none` | Advance 60 frames with all buttons released. |
 | `step 1 cheat-button none` | Hold only the cheat-device button for this frame. Recorded steps can also combine it with GBA buttons. |
 | `step 4 Right A` | Hold exactly Right and A for four frames. |
+| `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
 | `restore` | Return to the remembered frame. The checkpoint remains available until replaced or the session exits. |
@@ -691,6 +692,21 @@ stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
 A session step counts input samples during cartridge sleep (STOP). The hardware
 clock stays frozen and the CLI keeps accepting buttons, so a recorded wake
 combination replays at the same input sample.
+
+### Input polling and lag frames
+
+After `step 3 none`, a reply of `ok 3 lag=2 polls=100` to `polls` means the
+game read the keypad during the first frame and skipped it during the next two.
+Read the digits from left to right, one per input sample in the latest step.
+A `1` means at least one read touched either byte of KEYINPUT. A `0` marks a
+lag frame, including a sample spent asleep without a read. Reads of KEYCNT
+alone, keypad interrupts and button changes do not count. Games can poll
+during animations and still ignore a button press.
+
+`lag` counts lag frames since session start along the current branch.
+`restore` rolls back that count and clears the step history. Before the first
+step and immediately after a restore, the reply shows `polls=-`. Queries
+leave the history intact and are omitted from recordings.
 
 ### Recording and replaying a session
 

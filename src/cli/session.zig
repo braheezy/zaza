@@ -46,7 +46,7 @@ pub fn run(
     var out_buffer: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
-    var state: State = .{ .machine = machine, .render_last = render_last };
+    var state: State = .{ .machine = machine, .render_last = render_last, .polls = .empty };
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
             scan(init, machine, line[5..], record_writer != null) catch |err| {
@@ -63,6 +63,14 @@ pub fn run(
         };
         switch (command) {
             .quit => break,
+            .polls => {
+                const samples = state.polls.?.items;
+                try writer.interface.print("ok {d} lag={d} polls={s}\n", .{
+                    state.frame, state.lag, if (samples.len == 0) "-" else samples,
+                });
+                try writer.interface.flush();
+                continue;
+            },
             .control => |control| {
                 state.apply(arena, control) catch |err| switch (err) {
                     error.NoCheckpoint, error.NoGyroscope, error.NoTiltSensor, error.NoSolarSensor => {
@@ -222,7 +230,7 @@ pub fn verifyTranscript(
         }
         switch (parse(line, machine.machine.bus.rom) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
-            .screen, .quit => return error.InvalidTranscriptCommand,
+            .screen, .polls, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -314,10 +322,13 @@ const State = struct {
     cheats_changed: bool = false,
     cheats: []const Operation = &.{},
     frame: u64 = 0,
+    lag: u64 = 0,
+    // Only interactive sessions retain the latest step for inspection.
+    polls: ?std.ArrayList(u8) = null,
     checkpoint: ?*Slot = null,
     step_start: ?*zaza.Emulator.Checkpoint = null,
 
-    const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64 };
+    const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64, lag: u64 };
 
     fn apply(self: *State, arena: std.mem.Allocator, control: Control) !void {
         switch (control) {
@@ -332,12 +343,15 @@ const State = struct {
                 const slot = self.checkpoint orelse try arena.create(Slot);
                 self.machine.checkpoint(&slot.machine);
                 slot.frame = self.frame;
+                slot.lag = self.lag;
                 self.checkpoint = slot;
             },
             .restore => {
                 const slot = self.checkpoint orelse return error.NoCheckpoint;
                 self.machine.restore(&slot.machine);
                 self.frame = slot.frame;
+                self.lag = slot.lag;
+                if (self.polls) |*polls| polls.clearRetainingCapacity();
             },
             .step => |step| {
                 if (self.cheats_changed) {
@@ -360,6 +374,8 @@ const State = struct {
             self.machine.checkpoint(self.step_start.?);
         }
         defer m.scanline_cache.skip_pixels = false;
+        const initial_lag = self.lag;
+        if (self.polls) |*polls| polls.clearRetainingCapacity();
         var i: u32 = 0;
         while (i < step.frames) {
             m.scanline_cache.skip_pixels = skip and i + 1 < step.frames;
@@ -368,9 +384,16 @@ const State = struct {
                 // Sessions have no external audio sink. Retry once with complete
                 // scanlines, leaving the user's checkpoint and transcript alone.
                 self.machine.restore(self.step_start.?);
+                self.lag = initial_lag;
+                if (self.polls) |*polls| polls.clearRetainingCapacity();
                 skip = false;
                 i = 0;
                 continue;
+            }
+            if (self.polls) |*polls| {
+                const polled = self.machine.inputPolled();
+                if (!polled) self.lag += 1;
+                try polls.append(arena, if (polled) '1' else '0');
             }
             i += 1;
         }
@@ -391,6 +414,7 @@ const Control = union(enum) {
 
 const Command = union(enum) {
     quit,
+    polls,
     control: Control,
     screen: []const u8,
 };
@@ -461,6 +485,7 @@ fn parse(line: []const u8, rom: []const u8) !Command {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
+    if (std.mem.eql(u8, verb, "polls") and words.next() == null) return .polls;
     if (std.mem.eql(u8, verb, "checkpoint") and words.next() == null) return .{ .control = .checkpoint };
     if (std.mem.eql(u8, verb, "restore") and words.next() == null) return .{ .control = .restore };
     const gates = std.StaticStringMap(zaza.BattleChipGate.Kind).initComptime(.{
