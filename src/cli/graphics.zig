@@ -30,7 +30,7 @@ pub const Request = struct {
     }
 };
 
-const Background = struct {
+pub const Background = struct {
     id: u2,
     kind: enum { text, affine, bitmap },
     priority: u16,
@@ -43,7 +43,7 @@ const Background = struct {
     map_base: ?usize = null,
     char_base: ?usize = null,
 
-    fn read(machine: *const Machine, id: u2) ?Background {
+    pub fn read(machine: *const Machine, id: u2) ?Background {
         const display = machine.bus.dispcnt;
         if (display & (@as(u16, 0x100) << id) == 0) return null;
         const regs = &machine.bus.display_registers;

@@ -700,6 +700,7 @@ rendering so the game can resume partway through the screen.
 | `act @tap*3, 4 Right` | Run the sequence three times and hold Right for four frames. |
 | `actions` | List the names and frame lengths of saved actions. |
 | `undefine tap` | Remove the named action. |
+| `probe movement 1 release=24` | Try idle and four directions, then compare motion and work RAM. |
 | `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
 | `step 90 keyframes=6 none` | Advance 90 frames and retain up to six screens for comparison. |
 | `keyframes [--diff] history.png` | Write the last captured sequence to a fresh PNG path. |
@@ -721,6 +722,26 @@ stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
 A session step counts input samples during cartridge sleep (STOP). The hardware
 clock stays frozen and the CLI keeps accepting buttons, so a recorded wake
 combination replays at the same input sample.
+
+### Watching an agent play
+
+Start a session with a fresh local PNG path.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --watch live.png --record play.txt
+```
+
+Point an image source that reloads changed files at `live.png`. Zaza
+publishes the starting screen and replaces the PNG atomically after each
+successful step, event wait, action sequence, restore or candidate commit.
+The last image stays visible while the agent decides and after exit.
+A long step produces one update at its end. Use smaller steps for more
+frequent updates. Update failures after startup are logged to stderr.
+
+Previews and probes never replace the active screen. Use `sheet` or
+`keyframes` separately to show the evidence behind a decision. The watch
+file contains only native game pixels. Zaza starts no network service and
+does not stream audio or publish the session.
 
 ### Input polling and lag frames
 
@@ -978,6 +999,50 @@ Each sequence can expand to at most 4,096 steps.
 Definitions survive checkpoint restores within the session. Recordings
 contain the expanded steps of executed or committed actions. Replay needs
 no definitions, and `--resume` starts with an empty action list.
+
+### Probing movement
+
+Use `probe movement HOLD [release=N]` when you don't know how long to hold
+a direction or which object moves. It starts five trials at the current
+frame. Candidate 1 stays idle, 2 presses Up, 3 Down, 4 Left and 5 Right.
+Each trial runs for HOLD frames followed by N released frames (default
+zero). The active game stays paused. A successful probe replaces the
+previous exploration batch.
+
+```text
+checkpoint fork
+probe movement 1 release=24
+sheet directions.png
+candidate 5 graphics
+candidate 5 memory 02000000 bytes=2
+```
+
+The JSON report compares each trial to idle at the same elapsed frame.
+Use an address from the report for the memory query. The example address
+is illustrative.
+
+- Each direction lists up to eight `signals` from text background scrolling
+  and matching sprite slots along the tested axis. Positive displacement
+  follows the requested direction. `first` and `last_change` are one-based
+  frame offsets of the first and last observed displacement changes.
+  `pixels` is the last comparable displacement and `peak` is the signed
+  displacement with the greatest magnitude. If motion continues through
+  the last frame, try a longer release.
+- `possible_block` flags a direction with no observed displacement when
+  its opposite shows positive displacement. A turn, a menu, a disappearing
+  sprite or a short hold can also explain this result. Check the screens
+  and repeat before marking a path blocked.
+- `coordinates` lists up to 16 unsigned byte or aligned little-endian
+  halfword addresses. For an X candidate, Left lowers the idle value
+  (`minus`), Right raises it (`plus`), and Up and Down leave it unchanged.
+  Y uses Up and Down respectively. A wall can prevent a match. These
+  patterns can also describe a camera or cursor. Validate them from
+  another location before relying on them.
+
+To keep the Right trial, use `commit 5`. To test a shorter version, try
+`define east 1 Right, 24 none` followed by `explore @east | @east:16`
+from the same starting point. Neither the probe nor its guesses enter
+the map automatically. Only committed inputs enter the replay.
 
 ### Comparing candidate actions
 

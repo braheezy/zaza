@@ -10,6 +10,7 @@ const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
 const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const Movement = @import("movement.zig");
 const Graphics = @import("graphics.zig");
 const Actions = @import("actions.zig");
 const History = @import("keyframes.zig");
@@ -24,6 +25,7 @@ pub fn run(
     record_path: ?[]const u8,
     resume_path: ?[]const u8,
     render_last: bool,
+    watch: ?[]const u8,
 ) !void {
     const arena = init.arena.allocator();
     const machine = try arena.create(zaza.Emulator);
@@ -82,6 +84,12 @@ pub fn run(
     defer state.deinit();
     if (source != null) _ = try replayBody(init, &source_reader.interface, &state, false, null, record_writer);
     state.polls = .empty;
+    if (watch) |output| {
+        if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(output), ".png")) return error.ExpectedPng;
+        var pixels: video.Frame = undefined;
+        try machine.snapshotFrame(&pixels);
+        try screenshot.write(init.io, init.gpa, output, &pixels, .exclusive);
+    }
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
             scan(init, machine, line[5..], record_writer != null) catch |err| {
@@ -144,12 +152,25 @@ pub fn run(
                     continue;
                 };
                 try state.execute(arena, sequence);
+                refreshWatch(init, machine, watch);
                 if (record_writer) |output| try sequence.record(output);
                 batch.clear();
                 history.clear(init.gpa);
             },
+            .probe => |request| {
+                var movement: Movement = .{};
+                var buffer: [256]u8 = undefined;
+                var sequences = std.Io.Writer.fixed(&buffer);
+                try request.sequences(&sequences);
+                batch.explore(&state, &actions, sequences.buffered(), &movement) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+                try movement.reply(&writer.interface, state.frame, batch.results);
+                continue;
+            },
             .explore => |sequences| {
-                batch.explore(&state, &actions, sequences) catch |err| {
+                batch.explore(&state, &actions, sequences, null) catch |err| {
                     try replyError(&writer.interface, err);
                     continue;
                 };
@@ -182,6 +203,7 @@ pub fn run(
                     continue;
                 };
                 machine.* = selected.machine.*;
+                refreshWatch(init, machine, watch);
                 state.frame = selected.frame;
                 state.lag = selected.lag;
                 state.polls.?.clearRetainingCapacity();
@@ -268,6 +290,7 @@ pub fn run(
                 } else history.clear(init.gpa);
                 const elapsed = try state.advance(arena, request.step, if (request.event != null) &wait else null, if (request.limit != null) &history else null);
                 batch.clear();
+                refreshWatch(init, machine, watch);
                 const reason: []const u8 = if (wait.matched) @tagName(wait.event) else if (request.event == null) "step" else "limit";
                 if (record_writer) |output| try output.print("step {d} {s}\n", .{ elapsed, request.inputs });
                 try writer.interface.print("ok {d} elapsed={d} reason={s}\n", .{ state.frame, elapsed, reason });
@@ -283,7 +306,10 @@ pub fn run(
                     else => return err,
                 };
                 if (control != .checkpoint and control != .drop) batch.clear();
-                if (control == .step or control == .restore) history.clear(init.gpa);
+                if (control == .step or control == .restore) {
+                    history.clear(init.gpa);
+                    refreshWatch(init, machine, watch);
+                }
                 if (record_writer) |output| try output.print("{s}\n", .{line});
             },
             .screen => |output| {
@@ -311,6 +337,14 @@ pub fn run(
         try file.link(init.io);
     }
     if (save) |*session| try session.flush(init.io);
+}
+
+// Publishing is best-effort after startup. A missing sink cannot undo a step.
+fn refreshWatch(init: std.process.Init, machine: *const zaza.Emulator, watch: ?[]const u8) void {
+    const output = watch orelse return;
+    var pixels: video.Frame = undefined;
+    machine.snapshotFrame(&pixels) catch |err| return std.log.warn("watch snapshot failed: {s}", .{@errorName(err)});
+    screenshot.write(init.io, init.gpa, output, &pixels, .replace) catch |err| std.log.warn("watch update failed: {s}", .{@errorName(err)});
 }
 
 fn scan(init: std.process.Init, machine: *zaza.Emulator, path: []const u8, recording: bool) !void {
@@ -447,7 +481,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .map, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
+            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .probe, .explore, .commit, .checkpoints, .polls, .map, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -659,7 +693,7 @@ const Batch = struct {
         sequence: Actions.Sequence,
         frame: u64,
         lag: u64,
-        polls: []const u8,
+        polls: []u8,
     };
 
     fn clear(self: *Batch) void {
@@ -673,7 +707,7 @@ const Batch = struct {
         return &self.results[id - 1];
     }
 
-    fn explore(self: *Batch, active: *const State, actions: *const Actions, sequences: []const u8) !void {
+    fn explore(self: *Batch, active: *const State, actions: *const Actions, sequences: []const u8, movement: ?*Movement) !void {
         var storage = std.heap.ArenaAllocator.init(active.allocator);
         errdefer storage.deinit();
         const arena = storage.allocator();
@@ -685,19 +719,27 @@ const Batch = struct {
         const logging = @import("logging.zig");
         logging.speculative_frame = true;
         defer logging.speculative_frame = false;
-        var trial: State = .{ .machine = undefined, .allocator = active.allocator, .render_last = active.render_last };
         for (results) |*result| {
-            trial.machine = try arena.create(zaza.Emulator);
-            trial.machine.* = active.machine.*;
-            trial.machine.setAudioCapture(null);
-            trial.frame = active.frame;
-            trial.lag = active.lag;
-            trial.polls = .empty;
-            try trial.execute(arena, result.sequence);
-            result.machine = trial.machine;
-            result.frame = trial.frame;
-            result.lag = trial.lag;
-            result.polls = trial.polls.?.items;
+            result.machine = try arena.create(zaza.Emulator);
+            result.machine.* = active.machine.*;
+            result.machine.setAudioCapture(null);
+            result.frame = active.frame;
+            result.lag = active.lag;
+        }
+        if (movement) |probe| {
+            try probe.run(arena, results);
+        } else {
+            var trial: State = .{ .machine = undefined, .allocator = active.allocator, .render_last = active.render_last };
+            for (results) |*result| {
+                trial.machine = result.machine;
+                trial.frame = result.frame;
+                trial.lag = result.lag;
+                trial.polls = .empty;
+                try trial.execute(arena, result.sequence);
+                result.frame = trial.frame;
+                result.lag = trial.lag;
+                result.polls = trial.polls.?.items;
+            }
         }
         self.clear();
         self.* = .{ .storage = storage, .results = results };
@@ -782,6 +824,7 @@ const Command = union(enum) {
     define: struct { name: []const u8, source: []const u8 },
     undefine: []const u8,
     act: []const u8,
+    probe: Movement.Request,
     explore: []const u8,
     sheet: SheetRequest,
     keyframes: SheetRequest,
@@ -892,6 +935,7 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
         return .{ .undefine = name };
     }
     if (std.mem.eql(u8, verb, "act")) return .{ .act = words.rest() };
+    if (std.mem.eql(u8, verb, "probe")) return .{ .probe = try Movement.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "explore")) return .{ .explore = words.rest() };
     if (std.mem.eql(u8, verb, "sheet") or std.mem.eql(u8, verb, "keyframes")) {
         const diff = std.mem.eql(u8, words.peek() orelse "", "--diff");

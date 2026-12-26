@@ -766,6 +766,78 @@ quit
     assert session("map load routes.json\n", rom="stop.gba") == ["error MapRomMismatch"]
 
 
+def check_movement(cli, root, extra):
+    # The player starts at (10,12). Up is blocked. A common scroll offset
+    # of 80 pixels should cancel out against the idle trial.
+    words = [
+        0xE3A00404, 0xE3A01C01, 0xE1C010B0,  # enable BG0
+        0xE1D030B6, 0xE3530000, 0x1AFFFFFC,  # wait for frame 2
+        0xE2803E13, 0xE1D310B0,              # read KEYINPUT
+        0xE3A0200A, 0xE3A0300C,              # x and y
+        0xE3110010, 0x02822001,              # Right
+        0xE3110020, 0x02422001,              # Left
+        0xE3110080, 0x02833001,              # Down
+        0xE3A04402, 0xE1C420B0, 0xE1C430B2,  # EWRAM x,y
+        0xE1A02182, 0xE1A03183,              # convert to pixels
+        0xE1C021B0, 0xE1C031B2,              # BG0 scroll
+        0xE3A04405, 0xE1C420B0,              # backdrop from x
+        0xEAFFFFFE,
+    ]
+    (root / "movement.gba").write_bytes(struct.pack(f"<{len(words)}I", *words))
+    commands = """step 1 none
+checkpoint fork
+probe movement 0
+probe movement 1 release=2
+polls
+candidate 5 memory 02000000 bytes=4
+sheet directions.png
+commit 5
+polls
+screen east.png
+restore fork
+define east 1 Right, 2 none
+act @east
+memory 02000000 bytes=4
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "movement.gba", "--record", "moves.txt", "--watch", "live.png", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=20, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:3] == ["ok 1", "ok 1", "error InvalidFrameCount"], lines
+    probe = json.loads(lines[3].removeprefix("ok 1 "))
+    assert probe["idle"] == 1 and probe["elapsed"] == 3
+    assert probe["directions"][0] == {"id": 2, "direction": "Up", "signals": [], "possible_block": True}
+    for i, direction in enumerate(("Down", "Left", "Right"), 3):
+        report = probe["directions"][i - 2]
+        assert report["id"] == i and report["direction"] == direction and not report["possible_block"]
+        assert report["signals"] == [{"source": "scroll", "id": 0, "motion": {
+            "first": 1, "last_change": 1, "pixels": 8, "peak": 8,
+        }}], report
+    assert {"axis": "x", "address": "02000000", "bytes": 2, "idle": 10, "minus": 9, "plus": 11} in probe["coordinates"]
+    assert lines[4:] == [
+        "ok 1 lag=1 polls=0", "ok 4 data=0b000c00", "ok 1", "ok 4", "ok 4 lag=3 polls=00",
+        "ok 4", "ok 1", "ok 1", "ok 4", "ok 4 data=0b000c00",
+    ], lines
+    assert (root / "moves.txt").read_text().splitlines()[2:-1] == [
+        "step 1 none", "checkpoint fork", "step 1 Right", "step 2 none", "restore fork",
+        "step 1 Right", "step 2 none",
+    ]
+    assert png_rows(root / "live.png") == png_rows(root / "east.png")
+    subprocess.run(
+        [cli, "session", "movement.gba", "--watch", "preview.png", *extra],
+        cwd=root, input="step 1 none\nscreen start.png\nprobe movement 1\nquit\n",
+        text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert png_rows(root / "preview.png") == png_rows(root / "start.png") != png_rows(root / "east.png")
+    refused = subprocess.run(
+        [cli, "session", "movement.gba", "--watch", "live.png", *extra],
+        cwd=root, input="quit\n", text=True, capture_output=True, timeout=15,
+    )
+    assert refused.returncode and png_rows(root / "live.png") == png_rows(root / "east.png")
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -781,6 +853,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check_memory(cli, root, extra)
         check_map(cli, root, extra)
         check_graphics(cli, root, extra)
+        check_movement(cli, root, extra)
         check_graphics_modes(cli, root, extra)
         check_memory_search(cli, root, extra)
         check_branches(cli, root, extra)
