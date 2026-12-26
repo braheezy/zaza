@@ -10,6 +10,7 @@ const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
 const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const Spectator = @import("spectator.zig");
 const Movement = @import("movement.zig");
 const Graphics = @import("graphics.zig");
 const Actions = @import("actions.zig");
@@ -26,6 +27,7 @@ pub fn run(
     resume_path: ?[]const u8,
     render_last: bool,
     watch: ?[]const u8,
+    spectate: bool,
 ) !void {
     const arena = init.arena.allocator();
     const machine = try arena.create(zaza.Emulator);
@@ -90,6 +92,12 @@ pub fn run(
         try machine.snapshotFrame(&pixels);
         try screenshot.write(init.io, init.gpa, output, &pixels, .exclusive);
     }
+    var viewer: Spectator = .{ .io = init.io, .gpa = init.gpa, .title = std.fs.path.stem(path) };
+    defer if (spectate) viewer.deinit();
+    if (spectate) {
+        viewer.update(&state, &batch, &map, "", false);
+        try viewer.start();
+    }
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
             scan(init, machine, line[5..], record_writer != null) catch |err| {
@@ -97,6 +105,7 @@ pub fn run(
                 continue;
             };
             batch.clear();
+            if (spectate) viewer.update(&state, &batch, &map, "", false);
             try writer.interface.print("ok {d}\n", .{state.frame});
             try writer.interface.flush();
             continue;
@@ -128,6 +137,13 @@ pub fn run(
         };
         switch (command) {
             .quit => break,
+            .say => |text| {
+                if (!spectate) {
+                    try replyError(&writer.interface, error.SpectatorDisabled);
+                    continue;
+                }
+                viewer.update(&state, &batch, &map, text, true);
+            },
             .actions => {
                 try actions.list(&writer.interface, state.frame);
                 continue;
@@ -166,6 +182,7 @@ pub fn run(
                     try replyError(&writer.interface, err);
                     continue;
                 };
+                if (spectate) viewer.update(&state, &batch, &map, line, false);
                 try movement.reply(&writer.interface, state.frame, batch.results);
                 continue;
             },
@@ -174,6 +191,7 @@ pub fn run(
                     try replyError(&writer.interface, err);
                     continue;
                 };
+                if (spectate) viewer.update(&state, &batch, &map, line, false);
                 try batch.reply(&writer.interface, &state);
                 continue;
             },
@@ -248,7 +266,10 @@ pub fn run(
                     .screen = if (screen) |*hex| hex else null,
                 }, &writer.interface) catch |err| {
                     try replyError(&writer.interface, err);
+                    continue;
                 };
+                if (spectate) viewer.update(&state, &batch, &map, "", false);
+                try writer.interface.flush();
                 continue;
             },
             .graphics => |request| {
@@ -291,6 +312,7 @@ pub fn run(
                 const elapsed = try state.advance(arena, request.step, if (request.event != null) &wait else null, if (request.limit != null) &history else null);
                 batch.clear();
                 refreshWatch(init, machine, watch);
+                if (spectate) viewer.update(&state, &batch, &map, line, false);
                 const reason: []const u8 = if (wait.matched) @tagName(wait.event) else if (request.event == null) "step" else "limit";
                 if (record_writer) |output| try output.print("step {d} {s}\n", .{ elapsed, request.inputs });
                 try writer.interface.print("ok {d} elapsed={d} reason={s}\n", .{ state.frame, elapsed, reason });
@@ -324,6 +346,10 @@ pub fn run(
                 };
             },
         }
+        if (spectate) switch (command) {
+            .act, .commit, .control => viewer.update(&state, &batch, &map, line, false),
+            else => {},
+        };
         try writer.interface.print("ok {d}\n", .{if (view == machine) state.frame else view_frame});
         try writer.interface.flush();
     }
@@ -481,7 +507,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .probe, .explore, .commit, .checkpoints, .polls, .map, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
+            .say, .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .probe, .explore, .commit, .checkpoints, .polls, .map, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -820,6 +846,7 @@ const SheetRequest = struct { path: []const u8, diff: bool };
 
 const Command = union(enum) {
     quit,
+    say: []const u8,
     actions,
     define: struct { name: []const u8, source: []const u8 },
     undefine: []const u8,
@@ -924,6 +951,11 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
+    if (std.mem.eql(u8, verb, "say")) {
+        const text = std.mem.trim(u8, words.rest(), " \t\r");
+        if (text.len == 0 or !std.unicode.utf8ValidateSlice(text)) return error.InvalidCommentary;
+        return .{ .say = text };
+    }
     if (std.mem.eql(u8, verb, "actions") and words.next() == null) return .actions;
     if (std.mem.eql(u8, verb, "define")) {
         const name = words.next() orelse return error.MissingActionName;

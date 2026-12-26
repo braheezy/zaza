@@ -159,7 +159,6 @@ fn reply(out: *Writer, frame: u64, data: anytype) !void {
     try out.print("ok {d} ", .{frame});
     try std.json.Stringify.value(data, .{ .emit_null_optional_fields = false }, out);
     try out.writeByte('\n');
-    try out.flush();
 }
 
 const Command = enum { mark, note, path, forget, show, route, save, load };

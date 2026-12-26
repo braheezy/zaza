@@ -1,0 +1,143 @@
+//! Read-only loopback preview. HTTP workers see only serialized observations.
+const std = @import("std");
+const gba = @import("libzaza");
+const png = @import("../media/png.zig");
+const Io = std.Io;
+const Spectator = @This();
+
+const Event = struct { frame: u64, text: []const u8, commentary: bool };
+const Preview = struct { id: usize, frames: u64, inputs: []const u8, image: ?[]const u8 };
+
+io: Io,
+gpa: std.mem.Allocator,
+title: []const u8,
+jobs: Io.Group = .init,
+mutex: Io.Mutex = .init,
+revision: u64 = 0,
+json: []const u8 = "",
+log: [12]Event = undefined,
+len: usize = 0,
+
+pub fn start(self: *Spectator) !void {
+    const address = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try address.listen(self.io, .{});
+    errdefer server.deinit(self.io);
+    const port = server.socket.address.getPort();
+    try self.jobs.concurrent(self.io, serve, .{ self, server });
+    std.debug.print("Spectator at http://127.0.0.1:{d}/\n", .{port});
+}
+
+pub fn deinit(self: *Spectator) void {
+    self.jobs.cancel(self.io);
+    self.gpa.free(self.json);
+    for (self.log[0..self.len]) |event| self.gpa.free(event.text);
+}
+
+fn serve(self: *Spectator, listener: Io.net.Server) void {
+    var server = listener;
+    defer server.deinit(self.io);
+    var clients: Io.Group = .init;
+    defer clients.cancel(self.io);
+    while (true) {
+        const stream = server.accept(self.io) catch return;
+        clients.async(self.io, respond, .{ self, stream });
+    }
+}
+
+fn respond(self: *Spectator, stream: Io.net.Stream) void {
+    defer stream.close(self.io);
+    var in: [8192]u8 = undefined;
+    var out: [4096]u8 = undefined;
+    var reader = stream.reader(self.io, &in);
+    var writer = stream.writer(self.io, &out);
+    var server = std.http.Server.init(&reader.interface, &writer.interface);
+    var request = server.receiveHead() catch return;
+    const method = request.head.method;
+    if (method != .GET and method != .HEAD)
+        return request.respond("", .{ .status = .method_not_allowed, .keep_alive = false }) catch {};
+    const target = request.head.target;
+    const path = std.mem.sliceTo(target, '?');
+    const page = std.mem.eql(u8, path, "/");
+    if (!page and !std.mem.eql(u8, path, "/session.json"))
+        return request.respond("", .{ .status = .not_found, .keep_alive = false }) catch {};
+    const bytes = if (page) @embedFile("spectator.html") else self.snapshot(target[path.len..]) orelse
+        return request.respond("", .{ .status = .no_content, .keep_alive = false, .extra_headers = &.{
+            .{ .name = "cache-control", .value = "no-store" },
+        } }) catch {};
+    defer if (!page) self.gpa.free(bytes);
+    request.respond(bytes, .{ .keep_alive = false, .extra_headers = &.{
+        .{ .name = "content-type", .value = if (page) "text/html; charset=utf-8" else "application/json" },
+        .{ .name = "cache-control", .value = "no-store" },
+        .{ .name = "x-content-type-options", .value = "nosniff" },
+    } }) catch {};
+}
+
+fn snapshot(self: *Spectator, query: []const u8) ?[]const u8 {
+    const prefix = "?since=";
+    const since = if (std.mem.startsWith(u8, query, prefix)) std.fmt.parseInt(u64, query[prefix.len..], 10) catch 0 else 0;
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    if (since == self.revision) return null;
+    return self.gpa.dupe(u8, self.json) catch null;
+}
+
+fn image(a: std.mem.Allocator, machine: *const gba.Emulator) !?[]const u8 {
+    var pixels: gba.video.Frame = undefined;
+    machine.snapshotFrame(&pixels) catch return null;
+    var encoded: Io.Writer.Allocating = .init(a);
+    try png.write(&encoded.writer, a, &pixels);
+    const base64 = std.base64.standard.Encoder;
+    return base64.encode(try a.alloc(u8, base64.calcSize(encoded.written().len)), encoded.written());
+}
+
+pub fn update(self: *Spectator, state: anytype, batch: anytype, map: anytype, text: []const u8, commentary: bool) void {
+    self.publish(state, batch, map, text, commentary) catch |err| std.log.warn("spectator update failed: {s}", .{@errorName(err)});
+}
+
+fn publish(self: *Spectator, state: anytype, batch: anytype, map: anytype, text: []const u8, commentary: bool) !void {
+    if (text.len != 0 and std.unicode.utf8ValidateSlice(text)) {
+        const copy = try self.gpa.dupe(u8, text);
+        if (self.len == self.log.len) {
+            self.len -= 1;
+            self.gpa.free(self.log[self.len].text);
+        }
+        std.mem.copyBackwards(Event, self.log[1 .. self.len + 1], self.log[0..self.len]);
+        self.log[0] = .{ .frame = state.frame, .text = copy, .commentary = commentary };
+        self.len += 1;
+    }
+    var scratch = std.heap.ArenaAllocator.init(self.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const previews = try a.alloc(Preview, @min(12, batch.results.len));
+    for (previews, batch.results[0..previews.len], 1..) |*preview, result, id| {
+        var inputs: Io.Writer.Allocating = .init(a);
+        for (result.sequence.steps, 0..) |step, i| {
+            if (i >= 4) {
+                try inputs.writer.writeAll(", …");
+                break;
+            }
+            if (i != 0) try inputs.writer.writeAll(", ");
+            try inputs.writer.print("{d} {s}", .{ step.frames, step.inputs });
+        }
+        preview.* = .{ .id = id, .frames = result.sequence.frames, .inputs = inputs.written(), .image = try image(a, result.machine) };
+    }
+    var data: Io.Writer.Allocating = .init(self.gpa);
+    defer data.deinit();
+    try std.json.Stringify.value(.{
+        .revision = self.revision + 1,
+        .game = if (std.unicode.utf8ValidateSlice(self.title)) self.title else "Game Boy Advance",
+        .frame = state.frame,
+        .buttons = state.machine.machine.bus.pressed_buttons,
+        .image = try image(a, state.machine),
+        .candidates = previews,
+        .count = batch.results.len,
+        .events = self.log[0..self.len],
+        .map = map.entries.values(),
+    }, .{}, &data.writer);
+    const next = try data.toOwnedSlice();
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    self.gpa.free(self.json);
+    self.json = next;
+    self.revision += 1;
+}

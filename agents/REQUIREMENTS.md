@@ -778,11 +778,11 @@ An agent shall be able to build, query and revise maps, landmarks, routes and le
 
 [Exploration maps](./input.md#building-an-exploration-map) retain agent annotations, directed paths and observation sources in ROM-specific JSON files. The [CLI test](../test/session_cli.py) checks candidate discoveries, checkpoint restores, route queries, revisions and cross-session loading.
 
-- [ ] **REQ-155 — Spectating agent play**
+- [x] **REQ-155 — Spectating agent play**
 
 Viewers shall be able to follow the active game and see the observations behind an agent’s decisions during play. The presentation shall distinguish speculative outcomes from committed progress without controlling the session.
 
-[Watch mode](./input.md#watching-an-agent-play) publishes the active screen at command boundaries. A combined view of gameplay and agent observations remains open.
+The [local spectator page](./input.md#watching-an-agent-play) shows the active screen, inputs, candidate outcomes, agent messages and map discoveries. The [spectator test](../test/spectator_cli.py) checks that previews stay separate until committed and commentary stays out of replays.
 
 ### Desktop TAS authoring
 

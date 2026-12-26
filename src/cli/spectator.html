@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zaza · Spectate</title>
+<style>
+:root{color-scheme:dark;--bg:#14121e;--panel:#201d2e;--edge:#383349;--text:#f6f2ff;--dim:#b3abc6;--sun:#ffc486;--mint:#84e5cb;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header,main{max-width:1184px;margin:auto;padding:0 32px}
+header,.row,nav,.controllers,.keys,button{display:flex;align-items:center}
+header{height:76px;gap:12px}
+.brand{font-weight:850;font-size:25px;letter-spacing:-1px;color:#fff1c9}
+header svg{width:34px;height:34px}
+#status{margin-left:auto;font-size:13px;color:var(--sun);display:flex;align-items:center;gap:9px}
+#status:before{content:"";width:8px;height:8px;background:currentColor;border-radius:50%}
+#status.online{color:var(--mint)}
+main{display:grid;grid-template-columns:minmax(0,2.05fr) minmax(316px,1fr);gap:26px;padding-bottom:40px}
+section,aside{min-width:0}
+.row{justify-content:space-between;gap:10px}
+h1,h2,p{margin:0}
+h1{font-size:19px;letter-spacing:-.35px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+h2{font-size:16px}
+small,.dim{font-size:13px;color:var(--dim)}
+.mono,time,#frame{font:13px var(--mono);color:var(--dim);white-space:nowrap}
+#frame{font-size:14px}
+.heading,nav{height:48px}
+button,select{background:none;color:inherit;font:inherit;cursor:pointer;border:0}
+button{gap:6px;padding:6px 8px;border-radius:5px}
+button:hover,button:focus-visible{background:#383249}
+button:focus-visible,select:focus-visible{outline:2px solid var(--sun)}
+#expand{margin-left:4px;color:var(--dim)}
+#expand svg{width:18px;height:18px}
+#stage{background:#080710;aspect-ratio:3/2;overflow:hidden;border-radius:7px;display:grid;place-items:center}
+#stage:fullscreen{border-radius:0}
+#stage img{width:100%;height:100%;object-fit:contain;min-height:0}
+img{image-rendering:pixelated;display:block}
+.controllers{justify-content:space-between;padding:15px 0;border-bottom:1px solid var(--edge);gap:10px;flex-wrap:wrap}
+.keys{gap:5px;flex-wrap:wrap}
+kbd{font:600 12px var(--mono);color:var(--dim);background:#262235;min-width:27px;padding:4px 7px;border:1px solid #423c55;border-bottom-width:3px;border-radius:5px;text-align:center}
+kbd.on{background:var(--sun);color:#2c1930;border-color:#ec986b}
+aside{display:flex;flex-direction:column}
+nav{border-bottom:1px solid var(--edge);gap:18px}
+nav button{height:100%;color:var(--dim);font-weight:600;border-radius:0;border-bottom:2px solid transparent;padding:0 3px}
+nav button[aria-pressed=true]{border-color:var(--sun);color:var(--sun)}
+#activity,#atlas{overflow:auto;max-height:680px}
+#activity article{padding:14px 2px;border-bottom:1px solid var(--edge);display:flex;gap:12px;align-items:baseline}
+time{min-width:48px;font-size:12px}
+code{font:13px/1.6 var(--mono);color:#d4cce7;overflow-wrap:anywhere;white-space:pre-wrap}
+#activity article.voice{display:block;padding:16px 17px;margin:14px 0 0;background:var(--panel);border:1px solid var(--edge);border-left:3px solid var(--sun);border-radius:6px;overflow-wrap:anywhere}
+.voice b{font-size:13px;color:var(--sun)}
+.voice p{margin-top:8px;line-height:1.55}
+#previews{margin-top:20px}
+#strip{margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr));gap:12px}
+#strip button{display:block;text-align:left;padding:0;min-width:0}
+#strip img{aspect-ratio:3/2;width:100%;border-radius:4px;background:#080710}
+#strip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px var(--mono);margin-top:7px;color:var(--dim)}
+#strip b{color:var(--sun);margin-right:7px}
+#strip button:hover img{outline:2px solid var(--sun)}
+#strip button:hover{background:none}
+.empty{color:var(--dim);padding:24px 0;font-size:14px}
+select{border:1px solid var(--edge);background:var(--panel);margin:14px 0;padding:8px;max-width:100%;border-radius:5px}
+#grid{width:100%;height:260px;background:var(--panel);border-radius:6px}
+#places p{padding:12px 0;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+#places small{display:block;margin-top:4px}
+dialog{max-width:min(800px,96vw);width:100%;background:var(--panel);color:inherit;border:1px solid var(--edge);border-radius:10px;padding:16px}
+dialog::backdrop{background:#080611d9}
+dialog img{width:100%;margin-top:10px}
+[hidden]{display:none!important}
+@media(max-width:900px){main,header{padding-inline:18px}main{gap:18px;grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr)}.controllers small{display:none}}
+@media(max-width:740px){main{display:block}aside{margin-top:24px}header{height:56px}.keys{gap:3px}kbd{min-width:22px;font-size:11px;padding:4px}#strip{display:flex;overflow:auto}#strip button{min-width:140px}}
+</style>
+<header>
+<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#594373" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1z"/><path fill="#a25c82" d="M0 5h16v7H0z"/><path fill="#e28578" d="M0 8h16v5H0z"/><path fill="#ffc580" d="M0 11h16v2H0z"/><path fill="#352944" d="M0 9h1v1h1v1h1v1h2v1h6v-1h2v-1h1v-1h1V9h1v5h-1v1h-1v1H2v-1H1v-1H0z"/><path fill="#fff1c9" d="M4 3h8v3h-1v1h-1v1H9v1H8v1h4v2H4V9h1V8h1V7h1V6h1V5H4zM2 2h1v1H2zm11 2h1v1h-1z"/></svg>
+<span class="brand">zaza</span><span class="dim">Spectator</span><span id="status" role="status">Connecting</span></header>
+<main>
+<section>
+<div class="row heading"><h1 id="game">Game Boy Advance</h1><div class="row"><span id="frame"></span><button id="expand" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="2"><path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6"/></svg></button></div></div>
+<div id="stage"><img id="gameplay" alt="Current game screen" hidden><span id="missing" class="dim">Waiting for a screen</span></div>
+<div class="controllers"><small>Last input</small><div class="keys" id="keys"></div></div>
+<div id="previews" hidden><div class="row"><h2>Candidate moves</h2><small id="count"></small></div><div id="strip"></div></div>
+</section>
+<aside>
+<nav><button id="feedTab" aria-pressed="true">Agent activity</button><button id="mapTab" aria-pressed="false">Map</button></nav>
+<div id="activity"></div>
+<div id="atlas" hidden><p id="noMap" class="empty">No discoveries recorded yet.</p><div id="mapped" hidden><select id="areas" aria-label="Area"></select><canvas id="grid" width="720" height="520" aria-label="Recorded paths and landmarks"></canvas><small>Green paths · red barriers · numbered landmarks</small><div id="places"></div></div></div>
+</aside>
+</main>
+<dialog id="detail"><div class="row"><h2 id="description"></h2><button id="closeDetail">Close</button></div><img id="large" alt="Candidate preview"></dialog>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const node = (tag,text) => {const n=document.createElement(tag);n.textContent=text;return n};
+let revision=0,entries=[];
+const keys=['←','↑','↓','→','L','R','Select','Start','B','A'].map((label,i)=>{
+  const n=node('kbd',label);el('keys').append(n);return [n,[5,6,7,4,9,8,2,3,1,0][i]];
+});
+function tab(map){
+  el('feedTab').setAttribute('aria-pressed',!map);
+  el('mapTab').setAttribute('aria-pressed',map);
+  el('activity').hidden=map; el('atlas').hidden=!map;
+}
+el('mapTab').onclick=()=>tab(true);
+el('feedTab').onclick=()=>tab(false);
+el('expand').onclick=()=>el('stage').requestFullscreen();
+el('closeDetail').onclick=()=>el('detail').close();
+el('areas').onchange=drawMap;
+function drawMap(){
+  const items=entries.filter(e=>e.area===el('areas').value);
+  const c=el('grid').getContext('2d'), dirs={north:[0,-1],south:[0,1],east:[1,0],west:[-1,0]};
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(const {point:{x,y}} of items){
+    minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+  }
+  const scale=Math.min(92,680/(maxX-minX+3),480/(maxY-minY+3));
+  const pos=({x,y})=>[360+scale*(x-(minX+maxX)/2),260+scale*(y-(minY+maxY)/2)];
+  c.clearRect(0,0,720,520);c.fillStyle='#544b67';
+  const [ox,oy]=pos(items[0].point);
+  if(scale>12)for(let x=ox%scale;x<720;x+=scale)for(let y=oy%scale;y<520;y+=scale)c.fillRect(x-2,y-2,4,4);
+  c.lineCap='round';c.lineWidth=6;
+  const list=el('places');list.replaceChildren();
+  let id=0;
+  for(const entry of items){
+    const [x,y]=pos(entry.point),d=dirs[entry.kind];
+    if(d){
+      const [dx,dy]=d,open=entry.value==='open';
+      c.strokeStyle=open?'#84e5cb':'#fc877e';c.beginPath();
+      if(open){
+        c.moveTo(x,y);c.lineTo(x+dx*scale,y+dy*scale);
+        const a=x+dx*scale*.62,b=y+dy*scale*.62;
+        c.moveTo(a-10*dx+8*dy,b-10*dy+8*dx);c.lineTo(a,b);c.lineTo(a-10*dx-8*dy,b-10*dy-8*dx);
+      }else{
+        const a=x+dx*scale/2,b=y+dy*scale/2;
+        c.moveTo(a-15*dy,b-15*dx);c.lineTo(a+15*dy,b+15*dx);
+      }
+      c.stroke();
+    }
+  }
+  for(const {kind,point,origin,value} of items){
+    const [x,y]=pos(point);
+    if(kind==='mark'){
+      c.fillStyle='#ffc486';c.beginPath();c.arc(x,y,20,0,Math.PI*2);c.fill();
+      c.fillStyle='#201d2e';c.font='bold 22px monospace';c.textAlign='center';c.fillText(++id,x,y+8);
+    }
+    const p=node('p',kind==='mark'?id+' · '+value:kind==='note'?value:kind+' · '+value);
+    p.append(node('small','('+point.x+', '+point.y+') · frame '+origin.frame+(origin.candidate?' · candidate '+origin.candidate:'')));
+    list.append(p);
+  }
+}
+function render(s){
+  el('game').textContent=s.game;document.title=s.game+' · Zaza Spectator';
+  el('frame').textContent='Frame '+s.frame.toLocaleString();
+  const url=data=>'data:image/png;base64,'+data;
+  el('gameplay').hidden=!s.image;el('missing').hidden=!!s.image;
+  if(s.image)el('gameplay').src=url(s.image);
+  for(const [key,bit] of keys)key.classList.toggle('on',!!(s.buttons&(1<<bit)));
+  const feed=el('activity');feed.replaceChildren();
+  for(const e of s.events){
+    const item=node('article',''),time=node('time','F '+e.frame);
+    if(e.commentary){
+      item.className='voice';
+      const top=node('div','');top.className='row';top.append(node('b','Agent'),time);
+      item.append(top,node('p',e.text));
+    }else item.append(time,node('code',e.text));
+    feed.append(item);
+  }
+  if(!s.events.length){const msg=node('p','Waiting for the first action.');msg.className='empty';feed.append(msg)}
+  el('previews').hidden=!s.count;
+  el('count').textContent=(s.count>s.candidates.length?s.candidates.length+' of ':'')+s.count+' previews';
+  const strip=el('strip');strip.replaceChildren();
+  if(el('detail').open)el('detail').close();
+  for(const p of s.candidates){
+    const b=node('button',''),img=node('img',''),caption=node('span',p.inputs);
+    img.alt='Preview '+p.id;if(p.image)img.src=url(p.image);
+    caption.prepend(node('b','#'+p.id));b.append(img,caption);strip.append(b);
+    b.disabled=!p.image;b.title=p.inputs;
+    b.onclick=()=>{el('description').textContent='Candidate '+p.id+' · '+p.frames+' frames';el('large').src=img.src;el('detail').showModal()};
+  }
+  entries=s.map;el('noMap').hidden=!!entries.length;el('mapped').hidden=!entries.length;
+  const areas=el('areas'),prev=areas.value;
+  areas.replaceChildren(...Array.from(new Set(entries.map(e=>e.area)),a=>new Option(a,a)));
+  if([...areas.options].some(o=>o.value===prev))areas.value=prev;
+  if(entries.length)drawMap();
+}
+async function poll(){
+  try{
+    const res=await fetch('/session.json?since='+revision,{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    if(!res.ok)throw Error();
+    if(res.status!==204){const snapshot=await res.json();render(snapshot);revision=snapshot.revision}
+    el('status').textContent='Connected';el('status').className='online';
+  }catch{el('status').textContent='Disconnected';el('status').className=''}
+  setTimeout(poll,el('status').className?350:1800);
+}
+poll();
+</script>
+</html>

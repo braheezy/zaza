@@ -712,6 +712,7 @@ rendering so the game can resume partway through the screen.
 | `restore [name]` | Return to a checkpoint, keeping every saved branch available. |
 | `checkpoints` | List checkpoint names and frame numbers without advancing. |
 | `drop [name]` | Free a checkpoint without changing the active game. |
+| `say Comparing the two exits` | Post a viewer message without advancing. Requires `--spectate`. |
 | `quit` or end of input | Flush any configured cartridge save and exit. |
 
 Step, screen, checkpoint, restore and drop reply on stdout with `ok <current frame>`.
@@ -725,7 +726,37 @@ combination replays at the same input sample.
 
 ### Watching an agent play
 
-Start a session with a fresh local PNG path.
+For a read-only browser preview, start a session and open the loopback URL
+printed on stderr. Keep the session open while watching.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --spectate
+```
+
+Try these commands on stdin, pausing between lines to see each update.
+
+```text
+step 120 none
+say Comparing the two exits
+explore 16 Left | 16 Right
+candidate 1 map mark room -1 0 Left exit
+commit 1
+```
+
+The main screen shows committed play and the last buttons held. Click a
+candidate to enlarge it without choosing it. The page shows up to 12
+previews, the latest 12 actions and messages, and the agent’s map by area.
+Map annotations retain their source frame and candidate. Messages from
+`say` stay out of replay transcripts.
+
+The page polls `/session.json` for the latest snapshot. Append
+`?since=<revision>` to receive HTTP 204 when unchanged. Updates happen at
+command boundaries, so fast commands can skip past the viewer. There is
+no audio. Anyone with access to the local port can see the game name,
+screens, displayed commands, messages and annotations. The listener
+serves no ROM or save files and stops when the session exits.
+
+For a standalone image source, start a session with a fresh local PNG path.
 
 ```sh
 zig-out/bin/zaza-cli session game.gba --watch live.png --record play.txt
@@ -740,8 +771,8 @@ frequent updates. Update failures after startup are logged to stderr.
 
 Previews and probes never replace the active screen. Use `sheet` or
 `keyframes` separately to show the evidence behind a decision. The watch
-file contains only native game pixels. Zaza starts no network service and
-does not stream audio or publish the session.
+file contains only native game pixels. Using `--watch` alone starts no
+network service.
 
 ### Input polling and lag frames
 
