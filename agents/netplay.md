@@ -23,7 +23,7 @@ Connect desktop to desktop. CLI sessions use a separate command protocol.
 ### Desktop controls and timing
 
 Both peers need the same desktop build. The desktop hello identifies
-revision 2 so earlier peers reject the session before reading input.
+revision 3 so earlier peers reject the session before reading input.
 The [control layer](../src/netplay/control.zig) extends the 10-byte input
 record with three little-endian u64 values in microseconds. Each packet
 carries its local send time, the latest received peer timestamp and the
@@ -37,6 +37,32 @@ Peers apply the request at its numbered tick. Network ticks continue while
 paused, so the watchdog still detects disconnects. Only running ticks
 advance the GBAs and enter the checkpoint input log. The peers compare
 state every 60 network ticks even if both machines are paused.
+
+### Desktop reconnection
+
+At launch both peers contribute random values to a session identifier.
+The [reconnect handshake](../src/netplay/reconnect.zig) checks this identifier
+so unrelated sessions with the same cartridges cannot accidentally join.
+Anyone observing the unencrypted traffic can see the handshake. Use a
+trusted LAN or VPN.
+
+After initial state agreement, a dropped stream or watchdog timeout starts a
+20-second retry window. The host listens on the original address and port.
+The guest retries automatically. Each connection attempt has a one-second
+deadline including the handshake. Closing the player cancels outstanding work.
+
+Each peer retains its two latest distinct confirmed frames in memory.
+The digest exchange is a barrier, so a dropped reply can leave one peer
+one confirmation ahead. Both offer their latest confirmed frame and select
+the lower frame number. Each must have that checkpoint and agree on the
+restored state digest. No checkpoint bytes cross the network. If verification
+fails, the session ends. Reconnection discards speculative inputs and queued
+audio, clears timing samples and starts a fresh input queue with both GBAs
+paused. Either player can resume. Closing a window loses the in-memory session.
+
+Run `zig build test -Dtest-filter=netplay` to cover a forced TCP drop, paused
+restoration, resuming across another state check, a missed confirmation,
+an unrelated session and retry expiry.
 
 ## Headless sessions
 
@@ -120,7 +146,7 @@ Initial connection, hello and manual steps can still wait indefinitely.
   once. A matching second digest allows play to resume. Otherwise both
   restore the checkpoint and exit with `NetplayRecoveryFailed`. This handles
   transient divergence while connected. It cannot repair conflicting input
-  histories or resume a broken connection. No checkpoint crosses the network.
+  histories. Desktop sessions handle connection loss separately.
 - Run `python3 -B test/netplay.py zig-out/bin/zaza-cli` to compare independent
   peers with a local cable in all three serial modes. Timed multiplayer tests
   cover delays of 0, 3 and 8 frames, mismatched delay, burst delivery,
@@ -132,12 +158,12 @@ Initial connection, hello and manual steps can still wait indefinitely.
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
    to tune the initial three-frame default.
-2. Design reconnect negotiation with session identity and a bounded window
-   of agreed checkpoints. Test resuming when one peer missed the final check.
+2. Distinguish intentional departure from a transient network outage so the
+   other player can leave immediately.
 3. Coordinate reset. Keep saves isolated until ownership and
    commit rules are defined.
 4. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use
    discovery and rendezvous services. Networks that prevent direct connections
    need a relay or user-provided tunnel. Keep direct LAN play independent.
-   Defer additional players and Wireless Adapter sessions until recovery works.
+   Test recovery on physical networks before extending it to additional players.

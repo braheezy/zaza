@@ -963,8 +963,15 @@ packets shows **Stalled**. The count increases when packets resume. RTT
 includes transport and scheduling delays. Your selected input delay adds
 about 16.74 ms per frame to button response.
 
-Close the macOS panel or press Esc on Linux to cancel setup or leave the session.
-A disconnect ends play for both players. To start again, host a new session.
+If the connection drops during play, leave both windows open. Zaza tries
+to reconnect for up to **20 seconds** using the original address and port.
+Both games roll back to the latest checkpoint the peers can verify together.
+Inputs after that point are lost. Once both titles show **Paused**, either
+player can press **Space** to resume.
+
+Close the macOS panel or press Esc on Linux to cancel setup, stop retrying
+or leave the session. The other player may still see the retry countdown.
+If either player quits or the countdown expires, start a new session.
 See [direct peer play](./netplay.md) for synchronization and recovery details.
 
 ## Local link cable

@@ -18,6 +18,7 @@ pub fn waiting(host: bool) [:0]const u8 {
 }
 
 pub fn title(buf: *[160]u8, host: bool, status: Live.Control.Status) [:0]const u8 {
+    if (status.retry_seconds != 0) return std.fmt.bufPrintZ(buf, "Netplay · Reconnecting · {d}s left", .{status.retry_seconds}) catch unreachable;
     const state: []const u8 = if (status.stalled) "Stalled" else if (status.requested)
         (if (status.paused) "Resuming…" else "Pausing…")
     else if (status.paused) "Paused · Space to resume" else "Playing";

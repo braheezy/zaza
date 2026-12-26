@@ -187,7 +187,7 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
             const next = try net.poll(buttons, focused, &frame, if (audio) |p| &p.buffer else null);
             redraw = next != shown;
             const state = net.status();
-            if (next != 0 and (last_status == null or !std.meta.eql(last_status.?, state))) {
+            if ((next != 0 or state.retry_seconds != 0 or state.reconnects != 0) and (last_status == null or !std.meta.eql(last_status.?, state))) {
                 var title_buf: [160]u8 = undefined;
                 send(panel, "setTitle:", void, .{string(Netplay.title(&title_buf, net.config.endpoint.host, state))});
                 last_status = state;

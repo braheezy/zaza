@@ -31,6 +31,7 @@ const Keys = [2]zaza.input.Buttons;
 
 allocator: std.mem.Allocator,
 slot: LinkSlot,
+previous: ?LinkSlot = null,
 inputs: [interval]Keys = undefined,
 used: usize = 0,
 
@@ -44,7 +45,29 @@ pub fn init(allocator: std.mem.Allocator, cable: *zaza.LinkCable, start: u64, pe
     return self;
 }
 
+/// Desktop peers can be one confirmation apart if the socket breaks
+/// during the digest exchange. Rotate two fixed allocations in that case.
+pub fn retainPrevious(self: *Recovery) !void {
+    const players = try self.allocator.alloc(zaza.Emulator.Checkpoint, self.slot.players.len);
+    self.previous = .{ .players = players, .frame = self.slot.frame, .cable = self.slot.cable };
+    @memcpy(players, self.slot.players);
+}
+
+pub fn rewindTo(self: *Recovery, cable: *zaza.LinkCable, frame: u64) !void {
+    if (self.slot.frame != frame) {
+        const previous = if (self.previous) |*slot| slot else return error.NoSharedCheckpoint;
+        if (previous.frame != frame) return error.NoSharedCheckpoint;
+        // Discard the newer branch, including its input history.
+        _ = previous.restore(cable);
+        self.slot.capture(cable, frame);
+    } else {
+        _ = self.slot.restore(cable);
+    }
+    self.used = 0;
+}
+
 pub fn deinit(self: *Recovery) void {
+    if (self.previous) |previous| self.allocator.free(previous.players);
     self.allocator.free(self.slot.players);
 }
 
@@ -84,6 +107,9 @@ pub fn confirm(self: *Recovery, cable: *zaza.LinkCable, peer: anytype) !void {
             return error.NetplayRecoveryFailed;
         }
         std.debug.print("Netplay recovered at frame {d}\n", .{end});
+    }
+    if (self.previous) |*previous| {
+        if (self.used != 0) std.mem.swap(LinkSlot, previous, &self.slot);
     }
     self.slot.capture(cable, end);
     self.used = 0;

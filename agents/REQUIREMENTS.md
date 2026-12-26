@@ -404,11 +404,11 @@ The application shall support multiple linked GBA instances on one host, includi
 
 The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains open under REQ-067. [Local link cable](./input.md#local-link-cable)
 
-- [ ] **REQ-069 — Network multiplayer**
+- [x] **REQ-069 — Network multiplayer**
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.
 
-The [direct peer prototype and roadmap](./netplay.md) cover two cable players with paced input, configurable delay, stall detection and checkpoint replay after state divergence. [Desktop Host and Join](./input.md#desktop-netplay) support live controls, shared pause and resume, round-trip timing, stall counts and temporary saves on macOS and Linux. Disconnect recovery remains open.
+The [direct peer prototype and roadmap](./netplay.md) cover two cable players with paced input, configurable delay, stall detection and checkpoint replay after state divergence. [Desktop Host and Join](./input.md#desktop-netplay) support live controls, shared pause and resume, round-trip timing, stall counts and temporary saves on macOS and Linux. After a dropped connection, desktop peers retry for 20 seconds and restore a verified shared checkpoint. Tests cover loopback TCP and a missed confirmation. Physical LAN and VPN testing remains open.
 
 - [ ] **REQ-070 — Wireless Adapter**
 

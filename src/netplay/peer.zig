@@ -46,7 +46,7 @@ pub fn close(self: Peer) void {
 }
 
 // Each phase exchanges exactly one fixed-size record in each direction.
-fn exchange(self: Peer, comptime size: usize, message: [size]u8) ![size]u8 {
+pub fn exchange(self: Peer, comptime size: usize, message: [size]u8) ![size]u8 {
     try self.send(size, message);
     return self.receive(size);
 }

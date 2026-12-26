@@ -5,6 +5,7 @@ const Io = std.Io;
 const gba = @import("libzaza");
 const Peer = @import("peer.zig");
 pub const Control = @import("control.zig");
+const Session = @import("reconnect.zig");
 const scheduler = @import("scheduler.zig");
 const Live = @This();
 const Buttons = gba.input.Buttons;
@@ -41,6 +42,9 @@ was_paused: bool = false,
 worker: Io.Future(void) = undefined,
 mutex: Io.Mutex = .init,
 failure: ?anyerror = null,
+active: ?Peer = null,
+stopping: std.atomic.Value(bool) = .init(false),
+flush_audio: bool = false,
 held: Buttons = 0,
 pending: Buttons = 0,
 frame: gba.video.Frame = undefined,
@@ -58,6 +62,10 @@ pub fn start(a: std.mem.Allocator, io: Io, config: Config, cable: *gba.LinkCable
 }
 
 pub fn stop(self: *Live) void {
+    self.stopping.store(true, .release);
+    self.mutex.lockUncancelable(self.io);
+    if (self.active) |peer| peer.stream.shutdown(self.io, .both) catch {};
+    self.mutex.unlock(self.io);
     self.worker.cancel(self.io);
 }
 
@@ -72,15 +80,52 @@ fn work(self: *Live) void {
 
 fn run(self: *Live) !void {
     var hash = std.crypto.hash.Blake3.init(.{});
-    hash.update("zaza desktop cable 2");
+    hash.update("zaza desktop cable 3");
     for (self.cable.players[0..2]) |player| {
         hash.update(&gba.StateCodec.cartridgeIdentity(player, player.saveMemory().kind));
     }
     var identity: [32]u8 = undefined;
     hash.final(&identity);
-    const peer = try Peer.openReporting(self.io, self.config.endpoint, identity, &self.port);
-    defer peer.close();
-    try scheduler.play(std.heap.page_allocator, peer, 0, std.math.maxInt(u32), self.config.delay, self, &self.control);
+    var endpoint = self.config.endpoint;
+    var peer = try Peer.openReporting(self.io, endpoint, identity, &self.port);
+    if (endpoint.host) endpoint.address.setPort(self.port.load(.acquire));
+    var session = Session.init(peer, &self.control) catch |err| {
+        peer.close();
+        return err;
+    };
+    defer session.deinit();
+    var first: u64 = 0;
+    while (true) {
+        self.mutex.lockUncancelable(self.io);
+        self.active = peer;
+        self.mutex.unlock(self.io);
+        const result = scheduler.play(std.heap.page_allocator, peer, first, std.math.maxInt(u32), self.config.delay, self, &session);
+        self.mutex.lockUncancelable(self.io);
+        self.active = null;
+        peer.close();
+        self.mutex.unlock(self.io);
+        if (self.stopping.load(.acquire)) return;
+        if (result) |_| return else |err| switch (err) {
+            error.NetplayDisconnected, error.NetplayTimeout => if (session.recovery == null) return err,
+            else => return err,
+        }
+        self.control.retrying(self.io, Session.retry_ms / 1000);
+        self.mutex.lockUncancelable(self.io);
+        self.flush_audio = true;
+        self.used = 0;
+        self.held = 0;
+        self.pending = 0;
+        self.mutex.unlock(self.io);
+        peer = try session.reconnect(self.io, endpoint, self.cable, Session.retry_ms);
+        first = session.recovery.?.slot.frame;
+        self.mutex.lockUncancelable(self.io);
+        self.presented = first;
+        self.cable.players[self.config.index()].snapshotFrame(&self.frame) catch {
+            @memset(std.mem.asBytes(&self.frame), 0);
+        };
+        self.mutex.unlock(self.io);
+        self.control.restored(self.io);
+    }
 }
 
 pub fn sample(self: *Live, _: u32) Buttons {
@@ -123,17 +168,19 @@ pub fn poll(self: *Live, buttons: Buttons, focused: bool, frame: *gba.video.Fram
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     if (self.failure) |err| return err;
-    const paused = self.status().paused;
-    if (paused) {
+    const state = self.status();
+    const paused = state.paused;
+    if (paused or self.flush_audio) {
         self.used = 0;
-        if (!self.was_paused) {
+        if (!self.was_paused or self.flush_audio) {
+            self.flush_audio = false;
             if (buffer) |out| out.discardQueued();
         }
     }
     self.was_paused = paused;
     self.pending = if (focused and !paused) self.pending | (buttons & ~self.held) else 0;
     self.held = if (focused and !paused) buttons else 0;
-    if (self.presented > 0) frame.* = self.frame;
+    if (self.presented > 0 or state.reconnects != 0) frame.* = self.frame;
     if (buffer) |out| {
         if (self.used > 0) _ = out.publish(self.pcm[0..self.used]);
     }
@@ -181,6 +228,28 @@ test "desktop netplay connects two live controllers and cancels a waiting host" 
     } else return error.PlayTimeout;
     try std.testing.expect(audio.published.load(.acquire) > 0);
     try std.testing.expect(host.status().rtt_ms != null and guest.status().rtt_ms != null);
+    // Break the real socket between checks, without tearing down either UI.
+    {
+        guest.mutex.lockUncancelable(io);
+        defer guest.mutex.unlock(io);
+        try guest.active.?.stream.shutdown(io, .both);
+    }
+    for (0..500) |_| {
+        _ = try host.poll(1, true, &pixels, &audio);
+        _ = try guest.poll(2, true, &pixels, null);
+        if (host.status().reconnects == 1 and guest.status().reconnects == 1) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.RejoinTimeout;
+    try std.testing.expect(host.status().paused and guest.status().paused);
+    try std.testing.expectEqual(60, try host.poll(1, true, &pixels, &audio));
+    try std.testing.expectEqual(60, try guest.poll(2, true, &pixels, null));
+    host.requestPause();
+    for (0..400) |_| {
+        const h = try host.poll(1, true, &pixels, &audio);
+        const g = try guest.poll(2, true, &pixels, null);
+        if (@min(h, g) > 122) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.RejoinResumeTimeout;
     host.requestPause();
     guest.requestPause();
     for (0..200) |_| {

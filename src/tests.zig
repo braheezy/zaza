@@ -35,6 +35,7 @@ test {
     _ = @import("core/link_cable.zig");
     _ = @import("cli/session.zig");
     _ = @import("netplay/recovery.zig");
+    _ = @import("netplay/reconnect.zig");
     _ = @import("netplay/live.zig");
     _ = @import("netplay/control.zig");
     _ = @import("tests/wireless.zig");

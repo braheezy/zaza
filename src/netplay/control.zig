@@ -11,6 +11,8 @@ const stale_us = 250_000;
 
 pub const Status = struct {
     paused: bool = false,
+    retry_seconds: u8 = 0,
+    reconnects: u32 = 0,
     requested: bool = false,
     stalled: bool = false,
     rtt_ms: ?u32 = null,
@@ -39,7 +41,27 @@ pub fn status(self: *Control, io: Io) Status {
 pub fn request(self: *Control, io: Io) void {
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
-    self.state.requested = true;
+    if (self.state.retry_seconds == 0) self.state.requested = true;
+}
+
+pub fn retrying(self: *Control, io: Io, seconds: u8) void {
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    self.state.retry_seconds = seconds;
+    self.state.requested = false;
+    self.state.paused = true;
+}
+
+pub fn restored(self: *Control, io: Io) void {
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    self.state.retry_seconds = 0;
+    self.state.reconnects +|= 1;
+    self.state.rtt_ms = null;
+    self.last_stamp = 0;
+    self.last_arrival = 0;
+    self.last_echo = 0;
+    self.smoothed_us = null;
 }
 
 // The echoed timestamp is always from our clock. Remove the peer's wait

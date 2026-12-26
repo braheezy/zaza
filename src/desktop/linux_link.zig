@@ -139,7 +139,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             const state = net.status();
             counting = shown > 0 and !state.paused and !state.stalled;
             var title_buf: [160]u8 = undefined;
-            const label = if (shown == 0) Netplay.waiting(net.config.endpoint.host) else Netplay.title(&title_buf, net.config.endpoint.host, state);
+            const label = if (shown == 0 and state.retry_seconds == 0 and state.reconnects == 0) Netplay.waiting(net.config.endpoint.host) else Netplay.title(&title_buf, net.config.endpoint.host, state);
             try core.fmtTitle(window, "Zaza · {s} · Space pause/resume · Esc exit", .{label});
         } else try core.fmtTitle(window, "Zaza · {s} · {d} players · {s}", .{ connection, players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
         if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {

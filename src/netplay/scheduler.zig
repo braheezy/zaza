@@ -6,6 +6,7 @@ const zaza = @import("libzaza");
 const Peer = @import("peer.zig");
 const Buttons = zaza.input.Buttons;
 const Recovery = @import("recovery.zig");
+const Session = @import("reconnect.zig");
 const Control = @import("control.zig");
 const Packet = [10]u8;
 pub const max_delay = 8;
@@ -42,12 +43,12 @@ const Watch = struct {
     }
 };
 
-pub fn play(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype, control: ?*Control) !void {
+pub fn play(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype, session: ?*Session) !void {
     if (count == 0 or delay > max_delay) return error.InvalidNetplayRange;
     var watch: Watch = .{};
     var timer = try peer.io.concurrent(Watch.monitor, .{ &watch, peer });
     defer timer.cancel(peer.io);
-    run(allocator, peer, start, count, delay, game, &watch, control) catch |err| {
+    run(allocator, peer, start, count, delay, game, &watch, session) catch |err| {
         if (watch.expired.load(.acquire)) return error.NetplayTimeout;
         return switch (err) {
             error.EndOfStream, error.ReadFailed, error.WriteFailed, error.Closed => error.NetplayDisconnected,
@@ -56,12 +57,17 @@ pub fn play(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, de
     };
 }
 
-fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype, watch: *Watch, control: ?*Control) !void {
+fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: u8, game: anytype, watch: *Watch, session: ?*Session) !void {
     try peer.beginPlay(start, count, delay);
     var storage: [window]Packet = undefined;
     var queue = Queue.init(&storage);
-    var recovery = try Recovery.init(allocator, game.cable, start, peer);
-    defer recovery.deinit();
+    const control = if (session) |live| live.control else null;
+    var local_recovery: Recovery = undefined;
+    const recovery = if (session) |live| try live.prepare(allocator, game.cable, peer) else blk: {
+        local_recovery = try Recovery.init(allocator, game.cable, start, peer);
+        break :blk &local_recovery;
+    };
+    defer if (session == null) local_recovery.deinit();
     var history: [window]Packet = undefined;
     var deadline = Io.Clock.awake.now(peer.io).nanoseconds;
     const total = @as(usize, count) + delay;
@@ -80,7 +86,7 @@ fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: 
                 std.mem.writeInt(u16, packet[8..10], game.sample(@intCast(tick)), .little);
                 if (control) |live| try live.send(peer, packet) else try peer.send(packet.len, packet.*);
             }
-            var paused = false;
+            var paused = if (tick < delay and control != null) control.?.status(peer.io).paused else false;
             var keys: [2]Buttons = .{ 0, 0 };
             if (tick >= delay) {
                 const local = history[(tick - delay) % window];
