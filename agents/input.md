@@ -688,6 +688,7 @@ rendering so the game can resume partway through the screen.
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
+| `sheet [--diff] routes.png` | Save the starting screen and all candidate outcomes in one PNG. |
 | `candidate 1 memory 02000000 bytes=2` | Read two bytes from the first preview. |
 | `candidate 2 screen left.png` | Capture the second preview to a fresh path. |
 | `commit 2` | Continue from the second preview and release the batch. |
@@ -844,6 +845,31 @@ Each candidate holds a machine copy in memory. IDs apply only to the latest
 successful batch. Committing, advancing, restoring, changing a sensor or
 accessory, or loading another batch releases the previous results. Invalid
 requests leave them available. Previews do not persist across sessions.
+
+### Candidate contact sheets
+
+After `explore`, use `sheet` to compare every outcome before choosing one.
+
+```text
+explore 16 Right | 16 Left | 1 A, 15 none
+sheet routes.png
+sheet --diff changes.png
+commit 3
+```
+
+The first panel shows the starting screen. Read the remaining panels from
+left to right, then top to bottom. Each header gives the candidate ID for
+`commit`, elapsed frames (`F`) and the number of pixels whose RGB values
+differ from the starting screen (`Px`). Each image occupies 240×160 pixels
+below its header.
+
+The default sheet preserves the original colors. With `--diff`, the starting
+screen stays in full color, unchanged pixels dim and changed pixels take on
+an orange tint. The comparison uses the final frame of each route, so it
+can miss an animation that returns to the starting image.
+
+Choose a fresh `.png` path. Capturing a sheet leaves the active game,
+recording and candidates intact.
 
 ### Named checkpoints and branches
 

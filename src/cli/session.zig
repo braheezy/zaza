@@ -114,6 +114,12 @@ pub fn run(
                 try batch.reply(&writer.interface, &state);
                 continue;
             },
+            .sheet => |request| {
+                @import("contact_sheet.zig").write(init, request.path, request.diff, &state, batch.results) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+            },
             .commit => |id| {
                 const selected = batch.get(id) catch |err| {
                     try replyError(&writer.interface, err);
@@ -351,7 +357,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .screen, .explore, .commit, .checkpoints, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
+            .screen, .sheet, .explore, .commit, .checkpoints, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -690,6 +696,7 @@ const Control = union(enum) {
 const Command = union(enum) {
     quit,
     explore: []const u8,
+    sheet: struct { path: []const u8, diff: bool },
     commit: []const u8,
     checkpoints,
     polls,
@@ -789,6 +796,13 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
     if (std.mem.eql(u8, verb, "explore")) return .{ .explore = words.rest() };
+    if (std.mem.eql(u8, verb, "sheet")) {
+        const diff = std.mem.eql(u8, words.peek() orelse "", "--diff");
+        if (diff) _ = words.next();
+        const path = std.mem.trim(u8, words.rest(), " \t\r");
+        if (path.len == 0) return error.MissingOutputPath;
+        return .{ .sheet = .{ .path = path, .diff = diff } };
+    }
     if (std.mem.eql(u8, verb, "commit")) {
         const id = words.next() orelse return error.InvalidCandidate;
         if (words.next() != null) return error.UnexpectedArgument;

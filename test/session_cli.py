@@ -5,6 +5,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 def stop_rom():
@@ -416,6 +417,64 @@ quit
     assert (root / "chosen.bmp").read_bytes() == (root / "explore-replay.bmp").read_bytes()
 
 
+def png_rows(path):
+    # Zaza's RGB encoder writes unfiltered scanlines in one IDAT chunk.
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[37:41] == b"IDAT"
+    width, height = struct.unpack_from(">II", data, 16)
+    stride = 1 + width * 3
+    raw = zlib.decompress(data[41:])
+    assert len(raw) == height * stride and not any(raw[::stride])
+    return [raw[i + 1:i + stride] for i in range(0, len(raw), stride)]
+
+
+def check_sheet(cli, root, extra):
+    commands = """sheet empty.png
+screen base.png
+explore 1 none | 2 Right A
+candidate 1 screen still.png
+candidate 2 screen moved.png
+sheet
+sheet bad.bmp
+sheet comparison.png
+sheet --diff comparison.png
+sheet --diff changes.png
+screen unchanged.png
+polls
+commit 2
+sheet expired.png
+screen adopted.png
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "sheet.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:2] == ["error NoCandidates", "ok 0"] and lines[2].startswith("ok 0 count=2 "), lines
+    assert lines[3:] == [
+        "ok 1", "ok 2", "error MissingOutputPath", "error ExpectedPng", "ok 0",
+        "error PathAlreadyExists", "ok 0", "ok 0", "ok 0 lag=0 polls=-",
+        "ok 2", "error NoCandidates", "ok 2",
+    ], lines
+    assert (root / "sheet.txt").read_text().splitlines()[2:-1] == ["step 2 Right A"]
+    assert png_rows(root / "unchanged.png") == png_rows(root / "base.png")
+    assert png_rows(root / "adopted.png") == png_rows(root / "moved.png")
+    plain = png_rows(root / "comparison.png")
+    diff = png_rows(root / "changes.png")
+    assert len(plain) == len(diff) == 392 and len(plain[0]) == len(diff[0]) == 504 * 3
+
+    def panel(rows, x, y):
+        return b"".join(row[x * 3:(x + 240) * 3] for row in rows[y:y + 160])
+
+    for x, y, name in [(8, 32, "base"), (256, 32, "still"), (8, 224, "moved")]:
+        assert panel(plain, x, y) == b"".join(png_rows(root / f"{name}.png"))
+    assert panel(diff, 8, 32) == panel(plain, 8, 32)
+    assert panel(diff, 256, 32) == bytes(c // 3 for c in panel(plain, 256, 32))
+    assert panel(diff, 8, 224) != panel(plain, 8, 224)
+    assert len(set(panel(plain, 256, 224)[::3])) == 1  # Empty fourth cell.
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -432,5 +491,6 @@ with tempfile.TemporaryDirectory() as tmp:
         check_memory_search(cli, root, extra)
         check_branches(cli, root, extra)
         check_explore(cli, root, extra)
+        check_sheet(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

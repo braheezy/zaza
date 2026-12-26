@@ -750,6 +750,8 @@ Authors and agents shall be able to try multiple input sequences from the same c
 
 Authors and agents shall be able to request visual summaries of changes over time or across branches, including highlighted differences, keyframes and side-by-side outcomes.
 
+[Candidate contact sheets](./input.md#candidate-contact-sheets) show the starting screen and each alternative with optional pixel highlighting. Keyframe selection over time remains open.
+
 - [ ] **REQ-153 — Compact action language**
 
 The headless interface shall let authors and agents express movement and other actions concisely using timed button combinations, waits, repetition and named sequences. They shall be able to compose, replay and shorten sequences while checking that they still reach the intended outcome.
