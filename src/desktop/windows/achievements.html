@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src https://media.retroachievements.org">
+<style>
+*{box-sizing:border-box}
+body{height:100vh;margin:0;display:flex;flex-direction:column;font:13px/1.4 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+button,input{font:inherit}
+button{border:none;padding:4px 8px;border-radius:5px;background:transparent;cursor:pointer}
+button:hover{background:var(--control)}
+header{padding:14px 16px 12px}
+.account,.points,.totals span,.measure,footer{font-size:12px;color:var(--muted)}
+.game,article,.totals,.measure,footer,nav{display:flex;align-items:center;gap:10px}
+.game{margin-top:10px}
+.game>div,.info{min-width:0;flex:1}
+h1,h2,p{margin:0}
+h1{font-size:17px;line-height:1.2;letter-spacing:-.2px}
+p{color:var(--muted);margin-top:2px}
+.presence{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.totals,footer{justify-content:space-between}
+.totals{margin:14px 0 6px}
+progress{display:block;width:100%;height:6px;appearance:none;border:0;background:var(--control);border-radius:6px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--control)}
+progress::-webkit-progress-value{background:var(--accent);border-radius:6px}
+nav{padding:0 16px 12px;flex-wrap:wrap;gap:6px}
+input[type=search]{appearance:none;min-width:100px;flex:1;padding:5px 7px;border:1px solid var(--border);border-radius:6px}
+#filters{display:flex;background:var(--control);padding:2px;border-radius:7px}
+#filters button{padding:3px 8px;font-size:12px}
+#filters [aria-pressed=true]{background:var(--background);font-weight:600;box-shadow:0 1px 3px #0002}
+main{flex:1;overflow:auto;border-block:1px solid var(--border);scroll-padding-top:30px}
+h2{position:sticky;top:0;z-index:1;background:var(--surface);font-size:12px;font-weight:600;padding:5px 16px}
+h2:after{content:attr(data-count);color:var(--muted);margin-left:7px;font-weight:400}
+article{padding:11px 16px;align-items:flex-start}
+article+article{border-top:1px solid color-mix(in srgb,var(--border) 55%,transparent)}
+article:hover{background:var(--surface)}
+.badge{position:relative;flex:none;width:40px;height:40px;margin-top:1px;border-radius:7px;background:var(--control);display:grid;place-items:center}
+.game .badge{height:48px;width:48px}
+.badge:before{content:'★';color:var(--muted);font-size:19px}
+img{position:absolute;inset:0;border-radius:inherit;width:100%;height:100%;object-fit:cover}
+[data-state=earned] .badge:after{content:'✓';position:absolute;bottom:-4px;right:-4px;border-radius:50%;background:var(--accent);color:var(--on_accent);border:2px solid var(--background);width:15px;text-align:center;font:bold 11px/15px system-ui}
+.points{white-space:nowrap;padding-top:1px}
+.measure{margin-top:6px;gap:8px}
+.measure progress{max-width:130px;height:4px;flex:1}
+footer{padding:7px 12px}
+label{display:flex;align-items:center;gap:4px;color:var(--text)}
+#empty{padding:24px 16px;text-align:center;color:var(--muted)}
+@media(max-height:390px){.game,.totals{margin-top:4px}.game .badge,.presence{display:none}header{padding-block:6px}}
+</style>
+<div id="summary"><header>Connecting to RetroAchievements…</header></div>
+<nav hidden>
+  <input type="search" placeholder="Find achievement" aria-label="Find achievement">
+  <div id="filters" role="group" aria-label="Filter achievements">
+    <button value="all" aria-pressed="true">All</button>
+    <button value="locked" aria-pressed="false">Locked</button>
+    <button value="earned" aria-pressed="false">Earned</button>
+  </div>
+</nav>
+<main tabindex="0" aria-label="Achievements"><div id="groups"></div><p id="empty" hidden>No matching achievements</p></main>
+<footer><label><input type="checkbox" checked>In-game overlay</label><button id="logout">Sign out</button></footer>
+<script>
+const summary=document.querySelector('#summary'), groups=document.querySelector('#groups');
+const main=document.querySelector('main'), search=document.querySelector('[type=search]');
+const overlay=document.querySelector('[type=checkbox]'), filters=document.querySelectorAll('#filters button');
+let selected='all';
+function filter(){
+  const query=search.value.trim().toLowerCase();
+  let total=0;
+  for(const group of groups.children){
+    let count=0;
+    for(const row of group.querySelectorAll('article')){
+      row.hidden=(selected!=='all' && selected!==row.dataset.state) || !row.textContent.toLowerCase().includes(query);
+      if(!row.hidden) count++;
+    }
+    group.hidden=!count;
+    group.firstElementChild.dataset.count=count;
+    total+=count;
+  }
+  document.querySelector('#empty').hidden=total>0 || !groups.children.length;
+}
+function updateList(markup,enabled){
+  const template=document.createElement('template');
+  template.innerHTML=markup;
+  const header=template.content.querySelector('header');
+  const scroll=main.scrollTop;
+  if(!summary.firstElementChild.isEqualNode(header)) summary.replaceChildren(header);
+  else header.remove();
+  // Reuse unchanged rows and their loaded badge images.
+  for(const row of template.content.querySelectorAll('article')){
+    const old=document.getElementById(row.id);
+    if(old && old.isEqualNode(row)) row.replaceWith(old);
+  }
+  groups.replaceChildren(template.content);
+  document.querySelector('nav').hidden=!groups.children.length;
+  overlay.checked=enabled;
+  filter();
+  main.scrollTop=scroll;
+}
+search.oninput=()=>{filter();main.scrollTop=0};
+for(const button of filters) button.onclick=()=>{
+  selected=button.value;
+  for(const item of filters) item.setAttribute('aria-pressed',String(item===button));
+  filter();main.scrollTop=0;
+};
+document.addEventListener('error',event=>{if(event.target.tagName==='IMG') event.target.hidden=true},true);
+document.addEventListener('keydown',event=>{
+  if((event.metaKey||event.ctrlKey) && event.key==='f'){event.preventDefault();search.select()}
+  if(event.key==='Escape' && !search.value) document.title='ra:close';
+});
+overlay.onchange=()=>document.title=overlay.checked?'ra:on':'ra:off';
+document.querySelector('#logout').onclick=()=>document.title='ra:out';
+document.title='ra:ready';
+</script>
+</html>

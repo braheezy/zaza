@@ -694,6 +694,8 @@ The completed product shall offer a competitive superset of the most useful esta
 
 The desktop player shall support RetroAchievements for compatible games, including account sign-in, achievement progress, and submission of unlocks. The integration should identify games from their ROM data using the service's supported hashes, evaluate achievement logic against emulated memory and frame events, and send unlock and progress events through the service API. Network access and account use shall be optional; offline play shall continue normally.
 
+The [desktop integration](../src/desktop/achievements.zig) uses the MIT-licensed rcheevos 12.5.0 C runtime as an exception to REQ-007 and REQ-008. Zig generates bindings, links it statically with libc for desktop builds and tests, and handles HTTPS. The [desktop session tests](../src/desktop/game_session.zig) use mocked server responses. Live account verification remains open. [Sign-in and softcore behavior](./input.md#retroachievements)
+
 ## 15. Agent operation and web and native embedding
 
 - [x] **REQ-134 — First-class agent operation**

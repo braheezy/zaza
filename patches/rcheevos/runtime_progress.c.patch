@@ -1,0 +1,11 @@
+--- runtime_progress.c
++++ runtime_progress.c
+@@ -61,7 +61,7 @@
+   uint32_t value = progress->buffer[progress->offset + 0] |
+       (progress->buffer[progress->offset + 1] << 8) |
+       (progress->buffer[progress->offset + 2] << 16) |
+-      (progress->buffer[progress->offset + 3] << 24);
++      ((uint32_t)progress->buffer[progress->offset + 3] << 24);
+ 
+   progress->offset += 4;
+   return value;

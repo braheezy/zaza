@@ -91,6 +91,19 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
             'T' => 0b111_010_010_010_010,
             'U' => 0b101_101_101_101_111,
             'V' => 0b101_101_101_101_010,
+            'H' => 0b101_101_111_101_101,
+            'J' => 0b111_001_001_101_010,
+            'X' => 0b101_101_010_101_101,
+            'Y' => 0b101_101_010_010_010,
+            'Z' => 0b111_001_010_100_111,
+            '/' => 0b001_001_010_100_100,
+            '%' => 0b101_001_010_100_101,
+            '!' => 0b010_010_010_000_010,
+            '?' => 0b110_001_010_000_010,
+            ':' => 0b000_010_000_010_000,
+            '+' => 0b000_010_111_010_000,
+            '&' => 0b010_101_010_101_011,
+            39 => 0b010_010_000_000_000,
             '.' => 0b000_000_000_000_010,
             '-' => 0b000_000_111_000_000,
             else => 0,
@@ -101,6 +114,60 @@ pub fn drawLabelAt(pixels: anytype, label: []const u8, left: usize, top: usize, 
         }
     }
 }
+
+// A value snapshot crosses the render boundary. No pointers into rc_client
+// survive an upload, cartridge switch or sign-out.
+pub const Achievement = struct {
+    kind: enum { unlock, progress, challenge, status },
+    title: [47]u8 = @splat(0),
+    detail: [47]u8 = @splat(0),
+    percent: u8 = 0,
+
+    pub fn label(out: *[47]u8, text: []const u8) void {
+        var n: usize = 0;
+        for (text) |byte| {
+            if (byte & 0xc0 == 0x80) continue;
+            if (n == out.len) {
+                @memcpy(out[n - 3 ..], "...");
+                break;
+            }
+            out[n] = if (byte < 128) std.ascii.toUpper(byte) else '?';
+            n += 1;
+        }
+    }
+
+    pub fn draw(self: Achievement, pixels: *[video.height][video.width][4]u8) void {
+        const title = std.mem.sliceTo(&self.title, 0);
+        const detail = std.mem.sliceTo(&self.detail, 0);
+        const left = (video.width - (20 + 4 * @max(title.len, detail.len))) / 2;
+        const right = video.width - left;
+        const top = video.height - 35;
+        const bg = [4]u8{ 28, 24, 42, 255 };
+        const gold = [4]u8{ 255, 209, 104, 255 };
+        const accent = if (self.kind == .unlock) gold else [4]u8{ 125, 235, 213, 255 };
+        const icon: [9]u9 = switch (self.kind) {
+            .unlock => .{ 0x07c, 0x1ff, 0x155, 0x0fe, 0x038, 0x010, 0x010, 0x038, 0x07c },
+            .challenge => .{ 0x0fc, 0x0fe, 0x0ff, 0x0fe, 0x0fc, 0x080, 0x080, 0x080, 0x080 },
+            .status, .progress => .{ 0x010, 0x038, 0x038, 0x1ff, 0x0fe, 0x07c, 0x07c, 0x0ee, 0x082 },
+        };
+        for (pixels[top..][0..19], 0..) |*row, y| {
+            const inset: usize = if (y == 0 or y == 18) 2 else 0;
+            @memset(row[left + inset .. right - inset], bg);
+        }
+        for (icon, 0..) |bits, y| {
+            for (0..9) |x| {
+                if (bits & (@as(u9, 256) >> @intCast(x)) != 0) pixels[top + 5 + y][left + 4 + x] = accent;
+            }
+        }
+        drawLabelAt(pixels, detail, left + 16, top + 1, bg, accent);
+        drawLabelAt(pixels, title, left + 16, top + 9, bg, .{ 255, 250, 240, 255 });
+        if (self.kind == .progress) {
+            const bar = pixels[top + 17][left + 16 .. right - 4];
+            @memset(bar, .{ 71, 66, 82, 255 });
+            @memset(bar[0 .. bar.len * self.percent / 100], accent);
+        }
+    }
+};
 
 pub const Capture = struct {
     input: Status = .idle,

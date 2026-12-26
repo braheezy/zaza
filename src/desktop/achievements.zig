@@ -1,0 +1,444 @@
+//! All rc_client calls (including HTTP completions) run under the session's
+//! normal synchronization. Only copied request data crosses to the I/O worker.
+const std = @import("std");
+const gba = @import("libzaza");
+const c = @import("rcheevos");
+const Client = @This();
+const Notice = @import("fps.zig").Achievement;
+const Handle = ?*c.rc_client_t;
+const escaped = @import("../library/library_page.zig").escaped;
+
+machine: *gba.Emulator,
+handle: *c.rc_client_t,
+http: std.http.Client,
+queue: std.ArrayList(*Request) = .empty,
+worker: ?std.Io.Future(void) = null,
+deadline: i96 = 0,
+status: []const u8 = "Signing in…",
+ready: bool = false,
+overlay_enabled: bool = true,
+banner: ?Notice = null,
+unlocks: [8]Notice = undefined,
+unlock_count: usize = 0,
+unlock_until: i96 = 0,
+challenges: std.ArrayList(struct { id: u32, notice: Notice }) = .empty,
+until: i96 = 0,
+rewind: std.AutoHashMapUnmanaged(*const gba.Emulator.Checkpoint, []u8) = .empty,
+saves: [32]?Snapshot = @splat(null),
+next_save: usize = 0,
+
+const Snapshot = struct { key: [32]u8, progress: []u8 };
+
+pub fn login(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, user: [:0]const u8, password: [:0]const u8) !*Client {
+    const self = try a.create(Client);
+    errdefer a.destroy(self);
+    self.* = .{
+        .machine = machine,
+        .http = .{ .allocator = a, .io = io },
+        .handle = c.rc_client_create(readMemory, send) orelse return error.OutOfMemory,
+    };
+    c.rc_client_set_userdata(self.handle, self);
+    c.rc_client_set_hardcore_enabled(self.handle, 0);
+    c.rc_client_set_event_handler(self.handle, event);
+    self.setStatus(self.status);
+    _ = c.rc_client_begin_login_with_password(self.handle, user, password, loggedIn, null);
+    return self;
+}
+
+pub fn destroy(self: *Client) void {
+    const a = self.http.allocator;
+    if (self.worker) |*f| f.cancel(self.http.io);
+    // Completions may free callback data or enqueue follow-up requests. Drain
+    // them before destroying the client, including a pending award retry.
+    while (self.queue.items.len != 0) {
+        const req = self.queue.items[0];
+        if (req.code < 0) req.code = c.RC_API_SERVER_RESPONSE_CLIENT_ERROR;
+        self.finish();
+    }
+    self.queue.deinit(a);
+    // v12.5 can dispatch a pending mastery event on unload after clearing
+    // client->game. Flush it while the game is still attached.
+    self.reset();
+    c.rc_client_destroy(self.handle);
+    self.challenges.deinit(a);
+    self.clearRewind();
+    for (self.saves) |slot| if (slot) |saved| a.free(saved.progress);
+    self.http.deinit();
+    a.destroy(self);
+}
+
+fn from(handle: Handle) *Client {
+    return @ptrCast(@alignCast(c.rc_client_get_userdata(handle).?));
+}
+
+fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
+    const self = from(handle);
+    if (result != c.RC_OK) {
+        self.setStatus(if (result == c.RC_INVALID_CREDENTIALS) "Check your username and password." else "Sign-in failed. Check your connection and try again.");
+        return;
+    }
+    self.setStatus("Looking up game…");
+    var digest: [16]u8 = undefined;
+    std.crypto.hash.Md5.hash(self.machine.machine.bus.rom, &digest, .{});
+    const hash = std.fmt.bytesToHex(digest, .lower) ++ .{0};
+    _ = c.rc_client_begin_load_game(handle, @ptrCast(&hash), loaded, null);
+}
+
+fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
+    const self = from(handle);
+    switch (result) {
+        c.RC_OK => {
+            self.ready = true;
+            self.setStatus(if (c.rc_client_has_achievements(handle) != 0) "Tracking achievements" else "No achievements available");
+        },
+        c.RC_NO_GAME_LOADED, c.RC_NOT_FOUND => self.setStatus("Unrecognized ROM or no achievement set"),
+        else => self.setStatus("Could not load achievements. Sign out and try again."),
+    }
+}
+
+fn readMemory(address: u32, out: [*c]u8, count: u32, handle: Handle) callconv(.c) u32 {
+    const bus = &from(handle).machine.machine.bus;
+    // rc_memory_regions_gameboy_advance concatenates IWRAM, EWRAM and
+    // up to 64 KiB of save data. Never perform side-effecting bus reads.
+    var offset: usize = address;
+    var copied: u32 = 0;
+    const save = bus.save.bytes();
+    for ([_][]const u8{ &bus.iwram, &bus.ewram, save[0..@min(save.len, 65536)] }) |region| {
+        if (offset >= region.len) {
+            offset -= region.len;
+            continue;
+        }
+        const n = @min(region.len - offset, count - copied);
+        @memcpy(out[copied..][0..n], region[offset..][0..n]);
+        copied += @intCast(n);
+        if (copied == count) break;
+        offset = 0;
+    }
+    return copied;
+}
+
+pub fn frame(self: *Client) void {
+    if (self.ready) c.rc_client_do_frame(self.handle);
+}
+
+pub fn reset(self: *Client) void {
+    if (self.ready) c.rc_client_reset(self.handle);
+}
+
+fn capture(self: *Client) ?[]u8 {
+    if (!self.ready) return null;
+    const a = self.http.allocator;
+    const bytes = a.alloc(u8, c.rc_client_progress_size(self.handle)) catch return null;
+    if (c.rc_client_serialize_progress_sized(self.handle, bytes.ptr, bytes.len) == c.RC_OK) return bytes;
+    a.free(bytes);
+    return null;
+}
+
+fn restore(self: *Client, bytes: ?[]const u8) void {
+    if (!self.ready) return;
+    const data = bytes orelse return self.reset();
+    if (c.rc_client_deserialize_progress_sized(self.handle, data.ptr, data.len) != c.RC_OK) self.reset();
+}
+
+pub fn rememberRewind(self: *Client, slot: *const gba.Emulator.Checkpoint) void {
+    const a = self.http.allocator;
+    if (self.rewind.fetchRemove(slot)) |old| a.free(old.value);
+    const data = self.capture() orelse return;
+    self.rewind.put(a, slot, data) catch a.free(data);
+}
+
+pub fn restoreRewind(self: *Client, slot: *const gba.Emulator.Checkpoint) void {
+    self.restore(self.rewind.get(slot));
+}
+
+pub fn clearRewind(self: *Client) void {
+    const a = self.http.allocator;
+    var it = self.rewind.valueIterator();
+    while (it.next()) |data| a.free(data.*);
+    self.rewind.deinit(a);
+    self.rewind = .empty;
+}
+
+/// Keep progress local to this login. Match the state contents so renames
+/// work and an overwritten slot never inherits an unrelated hit count.
+fn stateKey(self: *Client) [32]u8 {
+    // Restoring a state can change host metadata such as save.dirty. Match
+    // the emulated time and every byte visible to the achievement runtime.
+    const machine = &self.machine.machine;
+    var hash = std.crypto.hash.Blake3.init(.{});
+    hash.update(std.mem.asBytes(&machine.elapsed_cycles));
+    hash.update(&machine.bus.iwram);
+    hash.update(&machine.bus.ewram);
+    hash.update(machine.bus.save.bytes());
+    var key: [32]u8 = undefined;
+    hash.final(&key);
+    return key;
+}
+
+pub fn rememberSave(self: *Client) void {
+    if (!self.ready) return;
+    const key = self.stateKey();
+    const bytes = self.capture() orelse return;
+    for (&self.saves) |*entry| {
+        if (entry.*) |saved| {
+            if (std.mem.eql(u8, &saved.key, &key)) {
+                self.http.allocator.free(saved.progress);
+                entry.* = .{ .key = key, .progress = bytes };
+                return;
+            }
+        }
+    }
+    const slot = &self.saves[self.next_save];
+    if (slot.*) |saved| self.http.allocator.free(saved.progress);
+    slot.* = .{ .key = key, .progress = bytes };
+    self.next_save = (self.next_save + 1) % self.saves.len;
+}
+
+pub fn restoreSave(self: *Client) void {
+    if (!self.ready) return;
+    const key = self.stateKey();
+    for (self.saves) |entry| {
+        const saved = entry orelse continue;
+        if (std.mem.eql(u8, &saved.key, &key)) return self.restore(saved.progress);
+    }
+    self.reset();
+}
+
+fn setStatus(self: *Client, status: []const u8) void {
+    self.status = status;
+    self.banner = .{ .kind = .status };
+    Notice.label(&self.banner.?.detail, "RetroAchievements");
+    Notice.label(&self.banner.?.title, status);
+    self.until = std.Io.Clock.awake.now(self.http.io).nanoseconds + 4 * std.time.ns_per_s;
+}
+
+pub fn overlay(self: *Client, now: i96) ?Notice {
+    if (!self.overlay_enabled) return null;
+    if (self.unlock_count != 0) {
+        if (self.unlock_until == 0) self.unlock_until = now + 4 * std.time.ns_per_s;
+        if (now < self.unlock_until) return self.unlocks[0];
+        self.unlock_count -= 1;
+        std.mem.copyForwards(Notice, self.unlocks[0..self.unlock_count], self.unlocks[1..][0..self.unlock_count]);
+        self.unlock_until = 0;
+        if (self.unlock_count != 0) return self.overlay(now);
+    }
+    if (now < self.until) return self.banner;
+    if (self.challenges.items.len != 0) return self.challenges.items[0].notice;
+    return null;
+}
+
+fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
+    const self = from(handle);
+    const ach = e.*.achievement;
+    var buf: [80]u8 = undefined;
+    switch (e.*.type) {
+        c.RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED => {
+            if (!self.overlay_enabled or self.unlock_count == self.unlocks.len) return;
+            const next = &self.unlocks[self.unlock_count];
+            self.unlock_count += 1;
+            next.* = .{ .kind = .unlock };
+            Notice.label(&next.title, std.mem.span(ach.*.title));
+            Notice.label(&next.detail, std.fmt.bufPrint(&buf, "Unlocked +{d} pts", .{ach.*.points}) catch unreachable);
+        },
+        c.RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW, c.RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE => {
+            self.banner = .{ .kind = .progress, .percent = @intFromFloat(@min(100, @max(0, ach.*.measured_percent))) };
+            Notice.label(&self.banner.?.title, std.mem.span(ach.*.title));
+            Notice.label(&self.banner.?.detail, std.fmt.bufPrint(&buf, "Progress  {s}", .{std.mem.sliceTo(ach.*.measured_progress[0..], 0)}) catch unreachable);
+            self.until = std.Io.Clock.awake.now(self.http.io).nanoseconds + 3 * std.time.ns_per_s;
+        },
+        c.RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_HIDE => {
+            if (self.banner != null and self.banner.?.kind == .progress) self.until = 0;
+        },
+        c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW => {
+            for (self.challenges.items) |entry| if (entry.id == ach.*.id) return;
+            var notice: Notice = .{ .kind = .challenge };
+            Notice.label(&notice.title, std.mem.span(ach.*.title));
+            Notice.label(&notice.detail, "Challenge active");
+            self.challenges.append(self.http.allocator, .{ .id = ach.*.id, .notice = notice }) catch {};
+        },
+        c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE => {
+            for (self.challenges.items, 0..) |entry, i| {
+                if (entry.id == ach.*.id) {
+                    _ = self.challenges.orderedRemove(i);
+                    break;
+                }
+            }
+        },
+        c.RC_CLIENT_EVENT_GAME_COMPLETED => self.setStatus("All achievements unlocked!"),
+        c.RC_CLIENT_EVENT_SERVER_ERROR => self.setStatus("RetroAchievements request failed"),
+        c.RC_CLIENT_EVENT_DISCONNECTED => self.setStatus("Unlocks pending - Retrying"),
+        c.RC_CLIENT_EVENT_RECONNECTED => self.setStatus("Unlocks synced"),
+        else => {},
+    }
+}
+
+const Request = struct {
+    url: []u8,
+    post: []u8,
+    callback: c.rc_client_server_callback_t,
+    data: ?*anyopaque,
+    body: std.Io.Writer = .fixed(&.{}),
+    code: c_int = c.RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(req: *Request, http: *std.http.Client) void {
+        defer req.done.store(true, .release);
+        var clause: [80]u8 = undefined;
+        _ = c.rc_client_get_user_agent_clause(null, &clause, clause.len);
+        var agent: [128]u8 = undefined;
+        const ua = std.fmt.bufPrint(&agent, "Zaza/0.0.1 ({s}) {s}", .{ @tagName(@import("builtin").os.tag), std.mem.sliceTo(&clause, 0) }) catch return;
+        // Only set definitions can be large. Bound decompressed data and
+        // reserve a trailing NUL for the C JSON parser.
+        const limit: usize = if (std.mem.startsWith(u8, req.post, "r=achievementsets&")) 8 * 1024 * 1024 else 256 * 1024;
+        req.body = .fixed(http.allocator.alloc(u8, limit + 1) catch return);
+        const result = http.fetch(.{
+            .location = .{ .url = req.url },
+            .payload = req.post,
+            .redirect_behavior = .unhandled,
+            .headers = .{ .user_agent = .{ .override = ua }, .content_type = .{ .override = "application/x-www-form-urlencoded" } },
+            .response_writer = &req.body,
+        }) catch return;
+        req.body.writeByte(0) catch return;
+        req.code = @intFromEnum(result.status);
+    }
+};
+
+fn send(raw: [*c]const c.rc_api_request_t, callback: c.rc_client_server_callback_t, data: ?*anyopaque, handle: Handle) callconv(.c) void {
+    from(handle).enqueue(raw.*, callback, data) catch fail(callback, data);
+}
+
+fn fail(callback: c.rc_client_server_callback_t, data: ?*anyopaque) void {
+    const msg = "Request cancelled";
+    callback.?(&.{ .body = msg, .body_length = msg.len, .http_status_code = c.RC_API_SERVER_RESPONSE_CLIENT_ERROR }, data);
+}
+
+fn enqueue(self: *Client, raw: c.rc_api_request_t, callback: c.rc_client_server_callback_t, data: ?*anyopaque) !void {
+    const a = self.http.allocator;
+    if (raw.post_data == null or !std.mem.startsWith(u8, std.mem.span(raw.url), "https://retroachievements.org/")) return error.UnexpectedEndpoint;
+    try self.queue.ensureUnusedCapacity(a, 1);
+    const req = try a.create(Request);
+    errdefer a.destroy(req);
+    const url = try a.dupe(u8, std.mem.span(raw.url));
+    errdefer a.free(url);
+    req.* = .{ .url = url, .post = try a.dupe(u8, std.mem.span(raw.post_data)), .callback = callback, .data = data };
+    self.queue.appendAssumeCapacity(req);
+}
+
+fn finish(self: *Client) void {
+    const req = self.queue.orderedRemove(0);
+    const a = self.http.allocator;
+    defer a.destroy(req);
+    defer a.free(req.url);
+    defer a.free(req.post);
+    defer std.crypto.secureZero(u8, req.post);
+    defer a.free(req.body.buffer);
+    const body = req.body.buffered();
+    defer std.crypto.secureZero(u8, body);
+    if (req.code < 0) {
+        const msg = "Network unavailable";
+        req.callback.?(&.{ .body = msg, .body_length = msg.len, .http_status_code = req.code }, req.data);
+    } else {
+        req.callback.?(&.{ .body = body.ptr, .body_length = body.len - 1, .http_status_code = req.code }, req.data);
+    }
+}
+
+/// Called from the desktop event loop even while paused.
+pub fn poll(self: *Client) void {
+    const io = self.http.io;
+    const now = std.Io.Clock.awake.now(io).nanoseconds;
+    if (self.worker) |*f| {
+        if (self.queue.items[0].done.load(.acquire) or now >= self.deadline) {
+            f.cancel(io);
+            self.worker = null;
+            self.finish();
+        }
+    }
+    c.rc_client_idle(self.handle);
+    if (self.worker == null and self.queue.items.len != 0) {
+        self.deadline = now + 20 * std.time.ns_per_s;
+        self.worker = io.concurrent(Request.run, .{ self.queue.items[0], &self.http }) catch null;
+        if (self.worker == null) self.finish();
+    }
+}
+
+// Feed the same callbacks used by the HTTPS worker. Tests never contact RA.
+pub fn mock(self: *Client, expected: []const u8, response: []const u8) !void {
+    try std.testing.expect(self.queue.items.len != 0);
+    const req = self.queue.items[0];
+    try std.testing.expectStringStartsWith(req.post, expected);
+    req.body = .fixed(try self.http.allocator.alloc(u8, response.len + 1));
+    try req.body.writeAll(response);
+    try req.body.writeByte(0);
+    req.code = 200;
+    self.finish();
+}
+
+fn badge(w: *std.Io.Writer, url: []const u8) !void {
+    try w.writeAll("<span class=badge>");
+    if (std.mem.startsWith(u8, url, "https://media.retroachievements.org/")) {
+        try w.writeAll("<img loading=lazy alt='' src='");
+        try escaped(w, url);
+        try w.writeAll("'>");
+    }
+    try w.writeAll("</span>");
+}
+
+pub fn markup(self: *Client, w: *std.Io.Writer) !void {
+    try w.writeAll("<header><div class=account>");
+    const user = c.rc_client_get_user_info(self.handle);
+    if (user != null) try escaped(w, std.mem.span(user.*.username)) else try w.writeAll("RetroAchievements");
+    try w.writeAll(" · Softcore</div>");
+    if (!self.ready or !std.mem.eql(u8, self.status, "Tracking achievements")) {
+        try w.writeAll("<p role=status>");
+        try escaped(w, self.status);
+        try w.writeAll("</p>");
+    }
+    const game = c.rc_client_get_game_info(self.handle);
+    if (!self.ready or game == null) return w.writeAll("</header>");
+    var url: [512]u8 = undefined;
+    try w.writeAll("<div class=game>");
+    if (c.rc_client_game_get_image_url(game, &url, url.len) == c.RC_OK) try badge(w, std.mem.sliceTo(&url, 0));
+    try w.writeAll("<div><h1>");
+    try escaped(w, std.mem.span(game.*.title));
+    try w.writeAll("</h1>");
+    var presence: [512]u8 = @splat(0);
+    if (c.rc_client_get_rich_presence_message(self.handle, &presence, presence.len) > 0) {
+        try w.writeAll("<p class=presence>");
+        try escaped(w, std.mem.sliceTo(&presence, 0));
+        try w.writeAll("</p>");
+    }
+    try w.writeAll("</div></div>");
+    var summary: c.rc_client_user_game_summary_t = .{};
+    c.rc_client_get_user_game_summary(self.handle, &summary);
+    if (summary.num_core_achievements == 0) return w.writeAll("</header>");
+    try w.print("<div class=totals><b>{d} of {d} unlocked</b><span>{d} / {d} pts</span></div><progress aria-label='Achievements unlocked' value='{d}' max='{d}'></progress></header>", .{
+        summary.num_unlocked_achievements, summary.num_core_achievements, summary.points_unlocked, summary.points_core, summary.num_unlocked_achievements, summary.num_core_achievements,
+    });
+    const list = c.rc_client_create_achievement_list(self.handle, c.RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE, c.RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+    if (list == null) return;
+    defer c.rc_client_destroy_achievement_list(list);
+    for (0..list.*.num_buckets) |i| {
+        const bucket = list.*.buckets[i];
+        try w.writeAll("<section><h2>");
+        try escaped(w, std.mem.span(bucket.label));
+        try w.writeAll("</h2>");
+        for (0..bucket.num_achievements) |j| {
+            const ach = bucket.achievements[j];
+            const earned = ach.*.state == c.RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED;
+            try w.print("<article id='a{d}' data-state='{s}'>", .{ ach.*.id, if (earned) @as([]const u8, "earned") else "locked" });
+            if (c.rc_client_achievement_get_image_url(ach, ach.*.state, &url, url.len) == c.RC_OK) try badge(w, std.mem.sliceTo(&url, 0));
+            try w.writeAll("<div class=info><b>");
+            try escaped(w, std.mem.span(ach.*.title));
+            try w.writeAll("</b><p>");
+            try escaped(w, std.mem.span(ach.*.description));
+            try w.writeAll("</p>");
+            if (!earned and ach[0].measured_progress[0] != 0) {
+                try w.print("<div class=measure><progress aria-label='Progress' max=100 value='{d:.1}'></progress>", .{ach.*.measured_percent});
+                try escaped(w, std.mem.sliceTo(ach.*.measured_progress[0..], 0));
+                try w.writeAll("</div>");
+            }
+            try w.print("</div><span class=points>{d} pts</span></article>", .{ach.*.points});
+        }
+        try w.writeAll("</section>");
+    }
+}

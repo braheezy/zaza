@@ -258,7 +258,7 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, achievements, cheats, toggle_mute, library, restart_game, stop_game };
 fn allowedInReplay(command: Command) bool {
     return switch (command) {
         .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
@@ -291,6 +291,7 @@ const App = struct {
     meters: bool = false,
     viewport: @import("viewport.zig") = .{ .x = 0, .y = 0, .width = gba.video.width, .height = gba.video.height },
     notice: Fps.StateNotice.Timer = .{},
+    achievement_panel: @import("windows/achievements.zig").Panel = .{},
     slot: usize = 0,
     paused: bool = false,
     settings: Settings,
@@ -337,6 +338,7 @@ const App = struct {
     fn run(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) !void {
         try core.init(io);
         defer core.deinit() catch {};
+        defer app.achievement_panel.close();
         app.resetPad();
         defer {
             app.motion_pad.cancel();
@@ -579,6 +581,8 @@ const App = struct {
             const rewinding = rewind_key != null or controller_rewind;
             const paused = app.paused or (!focused and app.pause_unfocused);
             const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
+            if (session.achievements) |client| client.poll();
+            app.achievement_panel.poll(session, std.Io.Clock.awake.now(io).nanoseconds);
             if (!rewinding and speed != shown_speed) {
                 try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
                 shown_speed = speed;
@@ -936,6 +940,7 @@ const App = struct {
                 defer a.destroy(next);
                 try app.capture.stop(io);
                 app.session.machine.* = next.*;
+                if (app.session.achievements) |client| client.reset();
                 app.session.clearHistory();
                 app.notice.show(.{ .kind = .loaded });
             },
@@ -972,19 +977,19 @@ const App = struct {
                 const raw = try @import("card.zig").choose(io) orelse return false;
                 defer a.free(raw);
                 try app.session.machine.scanCard(raw);
-                app.session.history.clear();
+                app.session.clearHistory();
             },
             .save_state => {
                 if (app.slot != 0) {
                     app.session.states.refresh(io);
                     if (app.session.states.occupied[app.slot] and !try Menu.confirmReplace(app.slot)) return false;
                 }
-                try app.session.states.saveSlot(a, io, app.slot, app.session.machine, if (app.slot == 0 or app.session.states.occupied[app.slot]) .replace else .exclusive);
+                try app.session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = app.slot, .name = "", .replace = app.slot == 0 or app.session.states.occupied[app.slot] });
                 app.notice.show(.{ .kind = .saved, .slot = app.slot });
             },
             .load_state => {
                 try app.capture.stop(io);
-                try app.session.states.load(a, io, app.slot, app.session.machine);
+                try app.session.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = app.slot, .name = "" });
                 app.notice.show(.{ .kind = .loaded, .slot = app.slot });
                 app.session.clearHistory();
             },
@@ -1008,6 +1013,15 @@ const App = struct {
                 app.motion_pad.cancel();
                 app.motion_pad.rest = draft.tilt;
                 if (!std.meta.eql(current, draft.chip)) bus.serial.selectGate(draft.chip);
+            },
+            .achievements => {
+                const dialog = @import("windows/achievements.zig");
+                if (app.session.achievements == null) {
+                    const credentials = try dialog.prompt() orelse return false;
+                    defer credentials.deinit();
+                    try dialog.signIn(app.session, io, credentials);
+                }
+                try app.achievement_panel.open({});
             },
             .cheats => {
                 try app.session.loadCheats(io, null);
@@ -1033,6 +1047,7 @@ const App = struct {
                     if (app.session.machine.machine.bus.rtc) |*clock| clock.battery = previous.battery;
                 }
                 if (app.audio) |audio| app.session.machine.setAudioCapture(&audio.capture);
+                if (app.session.achievements) |client| client.reset();
                 app.session.clearHistory();
                 app.paused = false;
             },
@@ -1120,6 +1135,7 @@ const App = struct {
             .fps = if (app.config.show_fps) app.fps else null,
             .capture = .{ .input = app.capture.indicator.visible(now), .video = app.capture.video_indicator.visible(now) },
             .notice = app.notice.visible(now),
+            .achievement = if (app.session.achievements) |client| client.overlay(now) else null,
         });
     }
 };

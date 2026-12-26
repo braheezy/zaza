@@ -13,6 +13,7 @@ const Input = @import("gameplay_input.zig");
 const Named = @import("../state/named_states.zig");
 
 const History = @import("../state/rewind.zig");
+achievements: ?*@import("achievements.zig") = null,
 history: History,
 next_rewind_ns: ?i96 = null,
 speed: @import("desktop_config.zig").Speed = .normal,
@@ -70,6 +71,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
 }
 
 pub fn deinit(self: *Session, io: std.Io) void {
+    self.signOut();
     if (self.save) |file| file.close(io);
     if (self.run_ahead) |scratch| self.gpa.destroy(scratch);
     self.cheats.deinit();
@@ -216,18 +218,30 @@ pub fn advanceRewind(self: *Session, now_ns: i96) bool {
     return moved;
 }
 
+pub fn signOut(self: *Session) void {
+    if (self.achievements) |client| client.destroy();
+    self.achievements = null;
+}
+
 pub fn finishRewind(self: *Session) void {
+    if (self.achievements) |client| {
+        if (self.history.cursor) |pos| {
+            if (pos < self.history.count) client.restoreRewind(&self.history.slots[(self.history.oldest + pos) % self.history.slots.len]);
+        }
+    }
     self.history.finish();
     self.next_rewind_ns = null;
 }
 
 pub fn clearHistory(self: *Session) void {
+    if (self.achievements) |client| client.clearRewind();
     self.history.clear();
     self.next_rewind_ns = null;
 }
 
 pub fn runFrame(self: *Session, buttons: gba.input.Buttons, cheat_button: bool) !void {
     const machine = self.machine;
+    const checkpoint = self.history.frames_until_capture == 0;
     self.history.beforeFrame(machine, .{
         .cheat_button = cheat_button,
         .buttons = buttons,
@@ -238,7 +252,11 @@ pub fn runFrame(self: *Session, buttons: gba.input.Buttons, cheat_button: bool) 
         .sunlight = if (machine.machine.bus.solar) |s| s.level else null,
         .log_position = @import("../cli/logging.zig").guestPosition(),
     });
+    if (checkpoint) {
+        if (self.achievements) |client| client.rememberRewind(self.history.latestCheckpoint());
+    }
     try Cheats.Operation.runFrame(self.cheats.active, self.cheats.patches.image, self.machine, buttons, cheat_button);
+    if (self.achievements) |client| client.frame();
 }
 
 pub fn preview(self: *Session, keys: Input, pad: Input.Pad, frame: *gba.video.Frame) !void {
@@ -268,6 +286,11 @@ pub fn applyStateChoice(self: *Session, arena: Allocator, io: std.Io, entries: [
         .save_slot => try self.states.saveSlot(arena, io, choice.row, self.machine, if (choice.row == 0 or choice.replace) .replace else .exclusive),
         .delete_slot => try self.states.remove(io, choice.row),
     }
+    if (self.achievements) |client| switch (choice.action) {
+        .create, .save_slot => client.rememberSave(),
+        .load, .load_slot => client.restoreSave(),
+        else => {},
+    };
 }
 
 fn testSession(a: Allocator, root: []const u8) !*Session {
@@ -440,4 +463,104 @@ test "desktop session persists wall clock settings and ignores them for fixed ti
             try std.testing.expect(clock.host_driven);
         }
     }
+}
+
+test "RetroAchievements desktop session submits a softcore unlock from committed GBA frames" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer session.deinit(io);
+    const RA = @import("achievements.zig");
+    const client = try RA.login(session.gpa, io, session.machine, "User", "Pa$$");
+    session.achievements = client;
+    try client.mock("r=login2&u=User&p=Pa%24%24",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    const hash = "42b6279e1c014d9366795490de956bb5";
+    try client.mock("r=achievementsets&u=User&t=Token&m=" ++ hash,
+        \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
+        \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
+        \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
+        \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
+        \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[]}]}
+    );
+    try client.mock("r=startsession&u=User&t=Token&g=1234&h=0&m=" ++ hash,
+        \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
+    );
+    try std.testing.expect(client.ready);
+    try session.runFrame(0, false);
+    const bus = &session.machine.machine.bus;
+    bus.iwram[1] = 3;
+    bus.ewram[2] = 7;
+    bus.save.storage[3] = 2;
+    try session.runFrame(0, false);
+    var html: std.Io.Writer.Allocating = .init(a);
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "A &lt; B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "2/4") != null);
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = 0, .name = "" });
+    session.beginRewind(null);
+    session.finishRewind();
+    try session.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = 0, .name = "" });
+    session.clearHistory();
+    html.writer.end = 0;
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "2/4") != null);
+    bus.save.storage[3] = 4;
+    try session.runFrame(0, false);
+    try client.mock("r=awardachievement&u=User&t=Token&a=5501&h=0&m=" ++ hash,
+        \\{"Success":true,"AchievementID":5501,"Score":0,"SoftcoreScore":5,"AchievementsRemaining":0}
+    );
+    client.poll();
+    const now = std.Io.Clock.awake.now(io).nanoseconds;
+    const popup = client.overlay(now).?;
+    try std.testing.expectEqual(.unlock, popup.kind);
+    try std.testing.expectEqualStrings("A < B", std.mem.sliceTo(&popup.title, 0));
+    var pixels: [160][240][4]u8 = @splat(@splat(@splat(0)));
+    popup.draw(&pixels);
+    try std.testing.expectEqual(@as(u8, 255), pixels[125][120][3]);
+    try std.testing.expect(client.overlay(now + 6 * std.time.ns_per_s) == null);
+    html.writer.end = 0;
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-state='earned'") != null);
+    session.signOut();
+    try session.runFrame(0, false);
+}
+
+test "RetroAchievements desktop session failed sign-in, unsupported cartridge and cancellation allow offline play" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer session.deinit(io);
+    const RA = @import("achievements.zig");
+    session.achievements = try RA.login(session.gpa, io, session.machine, "User", "bad");
+    try session.achievements.?.mock("r=login2",
+        \\{"Success":false,"Error":"Invalid credentials","Code":"invalid_credentials"}
+    );
+    try std.testing.expect(!session.achievements.?.ready);
+    try session.runFrame(0, false);
+    session.signOut();
+    const client = try RA.login(session.gpa, io, session.machine, "User", "test");
+    session.achievements = client;
+    try client.mock("r=login2",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    try client.mock("r=achievementsets",
+        \\{"Success":false,"Error":"Unknown game","Code":"not_found","Status":404}
+    );
+    try std.testing.expect(!client.ready);
+    try session.runFrame(0, false);
+    session.signOut();
+    session.achievements = try RA.login(session.gpa, io, session.machine, "User", "cancel");
+    session.signOut();
+    try session.runFrame(0, false);
 }

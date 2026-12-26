@@ -79,7 +79,7 @@ pub fn deinit(self: Renderer) void {
 }
 
 const Fps = @import("fps.zig");
-const Overlay = struct { pad: ?*const Pad = null, meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, notice: ?Fps.StateNotice };
+const Overlay = struct { pad: ?*const Pad = null, meters: ?Fps.Meters, fps: ?Fps, capture: Fps.Capture, notice: ?Fps.StateNotice, achievement: ?Fps.Achievement = null };
 
 fn updatePanel(self: *Renderer, window: anytype, face: Pad.Face) void {
     if (self.panel == null) {
@@ -139,6 +139,7 @@ fn drawIn(self: Renderer, window: anytype, target: *gpu.TextureView, view: Viewp
     if (overlay.fps) |fps| fps.draw(&pixels);
     overlay.capture.draw(&pixels, overlay.fps != null);
     if (overlay.notice) |notice| notice.draw(&pixels, 28);
+    if (overlay.achievement) |popup| popup.draw(&pixels);
     if (self.enhanced) |out| {
         if (filter == .mmpx) Mmpx.magnify(source, &out.image);
         for (&out.pixels, 0..) |*row, y| {

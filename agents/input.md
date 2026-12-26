@@ -1,5 +1,33 @@
 # Playing and replaying input
 
+## RetroAchievements
+
+With a game open, choose **Emulation → RetroAchievements…** on macOS or
+**F1 → RetroAchievements…** on Linux. Sign in with your RetroAchievements
+username and password. A resizable window opens and updates during play.
+Click the player to keep playing with the list visible. Search titles and
+descriptions, or choose **Locked** or **Earned** to narrow the list. Close
+the window to hide it and reopen it from the same menu. **Sign out** stops
+tracking for the game.
+
+The **In-game overlay** shows active challenges, measured progress and
+unlocks over the game. Turn it off in the achievement window to hide notices
+without stopping tracking. The overlay stays out of video recordings.
+
+Sign-in is optional and applies to the current game. Zaza sends credentials
+over HTTPS, identifies the loaded ROM by its MD5 hash and sends activity and
+unlocks through rcheevos. Patches change the hash. If the game is unrecognized,
+check that the ROM revision matches a supported version. Zaza keeps credentials
+in memory and writes neither the password nor the login token to settings.
+Closing the game ends the session. Keep it open while unlocks are pending so
+rcheevos can retry. Offline play continues if the service is unavailable.
+
+Tracking uses softcore mode. Hardcore and leaderboard submissions are disabled.
+Rewind checkpoints and the last 32 distinct saved states retain achievement
+counters in memory during the login. Loading another state resets those
+counters. Earned achievements stay on the account. Run-ahead previews, replay
+viewers and headless sessions do not submit unlocks.
+
 ## Threaded video
 
 Open **Settings → Display → Threaded video**, choose **On** or **Off** and

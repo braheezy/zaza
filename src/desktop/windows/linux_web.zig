@@ -28,6 +28,7 @@ pub const Host = struct {
     previous_buttons: u10 = 0,
     previous: ?O,
     confirm_close: bool = false,
+    standalone: bool = false,
 
     fn close(_: O, self: *Host) callconv(.c) c_int {
         if (self.confirm_close) {
@@ -51,13 +52,22 @@ pub const Host = struct {
     }
 
     pub fn init(self: *Host, title: [:0]const u8, width: c_int, height: c_int, script: [:0]const u8) !void {
+        return self.create(title, width, height, script, false);
+    }
+
+    /// Independent windows must not become parents of subsequent modal dialogs.
+    pub fn initStandalone(self: *Host, title: [:0]const u8, width: c_int, height: c_int, script: [:0]const u8) !void {
+        return self.create(title, width, height, script, true);
+    }
+
+    fn create(self: *Host, title: [:0]const u8, width: c_int, height: c_int, script: [:0]const u8, standalone: bool) !void {
         try gtk.init();
         const api = gtk.api;
         const web = api.webkit_web_view_new();
         const win = api.gtk_window_new();
         const manager = api.webkit_web_view_get_user_content_manager(web);
-        self.* = .{ .web = web, .window = win, .manager = manager, .previous = parent };
-        parent = win;
+        self.* = .{ .web = web, .window = win, .manager = manager, .previous = if (standalone) null else parent, .standalone = standalone };
+        if (!standalone) parent = win;
         errdefer self.deinit();
         api.gtk_window_set_child(win, web);
         api.gtk_window_set_title(win, title);
@@ -94,7 +104,7 @@ pub const Host = struct {
         return 1;
     }
     pub fn deinit(self: *Host) void {
-        parent = self.previous;
+        if (!self.standalone) parent = self.previous;
         if (self.timer != 0) _ = gtk.api.g_source_remove(self.timer);
         gtk.api.g_signal_handler_disconnect(self.web, self.termination_handler);
         gtk.api.g_signal_handler_disconnect(self.manager, self.handler);
@@ -104,7 +114,7 @@ pub const Host = struct {
     }
     pub fn load(self: *Host, html: [*:0]const u8, origin: ?[*:0]const u8) void {
         self.shelf = origin != null;
-        if (self.timer == 0 and (gamepad != null or self.outputs != null)) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
+        if (!self.standalone and self.timer == 0 and (gamepad != null or self.outputs != null)) self.timer = gtk.api.g_timeout_add(20, @ptrCast(&poll), self);
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         const a = arena.allocator();
