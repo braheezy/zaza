@@ -5,6 +5,7 @@ const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
 const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
+const VideoWorker = @import("libzaza").VideoWorker;
 const Machine = @import("libzaza").Emulator;
 const Source = @import("../library/library_archive.zig").Source;
 const GameFiles = @import("../library/game_files.zig");
@@ -49,7 +50,7 @@ const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 const Modules = mach.Modules(.{ mach.Core, App });
 const Storage = struct { root: []const u8, cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool, worker: ?*VideoWorker) !void {
     const arena = init.arena.allocator();
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
@@ -85,6 +86,7 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
     app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
+    app.video_worker = worker;
     defer app.closeAudio();
     if (path) |initial| if (std.ascii.endsWithIgnoreCase(initial, ".zip")) {
         app.replay_path = initial;
@@ -353,6 +355,7 @@ const App = struct {
     cartridge_generation: u64 = 0,
     frame: video.Frame = @splat(@splat(black)),
     app_thread: mach.Thread = undefined,
+    video_worker: ?*VideoWorker = null,
     startup_error: ?anyerror = null,
     graphics_warning_shown: bool = false,
     mmpx_warning_pending: std.atomic.Value(bool) = .init(false),
@@ -2049,6 +2052,8 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
+        if (app.video_worker) |worker| worker.bind();
+        defer if (app.video_worker) |worker| worker.unbind();
         var produced_audio = false;
         defer if (app.liveAudio()) |audio| audio.updateIdle(now_ns, produced_audio);
         if (core.graphics_failed.load(.acquire)) return;

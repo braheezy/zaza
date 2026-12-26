@@ -1,5 +1,6 @@
 pub const Cpu = @import("core/cpu.zig");
 const api = @import("lib.zig");
+pub const VideoWorker = api.VideoWorker;
 pub const video = api.video;
 pub const LinkCable = api.LinkCable;
 pub const input = api.input;

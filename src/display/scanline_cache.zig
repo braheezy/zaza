@@ -5,6 +5,13 @@ const Display = @import("compositor.zig").Display;
 const video = @import("video.zig");
 const ScanlineValidRows = @import("std").StaticBitSet(video.height);
 
+pub const Revisions = @import("tiled_rows.zig").Revisions;
+// Borrowed only while the frame runner is active.
+worker: ?*@import("worker.zig") = null,
+// Waking a worker costs more than reusing a screen of cached rows. Allow
+// alternating heavy/light frames before switching back to inline drawing.
+composited_rows: usize = 0,
+light_frames: u2 = 0,
 // Host preference for an unobserved frame. Never serialized.
 skip_pixels: bool = false,
 // Only the frame runner owns palette memory between scanlines.
@@ -21,11 +28,12 @@ aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
 tiled: @import("tiled_rows.zig") = .{},
 
 /// Check whether the rendered row still matches its source and refresh the cached inputs on a miss.
-pub fn reuse(
+fn reuse(
     self: *ScanlineCache,
     line: usize,
     source: ?Display.RowSource,
-    bus: *@import("../core/bus.zig"),
+    colors: *const [1024]u8,
+    palette_dirty: *bool,
 ) bool {
     const row = source orelse {
         if (self.valid.isSet(line)) self.valid.unset(line);
@@ -39,13 +47,13 @@ pub fn reuse(
                 self.format = format;
             }
             if (comptime format == .indexed) {
-                if (bus.bg_palette_dirty) {
-                    const palette = bus.palette[0..512];
+                if (palette_dirty.*) {
+                    const palette = colors[0..512];
                     if (!mem.eql(u8, &self.palette, palette)) {
                         self.valid = .initEmpty();
                         self.palette = palette.*;
                     }
-                    bus.bg_palette_dirty = !self.track_palette_writes;
+                    palette_dirty.* = !self.track_palette_writes;
                 }
             }
 
@@ -59,3 +67,68 @@ pub fn reuse(
         },
     }
 }
+
+/// Only the drawing thread accesses these outputs until the frame runner returns.
+pub const Output = struct {
+    cache: *ScanlineCache,
+    frame: *video.Frame,
+    affine: ?*video.AffineFrame,
+    latch: *u16,
+
+    pub fn draw(self: Output, line: usize, input: Display, revisions: Revisions, palette_dirty: *bool) void {
+        const cache = self.cache;
+        var display = input;
+        const control = display.control;
+        if (control & 0x80 != 0) {
+            if (!cache.forced_blank.isSet(line)) {
+                self.frame[line] = @splat(video.decodeColor(0x7FFF));
+                cache.forced_blank.set(line);
+                // Every other row cache describes pixels that the white fill replaced.
+                cache.valid.unset(line);
+                cache.tiled.valid.unset(line);
+                cache.effects.valid.unset(line);
+            }
+            return;
+        }
+        cache.forced_blank.unset(line);
+
+        display.objects = &cache.tiled.objects;
+        if (self.affine) |out| display.renderAffineSamples(line, out, self.latch.*);
+        // A validated tiled row already contains its final pixels and outgoing VRAM latch.
+        // Check it before fetching a single text background again on the next frame.
+        // Sprite evaluation is the extra cost that favors the composited cache here.
+        const early_tiled = control & 0x1007 == 0x1000 and !cache.tiled.skip_frame;
+        if (early_tiled and cache.tiled.reuse(revisions, display, line, self.latch)) return;
+        defer if (early_tiled) cache.tiled.recordLatch(line, self.latch.*);
+        var text_pixels: [4][video.width]u8 = undefined;
+        var text_cache: Display.TextRowCache = .{
+            .revision = revisions.bg,
+            .previous = if (cache.format == .indexed and
+                cache.valid.isSet(line)) cache.aligned_text[line] else null,
+            .pixels = cache.source_bytes[line * video.width ..][0..video.width],
+        };
+        const source = display.plainRowSource(line, &text_pixels, self.latch, &text_cache, &cache.tiled.objects);
+        cache.aligned_text[line] = text_cache.next;
+        if (source != null) {
+            cache.effects.valid.unset(line);
+            if (!early_tiled) cache.tiled.valid.unset(line);
+        }
+        if (!cache.reuse(line, source, display.palette, palette_dirty)) {
+            const row = &self.frame[line];
+            if (source) |plain| {
+                display.renderPlainRow(row, plain);
+            } else {
+                const tiled = &cache.tiled;
+                if (early_tiled or tiled.skip_frame or !tiled.reuse(revisions, display, line, self.latch)) {
+                    var lookup = cache.effects.begin(line);
+                    display.effects_row = &lookup;
+                    if (early_tiled and cache.track_palette_writes and tiled.text_snapshot_ready and tiled.frame_snapshot_ready and !tiled.visible_vram_write)
+                        display.text_generation = tiled.text_generation;
+                    cache.composited_rows += 1;
+                    display.renderLine(line, row, self.latch);
+                    if (!early_tiled and !tiled.skip_frame) tiled.recordLatch(line, self.latch.*);
+                }
+            }
+        }
+    }
+};

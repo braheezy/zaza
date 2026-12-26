@@ -341,3 +341,70 @@ test "render last preserves HBlank DMA, IRQs, text latch, and every audio sample
     }
     try std.testing.expect(captures[0].bytes > 0 and captures[0].failure == null);
 }
+
+test "threaded video matches scanout, DMA, IRQs and audio through mid-frame changes" {
+    const Worker = @import("../display/worker.zig");
+    const worker = try Worker.start(std.testing.io, std.testing.allocator);
+    defer worker.stop();
+    var reference: Machine = undefined;
+    reference.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea });
+    const bus = &reference.bus;
+    bus.writeData(u16, Bus.dispstat_address, 0x4038);
+    bus.writeData(u16, Bus.dispcnt_address, 0x1100);
+    bus.writeData(u16, 0x0400_0008, 31 << 8);
+    bus.writeData(u16, Bus.palette_base + 2, 0x001f);
+    bus.writeData(u16, Bus.palette_base + 4, 0x03e0);
+    bus.writeData(u16, Bus.palette_base + 0x202, 0x7c00);
+    @memset(bus.vram[0..32], 0x11);
+    @memset(bus.vram[0x10000..0x10020], 0x11);
+    for (1..128) |i| bus.writeData(u16, Bus.oam_base + @as(u32, @intCast(i)) * 8, 0x0200);
+    bus.audio.master_enabled = true;
+    var threaded = reference;
+    const Audio = @import("../audio/audio.zig");
+    var samples: [2][4096]u8 = undefined;
+    var enhanced: [2]video.AffineFrame = @splat(.{});
+    // Repeated HBlank DMA to VRAM exceeds the snapshot limit mid-batch.
+    const targets = [_]u32{ 0, 0, Bus.oam_base + 2, Bus.palette_base + 2, Bus.vram_base + 4, 0x0400_0020, 0 };
+    for (targets, 0..) |target, index| {
+        var outputs = [2]std.Io.Writer{ .fixed(&samples[0]), .fixed(&samples[1]) };
+        for ([_]*Machine{ &reference, &threaded }, &outputs, &enhanced) |m, *out, *extra| {
+            // Exercise the worker even after several cache-only frames.
+            m.scanline_cache.light_frames = 0;
+            if (m == &threaded) worker.bind();
+            defer if (m == &threaded) worker.unbind();
+            var capture: Audio.Capture = .{ .writer = out };
+            m.bus.audio.capture = &capture;
+            defer m.bus.audio.capture = null;
+            extra.rows = .initEmpty();
+            m.affine_output = extra;
+            defer m.affine_output = null;
+            m.bus.writeData(u16, 0x0400_00de, 0);
+            if (target != 0) {
+                for (0..video.height) |i| m.bus.writeData(u16, Bus.iwram_base + @as(u32, @intCast(2 * i)), @intCast(i + 8));
+                m.bus.writeData(u32, 0x0400_00d4, Bus.iwram_base);
+                m.bus.writeData(u32, 0x0400_00d8, target);
+                m.bus.writeData(u32, 0x0400_00dc, 0xe240_0001);
+            }
+            if (index == 5) m.bus.writeData(u16, Bus.dispcnt_address, 0x0402);
+            if (index == 6) m.bus.writeData(u16, Bus.dispcnt_address, 0x80);
+            try m.runFrame(@intCast(index));
+        }
+        try std.testing.expect(threaded.scanline_cache.worker == null);
+        if (index == 4) try std.testing.expectEqual(4 * video.height + 3, worker.submitted_rows);
+        try std.testing.expectEqual(reference.elapsed_cycles, threaded.elapsed_cycles);
+        try std.testing.expectEqual(reference.dma_cycles_pending, threaded.dma_cycles_pending);
+        try std.testing.expectEqualDeep(reference.cpu, threaded.cpu);
+        try std.testing.expectEqualDeep(reference.bus, threaded.bus);
+        try std.testing.expectEqual(reference.text_bg_latch, threaded.text_bg_latch);
+        try std.testing.expectEqualDeep(reference.line_oam, threaded.line_oam);
+        try std.testing.expectEqualDeep(reference.rendered_frame, threaded.rendered_frame);
+        try std.testing.expectEqualDeep(enhanced[0].rows, enhanced[1].rows);
+        if (index == 5) try std.testing.expect(enhanced[0].rows.count() > 0);
+        var it = enhanced[0].rows.iterator(.{});
+        while (it.next()) |y| for (0..3) |phase| {
+            try std.testing.expectEqualDeep(enhanced[0].samples[phase][y], enhanced[1].samples[phase][y]);
+        };
+        try std.testing.expect(outputs[0].buffered().len > 0);
+        try std.testing.expectEqualSlices(u8, outputs[0].buffered(), outputs[1].buffered());
+    }
+}

@@ -20,7 +20,7 @@ const usage =
     "       zaza-cli [options] replay <game.gba> <frames> <image> [--input <script> | --input-file <path>] [--wav <output.wav>]\n" ++
     "       zaza-cli [options] snapshot <game.gba> <steps> <image>\n" ++
     "Image output: use a .png extension for PNG. The default is BMP.\n" ++
-    "Options: --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
+    "Options: --threaded-video, --bios <file>, --boot, --save <file>, --save-type <type>, --rtc on|off, --rtc-start <Unix seconds>\n";
 
 pub fn main(init: std.process.Init) !void {
     defer @import("libzaza").releaseThreadCache();
@@ -29,7 +29,19 @@ pub fn main(init: std.process.Init) !void {
     var args = (try init.minimal.args.toSlice(arena))[1..];
     if (args.len > 0 and std.mem.eql(u8, args[0], "web")) return web.run(init, args[1..]);
     var options: cartridge.Options = .{};
-    while (try options.take(&args)) {}
+    var threaded_video = false;
+    while (args.len != 0) {
+        if (try options.take(&args)) continue;
+        if (!std.mem.eql(u8, args[0], "--threaded-video")) break;
+        threaded_video = true;
+        args = args[1..];
+    }
+    const worker = if (threaded_video) try @import("libzaza").VideoWorker.start(init.io, init.gpa) else null;
+    if (worker) |w| w.bind();
+    defer if (worker) |w| {
+        w.unbind();
+        w.stop();
+    };
     if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) {
         std.debug.print(usage, .{});
         return;

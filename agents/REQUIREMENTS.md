@@ -181,6 +181,13 @@ The accelerated renderer shall produce results equivalent to the reference rende
 
 On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
 
+The [desktop player and CLI](input.md#threaded-video) accept `--threaded-video`.
+[Native hosts](embedding.md) can bind a Zig worker for ordinary frame calls.
+On Apple Silicon the [paired benchmark](profiling.md#threaded-video) verified
+native and enhanced pixels. [Machine tests](../src/tests/machine_display_tests.zig)
+compare mid-frame DMA, IRQ state, timing, audio and scanout. Linux runtime
+verification remains open.
+
 - [x] **REQ-032 — Original display output**
 
 The emulator shall accurately render the original 240×160 display at native resolution, without mandatory filtering, interpolation, or color modification.

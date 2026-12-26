@@ -77,6 +77,10 @@ pub fn build(b: *Build) void {
     if (target.result.os.tag == .linux) cli.root_module.link_libc = false;
     runStep(b, "run-cli", "Run the headless CLI", b.addRunArtifact(cli));
 
+    const video_module = frontendModule(b, target, optimize, "test/bench_video.zig", &.{.{ .name = "libzaza", .module = lib }});
+    const video_bench = emulatorExecutable(b, "zaza-bench-video", video_module);
+    runStep(b, "bench-video", "Verify and time single-threaded and threaded software video", b.addRunArtifact(video_bench));
+
     const branch_module = frontendModule(b, target, optimize, "test/bench_branches.zig", &.{.{ .name = "libzaza", .module = lib }});
     const branches = emulatorExecutable(b, "zaza-bench-branches", branch_module);
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));

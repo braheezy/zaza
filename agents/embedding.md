@@ -39,6 +39,24 @@ audio clocks stay frozen until an enabled wake interrupt arrives. The host contr
 can combine two rows of the 240 × 160 frame per row of half-block characters.
 To boot a supplied BIOS from reset, pass `.{ .bios = bios, .boot = .bios }`.
 
+To opt into [threaded video](profiling.md#threaded-video) on a native host,
+start one worker and bind it on the thread that calls `runFrame`. Use a
+thread-safe `std.Io` implementation such as the one supplied by `std.process.Init`.
+
+```zig
+const worker = try gba.VideoWorker.start(io, allocator);
+defer worker.stop();
+worker.bind();
+defer worker.unbind();
+// Run the frame loop here.
+```
+
+The binding applies to all ordinary frame calls on this thread. Use a separate
+worker per concurrent emulation thread. Bind and unbind between calls. All
+drawing finishes before a frame call returns, including errors and STOP.
+Checkpoints and save states exclude the worker. Instruction stepping, cheat
+hooks that step each instruction and link cable stepping stay synchronous.
+
 On ARM64 macOS and on ARM64 and x86-64 Linux, the library translates hot ARM
 sequences in internal work RAM. Each thread shares one code cache across
 emulators. The library compares entries with the guest pipeline and live code

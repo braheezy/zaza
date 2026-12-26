@@ -1,5 +1,21 @@
 # Playing and replaying input
 
+## Threaded video
+
+Pass `--threaded-video` before the ROM path in the desktop player or before
+the command in the CLI. The option lasts for this process. Omit it for
+single-threaded drawing, the default.
+
+```sh
+zig build run -Doptimize=ReleaseFast -- --threaded-video game.gba
+zig-out/bin/zaza-cli --threaded-video replay game.gba 3000 frame.png
+```
+
+The worker draws software scanlines while the emulated CPU runs. GPU
+presentation and the playback speed limit stay unchanged. The benefit
+depends on the scene. Use [bench-video](profiling.md#threaded-video) to
+compare the two modes on the same frames.
+
 ## Linux player
 
 Run `zig build run -Doptimize=ReleaseFast` to start Zaza. The first time the library opens, choose a local folder. Zaza scans it for cartridges, patches and supported archives. Press / to search and Enter to play. Use Settings to edit graphics presets, scaling, VSync, one-frame run-ahead, keyboard and controller bindings, audio and playtime tracking. During play, press F1 and choose Settings to change defaults or override them for this game. The quick menu also lets you pause automatically when the window loses focus. The launcher also offers Settings through `zaza --settings`. Linux stores preferences in `$XDG_CONFIG_HOME/zaza/zaza.ini` or `~/.config/zaza/zaza.ini`.

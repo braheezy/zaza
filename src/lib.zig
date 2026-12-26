@@ -2,6 +2,7 @@
 const Machine = @import("core/machine.zig");
 const MatrixMemory = @import("hardware/matrix_memory.zig");
 const std = @import("std");
+pub const VideoWorker = @import("display/worker.zig");
 pub const video = @import("display/video.zig");
 pub const input = @import("core/input.zig");
 pub const LinkCable = @import("core/link_cable.zig");
