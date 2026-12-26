@@ -291,3 +291,87 @@ test "serial link cable keeps parent SI low during e-Reader normal-mode download
     try std.testing.expectEqual(4, child.read(u8, 0x04000128) & 4);
     try std.testing.expectEqual(0x12345678, child.read(u32, 0x04000120));
 }
+
+test "serial link latches words before completion and raises IRQs at the deadline" {
+    const a = std.testing.allocator;
+    const storage = try a.alloc(Emulator, capacity);
+    defer a.free(storage);
+    const rom = [_]u8{0} ** 256;
+    var players: [capacity]*Emulator = undefined;
+    for (storage, &players) |*player, *slot| {
+        try player.init(&rom, .{});
+        slot.* = player;
+    }
+
+    const payload = [_]u32{ 0x12345678, 0x9abcdef0, 0x31415926, 0x27182818 };
+    // Expected elapsed cycles for 2, 3 and 4 stations, respectively.
+    const durations = [_][3]u32{
+        .{ 63427, 94884, 125829 },
+        .{ 16241, 24104, 31457 },
+        .{ 10998, 16241, 20972 },
+        .{ 5755, 8376, 10486 },
+    };
+    for (2..capacity + 1) |count| {
+        const active = players[0..count];
+        var cable = try Cable.connectPlayers(active);
+        defer cable.disconnect();
+        for ([_]u2{ 0, 1, 2 }) |m| {
+            const multi = m == 2;
+            const parent = if (multi) 0 else count - 1;
+            for (0..@as(usize, if (multi) 4 else 2)) |speed| {
+                const start = cable.clocks[parent];
+                const bits: u32 = if (m == 0) 8 else 32;
+                const period: u32 = if (speed == 0) 64 else 8;
+                const end = start + if (multi) durations[speed][count - 2] else bits * period + 6;
+                for (active, 0..) |player, i| {
+                    const bus = &player.machine.bus;
+                    bus.irq_flags = 0;
+                    const port = &bus.serial;
+                    port.write(u16, 0x04000134, 0);
+                    const clock: u16 = @intCast(if (multi) speed else speed * 2 + @intFromBool(i == parent));
+                    const control = 0x4000 | (@as(u16, m) << 12) | clock;
+                    port.write(u16, 0x04000128, control);
+                    port.write(u16, 0x0400012a, @truncate(payload[i]));
+                    port.write(u32, 0x04000120, payload[i]);
+                    if (!multi or i == parent) port.write(u16, 0x04000128, control | 0x80);
+                }
+                cable.service(start);
+                try std.testing.expectEqual(parent, cable.transfer.?.parent);
+                try std.testing.expectEqual(end, cable.transfer.?.end);
+                // Changing the send register must not replace an in-flight word.
+                for (active) |player| {
+                    const port = &player.machine.bus.serial;
+                    port.write(u16, 0x0400012a, 0);
+                    port.write(u32, 0x04000120, 0);
+                }
+                cable.service(end - 1);
+                for (active) |player| {
+                    const bus = &player.machine.bus;
+                    try std.testing.expectEqual(0, bus.irq_flags & 0x80);
+                    try std.testing.expectEqual(0x80, bus.serial.read(u16, 0x04000128) & 0x80);
+                    if (multi) try std.testing.expectEqual(0xffffffff, bus.serial.read(u32, 0x04000120));
+                }
+                cable.service(end);
+                try std.testing.expect(cable.transfer == null);
+                for (active, 0..) |player, i| {
+                    const bus = &player.machine.bus;
+                    const port = &bus.serial;
+                    try std.testing.expectEqual(0x80, bus.irq_flags & 0x80);
+                    try std.testing.expectEqual(0, port.read(u16, 0x04000128) & 0x80);
+                    if (multi) {
+                        for (payload, 0..) |word, n| {
+                            const expected: u16 = if (n < count) @truncate(word) else 0xffff;
+                            try std.testing.expectEqual(expected, port.read(u16, 0x04000120 + @as(u32, @intCast(n * 2))));
+                        }
+                    } else {
+                        const word = if (count == 2) payload[1 - i] else if (i == 0) 0 else payload[i - 1];
+                        if (m == 0) {
+                            try std.testing.expectEqual(@as(u8, @truncate(word)), port.read(u8, 0x0400012a));
+                        } else try std.testing.expectEqual(word, port.read(u32, 0x04000120));
+                    }
+                }
+                cable.clocks = @splat(end);
+            }
+        }
+    }
+}

@@ -403,11 +403,11 @@ Linked systems shall be capable of communicating across a network with synchroni
 
 The emulator shall support the GBA Wireless Adapter and games that depend on its communication behavior.
 
-- [ ] **REQ-071 — Multiplayer determinism**
+- [x] **REQ-071 — Multiplayer determinism**
 
 Linked sessions shall preserve correct hardware ordering and deterministic outcomes under equivalent inputs and communication events.
 
-[Headless link checkpoints](./input.md#headless-link-sessions) restore the shared timeline and all players. The [multiplayer replay test](../test/link_checkpoint.py) branches during a 9600-baud transfer and compares each screen after replay with different step sizes for two through four players. Hardware ordering across other serial modes remains open.
+[Headless link checkpoints](./input.md#headless-link-sessions) restore all players, pending transfers and the shared timeline. The [CLI replay test](../test/link_checkpoint.py) compares every player’s screen after branching and replaying identical inputs with different step sizes. It covers two through four players in 8-bit normal, 32-bit normal and multiplayer modes. The [cable tests](../src/core/link_cable.zig) check word ordering, busy flags and interrupt deadlines at both normal clock speeds and all four multiplayer baud rates. REQ-067 tracks accuracy against physical hardware.
 
 - [x] **REQ-072 — Multiboot**
 

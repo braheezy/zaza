@@ -1,4 +1,4 @@
-"""Replay a multiplayer transfer that spans the first CLI frame boundary."""
+"""Replay linked guest programs with different step boundaries in each SIO mode."""
 from pathlib import Path
 import struct
 import subprocess
@@ -6,33 +6,48 @@ import sys
 import tempfile
 
 
-def cartridge(player, count):
+def cartridge(player, count, mode):
     # Each station sends KEYINPUT, then adds its neighbor's word to the
     # backdrop color. At 9600 baud the first transfer lasts past VBlank.
-    neighbor = (player + 1) % count
+    control = {"normal8": 0, "normal32": 0x1000, "multi": 0x2000}[mode]
+    send = 0xE1C010BA  # STRH r1, [r0, #10]
+    if mode == "multi":
+        receive = 0xE1D060B0 | (((player + 1) % count) * 2)
+    else:
+        if player == 0:
+            control |= 1  # internal clock
+        if mode == "normal32":
+            send = 0xE5801000  # STR r1, [r0]
+            receive = 0xE5906000  # LDR r6, [r0]
+        else:
+            receive = 0xE5D0600A  # LDRB r6, [r0, #10]
+        # With more than two stations, the first SI is grounded. Show
+        # local input there while the other stations show incoming data.
+        if count > 2 and player == 0:
+            receive = 0xE1A06001  # MOV r6, r1
     words = [
         0xE59F004C,  # r0 = SIO base
         0xE3A01000, 0xE1C011B4,  # RCNT = 0
-        0xE3A02A02, 0xE1C020B8,  # SIOCNT = multiplayer, 9600 baud
+        0xE59F203C, 0xE1C020B8,  # load SIOCNT from literal pool
         0xE3A07405,  # palette
-        0xE1D011B0, 0xE1C010BA,  # KEYINPUT -> SIOMLT_SEND
+        0xE1D011B0, send,  # KEYINPUT -> serial data
         0xE3A03080 if player == 0 else 0xE3A03001,
         0xE2533001, 0x1AFFFFFD,  # let the other stations arm
         0xE3824080, 0xE1C040B8,  # start (only the parent can initiate)
         0xE1D050B8, 0xE3150080, 0x1AFFFFFC,  # poll busy
-        0xE1D060B0 | (neighbor * 2),
+        receive,
         0xE0888006, 0xE1C780B0,  # accumulate and display
         0xEAFFFFF1,  # repeat from KEYINPUT
-        0xEAFFFFFE, 0x04000120,
+        control, 0x04000120,
     ]
     return struct.pack(f"<{len(words)}I", *words)
 
 
-def check(cli, root, count):
+def check(cli, root, count, mode):
     paths = []
     for i in range(count):
         path = root / f"player{i}.gba"
-        path.write_bytes(cartridge(i, count))
+        path.write_bytes(cartridge(i, count, mode))
         paths.append(path)
     idle = " | ".join(["none"] * count)
     keys = " | ".join(["A", "B", "Start", "Down"][:count])
@@ -56,9 +71,10 @@ def check(cli, root, count):
     for i in range(1, count + 1):
         first, other, repeat = [(root / f"{name}{i}.bmp").read_bytes()
                                 for name in ("first", "other", "repeat")]
-        assert first == repeat and first != other, (count, i)
+        assert first == repeat and first != other, (mode, count, i)
 
 
 for stations in range(2, 5):
-    with tempfile.TemporaryDirectory() as folder:
-        check(Path(sys.argv[1]).resolve(), Path(folder), stations)
+    for mode in ("normal8", "normal32", "multi"):
+        with tempfile.TemporaryDirectory() as folder:
+            check(Path(sys.argv[1]).resolve(), Path(folder), stations, mode)
