@@ -9,7 +9,8 @@ const Notice = @import("fps.zig").Achievement;
 const Handle = ?*c.rc_client_t;
 const escaped = @import("../library/library_page.zig").escaped;
 
-machine: *gba.Emulator,
+cache: @import("achievement_cache.zig") = .{},
+machine: ?*gba.Emulator,
 handle: *c.rc_client_t,
 http: std.http.Client,
 queue: std.ArrayList(*Request) = .empty,
@@ -42,6 +43,7 @@ pub fn login(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, user: [:0
 
 pub fn loginToken(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, saved: Keychain.Login) !*Client {
     const self = try create(a, io, machine);
+    self.cache.identify(saved.username);
     self.saved_token_hash = tokenHash(saved.token);
     _ = c.rc_client_begin_login_with_token(self.handle, saved.username, saved.token, loggedIn, null);
     return self;
@@ -70,7 +72,6 @@ fn create(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator) !*Client {
     c.rc_client_set_userdata(self.handle, self);
     c.rc_client_set_hardcore_enabled(self.handle, 0);
     c.rc_client_set_event_handler(self.handle, event);
-    self.setStatus(self.status);
     return self;
 }
 
@@ -92,6 +93,7 @@ pub fn destroy(self: *Client) void {
     self.challenges.deinit(a);
     self.clearRewind();
     for (self.saves) |slot| if (slot) |saved| a.free(saved.progress);
+    self.cache.clear(a, self.http.io);
     self.http.deinit();
     a.destroy(self);
 }
@@ -108,6 +110,7 @@ fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) call
             self.keychain_action = .remove;
             self.setStatus("Login expired. Sign in again.");
         } else {
+            if (self.saved_token_hash != null) self.cache.action = .read;
             self.setStatus(if (result == c.RC_INVALID_CREDENTIALS) "Check your username and password." else "Sign-in failed. Check your connection.");
         }
         return;
@@ -115,14 +118,41 @@ fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) call
     // An unchanged token needs no rewrite. This also avoids undoing sign-out
     // from a second player window when a delayed login completes.
     if (self.credentials()) |value| {
+        self.cache.identify(value.username);
         if (self.saved_token_hash == null or !std.mem.eql(u8, &self.saved_token_hash.?, &tokenHash(value.token)))
             self.keychain_action = .save;
     }
-    self.setStatus("Looking up game…");
+    self.loadGame(self.machine.?);
+}
+
+pub fn unloadGame(self: *Client) void {
+    // Flush mastery before rcheevos drops the game. Keep the account and
+    // HTTP queue alive so an outstanding award can still complete.
+    if (c.rc_client_is_game_loaded(self.handle) != 0) c.rc_client_reset(self.handle);
+    c.rc_client_unload_game(self.handle);
+    self.cache.clear(self.http.allocator, self.http.io);
+    self.machine = null;
+    self.ready = false;
+    self.clearRewind();
+    for (&self.saves) |*slot| {
+        if (slot.*) |saved| self.http.allocator.free(saved.progress);
+        slot.* = null;
+    }
+    self.next_save = 0;
+    self.challenges.clearRetainingCapacity();
+    self.banner = null;
+    self.until = 0;
+    self.unlock_count = 0;
+    self.unlock_until = 0;
+}
+
+pub fn loadGame(self: *Client, machine: *gba.Emulator) void {
+    self.machine = machine;
+    self.status = "Looking up game…";
     var digest: [16]u8 = undefined;
-    std.crypto.hash.Md5.hash(self.machine.machine.bus.rom, &digest, .{});
+    std.crypto.hash.Md5.hash(machine.machine.bus.rom, &digest, .{});
     const hash = std.fmt.bytesToHex(digest, .lower) ++ .{0};
-    _ = c.rc_client_begin_load_game(handle, @ptrCast(&hash), loaded, null);
+    _ = c.rc_client_begin_load_game(self.handle, @ptrCast(&hash), loaded, null);
 }
 
 fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
@@ -130,15 +160,26 @@ fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callco
     switch (result) {
         c.RC_OK => {
             self.ready = true;
-            self.setStatus(if (c.rc_client_has_achievements(handle) != 0) "Tracking achievements" else "No achievements available");
+            var summary: c.rc_client_user_game_summary_t = .{};
+            c.rc_client_get_user_game_summary(handle, &summary);
+            if (summary.num_core_achievements == 0) return self.setStatus("No achievements available");
+            self.cache.action = .save;
+            self.status = "Tracking achievements";
+            var buf: [48]u8 = undefined;
+            self.notify(std.fmt.bufPrint(&buf, "{d}/{d} unlocked", .{
+                summary.num_unlocked_achievements, summary.num_core_achievements,
+            }) catch unreachable);
         },
         c.RC_NO_GAME_LOADED, c.RC_NOT_FOUND => self.setStatus("Unrecognized ROM or no achievement set"),
-        else => self.setStatus("Could not load achievements. Sign out and try again."),
+        else => {
+            self.cache.action = .read;
+            self.setStatus("Could not load achievements.");
+        },
     }
 }
 
 fn readMemory(address: u32, out: [*c]u8, count: u32, handle: Handle) callconv(.c) u32 {
-    const bus = &from(handle).machine.machine.bus;
+    const bus = &(from(handle).machine orelse return 0).machine.bus;
     // rc_memory_regions_gameboy_advance concatenates IWRAM, EWRAM and
     // up to 64 KiB of save data. Never perform side-effecting bus reads.
     var offset: usize = address;
@@ -205,7 +246,7 @@ pub fn clearRewind(self: *Client) void {
 fn stateKey(self: *Client) [32]u8 {
     // Restoring a state can change host metadata such as save.dirty. Match
     // the emulated time and every byte visible to the achievement runtime.
-    const machine = &self.machine.machine;
+    const machine = &self.machine.?.machine;
     var hash = std.crypto.hash.Blake3.init(.{});
     hash.update(std.mem.asBytes(&machine.elapsed_cycles));
     hash.update(&machine.bus.iwram);
@@ -247,6 +288,10 @@ pub fn restoreSave(self: *Client) void {
 
 fn setStatus(self: *Client, status: []const u8) void {
     self.status = status;
+    self.notify(status);
+}
+
+fn notify(self: *Client, status: []const u8) void {
     self.banner = .{ .kind = .status };
     Notice.label(&self.banner.?.detail, "RetroAchievements");
     Notice.label(&self.banner.?.title, status);
@@ -274,6 +319,7 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
     var buf: [80]u8 = undefined;
     switch (e.*.type) {
         c.RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED => {
+            self.cache.action = .save;
             if (!self.overlay_enabled or self.unlock_count == self.unlocks.len) return;
             const next = &self.unlocks[self.unlock_count];
             self.unlock_count += 1;
@@ -414,15 +460,7 @@ pub fn mock(self: *Client, expected: []const u8, response: []const u8) !void {
     self.finish();
 }
 
-fn badge(w: *std.Io.Writer, url: []const u8) !void {
-    try w.writeAll("<span class=badge>");
-    if (std.mem.startsWith(u8, url, "https://media.retroachievements.org/")) {
-        try w.writeAll("<img loading=lazy alt='' src='");
-        try escaped(w, url);
-        try w.writeAll("'>");
-    }
-    try w.writeAll("</span>");
-}
+const badge = @import("achievement_cache.zig").badge;
 
 pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     try w.writeAll("<header><div class=account>");
@@ -434,6 +472,7 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
         try escaped(w, message);
         try w.writeAll("</p>");
     }
+    if (self.cache.offline) |html| return w.writeAll(html);
     if (!self.ready or !std.mem.eql(u8, self.status, "Tracking achievements")) {
         try w.writeAll("<p role=status>");
         try escaped(w, self.status);

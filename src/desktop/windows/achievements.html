@@ -80,19 +80,40 @@ function filter(){
   }
   document.querySelector('#empty').hidden=total>0 || !groups.children.length;
 }
+// WebKit handles disk caching. Keep decoded artwork across panel refreshes,
+// including rows that change progress or move to a different bucket.
+const artwork=new Map();
+document.addEventListener('load',event=>{
+  const image=event.target;
+  if(image.tagName!=='IMG') return;
+  artwork.set(image.src,image);
+  if(artwork.size>256) artwork.delete(artwork.keys().next().value);
+},true);
+function reuseArtwork(fragment){
+  for(const image of fragment.querySelectorAll('img')){
+    const cached=artwork.get(image.src);
+    if(cached && !cached.isConnected && !fragment.contains(cached)) image.replaceWith(cached);
+  }
+}
 function updateList(markup,enabled){
   const template=document.createElement('template');
   template.innerHTML=markup;
   const header=template.content.querySelector('header');
   const scroll=main.scrollTop;
-  if(!summary.firstElementChild.isEqualNode(header)) summary.replaceChildren(header);
+  if(!summary.firstElementChild.isEqualNode(header)){
+    summary.replaceChildren();
+    reuseArtwork(header);
+    summary.append(header);
+  }
   else header.remove();
   // Reuse unchanged rows and their loaded badge images.
   for(const row of template.content.querySelectorAll('article')){
     const old=document.getElementById(row.id);
     if(old && old.isEqualNode(row)) row.replaceWith(old);
   }
-  groups.replaceChildren(template.content);
+  groups.replaceChildren();
+  reuseArtwork(template.content);
+  groups.append(template.content);
   document.querySelector('nav').hidden=!groups.children.length;
   overlay.checked=enabled;
   filter();

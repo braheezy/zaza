@@ -16,6 +16,7 @@ const History = @import("../state/rewind.zig");
 const Achievements = @import("achievements.zig");
 const Keychain = @import("achievement_keychain.zig");
 achievements: ?*Achievements = null,
+data_root: ?[]const u8 = null,
 keychain_job: ?*Keychain = null,
 keychain_backend: ?Keychain.Backend = null,
 signing_out: bool = false,
@@ -41,7 +42,7 @@ pub fn imageHash(rom: []const u8) [32]u8 {
     return digest;
 }
 
-pub const Paths = struct { states: []const u8, cheats: []const u8 };
+pub const Paths = struct { root: ?[]const u8 = null, states: []const u8, cheats: []const u8 };
 pub const Startup = struct {
     rom: []const u8,
     digest: [32]u8,
@@ -63,6 +64,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
     memory.kind = Hardware.resolve(start.preferences, start.digest, start.options.save.kind, memory.kind);
     const self = try arena.create(Session);
     self.* = .{
+        .data_root = start.paths.root,
         .history = try History.init(arena, start.rewind_seconds),
         .gpa = gpa,
         .machine = machine,
@@ -75,12 +77,43 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
     return self;
 }
 
-pub fn deinit(self: *Session, io: std.Io) void {
+fn finishAccount(self: *Session, io: std.Io) void {
     self.finishKeychain(io, true);
     if (self.keychain_backend != null and self.achievements != null and self.achievements.?.keychain_action != null) {
         self.syncAccount(io, self.keychain_backend.?);
         self.finishKeychain(io, true);
     }
+}
+
+/// Detach only a live account. A sign-out or rejected token must never
+/// follow the player into the next game.
+pub fn takeAccount(self: *Session, io: std.Io) ?*Achievements {
+    self.finishAccount(io);
+    const client = self.achievements orelse return null;
+    if (self.signing_out or client.login_failed or client.credentials() == null) return null;
+    self.achievements = null;
+    client.unloadGame();
+    return client;
+}
+
+pub fn switchAchievements(self: *Session, io: std.Io, next: *Session) void {
+    if (!self.signing_out and std.mem.eql(u8, &self.rom_hash, &next.rom_hash)) {
+        if (self.achievements) |client| {
+            self.finishKeychain(io, true);
+            self.achievements = null;
+            client.clearRewind();
+            client.machine = next.machine;
+            client.reset();
+            next.achievements = client;
+        }
+    } else if (self.takeAccount(io)) |client| {
+        client.loadGame(next.machine);
+        next.achievements = client;
+    }
+}
+
+pub fn deinit(self: *Session, io: std.Io) void {
+    self.finishAccount(io);
     self.disconnect();
     if (self.save) |file| file.close(io);
     if (self.run_ahead) |scratch| self.gpa.destroy(scratch);
@@ -231,10 +264,17 @@ pub fn advanceRewind(self: *Session, now_ns: i96) bool {
 /// Only the desktop gameplay loops call this. Replay and headless sessions
 /// never read credentials or start network requests.
 pub fn pollAchievements(self: *Session, io: std.Io) void {
-    if (self.achievements) |client| {
-        if (!self.signing_out and !client.login_failed) client.poll();
-    }
+    self.pollClient(io);
     self.syncAccount(io, Keychain.system);
+}
+
+fn pollClient(self: *Session, io: std.Io) void {
+    if (self.achievements) |client| {
+        if (!self.signing_out) {
+            if (!client.login_failed) client.poll();
+            if (self.data_root) |root| client.cache.update(self.gpa, io, root, self.rom_hash, client.handle) catch {};
+        }
+    }
 }
 
 fn syncAccount(self: *Session, io: std.Io, backend: Keychain.Backend) void {
@@ -262,7 +302,7 @@ fn keychainError(self: *Session, op: Keychain.Operation) void {
     const client = self.achievements orelse return;
     client.keychain_warning = switch (op) {
         .read => return,
-        .save => "Couldn’t save the login in your keychain. You’re signed in for this game only.",
+        .save => "Couldn’t save the login in your keychain. You’re signed in for this window only.",
         .remove => "Couldn’t remove the saved login. Unlock your keychain and try signing out again.",
     };
     if (op == .remove and self.signing_out) {
@@ -295,7 +335,7 @@ fn finishKeychain(self: *Session, io: std.Io, closing: bool) void {
 }
 
 pub fn needsLogin(self: *Session) bool {
-    return if (self.achievements) |client| client.login_failed and !self.signing_out else true;
+    return if (self.achievements) |client| client.login_failed and client.cache.offline == null and !self.signing_out else true;
 }
 
 pub fn signOut(self: *Session) void {
@@ -393,7 +433,7 @@ fn testSession(a: Allocator, root: []const u8) !*Session {
         .digest = imageHash(rom),
         .preferences = null,
         .options = .{ .save = .{ .kind = .sram } },
-        .paths = .{ .states = root, .cheats = root },
+        .paths = .{ .root = root, .states = root, .cheats = root },
     });
 }
 
@@ -569,23 +609,25 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     const RA = @import("achievements.zig");
     const client = try RA.login(session.gpa, io, session.machine, "User", "Pa$$");
     session.achievements = client;
-    try std.testing.expectEqualStrings("SIGNING IN...", std.mem.sliceTo(&client.banner.?.title, 0));
+    try std.testing.expect(client.overlay(0) == null);
     try client.mock("r=login2&u=User&p=Pa%24%24",
         \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
     );
-    try std.testing.expectEqualStrings("LOOKING UP GAME...", std.mem.sliceTo(&client.banner.?.title, 0));
+    try std.testing.expect(client.overlay(0) == null);
     const hash = "42b6279e1c014d9366795490de956bb5";
-    try client.mock("r=achievementsets&u=User&t=Token&m=" ++ hash,
+    const definitions =
         \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
         \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
         \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
         \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
         \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[]}]}
-    );
+    ;
+    try client.mock("r=achievementsets&u=User&t=Token&m=" ++ hash, definitions);
     try client.mock("r=startsession&u=User&t=Token&g=1234&h=0&m=" ++ hash,
         \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
     );
     try std.testing.expect(client.ready);
+    try std.testing.expectEqualStrings("0/1 UNLOCKED", std.mem.sliceTo(&client.overlay(0).?.title, 0));
     try session.runFrame(0, false);
     const bus = &session.machine.machine.bus;
     bus.iwram[1] = 3;
@@ -613,6 +655,7 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     const now = std.Io.Clock.awake.now(io).nanoseconds;
     const popup = client.overlay(now).?;
     try std.testing.expectEqual(.unlock, popup.kind);
+    try std.testing.expectEqualStrings("UNLOCKED +5 PTS", std.mem.sliceTo(&popup.detail, 0));
     try std.testing.expectEqualStrings("A < B", std.mem.sliceTo(&popup.title, 0));
     var pixels: [160][240][4]u8 = @splat(@splat(@splat(0)));
     popup.draw(&pixels, false, false, false, .{});
@@ -627,6 +670,35 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try client.markup(&html.writer);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-state='earned'") != null);
+    // Finish the cache write as the cartridge goes away. No OS keychain
+    // access in this test.
+    client.keychain_action = null;
+    session.pollClient(io);
+    const account = session.takeAccount(io).?;
+    try std.testing.expect(account.overlay(now) == null);
+    try std.testing.expect(account.machine == null);
+    account.loadGame(session.machine);
+    session.achievements = account;
+    try account.mock("r=achievementsets&u=User&t=Token&m=" ++ hash, definitions);
+    try account.mock("r=startsession",
+        \\{"Success":true,"Unlocks":[{"ID":5501,"When":1700000000}],"HardcoreUnlocks":[]}
+    );
+    try std.testing.expectEqualStrings("1/1 UNLOCKED", std.mem.sliceTo(&account.overlay(now).?.title, 0));
+    session.disconnect();
+
+    const offline = try RA.loginToken(session.gpa, io, session.machine, .{ .username = "User", .token = "Token" });
+    session.achievements = offline;
+    try offline.mock("r=login2",
+        \\{"Success":false,"Error":"Temporarily unavailable","Status":503}
+    );
+    session.pollClient(io);
+    try std.testing.expect(!session.needsLogin());
+    try std.testing.expect(!offline.ready);
+    html.writer.end = 0;
+    try offline.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "Tracking unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "A &lt; B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
     session.disconnect();
     try session.runFrame(0, false);
 }

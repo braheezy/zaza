@@ -178,7 +178,7 @@ const Game = struct {
             .digest = digest,
             .options = startup,
             .preferences = preferences,
-            .paths = .{ .states = storage.states, .cheats = storage.cheats },
+            .paths = .{ .root = storage.root, .states = storage.states, .cheats = storage.cheats },
         });
         errdefer session.deinit(io);
         const machine = session.machine;
@@ -281,6 +281,7 @@ const App = struct {
     gyro_motion: bool = true,
     gyro_input: std.atomic.Value(i8) = .init(0),
     tilt_pad: ?TiltPad = null,
+    idle_account: ?*@import("achievements.zig") = null,
     achievement_panel: @import("windows/achievements.zig").Panel = .{},
     tilt_rom: ?[32]u8 = null,
     tilt_input: std.atomic.Value(u16) = .init(0),
@@ -1729,6 +1730,7 @@ const App = struct {
         }
         app.flushPlaytimeLocked();
         app.achievement_panel.close();
+        app.idle_account = game.session.takeAccount(core.io);
         game.deinit(core.io);
         app.game = null;
         app.cartridge_generation +%= 1;
@@ -1841,18 +1843,13 @@ const App = struct {
         }
         app.flushPlaytimeLocked();
         if (app.game) |*current| {
-            // Restart replaces the cartridge arena, even for an identical ROM.
-            if (!current.session.signing_out and std.mem.eql(u8, &current.session.rom_hash, &next.session.rom_hash)) {
-                if (current.session.achievements) |client| {
-                    current.session.achievements = null;
-                    client.clearRewind();
-                    client.machine = next.session.machine;
-                    client.reset();
-                    next.session.achievements = client;
-                }
-            }
+            current.session.switchAchievements(core.io, next.session);
             if (next.session.achievements == null) app.achievement_panel.close();
             current.deinit(core.io);
+        } else if (app.idle_account) |client| {
+            app.idle_account = null;
+            client.loadGame(next.session.machine);
+            next.session.achievements = client;
         }
         app.cartridge_generation +%= 1;
         app.rumble_until.store(0, .release);
@@ -2001,7 +1998,7 @@ const App = struct {
             defer app.game_mutex.unlock(core.io);
             if (app.game) |*game| {
                 game.session.pollAchievements(core.io);
-            }
+            } else if (app.idle_account) |client| client.poll();
             if (app.bindings_changed) {
                 app.keys = .{};
                 app.bindings_changed = false;
@@ -2552,6 +2549,7 @@ const App = struct {
         if (app.replay_arena) |*arena| arena.deinit();
         defer app.closeAudio();
         app.flushPlaytimeLocked();
+        if (app.idle_account) |client| client.destroy();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|

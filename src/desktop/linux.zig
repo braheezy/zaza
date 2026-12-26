@@ -136,6 +136,7 @@ fn gameStartup(arena: std.mem.Allocator, root: []const u8, game: Library.Game, l
         .preferences = if (game.checkpoint == null) &Prefs.user else null,
         .options = if (game.checkpoint) |saved| saved.meta.cartridge.options else try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, launch),
         .paths = .{
+            .root = root,
             .states = try std.fs.path.join(arena, &.{ root, "states" }),
             .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
         },
@@ -762,6 +763,7 @@ const App = struct {
             session.save = null;
             next.save = save;
         }
+        session.switchAchievements(io, next);
         session.deinit(io);
         app.cartridge_pool.deinit();
         app.cartridge_pool.* = pool;
