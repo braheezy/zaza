@@ -687,6 +687,10 @@ rendering so the game can resume partway through the screen.
 | `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
+| `define tap 1 A, 2 none` | Name a sequence without advancing. |
+| `act @tap*3, 4 Right` | Run the sequence three times and hold Right for four frames. |
+| `actions` | List the names and frame lengths of saved actions. |
+| `undefine tap` | Remove the named action. |
 | `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
 | `step 90 keyframes=6 none` | Advance 90 frames and retain up to six screens for comparison. |
 | `keyframes [--diff] history.png` | Write the last captured sequence to a fresh PNG path. |
@@ -814,6 +818,52 @@ actions before interpreting them as coordinates.
 Searches stay in the current session across checkpoint restores. They leave
 emulation, polling history and recordings unchanged. Use `memory` to read a
 live value or `run-until memory-changed` to watch a discovered address.
+
+### Composing and shortening actions
+
+Use the same sequence language in `act`, `define` and each `explore`
+alternative. A term such as `8 Right A` holds exactly those buttons for
+eight frames. Use `4 none` to wait with all buttons released. Separate
+terms with commas. Each term replaces the previous button mask. Repeating
+a hold keeps the buttons down. Include a release to make separate taps.
+
+```text
+define tap 1 A, 2 none
+define move 12 Right, 4 none
+define route @move*2, @tap
+actions
+act @route
+```
+
+This route takes 35 frames. `actions` reports `tap=3 move=16 route=35`.
+The `polls` query after `act` describes the final step, as it does after
+committing an exploration result. Lag counts include the whole sequence.
+
+To try shorter versions, use `@name:N` for the first N frames, even if that
+cuts a hold short. For example, compare two moves with less idle time and
+inspect the outcomes before choosing one.
+
+```text
+explore @move*2 | @move:14*2 | @move:12*2
+sheet moves.png
+candidate 3 memory 0x02001234 bytes=2
+commit 3
+```
+
+Use an address relevant to the game. Matching screens alone cannot confirm
+that two sequences reach the same state. The agent decides which version
+meets the objective.
+
+Names are case-sensitive and accept ASCII letters, digits, underscores and
+hyphens. References expand when the command is accepted. Replacing or
+removing `move` leaves the saved `route` and existing candidates intact.
+The entire sequence must validate before execution. Repeat counts and
+prefix lengths must be positive. A prefix cannot exceed its action's duration.
+Each sequence can expand to at most 4,096 steps.
+
+Definitions survive checkpoint restores within the session. Recordings
+contain the expanded steps of executed or committed actions. Replay needs
+no definitions, and `--resume` starts with an empty action list.
 
 ### Comparing candidate actions
 

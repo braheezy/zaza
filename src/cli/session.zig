@@ -9,6 +9,7 @@ const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
 const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const Actions = @import("actions.zig");
 const History = @import("keyframes.zig");
 const Digest = [32]u8;
 const Blake3 = std.crypto.hash.Blake3;
@@ -66,6 +67,8 @@ pub fn run(
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
     var history: History = .{};
     defer history.clear(init.gpa);
+    var actions: Actions = .{};
+    defer actions.deinit(init.gpa);
     var batch: Batch = .{};
     defer batch.clear();
     var search: MemorySearch = .{};
@@ -109,8 +112,36 @@ pub fn run(
         };
         switch (command) {
             .quit => break,
+            .actions => {
+                try actions.list(&writer.interface, state.frame);
+                continue;
+            },
+            .define => |definition| {
+                actions.define(init.gpa, definition.name, definition.source) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+            },
+            .undefine => |name| {
+                actions.remove(init.gpa, name) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+            },
+            .act => |expression| {
+                var scratch = std.heap.ArenaAllocator.init(init.gpa);
+                defer scratch.deinit();
+                const sequence = actions.compile(scratch.allocator(), expression) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+                try state.execute(arena, sequence);
+                if (record_writer) |output| try sequence.record(output);
+                batch.clear();
+                history.clear(init.gpa);
+            },
             .explore => |sequences| {
-                batch.explore(&state, sequences) catch |err| {
+                batch.explore(&state, &actions, sequences) catch |err| {
                     try replyError(&writer.interface, err);
                     continue;
                 };
@@ -147,10 +178,7 @@ pub fn run(
                 state.lag = selected.lag;
                 state.polls.?.clearRetainingCapacity();
                 try state.polls.?.appendSlice(arena, selected.polls);
-                if (record_writer) |output| {
-                    var steps = std.mem.splitScalar(u8, selected.sequence, ',');
-                    while (steps.next()) |part| try output.print("step {s}\n", .{std.mem.trim(u8, part, " \t\r")});
-                }
+                if (record_writer) |output| try selected.sequence.record(output);
                 batch.clear();
                 history.clear(init.gpa);
             },
@@ -382,7 +410,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
+            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -532,6 +560,10 @@ const State = struct {
         }
     }
 
+    fn execute(self: *State, arena: std.mem.Allocator, sequence: Actions.Sequence) !void {
+        for (sequence.steps) |step| _ = try self.advance(arena, step, null, null);
+    }
+
     fn advance(self: *State, arena: std.mem.Allocator, step: Step, wait: ?*Wait, history: ?*History) !u32 {
         if (self.cheats_changed) {
             try self.patches.rebuild(arena, self.machine.machine.bus.rom, self.cheats);
@@ -587,7 +619,7 @@ const Batch = struct {
 
     const Candidate = struct {
         machine: *zaza.Emulator,
-        sequence: []const u8,
+        sequence: Actions.Sequence,
         frame: u64,
         lag: u64,
         polls: []const u8,
@@ -604,31 +636,19 @@ const Batch = struct {
         return &self.results[id - 1];
     }
 
-    fn explore(self: *Batch, active: *const State, sequences: []const u8) !void {
+    fn explore(self: *Batch, active: *const State, actions: *const Actions, sequences: []const u8) !void {
         var storage = std.heap.ArenaAllocator.init(active.allocator);
         errdefer storage.deinit();
         const arena = storage.allocator();
         const results = try arena.alloc(Candidate, 1 + std.mem.countScalar(u8, sequences, '|'));
-        var alternatives = std.mem.splitScalar(u8, try arena.dupe(u8, sequences), '|');
-        var steps: std.ArrayList(Step) = .empty;
-        // Validate the entire request before running any of its alternatives.
-        for (results) |*result| {
-            result.sequence = alternatives.next().?;
-            var parts = std.mem.splitScalar(u8, result.sequence, ',');
-            while (parts.next()) |part| {
-                var words = std.mem.tokenizeAny(u8, part, " \t\r");
-                const frames = try std.fmt.parseInt(u32, words.next() orelse return error.MissingFrameCount, 10);
-                if (frames == 0) return error.InvalidFrameCount;
-                const input_frame = try parseFrameInput(&words);
-                try steps.append(arena, .{ .frames = frames, .buttons = input_frame.buttons, .cheat_button = input_frame.cheat_button });
-            }
-        }
+        var alternatives = std.mem.splitScalar(u8, sequences, '|');
+        // Validate every alternative before emulating any of them.
+        for (results) |*result| result.sequence = try actions.compile(arena, alternatives.next().?);
 
         const logging = @import("logging.zig");
         logging.speculative_frame = true;
         defer logging.speculative_frame = false;
         var trial: State = .{ .machine = undefined, .allocator = active.allocator, .render_last = active.render_last };
-        var index: usize = 0;
         for (results) |*result| {
             trial.machine = try arena.create(zaza.Emulator);
             trial.machine.* = active.machine.*;
@@ -636,9 +656,7 @@ const Batch = struct {
             trial.frame = active.frame;
             trial.lag = active.lag;
             trial.polls = .empty;
-            const end = index + 1 + std.mem.countScalar(u8, result.sequence, ',');
-            for (steps.items[index..end]) |step| _ = try trial.advance(arena, step, null, null);
-            index = end;
+            try trial.execute(arena, result.sequence);
             result.machine = trial.machine;
             result.frame = trial.frame;
             result.lag = trial.lag;
@@ -706,7 +724,7 @@ const Wait = struct {
     }
 };
 
-const Step = struct { frames: u32, buttons: input.Buttons, cheat_button: bool };
+const Step = Actions.Step;
 
 const Control = union(enum) {
     gyro: i8,
@@ -723,6 +741,10 @@ const SheetRequest = struct { path: []const u8, diff: bool };
 
 const Command = union(enum) {
     quit,
+    actions,
+    define: struct { name: []const u8, source: []const u8 },
+    undefine: []const u8,
+    act: []const u8,
     explore: []const u8,
     sheet: SheetRequest,
     keyframes: SheetRequest,
@@ -792,11 +814,7 @@ pub fn frameDigest(machine: *const zaza.Emulator, pixels: *video.Frame) ?Digest 
     return digest;
 }
 
-pub fn parseFrameInput(words: *std.mem.TokenIterator(u8, .any)) !struct { buttons: input.Buttons, cheat_button: bool } {
-    const cheat_button = std.mem.eql(u8, words.peek() orelse "", "cheat-button");
-    if (cheat_button) _ = words.next();
-    return .{ .buttons = try input.parseButtons(words), .cheat_button = cheat_button };
-}
+pub const parseFrameInput = Actions.parseFrameInput;
 
 // Borrow physical RAM directly so inspection never issues guest bus accesses.
 // The slice stays live while a wait advances the machine.
@@ -824,6 +842,17 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     var words = std.mem.tokenizeAny(u8, line, " \t\r");
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
+    if (std.mem.eql(u8, verb, "actions") and words.next() == null) return .actions;
+    if (std.mem.eql(u8, verb, "define")) {
+        const name = words.next() orelse return error.MissingActionName;
+        return .{ .define = .{ .name = name, .source = words.rest() } };
+    }
+    if (std.mem.eql(u8, verb, "undefine")) {
+        const name = words.next() orelse return error.MissingActionName;
+        if (words.next() != null) return error.UnexpectedArgument;
+        return .{ .undefine = name };
+    }
+    if (std.mem.eql(u8, verb, "act")) return .{ .act = words.rest() };
     if (std.mem.eql(u8, verb, "explore")) return .{ .explore = words.rest() };
     if (std.mem.eql(u8, verb, "sheet") or std.mem.eql(u8, verb, "keyframes")) {
         const diff = std.mem.eql(u8, words.peek() orelse "", "--diff");

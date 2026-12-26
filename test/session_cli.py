@@ -537,6 +537,65 @@ quit
     assert png_rows(root / "ref0.png") == png_rows(root / "ref7.png")
 
 
+def check_actions(cli, root, extra):
+    commands = """actions
+define tap 1 none, 3 Right A
+define route @tap:2*2, 1 none
+actions
+checkpoint fork
+act 2 B, @missing
+act @tap*0
+act @tap:5
+act @route*4097
+define tap @unknown
+polls
+explore @tap | @tap:2 | @route
+define tap 1 B
+undefine tap
+candidate 2 memory 03000000 bytes=2
+commit 2
+polls
+restore fork
+act @route
+memory 03000000 bytes=2
+polls
+define route @route:3
+actions
+act @route, 1 none*2
+undefine route
+act @route
+actions
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "actions.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:11] == [
+        "ok 0 count=0", "ok 0", "ok 0", "ok 0 count=2 tap=4 route=5", "ok 0",
+        "error UnknownAction", "error InvalidRepeat", "error InvalidActionLength",
+        "error ActionTooLong", "error UnknownAction", "ok 0 lag=0 polls=-",
+    ], lines
+    assert re.findall(r"id=(\d+) elapsed=(\d+)", lines[11]) == [("1", "4"), ("2", "2"), ("3", "5")], lines
+    assert len(set(re.findall(r"screen=(\w+)", lines[11]))) == 1, lines
+    assert lines[12:] == [
+        "ok 0", "ok 0", "ok 2 data=ee03", "ok 2", "ok 2 lag=1 polls=1",
+        "ok 0", "ok 5", "ok 5 data=ee03", "ok 5 lag=4 polls=0",
+        "ok 5", "ok 5 count=1 route=3", "ok 10", "ok 10", "error UnknownAction", "ok 10 count=0",
+    ], lines
+    tap = ["step 1 none", "step 1 Right A"]
+    assert (root / "actions.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint fork", *tap, "restore fork", *tap, *tap, "step 1 none",
+        *tap, "step 1 none", "step 1 none", "step 1 none",
+    ]
+    replay = subprocess.run(
+        [cli, "replay-session", "wait.gba", "actions.txt"],
+        cwd=root, text=True, capture_output=True, timeout=15, check=True,
+    )
+    assert replay.stdout == "ok 10\n", replay.stdout
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -553,6 +612,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check_memory_search(cli, root, extra)
         check_branches(cli, root, extra)
         check_explore(cli, root, extra)
+        check_actions(cli, root, extra)
         check_sheet(cli, root, extra)
         check_keyframes(cli, root, extra)
         results.append(session(cli, root, extra))

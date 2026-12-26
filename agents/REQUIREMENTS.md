@@ -752,9 +752,11 @@ Authors and agents shall be able to request visual summaries of changes over tim
 
 [Candidate contact sheets](./input.md#candidate-contact-sheets) show the starting screen and each alternative with optional pixel highlighting. The [keyframes command](./input.md#keyframes-over-time) summarizes transitions during steps and event waits. The [CLI test](../test/session_cli.py) compares panels with individual screenshots in both rendering modes.
 
-- [ ] **REQ-153 — Compact action language**
+- [x] **REQ-153 — Compact action language**
 
 The headless interface shall let authors and agents express movement and other actions concisely using timed button combinations, waits, repetition and named sequences. They shall be able to compose, replay and shorten sequences while checking that they still reach the intended outcome.
+
+[Headless actions](./input.md#composing-and-shortening-actions) support named sequences, repeats and frame prefixes in both execution and exploration. The [CLI test](../test/session_cli.py) compares shortened candidates and verifies replay from expanded inputs.
 
 - [ ] **REQ-151 — Verifiable input movies**
 
