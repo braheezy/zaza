@@ -125,11 +125,19 @@ pub const Achievement = struct {
 
     pub fn label(out: *[47]u8, text: []const u8) void {
         var n: usize = 0;
-        for (text) |byte| {
+        for (text, 0..) |byte, i| {
             if (byte & 0xc0 == 0x80) continue;
+            // The overlay font has a period glyph but no Unicode ellipsis.
             if (n == out.len) {
                 @memcpy(out[n - 3 ..], "...");
                 break;
+            }
+            if (std.mem.startsWith(u8, text[i..], "…")) {
+                const start = @min(n, out.len - 3);
+                @memcpy(out[start..][0..3], "...");
+                if (start != n) break;
+                n += 3;
+                continue;
             }
             out[n] = if (byte < 128) std.ascii.toUpper(byte) else '?';
             n += 1;

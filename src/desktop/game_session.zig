@@ -569,9 +569,11 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     const RA = @import("achievements.zig");
     const client = try RA.login(session.gpa, io, session.machine, "User", "Pa$$");
     session.achievements = client;
+    try std.testing.expectEqualStrings("SIGNING IN...", std.mem.sliceTo(&client.banner.?.title, 0));
     try client.mock("r=login2&u=User&p=Pa%24%24",
         \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
     );
+    try std.testing.expectEqualStrings("LOOKING UP GAME...", std.mem.sliceTo(&client.banner.?.title, 0));
     const hash = "42b6279e1c014d9366795490de956bb5";
     try client.mock("r=achievementsets&u=User&t=Token&m=" ++ hash,
         \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
