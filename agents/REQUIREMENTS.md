@@ -746,11 +746,11 @@ Authors and agents shall be able to try multiple input sequences from the same c
 
 [Headless sessions](./input.md#comparing-candidate-actions) can preview multiple routes, inspect candidate screens and work RAM, and commit one result. The [CLI test](../test/session_cli.py) checks isolation and replay of the selected inputs in both rendering modes.
 
-- [ ] **REQ-149 — Compact visual comparisons**
+- [x] **REQ-149 — Compact visual comparisons**
 
 Authors and agents shall be able to request visual summaries of changes over time or across branches, including highlighted differences, keyframes and side-by-side outcomes.
 
-[Candidate contact sheets](./input.md#candidate-contact-sheets) show the starting screen and each alternative with optional pixel highlighting. Keyframe selection over time remains open.
+[Candidate contact sheets](./input.md#candidate-contact-sheets) show the starting screen and each alternative with optional pixel highlighting. The [keyframes command](./input.md#keyframes-over-time) summarizes transitions during steps and event waits. The [CLI test](../test/session_cli.py) compares panels with individual screenshots in both rendering modes.
 
 - [ ] **REQ-153 — Compact action language**
 

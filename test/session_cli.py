@@ -475,6 +475,68 @@ quit
     assert len(set(panel(plain, 256, 224)[::3])) == 1  # Empty fourth cell.
 
 
+def check_keyframes(cli, root, extra):
+    # Switch the backdrop at VCOUNT 161 and wait for line zero after each
+    # switch. Frames 2-4 are red, green, blue. Frame 5 returns to black.
+    words = [0xE3A00404, 0xE3A02405]
+    for color in (0xE3A0101F, 0xE3A01E3E, 0xE3A01B1F, 0xE3A01000):
+        words.extend([
+            0xE1D030B6, 0xE35300A1, 0x1AFFFFFC,
+            color, 0xE1C210B0,
+            0xE1D030B6, 0xE3530000, 0x1AFFFFFC,
+        ])
+    words.append(0xEAFFFFFE)
+    (root / "flash.gba").write_bytes(struct.pack(f"<{len(words)}I", *words))
+    commands = """checkpoint
+keyframes missing.png
+step 7 keyframes=0 none
+step 7 keyframes=8 A
+keyframes history.png
+keyframes --diff history.png
+keyframes --diff flash-diff.png
+polls
+restore
+keyframes stale.png
+step 7 keyframes=3 A
+keyframes short.png
+restore
+run-until screen-stable 10 stable=2 keyframes=6
+keyframes wait-frames.png
+step 1 none
+keyframes stale.png
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "flash.gba", "--record", "flash.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:10] == [
+        "ok 0", "error NoKeyframes", "error InvalidKeyframeCount",
+        "ok 7 elapsed=7 reason=step", "ok 7 frames=0,2,3,4,7", "error PathAlreadyExists",
+        "ok 7 frames=0,2,3,4,7", "ok 7 lag=7 polls=0000000", "ok 0", "error NoKeyframes",
+    ], lines
+    assert lines[10] == "ok 7 elapsed=7 reason=step" and re.fullmatch(r"ok 7 frames=0,[234],7", lines[11]), lines
+    assert lines[12:] == [
+        "ok 0", "ok 7 elapsed=7 reason=screen-stable", "ok 7 frames=0,2,3,4,7",
+        "ok 8", "error NoKeyframes",
+    ], lines
+    assert (root / "flash.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint", "step 7 A", "restore", "step 7 A", "restore", "step 7 none", "step 1 none",
+    ]
+    reference = "screen ref0.png\n" + "".join(f"step 1 A\nscreen ref{i}.png\n" for i in range(1, 8))
+    subprocess.run(
+        [cli, "session", "flash.gba"], cwd=root, input=reference, text=True,
+        capture_output=True, timeout=15, check=True,
+    )
+    rows = png_rows(root / "history.png")
+    assert rows == png_rows(root / "wait-frames.png") != png_rows(root / "flash-diff.png")
+    for i, frame in enumerate((0, 2, 3, 4, 7)):
+        x, y = 8 + (i % 3) * 248, 32 + (i // 3) * 192
+        assert [row[x * 3:(x + 240) * 3] for row in rows[y:y + 160]] == png_rows(root / f"ref{frame}.png")
+    assert png_rows(root / "ref0.png") == png_rows(root / "ref7.png")
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -492,5 +554,6 @@ with tempfile.TemporaryDirectory() as tmp:
         check_branches(cli, root, extra)
         check_explore(cli, root, extra)
         check_sheet(cli, root, extra)
+        check_keyframes(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

@@ -9,6 +9,7 @@ const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
 const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const History = @import("keyframes.zig");
 const Digest = [32]u8;
 const Blake3 = std.crypto.hash.Blake3;
 
@@ -63,6 +64,8 @@ pub fn run(
     var out_buffer: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
+    var history: History = .{};
+    defer history.clear(init.gpa);
     var batch: Batch = .{};
     defer batch.clear();
     var search: MemorySearch = .{};
@@ -114,6 +117,20 @@ pub fn run(
                 try batch.reply(&writer.interface, &state);
                 continue;
             },
+            .keyframes => |request| {
+                @import("contact_sheet.zig").writeHistory(init, request.path, request.diff, history.samples[0..history.len]) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+                try writer.interface.print("ok {d} frames=", .{state.frame});
+                for (history.samples[0..history.len], 0..) |sample, i| {
+                    if (i != 0) try writer.interface.writeByte(',');
+                    try writer.interface.print("{d}", .{sample.elapsed});
+                }
+                try writer.interface.writeByte('\n');
+                try writer.interface.flush();
+                continue;
+            },
             .sheet => |request| {
                 @import("contact_sheet.zig").write(init, request.path, request.diff, &state, batch.results) catch |err| {
                     try replyError(&writer.interface, err);
@@ -135,6 +152,7 @@ pub fn run(
                     while (steps.next()) |part| try output.print("step {s}\n", .{std.mem.trim(u8, part, " \t\r")});
                 }
                 batch.clear();
+                history.clear(init.gpa);
             },
             .checkpoints => {
                 try writer.interface.print("ok {d} count={d}", .{ state.frame, state.slots.count() });
@@ -166,9 +184,9 @@ pub fn run(
                 try writer.interface.flush();
                 continue;
             },
-            .run_until => |request| {
-                var wait: Wait = .{ .event = request.event };
-                switch (request.event) {
+            .advance => |request| {
+                var wait: Wait = .{ .event = request.event orelse .@"input-polled" };
+                switch (wait.event) {
                     .@"input-polled" => {},
                     .@"memory-changed" => |bytes| wait.baseline = try init.gpa.dupe(u8, bytes),
                     .@"screen-changed", .@"screen-stable" => machine.snapshotFrame(&wait.frames[0]) catch |err| {
@@ -177,9 +195,15 @@ pub fn run(
                     },
                 }
                 defer if (wait.baseline) |bytes| init.gpa.free(bytes);
-                const elapsed = try state.advance(arena, request.step, &wait);
+                if (request.limit) |limit| {
+                    history.start(init.gpa, machine, limit) catch |err| {
+                        try replyError(&writer.interface, err);
+                        continue;
+                    };
+                } else history.clear(init.gpa);
+                const elapsed = try state.advance(arena, request.step, if (request.event != null) &wait else null, if (request.limit != null) &history else null);
                 batch.clear();
-                const reason: []const u8 = if (wait.matched) @tagName(request.event) else "limit";
+                const reason: []const u8 = if (wait.matched) @tagName(wait.event) else if (request.event == null) "step" else "limit";
                 if (record_writer) |output| try output.print("step {d} {s}\n", .{ elapsed, request.inputs });
                 try writer.interface.print("ok {d} elapsed={d} reason={s}\n", .{ state.frame, elapsed, reason });
                 try writer.interface.flush();
@@ -194,6 +218,7 @@ pub fn run(
                     else => return err,
                 };
                 if (control != .checkpoint and control != .drop) batch.clear();
+                if (control == .step or control == .restore) history.clear(init.gpa);
                 if (record_writer) |output| try output.print("{s}\n", .{line});
             },
             .screen => |output| {
@@ -357,7 +382,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .screen, .sheet, .explore, .commit, .checkpoints, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
+            .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -503,18 +528,18 @@ const State = struct {
                 self.lag = slot.lag;
                 if (self.polls) |*polls| polls.clearRetainingCapacity();
             },
-            .step => |step| _ = try self.advance(arena, step, null),
+            .step => |step| _ = try self.advance(arena, step, null, null),
         }
     }
 
-    fn advance(self: *State, arena: std.mem.Allocator, step: Step, wait: ?*Wait) !u32 {
+    fn advance(self: *State, arena: std.mem.Allocator, step: Step, wait: ?*Wait, history: ?*History) !u32 {
         if (self.cheats_changed) {
             try self.patches.rebuild(arena, self.machine.machine.bus.rom, self.cheats);
             self.cheats_changed = false;
         }
         const m = &self.machine.machine;
         // Any frame can be the observation frame when waiting for an event.
-        var skip = self.render_last and wait == null and step.frames > 1;
+        var skip = self.render_last and wait == null and history == null and step.frames > 1;
         if (skip) {
             // STOP can suspend scanout halfway down the screen. Keep a separate
             // rollback point so a later wake can finish that same frame.
@@ -544,6 +569,7 @@ const State = struct {
                 try polls.append(arena, if (polled) '1' else '0');
             }
             i += 1;
+            if (history) |capture| capture.observe(self.machine, i);
             if (wait) |w| {
                 w.matched = w.observe(self.machine);
                 if (w.matched) break;
@@ -611,7 +637,7 @@ const Batch = struct {
             trial.lag = active.lag;
             trial.polls = .empty;
             const end = index + 1 + std.mem.countScalar(u8, result.sequence, ',');
-            for (steps.items[index..end]) |step| _ = try trial.advance(arena, step, null);
+            for (steps.items[index..end]) |step| _ = try trial.advance(arena, step, null, null);
             index = end;
             result.machine = trial.machine;
             result.frame = trial.frame;
@@ -693,16 +719,19 @@ const Control = union(enum) {
     step: Step,
 };
 
+const SheetRequest = struct { path: []const u8, diff: bool };
+
 const Command = union(enum) {
     quit,
     explore: []const u8,
-    sheet: struct { path: []const u8, diff: bool },
+    sheet: SheetRequest,
+    keyframes: SheetRequest,
     commit: []const u8,
     checkpoints,
     polls,
     memory: []const u8,
     search: MemorySearch.Request,
-    run_until: struct { event: Event, step: Step, inputs: []const u8 },
+    advance: struct { event: ?Event, limit: ?usize, step: Step, inputs: []const u8 },
     control: Control,
     screen: []const u8,
 };
@@ -796,12 +825,13 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
     const verb = words.next() orelse return error.EmptyCommand;
     if (std.mem.eql(u8, verb, "quit") and words.next() == null) return .quit;
     if (std.mem.eql(u8, verb, "explore")) return .{ .explore = words.rest() };
-    if (std.mem.eql(u8, verb, "sheet")) {
+    if (std.mem.eql(u8, verb, "sheet") or std.mem.eql(u8, verb, "keyframes")) {
         const diff = std.mem.eql(u8, words.peek() orelse "", "--diff");
         if (diff) _ = words.next();
         const path = std.mem.trim(u8, words.rest(), " \t\r");
         if (path.len == 0) return error.MissingOutputPath;
-        return .{ .sheet = .{ .path = path, .diff = diff } };
+        const output: SheetRequest = .{ .path = path, .diff = diff };
+        return if (std.mem.eql(u8, verb, "sheet")) .{ .sheet = output } else .{ .keyframes = output };
     }
     if (std.mem.eql(u8, verb, "commit")) {
         const id = words.next() orelse return error.InvalidCandidate;
@@ -881,12 +911,20 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
                 event = .{ .@"screen-stable" = n };
             }
         }
+        var limit: ?usize = null;
+        const capture = words.peek() orelse "";
+        if (std.mem.startsWith(u8, capture, "keyframes=")) {
+            _ = words.next();
+            const n = std.fmt.parseInt(usize, capture["keyframes=".len..], 10) catch return error.InvalidKeyframeCount;
+            if (n < 3 or n > History.maximum) return error.InvalidKeyframeCount;
+            limit = n;
+        }
         const inputs = std.mem.trim(u8, words.rest(), " \t\r");
         const held = if (until and inputs.len == 0) "none" else inputs;
         var buttons = std.mem.tokenizeAny(u8, held, " \t\r");
         const frame = try parseFrameInput(&buttons);
         const step: Step = .{ .frames = frames, .buttons = frame.buttons, .cheat_button = frame.cheat_button };
-        if (until) return .{ .run_until = .{ .event = event, .step = step, .inputs = held } };
+        if (until or limit != null) return .{ .advance = .{ .event = if (until) event else null, .limit = limit, .step = step, .inputs = held } };
         return .{ .control = .{ .step = step } };
     }
     return error.UnknownCommand;

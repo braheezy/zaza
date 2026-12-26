@@ -688,6 +688,8 @@ rendering so the game can resume partway through the screen.
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
 | `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
+| `step 90 keyframes=6 none` | Advance 90 frames and retain up to six screens for comparison. |
+| `keyframes [--diff] history.png` | Write the last captured sequence to a fresh PNG path. |
 | `sheet [--diff] routes.png` | Save the starting screen and all candidate outcomes in one PNG. |
 | `candidate 1 memory 02000000 bytes=2` | Read two bytes from the first preview. |
 | `candidate 2 screen left.png` | Capture the second preview to a fresh path. |
@@ -870,6 +872,37 @@ can miss an animation that returns to the starting image.
 
 Choose a fresh `.png` path. Capturing a sheet leaves the active game,
 recording and candidates intact.
+
+### Keyframes over time
+
+Add `keyframes=N` before the buttons in a `step` or `run-until` request to
+capture a transition. Choose 3–16 panels, including the starting screen.
+Use `keyframes` to write the image before advancing again.
+
+```text
+step 90 keyframes=6 A
+keyframes animation.png
+keyframes --diff changes.png
+run-until screen-stable 300 stable=6 keyframes=8
+keyframes transition.png
+```
+
+A reply such as `ok 90 frames=0,12,48,90` lists frame offsets from the
+start of the request. Read the panels in chronological order. The first
+panel shows the starting screen. Each later panel shows the elapsed frame
+count and how many pixels differ from the **previous displayed panel**.
+With `--diff`, those differences appear in orange.
+
+Capture renders every frame even with `--render=last`. Repeated images
+collapse into one panel. A completely still screen produces only the start
+panel. Once the sheet fills, Zaza keeps the start and latest image and
+favors intermediate frames with larger pixel changes. Small changes such
+as a cursor movement can drop out. Increase the panel count or shorten
+the step to see more detail.
+
+Writing a PNG leaves the captured frames available. The next advance,
+restore or candidate commit clears them. The recording stores only the
+actual step and buttons, so replay does not create images.
 
 ### Named checkpoints and branches
 
