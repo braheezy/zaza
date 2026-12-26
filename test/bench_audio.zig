@@ -15,8 +15,10 @@ pub fn main(init: std.process.Init) !void {
     defer zaza.releaseThreadCache();
     const args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
     const two_frame = args.len == 1 and std.mem.eql(u8, args[0], "--two-frame");
-    if (args.len != 0 and !two_frame) {
-        std.debug.print("Usage: zig build bench-audio [-- --two-frame]\n", .{});
+    const low = args.len == 1 and std.mem.eql(u8, args[0], "--low");
+    const high = args.len == 1 and std.mem.eql(u8, args[0], "--high");
+    if (args.len != 0 and !two_frame and !low and !high) {
+        std.debug.print("Usage: zig build bench-audio [-- --low|--high|--two-frame]\n", .{});
         return error.InvalidArguments;
     }
     var storage: [4096]u8 = undefined;
@@ -27,6 +29,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const priming_samples: u32 = if (two_frame)
         2 * zaza.cycles_per_frame * source_rate / cpu_hz
+    else if (low)
+        Buffer.Latency.low.samples()
+    else if (high)
+        Buffer.Latency.high.samples()
     else
         Buffer.default_priming_samples;
     try out.print("Startup and recovery threshold: {d} source samples\n", .{priming_samples});
@@ -42,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
         try out.print("{d:9}", .{rate});
         for ([_]u32{ 1000, 8000, 12000 }) |frequency| {
             const db = try toneGain(rate, frequency);
+            if (!(@abs(db) <= 0.1)) return error.ExcessiveGainError;
             try out.print("  {d:10.3}", .{db});
         }
         try out.writeByte('\n');
@@ -72,7 +79,7 @@ const Schedule = enum {
 
 fn measureQueue(a: std.mem.Allocator, out: *std.Io.Writer, rate: u32, schedule: Schedule, priming_samples: u32) !void {
     var playback = buffer(rate);
-    playback.priming_samples = priming_samples;
+    playback.priming_samples.store(priming_samples, .monotonic);
     const marker: Stereo = .{ 0x20, 0x4e, 0xe0, 0xb1 }; // +20000 left, -20000 right.
     const max_batch = (source_rate * zaza.cycles_per_frame + cpu_hz - 1) / cpu_hz;
     const input = [_]Stereo{marker} ** max_batch;

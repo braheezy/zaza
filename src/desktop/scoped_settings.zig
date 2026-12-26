@@ -5,7 +5,7 @@ const Settings = @This();
 pub const Background = @import("background_path.zig");
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, affine_2x, threaded_video, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, run_ahead };
+pub const Field = enum { profile, affine_2x, threaded_video, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, audio_latency, run_ahead };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
@@ -18,6 +18,7 @@ const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .sharpness = .{ .max = 2 },
     .volume = .{ .max = 100, .initial = 30 },
     .muted = .{ .max = 1 },
+    .audio_latency = .{ .max = @intFromEnum(AudioSettings.Latency.high) },
     .audio_filter = .{ .max = @intFromEnum(AudioSettings.Filter.strong) },
     .muted_channels = .{ .max = 63 },
     .run_ahead = .{ .max = 1 },
@@ -90,6 +91,7 @@ pub const Launch = struct {
 
 pub fn playback(self: Settings, launch: Launch) AudioSettings {
     return .{
+        .latency = @enumFromInt(self.effective(.audio_latency)),
         .filter = @enumFromInt(self.effective(.audio_filter)),
         .volume = launch.volume orelse self.effective(.volume),
         .muted = launch.muted orelse (self.effective(.muted) != 0),
@@ -173,6 +175,9 @@ test "desktop audio filter, run-ahead, threaded video and VSync defaults and ove
     try std.testing.expectEqual(0, load(game).effective(.run_ahead));
     try std.testing.expectEqual(1, load(game).effective(.vsync));
     try std.testing.expectEqual(AudioSettings.Filter.off, load(game).playback(.{}).filter);
+    try std.testing.expectEqual(AudioSettings.Latency.balanced, load(game).playback(.{}).latency);
+    try store(.audio_latency, null, 1);
+    try store(.audio_latency, game, 2);
     try store(.audio_filter, null, 1);
     try store(.audio_filter, game, 2);
     try store(.vsync, game, 0);
@@ -180,6 +185,9 @@ test "desktop audio filter, run-ahead, threaded video and VSync defaults and ove
     try store(.run_ahead, game, 0);
     try Prefs.user.reload();
     try std.testing.expectEqual(AudioSettings.Filter.strong, load(game).playback(.{}).filter);
+    try std.testing.expectEqual(AudioSettings.Latency.high, load(game).playback(.{}).latency);
+    try store(.audio_latency, game, null);
+    try std.testing.expectEqual(AudioSettings.Latency.low, load(game).playback(.{}).latency);
     try store(.audio_filter, game, null);
     try std.testing.expectEqual(AudioSettings.Filter.light, load(game).playback(.{}).filter);
     try std.testing.expectEqual(0, load(game).effective(.vsync));

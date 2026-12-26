@@ -899,6 +899,7 @@ const App = struct {
         };
         audio.buffer.volume.store(volume, .monotonic);
         audio.buffer.filter.store(next.filter, .monotonic);
+        audio.buffer.setLatency(next.latency);
         audio.buffer.muted.store(next.muted, .monotonic);
         if (audio.capture.muted_channels != next.muted_channels) {
             audio.capture.muted_channels = next.muted_channels;

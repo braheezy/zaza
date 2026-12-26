@@ -246,11 +246,11 @@ The emulator shall accurately reproduce the GBA audio subsystem, including its f
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
-- [ ] **REQ-041 — Audio output**
+- [x] **REQ-041 — Audio output**
 
 The application shall provide low-latency stereo output with configurable output devices, volume, and quality-preserving sample-rate conversion.
 
-The macOS player supports volume control and a global output device choice, including automatic routing to the system default when a preferred device disconnects. A [silent playback benchmark](./profiling.md#silent-desktop-audio-benchmark) measures queue delay, gaps under a producer stall, and resampling gain. End-to-end device latency and acceptance criteria for conversion quality remain open.
+The macOS and Linux players support volume control, a global device choice with system fallback, and Low, Balanced or High buffering with per-game overrides. The [silent playback benchmark](./profiling.md#silent-desktop-audio-benchmark) checks that conversion to 44.1 and 48 kHz stays within 0.1 dB at 1, 8 and 12 kHz. It measures software queue delay and gaps under stalls. Physical device latency remains unmeasured.
 
 - [x] **REQ-042 — Audio synchronization**
 

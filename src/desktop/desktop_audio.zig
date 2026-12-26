@@ -60,6 +60,7 @@ pub fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("a
             .pacing = if (@import("builtin").os.tag == .linux) .{} else null,
             .rate = player.sampleRate(),
             .channels = player.channels().len,
+            .priming_samples = .init(settings.latency.samples()),
             .filter = .init(settings.filter),
             .volume = .init(settings.volume),
             .muted = .init(settings.muted),

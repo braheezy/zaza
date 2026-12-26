@@ -16,6 +16,7 @@ const choices = {
   filtering: ['Nearest neighbor', 'Bicubic', 'MMPX (2×)'],
   pixel_grid: ['Off', 'Light', 'Strong'],
   sharpness: ['Off', 'Light', 'Strong'],
+  audio_latency: ['Balanced (34 ms)', 'Low (24 ms)', 'High (55 ms)'],
   audio_filter: ['Off', 'Light', 'Strong'],
   muted: ['Off', 'On']
 };
@@ -54,7 +55,7 @@ const settingNames = {
   run_ahead: 'Run-ahead',
   threaded_video: 'Threaded video',
   affine_2x: 'Internal resolution', vsync: 'Vertical sync (VSync)', profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
-  audio_filter: 'Low-pass filter', volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
+  audio_latency: 'Audio buffer', audio_filter: 'Low-pass filter', volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
 };
 function overrideValue(field, value) {
   if (field === 'muted_channels') return channelNames.filter((_, i) => value & (1 << i)).join(', ') || 'None muted';

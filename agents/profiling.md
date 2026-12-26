@@ -111,25 +111,32 @@ threshold takes three producer batches to reach because two GBA frames supply
 1,097 samples. Physical output latency and host scheduling jitter are outside
 this measurement.
 
-To repeat the lower-latency trial, run `zig build bench-audio -- --two-frame`.
-It primes the queue at 1,097 samples on startup and after each underrun.
+Run `zig build bench-audio -- --low` for Low (800 samples) or substitute
+`--high` for High (1,800 samples). The earlier `--two-frame` trial uses
+1,097 samples and starts on the same batch as Low in this simulation.
 
-| Output | First audio | Steady median queue delay | Steady gaps | Gap after 20 ms stall | Gap after 80 ms stall |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 44.1 kHz | 34.83 ms | 23.55 ms | 0 | 21.97 ms | 80.02 ms |
-| 48 kHz | 37.33 ms | 26.31 ms | 0 | 18.31 ms | 76.98 ms |
+| Buffer | Output | First audio | Steady median queue delay | Gap after 20 ms stall | Gap after 80 ms stall |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Low | 44.1 kHz | 34.83 ms | 23.55 ms | 21.97 ms | 80.02 ms |
+| Low | 48 kHz | 37.33 ms | 26.31 ms | 18.31 ms | 76.98 ms |
+| High | 44.1 kHz | 69.66 ms | 58.38 ms | 0 ms | 80.02 ms |
+| High | 48 kHz | 69.33 ms | 58.26 ms | 0 ms | 82.31 ms |
 
-The player keeps the 1,100-sample default. It absorbed the 20 ms stall at both
-output rates. The two-frame trial started 16–17 ms sooner but ran out of audio
-once in each short-stall run. These results apply to the callback size and
-stall timing above.
+All three settings ran without gaps under steady delivery. Balanced absorbed
+the 20 ms stall at both output rates. Low started 16–17 ms sooner but ran
+out of audio once in each short-stall run.
 
-The tone check keeps the queue fed and measures one second of output at full
-volume. It projects each tone onto sine and cosine at the input frequency to
-recover its amplitude independent of phase. With the current linear resampler,
-both output rates give −0.027 dB at 1 kHz, −1.738 dB at 8 kHz, and −4.017 dB
-at 12 kHz. The 32,768 Hz native-rate control gives 0.000 dB to three decimal
-places for all three tones.
+The tone check measures one second of output at full volume. It projects each
+tone onto sine and cosine at the input frequency to recover amplitude independent
+of phase. The benchmark fails if any measured gain differs from unity by more
+than 0.1 dB. The 24-tap Blackman-windowed sinc adds 12 source samples of delay
+(0.37 ms at normal speed) beyond the queue measurement.
+
+| Conversion | 1 kHz | 8 kHz | 12 kHz |
+| --- | ---: | ---: | ---: |
+| Native 32,768 Hz | 0.000 dB | 0.000 dB | 0.000 dB |
+| Previous linear, 44.1 and 48 kHz | −0.027 dB | −1.738 dB | −4.017 dB |
+| Windowed sinc, 44.1 and 48 kHz | −0.004 dB | −0.003 dB | −0.004 dB |
 
 ## Linux playback during gameplay
 
