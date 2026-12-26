@@ -114,8 +114,8 @@ pub fn draw(self: *Renderer, window: anytype, view: Viewport, frame: *const vide
 pub fn drawLinked(self: Renderer, window: anytype, frames: []const video.Frame) void {
     const target = window.swap_chain.getCurrentTextureView() orelse return;
     defer target.release();
-    const width = window.framebuffer_width / 2;
-    const height = window.framebuffer_height / @as(u32, if (frames.len == 2) 1 else 2);
+    const width = window.framebuffer_width / @as(u32, if (frames.len == 1) 1 else 2);
+    const height = window.framebuffer_height / @as(u32, if (frames.len <= 2) 1 else 2);
     if (width == 0 or height == 0) return;
     for (frames, 0..) |*frame, i| {
         var view = Viewport.fit(width, height, self.settings.effective(.scaling) != 0);

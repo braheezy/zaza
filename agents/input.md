@@ -929,6 +929,33 @@ echo "$out"
 
 Check `return2.png` for “Communication Complete!” on the reader and `accepted1.png` for “Airship’s Revenge” in the game. At frame 4,621, `game1.png` shows Mario on the airship.
 
+## Desktop netplay
+
+Connect two desktop players on a trusted LAN or VPN. The connection has no
+authentication or encryption. Keep the listener off the public Internet.
+Both players need matching Zaza builds, BIOS and startup settings, and the
+same cartridges in Player 1 and Player 2 order. Each machine runs both GBAs.
+Network play starts with fresh, temporary saves. Progress disappears at exit.
+
+1. On macOS, choose **File → Netplay…**. On Linux, first open Player 1’s
+   game on **both computers**, then press **F1 → Netplay…**.
+2. Player 1 selects **Host** and enters the host computer’s private IPv4
+   address. Use `127.0.0.1` only when testing on one computer. Share the
+   address, TCP port (default 8765) and input delay (default three frames).
+3. Choose the same game for both or two different games. On macOS, select
+   Player 1’s ROM when prompted. If using different games, select Player 2’s
+   ROM on both platforms. Wait for the host window to say it is waiting.
+4. Player 2 selects **Join**, enters the same address, port and input delay,
+   and uses the same cartridge order. Play starts when the peers agree on
+   their initial state. Each window shows and plays audio from its local GBA.
+
+Both players use their mapped controller or the arrow keys, Z/X for A/B,
+A/S for L/R, Enter for Start and Delete (macOS) or Backspace (Linux) for
+Select. Switching focus releases buttons while play continues. Close the
+macOS panel or press Esc on Linux to cancel setup or leave the session.
+A disconnect ends play for both players. To start again, host a new session.
+See [direct peer play](./netplay.md) for synchronization and recovery details.
+
 ## Local link cable
 
 On Linux, open the game for Player 1. Choose F1 → Local Multiplayer and select Link Cable. Choose two, three, or four players. For Multi-Pak play, use the same game for all players or choose a GBA file for each other player. For Single-Pak play, select Single-Pak download from Player 1. Choose Start Link Session.

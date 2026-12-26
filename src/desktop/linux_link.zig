@@ -8,6 +8,8 @@ const Web = @import("windows/web_dialog.zig");
 const gtk = @import("windows/gtk.zig");
 const Key = @import("desktop_config.zig").Key;
 const capacity = gba.LinkCable.capacity;
+const Live = @import("../netplay/live.zig");
+const Netplay = @import("windows/netplay.zig");
 const Setup = struct { count: usize, connection: Link.Connection, mode: enum { same, choose, single } };
 
 const Keys = [capacity]gba.input.LiveKeys;
@@ -28,13 +30,18 @@ fn input(keys: *Keys, physical: Key, pressed: bool) void {
     };
 }
 
-pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.ObjectID) !bool {
+pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.ObjectID, online: bool) !bool {
     var arena = std.heap.ArenaAllocator.init(app.session.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const io = core.io;
-    const reply = try Web.run(a, "Local Multiplayer", .{ .width = 540, .height = 506 }, @embedFile("windows/linux_link.html"), "link:") orelse return false;
-    const setup = try std.json.parseFromSliceLeaky(Setup, a, reply, .{});
+    const config = if (online) try Netplay.choose(a) orelse return false else null;
+    const setup: Setup = if (config) |net| .{ .connection = .network, .count = 2, .mode = if (net.same) .same else .choose } else local: {
+        const reply = try Web.run(a, "Local Multiplayer", .{ .width = 540, .height = 506 }, @embedFile("windows/linux_link.html"), "link:") orelse return false;
+        const local_setup = try std.json.parseFromSliceLeaky(Setup, a, reply, .{});
+        if (local_setup.connection == .network) return error.InvalidLinkSession;
+        break :local local_setup;
+    };
     if (setup.count < 2 or setup.count > capacity) return error.InvalidPlayerCount;
     var roms: [capacity]?[]const u8 = @splat(null);
     roms[0] = app.rom;
@@ -49,21 +56,21 @@ pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach
             },
         };
     }
-    const frames = try a.alloc(gba.video.Frame, setup.count);
+    const frames = try a.alloc(gba.video.Frame, if (online) 1 else setup.count);
     try app.session.flush(io);
     var link = try Link.open(a, io, app.capture.root, app.options, &@import("preferences.zig").user, roms[0..setup.count], setup.connection);
-    const result = play(app, core, cm, window, &link, frames);
+    const result = play(app, core, cm, window, &link, frames, a, config);
     try link.close();
     return result;
 }
 
-fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.ObjectID, link: *Link, frames: []gba.video.Frame) !bool {
+fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.ObjectID, link: *Link, frames: []gba.video.Frame, a: std.mem.Allocator, config: ?Live.Config) !bool {
     const io = core.io;
     const players = link.players();
     const host = players[0];
     const Players = @import("linux_players.zig");
     var title: [64]u8 = undefined;
-    const connection: []const u8 = if (link.cable.wireless != null) "Wireless Adapter" else "Link Cable";
+    const connection: []const u8 = if (config != null) "Netplay" else if (link.cable.wireless != null) "Wireless Adapter" else "Link Cable";
     Players.publish(try std.fmt.bufPrint(&title, "{s} · {d} players", .{ connection, players.len }));
     defer Players.publish(app.title);
     app.session.machine.setAudioCapture(null);
@@ -78,6 +85,11 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         core.fmtTitle(window, "{s}", .{app.title}) catch {};
     }
     if (app.audio) |audio| try audio.player.play();
+    const layout = Netplay.layout(players[if (config) |net| net.index() else 0].machine.bus.rom);
+    const network = if (config) |net| try Live.start(a, io, net, &link.cable, app.mix.muted_channels) else null;
+    defer if (network) |net| net.stop();
+    if (network != null) @memset(std.mem.sliceAsBytes(frames), 0);
+    var shown: u64 = 0;
     var keys: Keys = @splat(.{});
     var focused = true;
     var paused = false;
@@ -95,7 +107,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             .key_press, .key_release => |key| {
                 const pressed = event == .key_press;
                 if (pressed and key.key == .escape) return false;
-                if (pressed and key.key == .f3) {
+                if (network == null and pressed and key.key == .f3) {
                     keys = @splat(.{});
                     @import("card.zig").scanLink(io, players) catch |err| std.log.warn("Cannot scan card ({s})", .{@errorName(err)});
                     pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
@@ -107,17 +119,19 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
                     pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
                     continue;
                 }
-                if (pressed and key.key == .space) paused = !paused;
+                if (network == null and pressed and key.key == .space) paused = !paused;
                 input(&keys, switch (key.key) {
                     inline else => |k| @field(Key, @tagName(k)),
                 }, pressed);
             },
             else => {},
         };
-        const stopped = paused or (!focused and app.pause_unfocused);
-        try core.fmtTitle(window, "Zaza · {s} · {d} players · {s}", .{ connection, players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
+        const stopped = network == null and (paused or (!focused and app.pause_unfocused));
+        if (config) |net| {
+            try core.fmtTitle(window, "Zaza · {s} · Esc to return", .{Netplay.title(net.endpoint.host, shown > 0)});
+        } else try core.fmtTitle(window, "Zaza · {s} · {d} players · {s}", .{ connection, players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
         if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {
-            host.setAudioCapture(null);
+            if (network == null) host.setAudioCapture(null);
             app.audio = app.outputs.sync(app.mix) catch |err| blk: {
                 std.log.warn("Audio output change failed ({s})", .{@errorName(err)});
                 break :blk app.audio;
@@ -128,10 +142,13 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             // after the user switches devices mid-session.
             audio.buffer.extra_frame.store(players.len > 2, .monotonic);
             audio.buffer.setSourceRate(if (stopped) 0 else gba.sample_rate);
-            host.setAudioCapture(&audio.capture);
+            if (network == null) host.setAudioCapture(&audio.capture);
         }
         const start = std.Io.Clock.awake.now(io).nanoseconds;
-        if (!stopped) {
+        if (network) |net| {
+            const physical = if (@import("windows/linux_web.zig").gamepad) |pad| pad.physical.load(.acquire) else 0;
+            shown = try net.poll(keys[0].sample() | layout.map(physical).buttons, focused, &frames[0], if (app.audio) |audio| &audio.buffer else null);
+        } else if (!stopped) {
             var buttons: [capacity]gba.input.Buttons = undefined;
             for (&keys, &buttons) |*key, *bits| bits.* = key.sample();
             try link.cable.runPlayersFrame(buttons[0..players.len]);
@@ -139,14 +156,14 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         }
         const ready = std.Io.Clock.awake.now(io).nanoseconds;
         if (pacing.present(ready, stopped)) {
-            for (players, frames) |player, *frame| try player.snapshotFrame(frame);
+            if (network == null) for (players, frames) |player, *frame| try player.snapshotFrame(frame);
             app.link_frames = frames;
             Players.poll();
             try core.tick(cm, io);
         }
         const now = std.Io.Clock.awake.now(io).nanoseconds;
         if (!stopped and app.outputs.audio_stats) pacing.record(ready - start, now - ready);
-        link.sample(now, focused and !stopped);
+        link.sample(now, focused and !stopped and (network == null or shown > 0));
         if (pacing.deadline > now) try io.sleep(.fromNanoseconds(pacing.deadline - now), .awake);
     }
 }

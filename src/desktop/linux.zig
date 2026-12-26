@@ -258,7 +258,7 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
 fn allowedInReplay(command: Command) bool {
     return switch (command) {
         .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
@@ -943,7 +943,7 @@ const App = struct {
                 try Prefs.saveNumber(null, "pause_unfocused", @intFromBool(!app.pause_unfocused));
                 app.pause_unfocused = !app.pause_unfocused;
             },
-            .link => return @import("linux_link.zig").run(app, core, cm, window),
+            .link, .netplay => return @import("linux_link.zig").run(app, core, cm, window, choice == .netplay),
             .movie => try app.capture.toggleMovie(io, selected),
             .record => if (app.capture.recording != null) try app.capture.stop(io) else try app.capture.start(io, app.context()),
             .report => {

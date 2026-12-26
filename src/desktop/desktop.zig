@@ -1141,7 +1141,8 @@ const App = struct {
                 Players.launchWindow(app.core.io, app.core.allocator, path) catch |err| Menu.showError("Couldn’t open replay", path, err);
             },
             .export_backup, .restore_backup => app.manageBackup(action == .restore_backup) catch |err| Menu.showError("Couldn’t complete backup", "Zaza Backup", err),
-            .link_session => app.linkSession() catch |err| Menu.showError("Local multiplayer session", "Local multiplayer", err),
+            .netplay => app.linkSession(true) catch |err| Menu.showError("Netplay session", "Netplay", err),
+            .link_session => app.linkSession(false) catch |err| Menu.showError("Local multiplayer session", "Local multiplayer", err),
             .preview_volume => {
                 const audio = app.audio orelse return;
                 const volume: u8 = @intCast(slot);
@@ -1543,7 +1544,7 @@ const App = struct {
         if (game.recording) |*recording| recording.cheats_changed = true;
     }
 
-    fn linkSession(app: *App) !void {
+    fn linkSession(app: *App, online: bool) !void {
         const io = app.core.io;
         app.game_mutex.lockUncancelable(io);
         if (app.managing_states) {
@@ -1558,7 +1559,7 @@ const App = struct {
             app.bindings_changed = true;
             app.game_mutex.unlock(io);
         }
-        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch));
+        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch), online, &app.gamepad);
     }
 
     fn manageStates(app: *App) !void {

@@ -1,6 +1,6 @@
 # Direct peer play (REQ-069)
 
-## First milestone — two headless cable players
+## Direct connections
 
 Each computer runs both cartridges in player order. Player 1 listens once
 on a TCP address and player 2 connects directly. The listener closes after
@@ -8,6 +8,19 @@ accepting one connection. No account, lobby, discovery service or relay is
 required. Use loopback for testing, or a trusted private LAN or VPN with
 a reachable host. This prototype has no authentication or encryption.
 Keep it off the public Internet.
+
+## Desktop sessions
+
+Follow the [Host and Join instructions](./input.md#desktop-netplay). Both
+desktops use the same [live worker](../src/netplay/live.zig). It advances
+the cable on a background thread, samples local controls and publishes
+the latest local frame and buffered PCM to the UI. The UI stays responsive
+during setup and can cancel the worker before freeing the machines.
+Desktop peers use a separate hello fingerprint covering both cartridge
+and BIOS identities and save types, then verify the initial machine state.
+Connect desktop to desktop. CLI sessions use a separate command protocol.
+
+## Headless sessions
 
 Build with `zig build cli`. In separate terminals, run these commands from
 the checkout. Replace the loopback address on both sides with the host's
@@ -45,8 +58,7 @@ The delay is 0–8 frames, roughly 16.74 ms each. The scheduler samples both
 players for 120 frames in this example. It plays three neutral frames while
 the first inputs travel, then applies every sample in order, finishing at
 `ok 123` from a fresh boot. Each new play command adds its delay again.
-Use a single run for continuous input. These are paced headless sessions.
-Live gamepad control and desktop hosting remain future work.
+Use a single run for continuous input. The CLI uses scripted controls. Desktop sessions sample live input continuously.
 
 The [scheduler](../src/netplay/scheduler.zig) targets the GBA frame period
 using a monotonic clock. Late input pauses progression until it arrives.
@@ -101,13 +113,11 @@ Initial connection, hello and manual steps can still wait indefinitely.
 ## Roadmap
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
-   before choosing a desktop default. Extend cancellation to setup and
-   manual commands, and support user-initiated cancellation during play.
+   to tune the initial three-frame default. Add connection health indicators.
 2. Design reconnect negotiation with session identity and a bounded window
    of agreed checkpoints. Test resuming when one peer missed the final check.
-3. Add desktop Host and Join to the link window, assign one local controller
-   and display per peer, and show connection health. Coordinate pause and
-   reset. Keep saves isolated until ownership and commit rules are defined.
+3. Coordinate pause and reset. Keep saves isolated until ownership and
+   commit rules are defined.
 4. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use
    discovery and rendezvous services. Networks that prevent direct connections

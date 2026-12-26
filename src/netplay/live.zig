@@ -1,0 +1,178 @@
+//! The network worker exclusively advances both machines. The UI exchanges
+//! local controls, the newest local picture and a short PCM queue under a lock.
+const std = @import("std");
+const Io = std.Io;
+const gba = @import("libzaza");
+const Peer = @import("peer.zig");
+const scheduler = @import("scheduler.zig");
+const Live = @This();
+const Buttons = gba.input.Buttons;
+
+pub const Config = struct {
+    endpoint: Peer.Endpoint,
+    delay: u8,
+    same: bool,
+
+    pub fn parse(a: std.mem.Allocator, json: []const u8) !Config {
+        const form = try std.json.parseFromSliceLeaky(struct {
+            role: []const u8,
+            address: []const u8,
+            port: []const u8,
+            delay: u8,
+            same: bool,
+        }, a, json, .{});
+        const endpoint = try Peer.Endpoint.parse(form.role, form.address, form.port);
+        if (endpoint.address.getPort() == 0 or form.delay > scheduler.max_delay) return error.InvalidNetplaySettings;
+        return .{ .endpoint = endpoint, .delay = form.delay, .same = form.same };
+    }
+
+    pub fn index(self: Config) usize {
+        return if (self.endpoint.host) 0 else 1;
+    }
+};
+
+io: Io,
+config: Config,
+cable: *gba.LinkCable,
+muted_channels: u6,
+worker: Io.Future(void) = undefined,
+mutex: Io.Mutex = .init,
+failure: ?anyerror = null,
+held: Buttons = 0,
+pending: Buttons = 0,
+frame: gba.video.Frame = undefined,
+presented: u64 = 0,
+pcm: [16384]u8 = undefined,
+used: usize = 0,
+port: std.atomic.Value(u16) = .init(0),
+
+pub fn start(a: std.mem.Allocator, io: Io, config: Config, cable: *gba.LinkCable, muted_channels: u6) !*Live {
+    if (cable.count != 2 or cable.wireless != null) return error.InvalidCable;
+    const self = try a.create(Live);
+    self.* = .{ .io = io, .config = config, .cable = cable, .muted_channels = muted_channels };
+    self.worker = try io.concurrent(work, .{self});
+    return self;
+}
+
+pub fn stop(self: *Live) void {
+    self.worker.cancel(self.io);
+}
+
+fn work(self: *Live) void {
+    defer gba.releaseThreadCache();
+    self.run() catch |err| {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.failure = err;
+    };
+}
+
+fn run(self: *Live) !void {
+    var hash = std.crypto.hash.Blake3.init(.{});
+    hash.update("zaza desktop cable 1");
+    for (self.cable.players[0..2]) |player| {
+        hash.update(&gba.StateCodec.cartridgeIdentity(player, player.saveMemory().kind));
+    }
+    var identity: [32]u8 = undefined;
+    hash.final(&identity);
+    const peer = try Peer.openReporting(self.io, self.config.endpoint, identity, &self.port);
+    defer peer.close();
+    try scheduler.play(std.heap.page_allocator, peer, 0, std.math.maxInt(u32), self.config.delay, self);
+}
+
+pub fn sample(self: *Live, _: u32) Buttons {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    const keys = self.held | self.pending;
+    self.pending = 0;
+    return keys;
+}
+
+pub fn advance(self: *Live, keys: [2]Buttons) !void {
+    const local = self.cable.players[self.config.index()];
+    var storage: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&storage);
+    var capture: gba.AudioCapture = .{ .writer = &writer, .muted_channels = self.muted_channels };
+    local.setAudioCapture(&capture);
+    defer local.setAudioCapture(null);
+    try self.cable.runFrame(keys);
+    if (capture.failure) |err| return err;
+    var pixels: gba.video.Frame = undefined;
+    try local.snapshotFrame(&pixels);
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    self.frame = pixels;
+    self.presented += 1;
+    if (self.used + writer.end > self.pcm.len) self.used = 0;
+    @memcpy(self.pcm[self.used..][0..writer.end], storage[0..writer.end]);
+    self.used += writer.end;
+}
+
+pub fn poll(self: *Live, buttons: Buttons, focused: bool, frame: *gba.video.Frame, buffer: ?*@import("../desktop/playback_buffer.zig")) !u64 {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    if (self.failure) |err| return err;
+    self.pending = if (focused) self.pending | (buttons & ~self.held) else 0;
+    self.held = if (focused) buttons else 0;
+    if (self.presented > 0) frame.* = self.frame;
+    if (buffer) |out| {
+        if (self.used > 0) _ = out.publish(self.pcm[0..self.used]);
+    }
+    self.used = 0;
+    return self.presented;
+}
+
+test "desktop netplay connects two live controllers and cancels a waiting host" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const machines = try a.alloc(gba.Emulator, 4);
+    const rom = [_]u8{ 0xfe, 0xff, 0xff, 0xea } ** 64;
+    for (machines) |*machine| try machine.init(&rom, .{});
+    var left = try gba.LinkCable.connect(&machines[0], &machines[1]);
+    defer left.disconnect();
+    var right = try gba.LinkCable.connect(&machines[2], &machines[3]);
+    defer right.disconnect();
+    const config: Config = .{ .endpoint = try Peer.Endpoint.parse("host", "127.0.0.1", "0"), .delay = 3, .same = true };
+    const host = try start(a, io, config, &left, 0);
+    defer host.stop();
+    var pixels: gba.video.Frame = undefined;
+    for (0..300) |_| {
+        _ = try host.poll(1, true, &pixels, null);
+        if (host.port.load(.acquire) != 0) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.ListenerTimeout;
+    var join = try Config.parse(a,
+        \\{"role":"join","address":"127.0.0.1","port":"8765","delay":3,"same":true}
+    );
+    try std.testing.expectEqual(1, join.index());
+    try std.testing.expectError(error.InvalidNetplaySettings, Config.parse(a,
+        \\{"role":"host","address":"127.0.0.1","port":"8765","delay":9,"same":true}
+    ));
+    var audio: @import("../desktop/playback_buffer.zig") = .{ .rate = 48000, .channels = 2, .volume = .init(100), .muted = .init(false) };
+    join.endpoint.address.setPort(host.port.load(.acquire));
+    const guest = try start(a, io, join, &right, 0);
+    defer guest.stop();
+    for (0..600) |_| {
+        const h = try host.poll(1, true, &pixels, &audio);
+        const g = try guest.poll(2, true, &pixels, null);
+        if (@min(h, g) > 62) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.PlayTimeout;
+    try std.testing.expect(audio.published.load(.acquire) > 0);
+    guest.stop();
+    host.stop();
+    try std.testing.expectEqual(@as(u16, 1), machines[0].machine.bus.pressed_buttons);
+    try std.testing.expectEqual(@as(u16, 2), machines[3].machine.bus.pressed_buttons);
+    const waiting = try start(a, io, config, &left, 0);
+    defer waiting.stop();
+    _ = try waiting.poll(1, true, &pixels, null);
+    _ = try waiting.poll(0, true, &pixels, null);
+    try std.testing.expectEqual(1, waiting.sample(0));
+    try std.testing.expectEqual(0, waiting.sample(1));
+    _ = try waiting.poll(2, true, &pixels, null);
+    _ = try waiting.poll(2, false, &pixels, null);
+    try std.testing.expectEqual(0, waiting.sample(2));
+    try io.sleep(.fromMilliseconds(40), .awake);
+}

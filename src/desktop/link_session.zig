@@ -18,12 +18,13 @@ hashes: [capacity][40]u8 = undefined,
 games: usize = 0,
 next_flush: i96 = 0,
 
-pub const Connection = enum { cable, wireless };
+pub const Connection = enum { cable, wireless, network };
 
 pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cartridge.Options, prefs: *const Prefs, roms: []const ?[]const u8, connection: Connection) !Link {
     const count = roms.len;
     if (count < 2 or count > capacity or roms[0] == null) return error.InvalidLinkSession;
-    if (connection == .wireless) for (roms) |rom| {
+    if (connection == .network and count != 2) return error.InvalidLinkSession;
+    if (connection != .cable) for (roms) |rom| {
         if (rom == null) return error.InvalidLinkSession;
     };
     const directory = try std.fs.path.join(a, &.{ profile, if (@import("builtin").os.tag == .linux) "saves" else "Saves" });
@@ -47,7 +48,7 @@ pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cart
         const config = try startup.emulatorOptions(io, a);
         try p.init(rom, config);
         if (i == 0) host_bios = config.bios;
-        if (p.saveMemory().kind == .none) continue;
+        if (connection == .network or p.saveMemory().kind == .none) continue;
         try std.Io.Dir.cwd().createDirPath(io, directory);
         const slot = try std.fmt.allocPrint(a, "{s}/{x}.link{d}.sav", .{ directory, &hash, i + 1 });
         self.files[i] = try (saves.Options{ .path = slot }).open(io, a, p.saveMemory());
@@ -59,7 +60,7 @@ pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cart
         }
     }
     self.cable = switch (connection) {
-        .cable => try zaza.LinkCable.connectPlayers(stations),
+        .cable, .network => try zaza.LinkCable.connectPlayers(stations),
         .wireless => try zaza.LinkCable.connectWireless(stations),
     };
     if (prefs.trackPlaytime()) for (stations) |player| {
@@ -125,6 +126,14 @@ test "link sessions share player slots across cable and wireless and isolate Sin
     try std.testing.expectEqual(1, first.games);
     for (first.players(), 1..) |player, i| player.saveMemory().writeParallel(0, @intCast(i));
     try first.close();
+    var network = try Link.open(a, io, root, .{}, &prefs, roms[0..2], .network);
+    for (network.players(), 0..) |player, i| {
+        try std.testing.expect(network.files[i] == null);
+        try std.testing.expect(player.saveMemory().bytes()[0] != i + 1);
+        player.saveMemory().writeParallel(0, 42);
+    }
+    try network.close();
+    try std.testing.expectError(error.InvalidLinkSession, Link.open(a, io, root, .{}, &prefs, &roms, .network));
     try std.testing.expectError(error.InvalidLinkSession, Link.open(a, io, root, .{}, &prefs, &.{ rom, null }, .wireless));
     var resumed = try Link.open(a, io, root, .{}, &prefs, &roms, .wireless);
     try std.testing.expect(resumed.cable.wireless != null);

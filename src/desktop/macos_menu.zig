@@ -37,6 +37,7 @@ pub const Action = enum(isize) {
     resume_last,
     toggle_auto_resume,
     link_session,
+    netplay,
     library,
     settings,
     configure_input,
@@ -196,6 +197,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
     send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
     separator(file_menu);
+    _ = addCommand(file_menu, target, action, .netplay, "Netplay…", "");
     _ = addCommand(file_menu, target, action, .link_session, "New Local Multiplayer Session…", "");
     const backup_menu = addSubmenu(file_menu, "Backup");
     _ = addCommand(backup_menu, target, action, .export_backup, "Export Backup…", "");

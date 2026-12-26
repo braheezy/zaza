@@ -1,3 +1,4 @@
+pub const releaseThreadCache = api.releaseThreadCache;
 pub const Cpu = @import("core/cpu.zig");
 const api = @import("lib.zig");
 pub const VideoWorker = api.VideoWorker;
@@ -34,6 +35,7 @@ test {
     _ = @import("core/link_cable.zig");
     _ = @import("cli/session.zig");
     _ = @import("netplay/recovery.zig");
+    _ = @import("netplay/live.zig");
     _ = @import("tests/wireless.zig");
     _ = @import("desktop/link_session.zig");
     if (@import("builtin").os.tag == .linux) _ = @import("desktop/desktop_movie.zig");

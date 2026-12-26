@@ -23,10 +23,14 @@ pub const Endpoint = struct {
 };
 
 pub fn open(io: Io, endpoint: Endpoint, fingerprint: Digest) !Peer {
+    return openReporting(io, endpoint, fingerprint, null);
+}
+
+pub fn openReporting(io: Io, endpoint: Endpoint, fingerprint: Digest, port: ?*std.atomic.Value(u16)) !Peer {
     const stream = if (endpoint.host) accept: {
         var server = try endpoint.address.listen(io, .{ .reuse_address = true });
         defer server.deinit(io);
-        std.debug.print("Netplay listening on {f}\n", .{server.socket.address});
+        if (port) |bound| bound.store(server.socket.address.getPort(), .release) else std.debug.print("Netplay listening on {f}\n", .{server.socket.address});
         break :accept try server.accept(io);
     } else try endpoint.address.connect(io, .{ .mode = .stream });
     const peer: Peer = .{ .io = io, .stream = stream, .host = endpoint.host };
