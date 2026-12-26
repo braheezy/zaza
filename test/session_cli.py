@@ -228,6 +228,58 @@ quit
     assert replay.stdout == "ok 2\n", replay.stdout
 
 
+def check_memory_search(cli, root, extra):
+    commands = """memory-search changed
+memory-search start
+memory-search list 294910
+checkpoint
+step 2 Right A
+memory-search changed
+memory-search start u64
+memory-search equal 256
+restore
+step 2 none
+memory-search increased
+memory-search equal 0xff
+polls
+restore
+memory-search decreased
+memory-search unchanged
+memory-search start u16
+step 2 Right A
+memory-search changed
+memory-search start u32
+memory-search equal 0x03ee0000
+memory-search changed
+memory-search list
+quit
+"""
+    run = subprocess.run(
+        [cli, "session", "wait.gba", "--record", "search.txt", *extra],
+        cwd=root, input=commands, text=True, capture_output=True, timeout=15, check=True,
+    )
+    lines = run.stdout.splitlines()
+    assert lines[:2] == ["error NoMemorySearch", "ok 0 count=294912"], lines
+    assert lines[2].startswith("ok 0 count=294912 0x03007ffe=") and " 0x03007fff=" in lines[2]
+    assert lines[3:] == [
+        "ok 0", "ok 2",
+        "ok 2 count=4 0x02000002=0->238 0x02000003=0->3 0x03000000=0->238 0x03000001=0->3",
+        "error InvalidSearchWidth", "error ValueOutOfRange", "ok 0", "ok 2",
+        "ok 2 count=2 0x02000002=238->255 0x03000000=238->255",
+        "ok 2 count=2 0x02000002=255->255 0x03000000=255->255",
+        "ok 2 lag=1 polls=01", "ok 0",
+        "ok 0 count=2 0x02000002=255->0 0x03000000=255->0",
+        "ok 0 count=2 0x02000002=0->0 0x03000000=0->0",
+        "ok 0 count=147456", "ok 2",
+        "ok 2 count=2 0x02000002=0->1006 0x03000000=0->1006",
+        "ok 2 count=73728", "ok 2 count=1 0x02000000=65929216->65929216",
+        "ok 2 count=0", "ok 2 count=0",
+    ], lines
+    assert (root / "search.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint", "step 2 Right A", "restore", "step 2 none", "restore", "step 2 Right A",
+    ]
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -241,5 +293,6 @@ with tempfile.TemporaryDirectory() as tmp:
         check_until_poll(cli, root, extra)
         check_screen_waits(cli, root, extra)
         check_memory(cli, root, extra)
+        check_memory_search(cli, root, extra)
         results.append(session(cli, root, extra))
     assert results[0] == results[1]

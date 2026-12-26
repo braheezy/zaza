@@ -3,6 +3,7 @@ const cartridge = @import("../cartridge/cartridge.zig");
 const zaza = @import("libzaza");
 const Operation = @import("../cheats/cheats.zig").Operation;
 const input = zaza.input;
+const MemorySearch = @import("memory_search.zig");
 const video = zaza.video;
 const screenshot = @import("../media/screenshot.zig");
 
@@ -46,6 +47,8 @@ pub fn run(
     var out_buffer: [256]u8 = undefined;
     var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
     var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
+    var search: MemorySearch = .{};
+    defer search.deinit(init.gpa);
     var state: State = .{ .machine = machine, .render_last = render_last, .polls = .empty };
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
@@ -69,6 +72,14 @@ pub fn run(
                     state.frame, state.lag, if (samples.len == 0) "-" else samples,
                 });
                 try writer.interface.flush();
+                continue;
+            },
+            .search => |request| {
+                search.apply(init.gpa, machine, request) catch |err| {
+                    try replyError(&writer.interface, err);
+                    continue;
+                };
+                try search.reply(&writer.interface, state.frame, request);
                 continue;
             },
             .memory => |bytes| {
@@ -253,7 +264,7 @@ pub fn verifyTranscript(
         }
         switch (parse(line, machine) catch return error.InvalidTranscriptCommand) {
             .control => |control| try state.apply(arena, control),
-            .screen, .polls, .memory, .run_until, .quit => return error.InvalidTranscriptCommand,
+            .screen, .polls, .memory, .search, .run_until, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -483,6 +494,7 @@ const Command = union(enum) {
     quit,
     polls,
     memory: []const u8,
+    search: MemorySearch.Request,
     run_until: struct { event: Event, step: Step, inputs: []const u8 },
     control: Control,
     screen: []const u8,
@@ -604,6 +616,7 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
         if (level > 100 or words.next() != null) return error.InvalidSunlight;
         return .{ .control = .{ .sunlight = level } };
     }
+    if (std.mem.eql(u8, verb, "memory-search")) return .{ .search = try MemorySearch.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "memory")) {
         const bytes = try parseMemory(machine, &words);
         if (words.next() != null) return error.UnexpectedArgument;

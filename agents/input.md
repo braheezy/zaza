@@ -681,6 +681,8 @@ rendering so the game can resume partway through the screen.
 | `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
 | `run-until screen-changed 60 A` | Hold A through the first visible change, up to 60 frames. |
 | `run-until screen-stable 120 stable=6` | Release all buttons and wait up to 120 frames for six consecutive unchanged frames. |
+| `memory-search start u16` | Snapshot aligned 16-bit values across both work RAM regions. |
+| `memory-search changed` | Keep candidate addresses that changed since the last search sample. |
 | `memory 0x02001234 bytes=2` | Read two bytes of work RAM without advancing. |
 | `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
@@ -765,6 +767,44 @@ The first difference returns `reason=memory-changed`, including on the final
 allowed frame. Otherwise the reply reports `reason=limit`. Changes that
 revert within a frame are invisible. Issue `memory` again to read the result.
 As with other waits, the transcript records only the elapsed step and buttons.
+
+### Finding addresses by comparing work RAM
+
+Use `memory-search` when you know what changed in the game but don't know
+where it is stored. For example, try a movement, then compare the result
+with standing still for the same number of frames from the same checkpoint.
+
+```text
+checkpoint
+memory-search start u16
+step 20 Right
+memory-search changed
+restore
+step 20 none
+memory-search changed
+```
+
+The first filter keeps values that changed during movement. The second keeps
+those that also differ between the two routes. A counter that advanced
+equally on both routes drops out. Test the remaining addresses with more
+actions before interpreting them as coordinates.
+
+- `memory-search start [u8|u16|u32]` replaces the search with a snapshot of
+  all physical EWRAM and IWRAM. Values are unsigned, little-endian and
+  aligned to their width. The default is `u8`.
+- `memory-search changed`, `unchanged`, `increased` and `decreased` compare
+  current values against the previous sample. `memory-search equal 0x20`
+  keeps values matching a number in decimal or hexadecimal. Each filter
+  samples the remaining candidates and makes the results the new baseline.
+- `memory-search list [offset]` shows saved results without sampling again.
+  Filters and lists show up to 16 addresses in ascending order. For example,
+  `ok 40 count=1 0x02001234=17->18` shows one match with its previous and
+  current decimal values. If the reply ends in `next=16`, send
+  `memory-search list 16` for the next page.
+
+Searches stay in the current session across checkpoint restores. They leave
+emulation, polling history and recordings unchanged. Use `memory` to read a
+live value or `run-until memory-changed` to watch a discovered address.
 
 ### Recording and replaying a session
 
