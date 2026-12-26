@@ -108,8 +108,12 @@ pub fn confirm(self: *Recovery, cable: *zaza.LinkCable, peer: anytype) !void {
         }
         std.debug.print("Netplay recovered at frame {d}\n", .{end});
     }
+    self.commit(cable, end);
+}
+
+pub fn commit(self: *Recovery, cable: *zaza.LinkCable, end: u64) void {
     if (self.previous) |*previous| {
-        if (self.used != 0) std.mem.swap(LinkSlot, previous, &self.slot);
+        if (end != self.slot.frame) std.mem.swap(LinkSlot, previous, &self.slot);
     }
     self.slot.capture(cable, end);
     self.used = 0;

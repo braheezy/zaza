@@ -30,6 +30,7 @@ const capacity = zaza.LinkCable.capacity;
 const Keys = [capacity]zaza.input.LiveKeys;
 var scan_requested = false;
 var pause_requested = false;
+var reset_requested = false;
 var active_keys: ?*Keys = null;
 
 // Physical macOS key codes; all layouts can be held simultaneously.
@@ -43,6 +44,7 @@ fn keyEvent(_: *Id, selector: Ref, event: *Id) callconv(.c) void {
     const keys = active_keys orelse return;
     const code = send(event, "keyCode", u16, .{});
     if (code == 49 and selector == sel_registerName("keyDown:") and !send(event, "isARepeat", bool, .{})) pause_requested = true;
+    if (code == 96 and selector == sel_registerName("keyDown:") and !send(event, "isARepeat", bool, .{})) reset_requested = true; // F5
     if (code == 99 and selector == sel_registerName("keyDown:")) scan_requested = true; // F3
     for (keycodes, keys) |layout, *player| for (layout, 0..) |physical, i| {
         if (code == physical) {
@@ -109,6 +111,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: ca
 fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config: ?Live.Config, pad: *Pad, muted: u6) !void {
     scan_requested = false;
     pause_requested = false;
+    reset_requested = false;
     const players = link.players();
     const count = if (config != null) @as(usize, 1) else players.len;
     const rows: usize = (count + 1) / 2;
@@ -183,10 +186,15 @@ fn play(a: std.mem.Allocator, io: std.Io, link: *Link, audio: ?*Playback, config
                 pause_requested = false;
                 net.requestPause();
             }
+            if (reset_requested) {
+                reset_requested = false;
+                net.control.voteReset(io);
+            }
             const buttons = keys[0].sample() | layout.map(pad.physical().held).buttons;
             const next = try net.poll(buttons, focused, &frame, if (audio) |p| &p.buffer else null);
             redraw = next != shown;
             const state = net.status();
+            if (state.peer_left) break;
             if ((next != 0 or state.retry_seconds != 0 or state.reconnects != 0) and (last_status == null or !std.meta.eql(last_status.?, state))) {
                 var title_buf: [160]u8 = undefined;
                 send(panel, "setTitle:", void, .{string(Netplay.title(&title_buf, net.config.endpoint.host, state))});

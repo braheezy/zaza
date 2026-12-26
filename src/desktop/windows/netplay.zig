@@ -21,7 +21,13 @@ pub fn title(buf: *[160]u8, host: bool, status: Live.Control.Status) [:0]const u
     if (status.retry_seconds != 0) return std.fmt.bufPrintZ(buf, "Netplay · Reconnecting · {d}s left", .{status.retry_seconds}) catch unreachable;
     const state: []const u8 = if (status.stalled) "Stalled" else if (status.requested)
         (if (status.paused) "Resuming…" else "Pausing…")
-    else if (status.paused) "Paused · Space to resume" else "Playing";
+    else if (status.paused) switch (status.reset) {
+        .idle => "Paused · F5 reset · Space resume",
+        .waiting => "Reset requested · Space cancels",
+        .invited => "F5 to reset both · Space cancels",
+        .approved => "Resetting both games…",
+        .complete => "Reset complete · Space resume",
+    } else "Playing";
     var ms: [24]u8 = undefined;
     const latency: []const u8 = if (status.rtt_ms) |rtt|
         if (rtt == 0) "<1 ms" else std.fmt.bufPrint(&ms, "{d} ms", .{rtt}) catch unreachable

@@ -109,6 +109,7 @@ fn run(allocator: std.mem.Allocator, peer: Peer, start: u64, count: u32, delay: 
         }
         receiver.await(peer.io);
         try recovery.confirm(game.cable, peer);
+        if (session) |live| try live.resetIfApproved(peer, game);
         first = end;
     }
 }

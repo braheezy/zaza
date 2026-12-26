@@ -43,7 +43,7 @@ worker: Io.Future(void) = undefined,
 mutex: Io.Mutex = .init,
 failure: ?anyerror = null,
 active: ?Peer = null,
-stopping: std.atomic.Value(bool) = .init(false),
+
 flush_audio: bool = false,
 held: Buttons = 0,
 pending: Buttons = 0,
@@ -62,7 +62,16 @@ pub fn start(a: std.mem.Allocator, io: Io, config: Config, cable: *gba.LinkCable
 }
 
 pub fn stop(self: *Live) void {
-    self.stopping.store(true, .release);
+    // Let the scheduler send the departure in order with the input stream.
+    // Do not hold up window closure indefinitely if the peer is unreachable.
+    self.control.leaving.store(true, .release);
+    for (0..60) |_| {
+        self.mutex.lockUncancelable(self.io);
+        const playing = self.active != null;
+        self.mutex.unlock(self.io);
+        if (!playing) break;
+        self.io.sleep(.fromMilliseconds(5), .awake) catch break;
+    }
     self.mutex.lockUncancelable(self.io);
     if (self.active) |peer| peer.stream.shutdown(self.io, .both) catch {};
     self.mutex.unlock(self.io);
@@ -80,7 +89,7 @@ fn work(self: *Live) void {
 
 fn run(self: *Live) !void {
     var hash = std.crypto.hash.Blake3.init(.{});
-    hash.update("zaza desktop cable 3");
+    hash.update("zaza desktop cable 4");
     for (self.cable.players[0..2]) |player| {
         hash.update(&gba.StateCodec.cartridgeIdentity(player, player.saveMemory().kind));
     }
@@ -104,7 +113,7 @@ fn run(self: *Live) !void {
         self.active = null;
         peer.close();
         self.mutex.unlock(self.io);
-        if (self.stopping.load(.acquire)) return;
+        if (self.control.leaving.load(.acquire) or self.status().peer_left) return;
         if (result) |_| return else |err| switch (err) {
             error.NetplayDisconnected, error.NetplayTimeout => if (session.recovery == null) return err,
             else => return err,
@@ -262,6 +271,22 @@ test "desktop netplay connects two live controllers and cancels a waiting host" 
     try io.sleep(.fromMilliseconds(5300), .awake);
     try std.testing.expectEqual(stopped, try host.poll(1, true, &pixels, &audio));
     try std.testing.expectEqual(stopped, try guest.poll(2, true, &pixels, null));
+    host.control.voteReset(io);
+    for (0..200) |_| {
+        if (host.status().reset == .waiting and guest.status().reset == .invited) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.VoteTimeout;
+    try std.testing.expectEqual(stopped, try guest.poll(0, true, &pixels, null));
+    guest.control.voteReset(io);
+    for (0..300) |_| {
+        _ = try host.poll(0, true, &pixels, &audio);
+        _ = try guest.poll(0, true, &pixels, null);
+        if (host.status().reset == .complete and guest.status().reset == .complete) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.ResetTimeout;
+    try std.testing.expectEqual(stopped + 1, try host.poll(0, true, &pixels, null));
+    try std.testing.expectEqual(stopped + 1, try guest.poll(0, true, &pixels, null));
+    try std.testing.expect(host.status().paused and guest.status().paused);
     guest.requestPause();
     for (0..400) |_| {
         const h = try host.poll(1, true, &pixels, &audio);
@@ -271,7 +296,15 @@ test "desktop netplay connects two live controllers and cancels a waiting host" 
     } else return error.ResumeTimeout;
     try std.testing.expect(!host.status().paused and !guest.status().paused);
     guest.stop();
+    for (0..100) |_| {
+        if (host.status().peer_left) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    } else return error.MissedDeparture;
     host.stop();
+    try std.testing.expectEqual(0, host.status().retry_seconds);
+    try std.testing.expect(host.failure == null and guest.failure == null);
+    try std.testing.expect(left.target < gba.cycles_per_frame * 100);
+    try std.testing.expect(right.target < gba.cycles_per_frame * 100);
     try std.testing.expectEqual(@as(u16, 1), machines[0].machine.bus.pressed_buttons);
     try std.testing.expectEqual(@as(u16, 2), machines[3].machine.bus.pressed_buttons);
     const waiting = try start(a, io, config, &left, 0);

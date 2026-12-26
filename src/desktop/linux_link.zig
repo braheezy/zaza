@@ -94,6 +94,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     var focused = true;
     var paused = false;
     var space_held = false;
+    var reset_held = false;
     var pacing: Pacing = .{ .deadline = std.Io.Clock.awake.now(io).nanoseconds };
     defer if (app.outputs.audio_stats) pacing.report(players.len);
     while (true) {
@@ -104,6 +105,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             .focus_lost => {
                 focused = false;
                 space_held = false;
+                reset_held = false;
                 keys = @splat(.{});
             },
             .key_press, .key_release => |key| {
@@ -121,6 +123,12 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
                     pacing.deadline = std.Io.Clock.awake.now(io).nanoseconds;
                     continue;
                 }
+                if (key.key == .f5) {
+                    if (pressed and !reset_held) {
+                        if (network) |net| net.control.voteReset(io);
+                    }
+                    reset_held = pressed;
+                }
                 if (key.key == .space) {
                     if (pressed and !space_held) {
                         if (network) |net| net.requestPause() else paused = !paused;
@@ -137,6 +145,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
         var counting = !stopped;
         if (network) |net| {
             const state = net.status();
+            if (state.peer_left) return false;
             counting = shown > 0 and !state.paused and !state.stalled;
             var title_buf: [160]u8 = undefined;
             const label = if (shown == 0 and state.retry_seconds == 0 and state.reconnects == 0) Netplay.waiting(net.config.endpoint.host) else Netplay.title(&title_buf, net.config.endpoint.host, state);

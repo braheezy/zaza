@@ -957,6 +957,13 @@ Either player can press **Space** to pause both systems or resume play.
 The request takes effect after the configured input delay. Two simultaneous
 presses count as one request. The connection stays active while paused.
 
+To restart both GBAs, pause with **Space**. Press **F5** to request a reset.
+The other player presses **F5** to agree. Before both votes arrive, either
+player can press **Space** to cancel and resume. Once approved, the reset
+takes effect at the next state check. Wait for **Reset complete** and press
+**Space** to play. Unsaved progress is lost. In-game saves survive the reset
+but disappear when the network session ends.
+
 The title shows the player number, play status, smoothed round-trip time
 (RTT) and stall count. A gap of at least 250 ms between incoming input
 packets shows **Stalled**. The count increases when packets resume. RTT
@@ -970,8 +977,9 @@ Inputs after that point are lost. Once both titles show **Paused**, either
 player can press **Space** to resume.
 
 Close the macOS panel or press Esc on Linux to cancel setup, stop retrying
-or leave the session. The other player may still see the retry countdown.
-If either player quits or the countdown expires, start a new session.
+or leave the session. A normal departure ends play for both players without
+a retry countdown. If the connection is already broken, the departure message
+may not arrive. The other player can cancel the countdown manually.
 See [direct peer play](./netplay.md) for synchronization and recovery details.
 
 ## Local link cable

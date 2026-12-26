@@ -14,6 +14,7 @@ identity: [32]u8,
 bound_port: std.atomic.Value(u16) = .init(0),
 control: *Control,
 recovery: ?Recovery = null,
+boot: ?Recovery.LinkSlot = null,
 
 pub fn init(peer: Peer, control: *Control) !Session {
     // Each launch contributes a fresh nonce. Matching cartridges alone
@@ -31,7 +32,10 @@ pub fn init(peer: Peer, control: *Control) !Session {
 }
 
 pub fn deinit(self: *Session) void {
-    if (self.recovery) |*history| history.deinit();
+    if (self.recovery) |*history| {
+        if (self.boot) |boot| history.allocator.free(boot.players);
+        history.deinit();
+    }
 }
 
 pub fn prepare(self: *Session, allocator: std.mem.Allocator, cable: *Cable, peer: Peer) !*Recovery {
@@ -39,9 +43,37 @@ pub fn prepare(self: *Session, allocator: std.mem.Allocator, cable: *Cable, peer
         var recovery = try Recovery.init(allocator, cable, 0, peer);
         errdefer recovery.deinit();
         try recovery.retainPrevious();
+        self.boot = .{ .cable = undefined, .frame = 0, .players = try allocator.alloc(gba.Emulator.Checkpoint, 2) };
+        self.boot.?.capture(cable, 0);
         self.recovery = recovery;
     }
     return &self.recovery.?;
+}
+
+// Restore the agreed power-on state, including BIOS and device settings.
+// Preserve battery contents and the cartridge clock across the power cycle.
+fn restart(self: *Session, cable: *Cable) void {
+    const boot = &self.boot.?;
+    cable.* = boot.cable;
+    for (cable.players[0..2], boot.players) |player, *initial| {
+        const save = player.saveMemory().*;
+        const rtc = player.machine.bus.rtc;
+        player.restore(initial);
+        player.saveMemory().* = .{ .kind = save.kind, .storage = save.storage, .dirty = save.dirty };
+        player.machine.bus.rtc = rtc;
+    }
+}
+
+pub fn resetIfApproved(self: *Session, peer: Peer, game: anytype) !void {
+    if (self.control.status(peer.io).reset != .approved) return;
+    const history = &self.recovery.?;
+    self.restart(game.cable);
+    // Give the new checkpoint a distinct frame number, so a missed
+    // confirmation can still fall back to the pre-reset state.
+    try game.advance(.{ 0, 0 });
+    if (!try peer.agrees(try gba.StateCodec.linkDigest(history.allocator, game.cable))) return error.NetplayRecoveryFailed;
+    history.commit(game.cable, history.slot.frame + 1);
+    self.control.resetComplete(peer.io);
 }
 
 fn attempt(self: *Session, io: Io, endpoint: Peer.Endpoint, cable: *Cable) anyerror!Peer {
@@ -155,4 +187,31 @@ test "netplay reconnect falls back after a one-sided confirmation and rejects un
     try std.testing.expectEqualSlices(u8, &before, &try gba.StateCodec.linkDigest(a, &right));
     try std.testing.expectError(error.NoSharedCheckpoint, host.recovery.?.rewindTo(&left, 59));
     try std.testing.expectError(error.NetplayReconnectTimeout, host.reconnect(io, listen, &left, 100));
+}
+
+test "netplay reset preserves separate cartridge saves and clears volatile memory" {
+    const a = std.testing.allocator;
+    const machines = try a.alloc(gba.Emulator, 2);
+    defer a.free(machines);
+    const rom = "\xfe\xff\xff\xeaSRAM_V110";
+    for (machines) |*machine| try machine.init(rom, .{});
+    var cable = try Cable.connect(&machines[0], &machines[1]);
+    defer cable.disconnect();
+    var control: Control = .{};
+    var session: Session = .{ .identity = @splat(0), .control = &control };
+    const slots = try a.alloc(gba.Emulator.Checkpoint, 2);
+    defer a.free(slots);
+    session.boot = .{ .players = slots, .frame = 0, .cable = undefined };
+    session.boot.?.capture(&cable, 0);
+    try cable.runFrame(.{ 1, 2 });
+    for (machines, 1..) |*machine, i| {
+        machine.saveMemory().writeParallel(0, @intCast(i));
+        machine.machine.bus.ewram[42] = 123;
+    }
+    session.restart(&cable);
+    try std.testing.expectEqual(0, cable.target);
+    for (machines, 1..) |*machine, i| {
+        try std.testing.expectEqual(i, machine.saveMemory().bytes()[0]);
+        try std.testing.expectEqual(0, machine.machine.bus.ewram[42]);
+    }
 }

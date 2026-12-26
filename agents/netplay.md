@@ -23,7 +23,7 @@ Connect desktop to desktop. CLI sessions use a separate command protocol.
 ### Desktop controls and timing
 
 Both peers need the same desktop build. The desktop hello identifies
-revision 3 so earlier peers reject the session before reading input.
+revision 4 so earlier peers reject the session before reading input.
 The [control layer](../src/netplay/control.zig) extends the 10-byte input
 record with three little-endian u64 values in microseconds. Each packet
 carries its local send time, the latest received peer timestamp and the
@@ -37,6 +37,22 @@ Peers apply the request at its numbered tick. Network ticks continue while
 paused, so the watchdog still detects disconnects. Only running ticks
 advance the GBAs and enter the checkpoint input log. The peers compare
 state every 60 network ticks even if both machines are paused.
+
+### Shared reset and departure
+
+Bit 12 carries one reset vote. Both players must vote during the same pause.
+Resuming or reconnecting clears pending votes. At the next confirmed state
+check after approval, both peers restore the local startup checkpoint,
+preserve each cartridge’s battery contents and clock, and advance a neutral
+frame. That frame has a distinct checkpoint number so a lost confirmation
+can fall back to the pre-reset state. Peers verify the new digest before
+committing the checkpoint and remain paused.
+
+Bit 13 signals an intentional departure. The receiver recognizes it as soon
+as the packet arrives, even if earlier inputs are still queued. The sender
+allows about 300 ms for the worker to finish before shutting down the socket.
+A peer that receives the departure exits directly. A broken connection
+without a departure packet still triggers recovery.
 
 ### Desktop reconnection
 
@@ -62,7 +78,8 @@ paused. Either player can resume. Closing a window loses the in-memory session.
 
 Run `zig build test -Dtest-filter=netplay` to cover a forced TCP drop, paused
 restoration, resuming across another state check, a missed confirmation,
-an unrelated session and retry expiry.
+an unrelated session, retry expiry, shared reset, battery preservation and
+intentional departure.
 
 ## Headless sessions
 
@@ -158,11 +175,8 @@ Initial connection, hello and manual steps can still wait indefinitely.
 
 1. Measure actual input stalls and jitter across LAN and VPN connections
    to tune the initial three-frame default.
-2. Distinguish intentional departure from a transient network outage so the
-   other player can leave immediately.
-3. Coordinate reset. Keep saves isolated until ownership and
-   commit rules are defined.
-4. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
+2. Define ownership and commit rules before allowing netplay to persist saves.
+3. Evaluate authenticated encrypted Internet sessions and IPv6 separately.
    Manual addresses need a reachable host. Automatic NAT traversal can use
    discovery and rendezvous services. Networks that prevent direct connections
    need a relay or user-provided tunnel. Keep direct LAN play independent.
