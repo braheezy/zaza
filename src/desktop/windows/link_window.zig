@@ -91,7 +91,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, profile: []const u8, options: ca
     for (paths[0..count], 0..) |path, i| {
         if (path) |file| roms[i] = try cartridge.loadRom(io, a, file);
     }
-    var link = try Link.open(a, io, profile, options, &@import("../preferences.zig").user, roms[0..count]);
+    var link = try Link.open(a, io, profile, options, &@import("../preferences.zig").user, roms[0..count], setup.connection);
     var audio: Playback = undefined;
     const live = if (audio.init(gpa, audio_settings)) |_| true else |_| false;
     defer if (live) audio.deinit();
@@ -110,7 +110,7 @@ fn play(io: std.Io, link: *Link, audio: ?*Playback) !void {
     defer panel.release();
     @import("../player_windows.zig").setFullScreenRole(panel, .auxiliary);
     send(panel, "setReleasedWhenClosed:", void, .{false});
-    send(panel, "setTitle:", void, .{string("Local Link Cable")});
+    send(panel, "setTitle:", void, .{string(if (link.cable.wireless != null) "Local Wireless Adapter" else "Local Link Cable")});
     const content = send(send(try inputView(), "alloc", *Id, .{}), "initWithFrame:", *Id, .{rect});
     defer content.release();
     send(panel, "setContentView:", void, .{content});

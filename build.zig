@@ -332,6 +332,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     const checkpoint = b.option([]const u8, "checkpoint-rom", "Additional cartridge for the frame-360 checkpoint test");
     const options = b.addOptions();
     options.addOption(bool, "external_checkpoint", checkpoint != null);
+    options.addOption(?[]const u8, "wireless_rom", b.option([]const u8, "wireless-rom", "Ice Climber (USA, Europe) ROM for the wireless multiplayer test"));
     module.addOptions("test_options", options);
     module.addOptions("build_info", build_info);
     if (checkpoint) |path| module.addAnonymousImport("checkpoint_rom", .{ .root_source_file = b.path(path) });

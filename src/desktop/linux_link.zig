@@ -8,7 +8,7 @@ const Web = @import("windows/web_dialog.zig");
 const gtk = @import("windows/gtk.zig");
 const Key = @import("desktop_config.zig").Key;
 const capacity = gba.LinkCable.capacity;
-const Setup = struct { count: usize, mode: enum { same, choose, single } };
+const Setup = struct { count: usize, connection: Link.Connection, mode: enum { same, choose, single } };
 
 const Keys = [capacity]gba.input.LiveKeys;
 // Each row follows input.Button order.
@@ -33,7 +33,7 @@ pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach
     defer arena.deinit();
     const a = arena.allocator();
     const io = core.io;
-    const reply = try Web.run(a, "Local Link Cable", .{ .width = 540, .height = 460 }, @embedFile("windows/linux_link.html"), "link:") orelse return false;
+    const reply = try Web.run(a, "Local Multiplayer", .{ .width = 540, .height = 506 }, @embedFile("windows/linux_link.html"), "link:") orelse return false;
     const setup = try std.json.parseFromSliceLeaky(Setup, a, reply, .{});
     if (setup.count < 2 or setup.count > capacity) return error.InvalidPlayerCount;
     var roms: [capacity]?[]const u8 = @splat(null);
@@ -51,7 +51,7 @@ pub fn run(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach
     }
     const frames = try a.alloc(gba.video.Frame, setup.count);
     try app.session.flush(io);
-    var link = try Link.open(a, io, app.capture.root, app.options, &@import("preferences.zig").user, roms[0..setup.count]);
+    var link = try Link.open(a, io, app.capture.root, app.options, &@import("preferences.zig").user, roms[0..setup.count], setup.connection);
     const result = play(app, core, cm, window, &link, frames);
     try link.close();
     return result;
@@ -63,7 +63,8 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
     const host = players[0];
     const Players = @import("linux_players.zig");
     var title: [64]u8 = undefined;
-    Players.publish(try std.fmt.bufPrint(&title, "Link Cable · {d} players", .{players.len}));
+    const connection: []const u8 = if (link.cable.wireless != null) "Wireless Adapter" else "Link Cable";
+    Players.publish(try std.fmt.bufPrint(&title, "{s} · {d} players", .{ connection, players.len }));
     defer Players.publish(app.title);
     app.session.machine.setAudioCapture(null);
     defer {
@@ -114,7 +115,7 @@ fn play(app: anytype, core: *mach.Core, cm: mach.Mod(mach.Core), window: mach.Ob
             else => {},
         };
         const stopped = paused or (!focused and app.pause_unfocused);
-        try core.fmtTitle(window, "Zaza · Link Cable · {d} players · {s}", .{ players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
+        try core.fmtTitle(window, "Zaza · {s} · {d} players · {s}", .{ connection, players.len, if (stopped) @as([]const u8, "Paused") else "Esc to return" });
         if (app.outputs.enabled and app.outputs.changed.load(.acquire)) {
             host.setAudioCapture(null);
             app.audio = app.outputs.sync(app.mix) catch |err| blk: {

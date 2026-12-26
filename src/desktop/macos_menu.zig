@@ -196,7 +196,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const auto_resume_item = addCommand(file_menu, target, action, .toggle_auto_resume, "Resume on Launch", "");
     send(auto_resume_item, "setState:", void, .{@as(isize, @intFromBool(resumeOnLaunch()))});
     separator(file_menu);
-    _ = addCommand(file_menu, target, action, .link_session, "New Link Cable Session…", "");
+    _ = addCommand(file_menu, target, action, .link_session, "New Local Multiplayer Session…", "");
     const backup_menu = addSubmenu(file_menu, "Backup");
     _ = addCommand(backup_menu, target, action, .export_backup, "Export Backup…", "");
     _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
@@ -762,14 +762,16 @@ pub fn chooseReplayExport(a: std.mem.Allocator, game: []const u8) !?ReplayExport
     return .{ .path = try a.dupe(u8, std.mem.span(url.fileSystemRepresentation())), .display = send(checkbox, "state", isize, .{}) == 1 };
 }
 
-pub fn chooseLinkSession() ?struct { count: usize, single_pak: bool } {
+pub fn chooseLinkSession() ?struct { count: usize, single_pak: bool, connection: @import("link_session.zig").Connection } {
     const alert = send(class("NSAlert"), "new", *Id, .{});
     defer alert.release();
     send(alert, "setMessageText:", void, .{string("How many players?")});
-    send(alert, "setInformativeText:", void, .{string("Choose a ROM for each player, or use one cartridge for a game with Single-Pak multiplayer.")});
-    const single = send(class("NSButton"), "checkboxWithTitle:target:action:", *Id, .{ string("Single-Pak · download from Player 1"), @as(?*Id, null), @as(?Selector, null) });
-    send(single, "sizeToFit", void, .{});
-    send(alert, "setAccessoryView:", void, .{single});
+    send(alert, "setInformativeText:", void, .{string("Choose a connection, then select a ROM for each player. Single-Pak uses only Player 1’s cartridge.")});
+    const picker = send(send(class("NSPopUpButton"), "alloc", *Id, .{}), "initWithFrame:pullsDown:", *Id, .{ PercentControl.frame(0, 0, 300, 28), false });
+    defer picker.release();
+    inline for (.{ "Link Cable · Multi-Pak", "Link Cable · Single-Pak", "Wireless Adapter · Experimental" }) |title|
+        send(picker, "addItemWithTitle:", void, .{string(title)});
+    send(alert, "setAccessoryView:", void, .{picker});
     inline for (.{ "2 Players", "3 Players", "4 Players", "Cancel" }) |title|
         _ = send(alert, "addButtonWithTitle:", *Id, .{string(title)});
     const count: usize = switch (send(alert, "runModal", isize, .{})) {
@@ -778,7 +780,8 @@ pub fn chooseLinkSession() ?struct { count: usize, single_pak: bool } {
         1002 => 4,
         else => return null,
     };
-    return .{ .count = count, .single_pak = send(single, "state", isize, .{}) == 1 };
+    const mode = send(picker, "indexOfSelectedItem", isize, .{});
+    return .{ .count = count, .single_pak = mode == 1, .connection = if (mode == 2) .wireless else .cable };
 }
 
 const Gate = @import("libzaza").BattleChipGate;

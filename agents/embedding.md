@@ -288,3 +288,7 @@ stepping while connected. A single-machine checkpoint omits the paired
 timeline and in-flight transmission.
 
 For Single-Pak play, initialize only the host with a cartridge. Call `guest.initMultibootGuest(bios)` on each other instance before connecting the players. The guest starts at the BIOS reset vector and receives its program over the cable. Pass `gba.bundled_bios` to use emibios.
+
+### Wireless Adapter
+
+For local wireless multiplayer, initialize two to four emulators with cartridges and call `var session = try gba.LinkCable.connectWireless(players);`. Any player can host. Use `try session.runPlayersFrame(buttons);` and `defer session.disconnect();` as for cable sessions. Keep the session together with its emulators. It stores the adapters, room membership and pending packets. Wireless Single-Pak downloads are unsupported.

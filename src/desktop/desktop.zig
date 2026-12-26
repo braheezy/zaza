@@ -1141,7 +1141,7 @@ const App = struct {
                 Players.launchWindow(app.core.io, app.core.allocator, path) catch |err| Menu.showError("Couldn’t open replay", path, err);
             },
             .export_backup, .restore_backup => app.manageBackup(action == .restore_backup) catch |err| Menu.showError("Couldn’t complete backup", "Zaza Backup", err),
-            .link_session => app.linkSession() catch |err| Menu.showError("Link cable session", "Local multiplayer", err),
+            .link_session => app.linkSession() catch |err| Menu.showError("Local multiplayer session", "Local multiplayer", err),
             .preview_volume => {
                 const audio = app.audio orelse return;
                 const volume: u8 = @intCast(slot);

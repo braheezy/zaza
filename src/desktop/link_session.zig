@@ -1,4 +1,4 @@
-//! One local cable with independent battery slots for each station.
+//! Local cable or wireless session with independent battery slots for each station.
 //! The caller keeps the arena and cartridge images alive until close.
 const std = @import("std");
 const zaza = @import("libzaza");
@@ -18,9 +18,14 @@ hashes: [capacity][40]u8 = undefined,
 games: usize = 0,
 next_flush: i96 = 0,
 
-pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cartridge.Options, prefs: *const Prefs, roms: []const ?[]const u8) !Link {
+pub const Connection = enum { cable, wireless };
+
+pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cartridge.Options, prefs: *const Prefs, roms: []const ?[]const u8, connection: Connection) !Link {
     const count = roms.len;
     if (count < 2 or count > capacity or roms[0] == null) return error.InvalidLinkSession;
+    if (connection == .wireless) for (roms) |rom| {
+        if (rom == null) return error.InvalidLinkSession;
+    };
     const directory = try std.fs.path.join(a, &.{ profile, if (@import("builtin").os.tag == .linux) "saves" else "Saves" });
     var slots: [capacity]*zaza.Emulator = undefined;
     const stations = slots[0..count];
@@ -53,7 +58,10 @@ pub fn open(a: std.mem.Allocator, io: std.Io, profile: []const u8, options: cart
             } else |err| if (err != error.FileNotFound) return err;
         }
     }
-    self.cable = try zaza.LinkCable.connectPlayers(stations);
+    self.cable = switch (connection) {
+        .cable => try zaza.LinkCable.connectPlayers(stations),
+        .wireless => try zaza.LinkCable.connectWireless(stations),
+    };
     if (prefs.trackPlaytime()) for (stations) |player| {
         if (player.machine.bus.rom.len == 0) continue;
         var hash: [40]u8 = undefined;
@@ -102,7 +110,7 @@ pub fn close(self: *Link) !void {
     if (save_error) |err| return err;
 }
 
-test "link cable isolates four battery slots and boots Single-Pak guests without saves" {
+test "link sessions share player slots across cable and wireless and isolate Single-Pak saves" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -113,14 +121,16 @@ test "link cable isolates four battery slots and boots Single-Pak guests without
     const prefs: Prefs = .{ .io = io, .allocator = a, .path = "" };
     const rom = "\xfe\xff\xff\xeaSRAM_V110";
     const roms = [_]?[]const u8{rom} ** capacity;
-    var first = try Link.open(a, io, root, .{}, &prefs, &roms);
+    var first = try Link.open(a, io, root, .{}, &prefs, &roms, .cable);
     try std.testing.expectEqual(1, first.games);
     for (first.players(), 1..) |player, i| player.saveMemory().writeParallel(0, @intCast(i));
     try first.close();
-    var resumed = try Link.open(a, io, root, .{}, &prefs, &roms);
+    try std.testing.expectError(error.InvalidLinkSession, Link.open(a, io, root, .{}, &prefs, &.{ rom, null }, .wireless));
+    var resumed = try Link.open(a, io, root, .{}, &prefs, &roms, .wireless);
+    try std.testing.expect(resumed.cable.wireless != null);
     for (resumed.players(), 1..) |player, i| try std.testing.expectEqual(i, player.saveMemory().bytes()[0]);
     try resumed.close();
-    var single = try Link.open(a, io, root, .{}, &prefs, &.{ rom, null, null });
+    var single = try Link.open(a, io, root, .{}, &prefs, &.{ rom, null, null }, .cable);
     try std.testing.expectEqual(1, single.games);
     try std.testing.expectEqual(1, single.players()[0].saveMemory().bytes()[0]);
     for (single.players()[1..], 1..) |guest, i| {
