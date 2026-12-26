@@ -1017,7 +1017,7 @@ pub fn achievementLogin() !?@import("windows/achievements.zig").Credentials {
     const alert = send(class("NSAlert"), "new", *Id, .{});
     defer alert.release();
     send(alert, "setMessageText:", void, .{string("RetroAchievements")});
-    send(alert, "setInformativeText:", void, .{string("Sign in for this game in softcore mode. Zaza sends the ROM hash, activity and unlocks to RetroAchievements.")});
+    send(alert, "setInformativeText:", void, .{string("Zaza saves a login token in Keychain for automatic softcore sign-in. RetroAchievements receives the ROM hash, activity and unlocks.")});
     const view = send(send(class("NSView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{PercentControl.frame(0, 0, 300, 64)});
     defer view.release();
     const user = send(send(class("NSTextField"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{PercentControl.frame(0, 34, 300, 26)});

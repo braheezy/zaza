@@ -136,12 +136,20 @@ pub const Achievement = struct {
         }
     }
 
-    pub fn draw(self: Achievement, pixels: *[video.height][video.width][4]u8) void {
+    pub fn draw(self: Achievement, pixels: *[video.height][video.width][4]u8, speed: bool, state: bool, fps: bool, capture: Capture) void {
         const title = std.mem.sliceTo(&self.title, 0);
         const detail = std.mem.sliceTo(&self.detail, 0);
-        const left = (video.width - (20 + 4 * @max(title.len, detail.len))) / 2;
-        const right = video.width - left;
-        const top = video.height - 35;
+        const left = 2;
+        const right = left + 20 + 4 * @max(title.len, detail.len);
+        var top: usize = if (speed) 11 else 2;
+        if (state) top += 11;
+        // Long titles can reach the counters in the opposite corner.
+        if (right > video.width - 64) {
+            var below: usize = if (fps) 11 else 2;
+            if (capture.input != .idle) below += 9;
+            if (capture.video != .idle) below += 9;
+            top = @max(top, below);
+        }
         const bg = [4]u8{ 28, 24, 42, 255 };
         const gold = [4]u8{ 255, 209, 104, 255 };
         const accent = if (self.kind == .unlock) gold else [4]u8{ 125, 235, 213, 255 };

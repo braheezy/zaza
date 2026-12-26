@@ -29,7 +29,11 @@ pub fn prompt() !?Credentials {
 }
 
 pub fn signIn(session: *Session, io: std.Io, credentials: Credentials) !void {
-    if (session.achievements == null) session.achievements = try Client.login(session.gpa, io, session.machine, credentials.user, credentials.password);
+    if (session.needsLogin()) {
+        const client = try Client.login(session.gpa, io, session.machine, credentials.user, credentials.password);
+        session.disconnect();
+        session.achievements = client;
+    }
 }
 
 fn linuxLogin() !?Credentials {
@@ -47,7 +51,7 @@ fn linuxLogin() !?Credentials {
     host.load(
         \\<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">
         \\<style>body{font:14px system-ui;margin:22px}input{display:block;width:100%;margin:4px 0 12px}input,button{font:inherit}</style>
-        \\<p>Sign in for this game in softcore mode. Zaza sends the ROM hash, activity and unlocks to RetroAchievements.</p>
+        \\<p>Zaza saves a login token in your keyring for automatic softcore sign-in. RetroAchievements receives the ROM hash, activity and unlocks.</p>
         \\<form autocomplete=off><label>Username<input id=user autofocus required></label>
         \\<label>Password<input type=password id=password required></label><button>Sign in</button></form>
     , null);
@@ -88,7 +92,7 @@ pub const Panel = struct {
         switch (self.native.command()) {
             .close => return self.close(),
             .out => {
-                self.close();
+                self.native.eval("document.title='ra:ready'");
                 session.signOut();
                 return;
             },

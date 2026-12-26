@@ -1547,7 +1547,7 @@ const App = struct {
             app.game_mutex.lockUncancelable(io);
             defer app.game_mutex.unlock(io);
             const game = app.game orelse return;
-            break :blk game.session.achievements != null;
+            break :blk !game.session.needsLogin();
         };
         if (!signed_in) {
             const credentials = try dialog.prompt() orelse return;
@@ -1842,7 +1842,7 @@ const App = struct {
         app.flushPlaytimeLocked();
         if (app.game) |*current| {
             // Restart replaces the cartridge arena, even for an identical ROM.
-            if (std.mem.eql(u8, &current.session.rom_hash, &next.session.rom_hash)) {
+            if (!current.session.signing_out and std.mem.eql(u8, &current.session.rom_hash, &next.session.rom_hash)) {
                 if (current.session.achievements) |client| {
                     current.session.achievements = null;
                     client.clearRewind();
@@ -2000,7 +2000,7 @@ const App = struct {
             app.game_mutex.lockUncancelable(core.io);
             defer app.game_mutex.unlock(core.io);
             if (app.game) |*game| {
-                if (game.session.achievements) |client| client.poll();
+                game.session.pollAchievements(core.io);
             }
             if (app.bindings_changed) {
                 app.keys = .{};
@@ -2671,7 +2671,7 @@ const Renderer = struct {
         if (state_notice) |notice| notice.draw(&pixels, if (speed != null) 11 else 2);
         if (meters) |levels| levels.draw(&pixels);
         capture.draw(&pixels, show_fps);
-        if (achievement) |popup| popup.draw(&pixels);
+        if (achievement) |popup| popup.draw(&pixels, speed != null, state_notice != null, show_fps, capture);
         if (enhanced) |samples| return self.affine_texture.?.upload(queue, pixels_rgb, samples, &pixels);
         try queue.writeTexture(&.{ .texture = self.texture }, std.mem.asBytes(&pixels).ptr, @sizeOf(@TypeOf(pixels)), &.{
             .bytes_per_row = video.width * 4,

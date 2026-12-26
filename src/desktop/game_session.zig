@@ -13,7 +13,12 @@ const Input = @import("gameplay_input.zig");
 const Named = @import("../state/named_states.zig");
 
 const History = @import("../state/rewind.zig");
-achievements: ?*@import("achievements.zig") = null,
+const Achievements = @import("achievements.zig");
+const Keychain = @import("achievement_keychain.zig");
+achievements: ?*Achievements = null,
+keychain_job: ?*Keychain = null,
+keychain_backend: ?Keychain.Backend = null,
+signing_out: bool = false,
 history: History,
 next_rewind_ns: ?i96 = null,
 speed: @import("desktop_config.zig").Speed = .normal,
@@ -71,7 +76,12 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
 }
 
 pub fn deinit(self: *Session, io: std.Io) void {
-    self.signOut();
+    self.finishKeychain(io, true);
+    if (self.keychain_backend != null and self.achievements != null and self.achievements.?.keychain_action != null) {
+        self.syncAccount(io, self.keychain_backend.?);
+        self.finishKeychain(io, true);
+    }
+    self.disconnect();
     if (self.save) |file| file.close(io);
     if (self.run_ahead) |scratch| self.gpa.destroy(scratch);
     self.cheats.deinit();
@@ -218,9 +228,91 @@ pub fn advanceRewind(self: *Session, now_ns: i96) bool {
     return moved;
 }
 
+/// Only the desktop gameplay loops call this. Replay and headless sessions
+/// never read credentials or start network requests.
+pub fn pollAchievements(self: *Session, io: std.Io) void {
+    if (self.achievements) |client| {
+        if (!self.signing_out and !client.login_failed) client.poll();
+    }
+    self.syncAccount(io, Keychain.system);
+}
+
+fn syncAccount(self: *Session, io: std.Io, backend: Keychain.Backend) void {
+    if (self.keychain_job) |job| {
+        if (!job.done.load(.acquire)) return;
+        self.finishKeychain(io, false);
+    }
+    if (self.keychain_backend == null) {
+        self.keychain_backend = backend;
+        if (self.achievements == null) {
+            self.keychain_job = Keychain.start(io, backend, .read, null) catch null;
+            return;
+        }
+    }
+    const client = self.achievements orelse return;
+    const op = client.keychain_action orelse return;
+    client.keychain_action = null;
+    self.keychain_job = Keychain.start(io, backend, op, if (op == .save) client.credentials() else null) catch {
+        self.keychainError(op);
+        return;
+    };
+}
+
+fn keychainError(self: *Session, op: Keychain.Operation) void {
+    const client = self.achievements orelse return;
+    client.keychain_warning = switch (op) {
+        .read => return,
+        .save => "Couldn’t save the login in your keychain. You’re signed in for this game only.",
+        .remove => "Couldn’t remove the saved login. Unlock your keychain and try signing out again.",
+    };
+    if (op == .remove and self.signing_out) {
+        // Stay offline if the OS denied deletion, even if a login request
+        // was still in flight. The menu can accept a fresh sign-in.
+        client.login_failed = true;
+        client.status = "Tracking stopped.";
+    }
+    if (op == .remove) self.signing_out = false;
+}
+
+fn finishKeychain(self: *Session, io: std.Io, closing: bool) void {
+    const job = self.keychain_job orelse return;
+    defer job.deinit();
+    self.keychain_job = null;
+    job.wait() catch {
+        self.keychainError(job.op);
+        return;
+    };
+    switch (job.op) {
+        .read => {
+            // A manual sign-in always wins a race with the background lookup.
+            if (closing or self.achievements != null) return;
+            const login = job.credentials() orelse return;
+            self.achievements = Achievements.loginToken(self.gpa, io, self.machine, login) catch null;
+        },
+        .save => {},
+        .remove => if (self.signing_out) self.disconnect(),
+    }
+}
+
+pub fn needsLogin(self: *Session) bool {
+    return if (self.achievements) |client| client.login_failed and !self.signing_out else true;
+}
+
 pub fn signOut(self: *Session) void {
+    const client = self.achievements orelse return;
+    if (self.signing_out) return;
+    client.overlay_enabled = false;
+    client.ready = false;
+    client.status = "Signing out…";
+    client.keychain_warning = null;
+    self.signing_out = true;
+    client.keychain_action = .remove;
+}
+
+pub fn disconnect(self: *Session) void {
     if (self.achievements) |client| client.destroy();
     self.achievements = null;
+    self.signing_out = false;
 }
 
 pub fn finishRewind(self: *Session) void {
@@ -521,14 +613,19 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try std.testing.expectEqual(.unlock, popup.kind);
     try std.testing.expectEqualStrings("A < B", std.mem.sliceTo(&popup.title, 0));
     var pixels: [160][240][4]u8 = @splat(@splat(@splat(0)));
-    popup.draw(&pixels);
-    try std.testing.expectEqual(@as(u8, 255), pixels[125][120][3]);
+    popup.draw(&pixels, false, false, false, .{});
+    try std.testing.expectEqual(@as(u8, 255), pixels[2][4][3]);
+    try std.testing.expectEqual(@as(u8, 0), pixels[125][120][3]);
+    pixels = @splat(@splat(@splat(0)));
+    popup.draw(&pixels, true, true, false, .{});
+    try std.testing.expectEqual(@as(u8, 0), pixels[19][4][3]);
+    try std.testing.expectEqual(@as(u8, 255), pixels[22][4][3]);
     try std.testing.expect(client.overlay(now + 6 * std.time.ns_per_s) == null);
     html.writer.end = 0;
     try client.markup(&html.writer);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-state='earned'") != null);
-    session.signOut();
+    session.disconnect();
     try session.runFrame(0, false);
 }
 
@@ -548,7 +645,7 @@ test "RetroAchievements desktop session failed sign-in, unsupported cartridge an
     );
     try std.testing.expect(!session.achievements.?.ready);
     try session.runFrame(0, false);
-    session.signOut();
+    session.disconnect();
     const client = try RA.login(session.gpa, io, session.machine, "User", "test");
     session.achievements = client;
     try client.mock("r=login2",
@@ -559,8 +656,122 @@ test "RetroAchievements desktop session failed sign-in, unsupported cartridge an
     );
     try std.testing.expect(!client.ready);
     try session.runFrame(0, false);
-    session.signOut();
+    session.disconnect();
     session.achievements = try RA.login(session.gpa, io, session.machine, "User", "cancel");
-    session.signOut();
+    session.disconnect();
     try session.runFrame(0, false);
+}
+
+test "RetroAchievements desktop session remembers the server token, restores and signs out" {
+    const Vault = struct {
+        var value: [256]u8 = undefined;
+        var len: usize = 0;
+        fn perform(job: *Keychain) !void {
+            switch (job.op) {
+                .read => if (len > 0) try job.copy(value[0..len]),
+                .save => {
+                    len = job.data.?.len;
+                    @memcpy(value[0..len], job.data.?);
+                },
+                .remove => len = 0,
+            }
+        }
+        fn restore(session: *Session) void {
+            session.keychain_backend = null;
+            session.syncAccount(std.testing.io, perform);
+            session.finishKeychain(std.testing.io, false);
+        }
+    };
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const success =
+        \\{"Success":true,"User":"Player","Token":"ServerToken","Score":0,"Messages":0}
+    ;
+    {
+        const game = try testSession(a, root);
+        defer game.deinit(io);
+        Vault.restore(game);
+        try std.testing.expect(game.needsLogin());
+        game.achievements = try Achievements.login(game.gpa, io, game.machine, "player", "Secret");
+        try game.achievements.?.mock("r=login2&u=player&p=Secret", success);
+        game.syncAccount(io, Vault.perform);
+        // Closing the game joins the pending write without deleting the login.
+    }
+    try std.testing.expectEqualStrings("Player\nServerToken", Vault.value[0..Vault.len]);
+    const game = try testSession(a, root);
+    defer game.deinit(io);
+    Vault.restore(game);
+    try std.testing.expect(!game.needsLogin());
+    try game.achievements.?.mock("r=login2&u=Player&t=ServerToken", success);
+    try std.testing.expect(game.achievements.?.keychain_action == null);
+    game.signOut();
+    game.syncAccount(io, Vault.perform);
+    game.finishKeychain(io, false);
+    try std.testing.expect(game.achievements == null);
+    try std.testing.expectEqual(0, Vault.len);
+    Vault.restore(game);
+    try std.testing.expect(game.needsLogin());
+}
+
+test "RetroAchievements rejects expired tokens but retains the login after a server failure" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const game = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer game.deinit(io);
+    for ([_][]const u8{
+        \\{"Success":false,"Error":"Temporarily unavailable","Status":503}
+        ,
+        \\{"Success":false,"Error":"Expired","Status":401,"Code":"expired_token"}
+        ,
+    }, 0..) |response, i| {
+        const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "Token" });
+        game.achievements = client;
+        try client.mock("r=login2&u=User&t=Token", response);
+        try std.testing.expect(game.needsLogin());
+        try std.testing.expectEqual(@as(?Keychain.Operation, if (i == 0) null else .remove), client.keychain_action);
+        game.disconnect();
+    }
+}
+
+test "RetroAchievements desktop session handles an unavailable keychain without storing a password" {
+    const Denied = struct {
+        fn perform(_: *Keychain) !void {
+            return error.AccessDenied;
+        }
+    };
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const game = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer game.deinit(io);
+    game.syncAccount(io, Denied.perform);
+    game.finishKeychain(io, false);
+    try std.testing.expect(game.needsLogin());
+    const client = try Achievements.login(game.gpa, io, game.machine, "User", "Test");
+    game.achievements = client;
+    try client.mock("r=login2",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    game.syncAccount(io, Denied.perform);
+    game.finishKeychain(io, false);
+    try std.testing.expect(client.keychain_warning != null);
+    try std.testing.expect(!game.needsLogin());
+    try game.runFrame(0, false);
+    game.signOut();
+    game.syncAccount(io, Denied.perform);
+    game.finishKeychain(io, false);
+    try std.testing.expect(game.needsLogin());
+    try std.testing.expect(!client.ready);
 }

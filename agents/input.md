@@ -7,19 +7,30 @@ With a game open, choose **Emulation → RetroAchievements…** on macOS or
 username and password. A resizable window opens and updates during play.
 Click the player to keep playing with the list visible. Search titles and
 descriptions, or choose **Locked** or **Earned** to narrow the list. Close
-the window to hide it and reopen it from the same menu. **Sign out** stops
-tracking for the game.
+the window to hide it and reopen it from the same menu.
+
+After a successful sign-in, Zaza stores your username and the login token
+issued by RetroAchievements in macOS Keychain or Linux Secret Service.
+Zaza never saves your password. Opening another game automatically signs
+you in and starts tracking, even with the achievement window closed.
+**Sign out** stops tracking in this player and removes the saved login.
+If the token expires, open RetroAchievements again to sign in.
+
+Linux needs `libsecret-1.so.0` and a running Secret Service provider for
+automatic sign-in. If the credential store is unavailable, you can still
+sign in for the current game. Zaza keeps credentials out of settings,
+backups and recordings.
 
 The **In-game overlay** shows active challenges, measured progress and
-unlocks over the game. Turn it off in the achievement window to hide notices
+unlocks in the upper-left corner, below any speed or save-state notices.
+Turn it off in the achievement window to hide notices
 without stopping tracking. The overlay stays out of video recordings.
 
-Sign-in is optional and applies to the current game. Zaza sends credentials
+Sign-in is optional. While signed in, Zaza sends credentials
 over HTTPS, identifies the loaded ROM by its MD5 hash and sends activity and
 unlocks through rcheevos. Patches change the hash. If the game is unrecognized,
-check that the ROM revision matches a supported version. Zaza keeps credentials
-in memory and writes neither the password nor the login token to settings.
-Closing the game ends the session. Keep it open while unlocks are pending so
+check that the ROM revision matches a supported version.
+Keep the game open while unlocks are pending so
 rcheevos can retry. Offline play continues if the service is unavailable.
 
 Tracking uses softcore mode. Hardcore and leaderboard submissions are disabled.

@@ -4,6 +4,7 @@ const std = @import("std");
 const gba = @import("libzaza");
 const c = @import("rcheevos");
 const Client = @This();
+const Keychain = @import("achievement_keychain.zig");
 const Notice = @import("fps.zig").Achievement;
 const Handle = ?*c.rc_client_t;
 const escaped = @import("../library/library_page.zig").escaped;
@@ -16,6 +17,10 @@ worker: ?std.Io.Future(void) = null,
 deadline: i96 = 0,
 status: []const u8 = "Signing in…",
 ready: bool = false,
+login_failed: bool = false,
+keychain_action: ?Keychain.Operation = null,
+keychain_warning: ?[]const u8 = null,
+saved_token_hash: ?[32]u8 = null,
 overlay_enabled: bool = true,
 banner: ?Notice = null,
 unlocks: [8]Notice = undefined,
@@ -30,6 +35,31 @@ next_save: usize = 0,
 const Snapshot = struct { key: [32]u8, progress: []u8 };
 
 pub fn login(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, user: [:0]const u8, password: [:0]const u8) !*Client {
+    const self = try create(a, io, machine);
+    _ = c.rc_client_begin_login_with_password(self.handle, user, password, loggedIn, null);
+    return self;
+}
+
+pub fn loginToken(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, saved: Keychain.Login) !*Client {
+    const self = try create(a, io, machine);
+    self.saved_token_hash = tokenHash(saved.token);
+    _ = c.rc_client_begin_login_with_token(self.handle, saved.username, saved.token, loggedIn, null);
+    return self;
+}
+
+fn tokenHash(token: []const u8) [32]u8 {
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.Blake3.hash(token, &hash, .{});
+    return hash;
+}
+
+pub fn credentials(self: *Client) ?Keychain.Login {
+    const user = c.rc_client_get_user_info(self.handle);
+    if (user == null or user.*.token == null or user.*.username == null) return null;
+    return .{ .username = std.mem.span(user.*.username), .token = std.mem.span(user.*.token) };
+}
+
+fn create(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator) !*Client {
     const self = try a.create(Client);
     errdefer a.destroy(self);
     self.* = .{
@@ -41,7 +71,6 @@ pub fn login(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, user: [:0
     c.rc_client_set_hardcore_enabled(self.handle, 0);
     c.rc_client_set_event_handler(self.handle, event);
     self.setStatus(self.status);
-    _ = c.rc_client_begin_login_with_password(self.handle, user, password, loggedIn, null);
     return self;
 }
 
@@ -58,7 +87,7 @@ pub fn destroy(self: *Client) void {
     self.queue.deinit(a);
     // v12.5 can dispatch a pending mastery event on unload after clearing
     // client->game. Flush it while the game is still attached.
-    self.reset();
+    if (c.rc_client_is_game_loaded(self.handle) != 0) c.rc_client_reset(self.handle);
     c.rc_client_destroy(self.handle);
     self.challenges.deinit(a);
     self.clearRewind();
@@ -74,8 +103,20 @@ fn from(handle: Handle) *Client {
 fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
     const self = from(handle);
     if (result != c.RC_OK) {
-        self.setStatus(if (result == c.RC_INVALID_CREDENTIALS) "Check your username and password." else "Sign-in failed. Check your connection and try again.");
+        self.login_failed = true;
+        if (self.saved_token_hash != null and (result == c.RC_EXPIRED_TOKEN or result == c.RC_INVALID_CREDENTIALS)) {
+            self.keychain_action = .remove;
+            self.setStatus("Login expired. Sign in again.");
+        } else {
+            self.setStatus(if (result == c.RC_INVALID_CREDENTIALS) "Check your username and password." else "Sign-in failed. Check your connection.");
+        }
         return;
+    }
+    // An unchanged token needs no rewrite. This also avoids undoing sign-out
+    // from a second player window when a delayed login completes.
+    if (self.credentials()) |value| {
+        if (self.saved_token_hash == null or !std.mem.eql(u8, &self.saved_token_hash.?, &tokenHash(value.token)))
+            self.keychain_action = .save;
     }
     self.setStatus("Looking up game…");
     var digest: [16]u8 = undefined;
@@ -388,6 +429,11 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     const user = c.rc_client_get_user_info(self.handle);
     if (user != null) try escaped(w, std.mem.span(user.*.username)) else try w.writeAll("RetroAchievements");
     try w.writeAll(" · Softcore</div>");
+    if (self.keychain_warning) |message| {
+        try w.writeAll("<p role=alert>");
+        try escaped(w, message);
+        try w.writeAll("</p>");
+    }
     if (!self.ready or !std.mem.eql(u8, self.status, "Tracking achievements")) {
         try w.writeAll("<p role=status>");
         try escaped(w, self.status);

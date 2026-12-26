@@ -314,6 +314,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     patchMach(b, dep, mach, &.{ "Core.zig", "sysgpu/metal.zig" });
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
+    app.linkFramework("Security", .{});
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});

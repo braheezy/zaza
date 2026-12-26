@@ -581,7 +581,7 @@ const App = struct {
             const rewinding = rewind_key != null or controller_rewind;
             const paused = app.paused or (!focused and app.pause_unfocused);
             const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
-            if (session.achievements) |client| client.poll();
+            if (app.viewer == null) session.pollAchievements(io);
             app.achievement_panel.poll(session, std.Io.Clock.awake.now(io).nanoseconds);
             if (!rewinding and speed != shown_speed) {
                 try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
@@ -1016,7 +1016,7 @@ const App = struct {
             },
             .achievements => {
                 const dialog = @import("windows/achievements.zig");
-                if (app.session.achievements == null) {
+                if (app.session.needsLogin()) {
                     const credentials = try dialog.prompt() orelse return false;
                     defer credentials.deinit();
                     try dialog.signIn(app.session, io, credentials);

@@ -43,6 +43,7 @@ Priority: optional
 Maintainer: braheezy <braheezy@users.noreply.github.com>
 Homepage: https://github.com/braheezy/zaza
 Depends: libc6 (>= 2.31), libwebkitgtk-6.0-4, libgtk-4-1, libvulkan1, libdecor-0-plugin-1-cairo, libpulse0, libx11-6, libxcursor1, libxrandr2, libwayland-client0, libxkbcommon0
+Recommends: libsecret-1-0
 Description: Game Boy Advance emulator
  Browse and play Game Boy Advance games with Zaza or run them headlessly
  with zaza-cli.

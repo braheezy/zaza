@@ -138,8 +138,8 @@ fn drawIn(self: Renderer, window: anytype, target: *gpu.TextureView, view: Viewp
     if (overlay.meters) |meters| meters.draw(&pixels);
     if (overlay.fps) |fps| fps.draw(&pixels);
     overlay.capture.draw(&pixels, overlay.fps != null);
-    if (overlay.notice) |notice| notice.draw(&pixels, 28);
-    if (overlay.achievement) |popup| popup.draw(&pixels);
+    if (overlay.notice) |notice| notice.draw(&pixels, 2);
+    if (overlay.achievement) |popup| popup.draw(&pixels, false, overlay.notice != null, overlay.fps != null, overlay.capture);
     if (self.enhanced) |out| {
         if (filter == .mmpx) Mmpx.magnify(source, &out.image);
         for (&out.pixels, 0..) |*row, y| {
