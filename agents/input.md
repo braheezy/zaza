@@ -690,6 +690,12 @@ rendering so the game can resume partway through the screen.
 | `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
 | `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
+| `map mark town -1 0 West gate` | Annotate a location using agent-assigned coordinates. |
+| `map path town -1 0 east open` | Record a traversable path in one direction. |
+| `map show town -1 0 2` | Retrieve observations within two cells of the gate. |
+| `map route town -1 0 0 1` | Find a shortest route along known open paths. |
+| `map save town.json` | Save all areas and observations to a fresh file. |
+| `map load town.json` | Replace the session map with a saved map for this ROM. |
 | `define tap 1 A, 2 none` | Name a sequence without advancing. |
 | `act @tap*3, 4 Right` | Run the sequence three times and hold Right for four frames. |
 | `actions` | List the names and frame lengths of saved actions. |
@@ -867,6 +873,65 @@ actions before interpreting them as coordinates.
 Searches stay in the current session across checkpoint restores. They leave
 emulation, polling history and recordings unchanged. Use `memory` to read a
 live value or `run-until memory-changed` to watch a discovered address.
+
+### Building an exploration map
+
+Choose an area name and a coordinate system for the game. North decreases
+Y and east increases X. The agent assigns locations and interprets the
+evidence. Zaza does not assume which sprite is the player, how far an input
+moves it or whether a button press succeeded.
+
+For example, inspect two possible moves from the west gate.
+
+```text
+map mark town -1 0 West gate
+map note town -1 0 Hold Right for 16 frames to move east
+explore 16 Right | 16 Up
+sheet gate.png
+candidate 1 graphics
+candidate 2 graphics
+```
+
+If the first candidate moved east and the second was blocked, record both
+observations before committing either one.
+
+```text
+candidate 1 map path town -1 0 east open
+candidate 2 map path town -1 0 north blocked
+commit 1
+map mark town 0 0 Station
+map show town -1 0 1
+map route town -1 0 0 0
+map save discoveries.json
+```
+
+The route reply includes `{"steps":["east"]}`. Routes minimize the number
+of grid moves within one area. They only follow recorded `open` directions.
+A return trip requires a separate observation. Unknown or blocked paths
+are excluded. An unreachable destination returns `error NoKnownRoute`.
+Queries never move the player.
+
+- `map mark AREA X Y TEXT` and `map note AREA X Y TEXT` store a landmark
+  and a free-form observation, such as a learned movement rule.
+- `map path AREA X Y DIRECTION STATUS` records one outgoing edge. Use
+  `north`, `east`, `south` or `west` and either `open` or `blocked`.
+- Repeating a command revises that entry. Use `map forget AREA X Y KIND`
+  to remove a `mark`, `note` or direction without touching the rest.
+- `map show AREA` lists all entries in that area. Add `X Y` for one cell
+  or `X Y RADIUS` for an inclusive square. Area names accept 1–64 ASCII
+  letters, digits, dots, hyphens or underscores. Coordinates are signed integers.
+- `map route AREA X Y TARGET_X TARGET_Y` returns directions as JSON.
+
+Each entry identifies the frame and, when available, the screen fingerprint
+at annotation time. Prefix `map mark`, `map note` or `map path` with
+`candidate N` to use that preview's frame and fingerprint and record its
+batch-local ID. These are observations from past play. They survive restores
+and branch selection and do not indicate the player's current location.
+
+Map commands stay out of replay transcripts. Save to a fresh JSON path
+before quitting, then use `map load discoveries.json` in the next session.
+A successful load replaces all areas. A malformed file or a different ROM
+fingerprint leaves the current map intact.
 
 ### Composing and shortening actions
 

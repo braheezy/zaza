@@ -697,6 +697,75 @@ def check_graphics_modes(cli, root, extra):
             assert bg["kind"] == "bitmap" and lines[2] == "error NoTilemap"
 
 
+def check_map(cli, root, extra):
+    def session(commands, *options, rom="wait.gba"):
+        run = subprocess.run(
+            [cli, "session", rom, *extra, *options], cwd=root, input=commands,
+            text=True, capture_output=True, timeout=15, check=True,
+        )
+        return run.stdout.splitlines()
+
+    lines = session("""checkpoint fork
+map mark town -1 0 West gate
+map note town -1 0 Hold Right for 2 frames
+explore 2 Right A | 2 none
+candidate 1 map path town -1 0 east open
+candidate 2 map path town -1 0 north blocked
+candidate 1 map save denied.json
+commit 1
+map mark town 0 0 Station
+map path town 0 0 south open
+map path town 0 0 west open
+map mark cave 0 0 Entrance
+restore fork
+map show town -1 0
+map route town -1 0 0 1
+map route town 0 1 -1 0
+map route town -1 0 -1 -1
+map show town -1 0 1
+polls
+map save routes.json
+map save routes.json
+quit
+""", "--record", "map.txt")
+    assert lines[4:8] == ['ok 2 {"count":3}', 'ok 2 {"count":4}', "error InvalidCandidateQuery", "ok 2"], lines
+    assert not (root / "denied.json").exists()
+    entries = json.loads(lines[13].removeprefix("ok 0 "))["entries"]
+    assert [e["value"] for e in entries] == ["West gate", "Hold Right for 2 frames", "open", "blocked"]
+    assert "candidate" not in entries[0]["origin"]
+    for i, fingerprint in enumerate(re.findall(r"screen=(\w+)", lines[3]), 1):
+        assert entries[i + 1]["origin"] == {"frame": 2, "candidate": i, "screen": fingerprint}
+    assert lines[14:17] == ['ok 0 {"steps":["east","south"]}', "error NoKnownRoute", "error NoKnownRoute"]
+    assert len(json.loads(lines[17].removeprefix("ok 0 "))["entries"]) == 7
+    assert lines[18:] == ["ok 0 lag=0 polls=-", 'ok 0 {"count":8}', "error PathAlreadyExists"]
+    assert (root / "map.txt").read_text().splitlines()[2:-1] == [
+        "checkpoint fork", "step 2 Right A", "restore fork",
+    ]
+    data = json.loads((root / "routes.json").read_text())
+    data["entries"].append(data["entries"][0])
+    (root / "duplicate.json").write_text(json.dumps(data))
+    lines = session("""map load routes.json
+map route town -1 0 0 1
+map path town -1 0 east blocked
+map path town -1 0 north maybe
+map forget town -1 0 note
+map load duplicate.json
+map route town -1 0 0 1
+map show town -1 0
+map show cave
+map route town -1 0 -1 0
+quit
+""")
+    assert lines[:7] == [
+        'ok 0 {"count":8}', 'ok 0 {"steps":["east","south"]}', 'ok 0 {"count":8}',
+        "error InvalidPathStatus", 'ok 0 {"count":7}', "error DuplicateMapEntry", "error NoKnownRoute",
+    ], lines
+    assert [e["kind"] for e in json.loads(lines[7][5:])["entries"]] == ["mark", "east", "north"]
+    assert json.loads(lines[8][5:])["entries"][0]["value"] == "Entrance"
+    assert lines[9] == 'ok 0 {"steps":[]}'
+    assert session("map load routes.json\n", rom="stop.gba") == ["error MapRomMismatch"]
+
+
 cli = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as tmp:
     results = []
@@ -710,6 +779,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check_until_poll(cli, root, extra)
         check_screen_waits(cli, root, extra)
         check_memory(cli, root, extra)
+        check_map(cli, root, extra)
         check_graphics(cli, root, extra)
         check_graphics_modes(cli, root, extra)
         check_memory_search(cli, root, extra)

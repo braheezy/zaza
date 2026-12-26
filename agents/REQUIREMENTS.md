@@ -770,9 +770,11 @@ Authors and agents shall be able to export a selected route as uninterrupted fra
 
 An agent shall be able to relate actions to changes in graphics and memory, test its interpretations by replaying alternative actions and define reusable movements from the results. For example, it could learn how to move one tile and distinguish a blocked path from a change in facing direction.
 
-- [ ] **REQ-152 — Persistent maps and game knowledge**
+- [x] **REQ-152 — Persistent maps and game knowledge**
 
 An agent shall be able to build, query and revise maps, landmarks, routes and learned game rules as it plays. It shall be able to retain discoveries across restores and sessions while distinguishing what it learned on other branches from the current game state.
+
+[Exploration maps](./input.md#building-an-exploration-map) retain agent annotations, directed paths and observation sources in ROM-specific JSON files. The [CLI test](../test/session_cli.py) checks candidate discoveries, checkpoint restores, route queries, revisions and cross-session loading.
 
 ### Desktop TAS authoring
 

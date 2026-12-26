@@ -3,6 +3,7 @@ const cartridge = @import("../cartridge/cartridge.zig");
 const zaza = @import("libzaza");
 const Operation = @import("../cheats/cheats.zig").Operation;
 const input = zaza.input;
+const ExplorationMap = @import("exploration_map.zig");
 const MemorySearch = @import("memory_search.zig");
 const video = zaza.video;
 const screenshot = @import("../media/screenshot.zig");
@@ -72,6 +73,9 @@ pub fn run(
     defer actions.deinit(init.gpa);
     var batch: Batch = .{};
     defer batch.clear();
+    var map: ExplorationMap = .{};
+    defer map.deinit(init.gpa);
+    var map_rom: ?[64]u8 = null;
     var search: MemorySearch = .{};
     defer search.deinit(init.gpa);
     var state: State = .{ .machine = machine, .allocator = init.gpa, .render_last = render_last };
@@ -89,20 +93,23 @@ pub fn run(
             try writer.interface.flush();
             continue;
         }
+        var candidate_id: ?usize = null;
         var view = machine;
         var view_frame = state.frame;
         var request_line: []const u8 = line;
         var tokens = std.mem.tokenizeAny(u8, line, " \t\r");
         if (std.mem.eql(u8, tokens.next() orelse "", "candidate")) {
-            const candidate = batch.get(tokens.next()) catch |err| {
+            const id = tokens.next();
+            const candidate = batch.get(id) catch |err| {
                 try replyError(&writer.interface, err);
                 continue;
             };
             const verb = tokens.peek() orelse "";
-            if (!std.mem.eql(u8, verb, "memory") and !std.mem.eql(u8, verb, "screen") and !std.mem.eql(u8, verb, "graphics")) {
+            if (!std.mem.eql(u8, verb, "memory") and !std.mem.eql(u8, verb, "screen") and !std.mem.eql(u8, verb, "graphics") and !std.mem.eql(u8, verb, "map")) {
                 try replyError(&writer.interface, error.InvalidCandidateQuery);
                 continue;
             }
+            candidate_id = try std.fmt.parseInt(usize, id.?, 10);
             view = candidate.machine;
             view_frame = candidate.frame;
             request_line = tokens.rest();
@@ -206,6 +213,20 @@ pub fn run(
                     continue;
                 };
                 try search.reply(&writer.interface, state.frame, request);
+                continue;
+            },
+            .map => |args| {
+                if (map_rom == null) map_rom = std.fmt.bytesToHex(hash(rom), .lower);
+                var pixels: video.Frame = undefined;
+                const digest = frameDigest(view, &pixels);
+                const screen = if (digest) |value| std.fmt.bytesToHex(value[0..8].*, .lower) else null;
+                map.run(init, args, &map_rom.?, .{
+                    .frame = view_frame,
+                    .candidate = candidate_id,
+                    .screen = if (screen) |*hex| hex else null,
+                }, &writer.interface) catch |err| {
+                    try replyError(&writer.interface, err);
+                };
                 continue;
             },
             .graphics => |request| {
@@ -426,7 +447,7 @@ fn replayBody(init: std.process.Init, reader: *std.Io.Reader, state: *State, des
                 try state.apply(arena, control);
                 if (record) |writer| try writer.print("{s}\n", .{line});
             },
-            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
+            .act, .define, .undefine, .actions, .screen, .sheet, .keyframes, .explore, .commit, .checkpoints, .polls, .map, .graphics, .memory, .search, .advance, .quit => return error.InvalidTranscriptCommand,
         }
     }
     return error.IncompleteTranscript;
@@ -767,6 +788,7 @@ const Command = union(enum) {
     commit: []const u8,
     checkpoints,
     polls,
+    map: []const u8,
     graphics: Graphics.Request,
     memory: []const u8,
     search: MemorySearch.Request,
@@ -921,6 +943,7 @@ fn parse(line: []const u8, machine: *const zaza.Emulator) !Command {
         if (level > 100 or words.next() != null) return error.InvalidSunlight;
         return .{ .control = .{ .sunlight = level } };
     }
+    if (std.mem.eql(u8, verb, "map")) return .{ .map = words.rest() };
     if (std.mem.eql(u8, verb, "graphics")) return .{ .graphics = try Graphics.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "memory-search")) return .{ .search = try MemorySearch.Request.parse(&words) };
     if (std.mem.eql(u8, verb, "memory")) {
