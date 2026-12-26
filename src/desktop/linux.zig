@@ -1083,7 +1083,12 @@ const App = struct {
     }
     pub fn render(app: *App, core: *mach.Core) void {
         const window = core.windows.getValue(core.window);
-        if (app.renderer == null) app.renderer = Renderer.init(window.device, window.framebuffer_format, app.settings, app.enhanced);
+        if (app.renderer == null) {
+            app.renderer = Renderer.init(window.device, window.framebuffer_format, app.settings, app.enhanced);
+            const renderer = &app.renderer.?;
+            if (app.link_frames.len == 0)
+                renderer.background.update(window, renderer.bind_layout, core.io, &app.settings.backgroundImage());
+        }
         if (app.link_frames.len != 0) return app.renderer.?.drawLinked(window, app.link_frames);
         const now = std.Io.Clock.awake.now(core.io).nanoseconds;
         if (window.width == 0 or window.height == 0) return;

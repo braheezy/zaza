@@ -87,16 +87,57 @@ pub fn edit(profile: Profile) !void {
 }
 
 const video = @import("libzaza").video;
+// Keep the preview small even for a full-resolution desktop wallpaper.
+const BackgroundPreview = struct {
+    image: @import("background_image.zig"),
+    width: u32 = 560,
+    height: u32 = 320,
+
+    pub fn row(self: BackgroundPreview, y: usize, pixels: []video.Rgb) void {
+        const image = self.image;
+        const w: f32 = @floatFromInt(image.width);
+        const h: f32 = @floatFromInt(image.height);
+        const crop = @import("viewport.zig").Crop.cover(@floatFromInt(self.width), @floatFromInt(self.height), w / h);
+        const sy = sample(y, self.height, crop.y, h);
+        for (pixels, 0..) |*pixel, x| {
+            const sx = sample(x, self.width, crop.x, w);
+            const i = (sy * image.width + sx) * 4;
+            pixel.* = .{ .red = image.pixels[i + 2], .green = image.pixels[i + 1], .blue = image.pixels[i] };
+        }
+    }
+
+    fn sample(index: usize, size: u32, fraction: f32, source: f32) usize {
+        const uv = (@as(f32, @floatFromInt(index)) + 0.5) / @as(f32, @floatFromInt(size));
+        return @intFromFloat(((uv - 0.5) * fraction + 0.5) * source);
+    }
+};
+
 pub const Preview = struct {
     frame: *const video.Frame,
     affine: ?*const video.AffineFrame,
 
-    fn update(self: Preview, host: *Web.Host, json: []const u8) !void {
+    background: Settings.Background = .{},
+
+    fn updateBackground(self: *Preview, a: std.mem.Allocator, host: *Web.Host, path: Settings.Background) !void {
+        if (std.mem.eql(u8, path.slice(), self.background.slice())) return;
+        self.background = path;
+        host.evalPage("document.querySelector('#preview div').style.backgroundImage='none'");
+        if (path.len == 0) return;
+        const image = @import("background_image.zig").load(a, Prefs.user.io, &path) catch return;
+        var png: std.Io.Writer.Allocating = .init(a);
+        try @import("../media/png.zig").writeRows(&png.writer, a, BackgroundPreview{ .image = image });
+        const encoder = std.base64.standard.Encoder;
+        const data = encoder.encode(try a.alloc(u8, encoder.calcSize(png.written().len)), png.written());
+        host.evalPage(try std.fmt.allocPrintSentinel(a, "document.querySelector('#preview div').style.backgroundImage='url(data:image/png;base64,{s})'", .{data}, 0));
+    }
+
+    fn update(self: *Preview, host: *Web.Host, json: []const u8) !void {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
         const a = arena.allocator();
         const draft = try std.json.parseFromSliceLeaky(Settings, a, json, .{});
         try draft.validate();
+        try self.updateBackground(a, host, draft.backgroundImage());
         var png: std.Io.Writer.Allocating = .init(a);
         const Image = @import("../media/processed_screenshot.zig");
         const filter: Image.Filter = @enumFromInt(draft.effective(.filtering));
@@ -124,6 +165,7 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     const output_key = try a.dupe(u8, Outputs.preference());
     outputs.refresh() catch |err| std.log.warn("Audio outputs unavailable ({s})", .{@errorName(err)});
     const controller = Layout.effective(null);
+    var current_preview = preview;
     const before = Settings.load(rom);
     var layout: [512]u8 = undefined;
     const encoded = Keyboard.effective(null).encode(&layout);
@@ -157,13 +199,13 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
     try page.escaped(w, data);
     if (preview != null) try w.writeAll(
         \\</textarea><details id=preview><summary>Preview paused frame at 2×</summary>
-        \\<img alt="Paused game" style="display:block;max-width:100%;margin:8px auto"></details>
+        \\<div style="background:black center/cover;max-width:560px;margin:8px auto"><img alt="Paused game" style="display:block;width:85.714%;margin:auto"></div></details>
         \\<script>const previewPanel=document.querySelector('#preview');
         \\document.querySelector('#display').prepend(previewPanel);
         \\previewPanel.ontoggle=()=>previewDisplay()</script>
     ) else try w.writeAll("</textarea>");
     try Keyboard.writeKeyboardConfig(w, &config);
-    try w.writeAll("<style>body>footer{position:sticky;bottom:0;background:var(--background);padding:8px 0}.row select{max-width:60%}.row{overflow-wrap:anywhere}nav{flex-wrap:wrap}</style><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
+    try w.writeAll("<style>.row select{max-width:60%}.row{overflow-wrap:anywhere}nav{flex-wrap:wrap}</style><style>" ++ @embedFile("appearance.css") ++ "</style><script>" ++ @embedFile("windows/dialog_gamepad.js") ++ "\n" ++ @embedFile("windows/settings.js") ++ "\n" ++ @embedFile("windows/controller.js") ++
         \\
         \\if (game === null) {
         \\  const row = document.createElement('div');
@@ -208,12 +250,18 @@ pub fn editGame(rom: ?[32]u8, title: ?[]const u8, launch: *Settings.Launch, prof
         if (std.mem.startsWith(u8, msg, "action:")) {
             const colon = std.mem.indexOfScalarPos(u8, msg, 7, ':') orelse continue;
             const payload = msg[colon + 1 ..];
+            if (std.mem.eql(u8, payload, "background")) {
+                const path = try gtk.choose(a, host.window, "Choose Game Background", .background) orelse continue;
+                const image = try Settings.Background.init(path);
+                host.evalPage(try std.fmt.allocPrintSentinel(a, "setBackground({f})", .{std.json.fmt(image.slice(), .{})}, 0));
+                continue;
+            }
             if (std.mem.startsWith(u8, payload, "appearance:")) {
                 if (themes.get(payload["appearance:".len..])) |palette| try host.theme(palette);
                 continue;
             }
             if (std.mem.startsWith(u8, payload, "display:")) {
-                if (preview) |image| try image.update(&host, payload["display:".len..]);
+                if (current_preview) |*image| try image.update(&host, payload["display:".len..]);
                 continue;
             }
             continue;

@@ -888,6 +888,24 @@ Choose **Settings → Display → Internal Resolution → 2× Affine Backgrounds
 
 The effect works with nearest-neighbor or bicubic filtering when the game viewport is at least 480×320 backing pixels. MMPX uses its own pixel-art scaling. Native screenshots and video recordings retain the original 240×160 frame.
 
+### Game background
+
+In **Settings → Display**, choose **Defaults for all games** or **This game**, then
+select **Choose…** beside **Game background**. Pick a local PNG or JPEG. Resize
+the player to see the image in the margins. Zaza centers and crops it to fit
+the window. When the game fills the window, the image is hidden.
+
+On macOS, the player previews changes even while paused. On Linux, expand
+**Preview paused frame at 2×**. Choose **Save Changes** to keep the image or
+**Cancel** to restore the previous setting. **Plain black** hides the image.
+**Use default** restores inheritance for one game.
+
+Zaza saves a reference to the file in `zaza.ini` under `background_image`
+(the hexadecimal UTF-8 path or `plain`). Keep the file in place. Missing or
+unreadable images leave black margins. Use files up to 32 MiB, with at most
+8,192 pixels per side and 16,777,216 pixels total. Screenshots, recordings and
+replay checksums exclude the background.
+
 ### Window scaling
 
 **Settings → Display → Vertical Sync (VSync)** defaults to **On**. Choose **Off** to present frames without waiting for the display refresh. This can reduce input-to-display latency and may produce tearing. Game speed stays the same. Use **Settings → Display → This game** to override the default for one ROM.

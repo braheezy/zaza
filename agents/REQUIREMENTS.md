@@ -177,6 +177,10 @@ The [desktop player](../src/desktop/desktop.zig) presents the software framebuff
 
 The accelerated renderer shall produce results equivalent to the reference renderer for supported accuracy modes, with automated detection of rendering discrepancies.
 
+- [ ] **REQ-142 — Optional threaded video rendering**
+
+On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
+
 - [x] **REQ-032 — Original display output**
 
 The emulator shall accurately render the original 240×160 display at native resolution, without mandatory filtering, interpolation, or color modification.
@@ -191,7 +195,7 @@ The desktop player offers optional 2× sampling for transformed tiled affine bac
 
 Integer scaling, fractional scaling, nearest-neighbor, and high-quality filtered scaling shall be supported.
 
-The macOS player supports integer and fractional scaling with selectable nearest-neighbor, bicubic, or MMPX 2× filtering.
+The macOS player supports [integer and fractional scaling](./input.md#window-scaling) with nearest-neighbor, bicubic, or MMPX 2× filtering. The game keeps its 3:2 aspect ratio. Any space left over is available for the optional background (REQ-143).
 
 - [x] **REQ-035 — Shader effects**
 
@@ -212,6 +216,16 @@ The macOS player supports native borderless fullscreen through the View menu or 
 - [x] **REQ-038 — Built-in graphics presets**
 
 Users can apply a built-in combination of display profile, filtering, LCD grid, and sharpness to the global defaults or one game, then adjust the individual effects.
+
+- [ ] **REQ-143 — Desktop game background**
+
+Players shall be able to choose a local image in **Settings → Display** to fill the unused space around the game. The default shall remain a plain background. A game can inherit the global choice, use a different image, or use a plain background. Players can preview the result while paused, cancel changes, and save their choice across launches.
+
+Center the image behind the game and crop it to fill the window without stretching it. Use the same [game viewport](./input.md#window-scaling) as the plain background at every window size, in fullscreen and with either scaling mode. When the game fills the window, no artwork is visible. If the file is missing or unreadable, use the plain background and let play continue.
+
+Verify with wide, tall and exact 3:2 windows. At the same frame and viewport size, toggling the background shall leave game pixels, native and processed screenshots, video recordings and replay checksums unchanged.
+
+The [desktop background](./input.md#game-background) supports local PNG and JPEG files. The macOS player displayed an inherited image and a saved plain override with the same game viewport. Automated tests cover preference inheritance and crop calculations. Linux runtime and capture comparisons remain unverified.
 
 ## 5. Audio
 
@@ -423,9 +437,7 @@ The user interface shall be implemented in Zig using the project's permitted ren
 
 The application shall support light and dark themes, automatic system-theme selection, and configurable appearance.
 
-Library settings offer Follow System, Light, Dark, and custom INI themes with preview, save, and cancel. [Appearance and custom themes](./input.md#appearance-and-custom-themes)
-
-The macOS client implements live theme previews and named user palettes in the portable INI. Runtime verification is pending. [Appearance and custom themes](./input.md#appearance-and-custom-themes)
+Library settings offer Follow System, Light, Dark, and custom INI themes for the library and dialogs. The game background has a separate display setting (REQ-143). Runtime verification of live previews and named palettes on macOS is pending. [Appearance and custom themes](./input.md#appearance-and-custom-themes)
 
 - [x] **REQ-078 — Game library**
 
@@ -682,7 +694,3 @@ The project shall provide a loadable libretro core backed by libzaza. A frontend
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
 
 [Headless sessions](./input.md#operating-a-game-from-an-agent) accept `--render=last`. [Machine tests](../src/tests/machine_display_tests.zig) compare CPU and bus state, audio samples, and observed frames with HBlank DMA active. A [CLI test](../test/session_cli.py) checks STOP, wake, checkpoint restore, and recording without a commercial ROM.
-
-- [ ] **REQ-139 — Optional threaded video rendering**
-
-On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.

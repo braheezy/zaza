@@ -291,6 +291,9 @@ const App = struct {
     pending_affine_generation: u64 = 0,
     display_affine_generation: u64 = 0,
     display_affine: ?*const video.AffineFrame = null,
+    background_changed: std.atomic.Value(bool) = .init(false),
+    pending_background: Settings.Background = .{},
+    display_background: Settings.Background = .{},
     fractional_scaling: std.atomic.Value(bool) = .init(false),
     sharpness: std.atomic.Value(u8) = .init(0),
     pixel_grid: std.atomic.Value(u32) = .init(0),
@@ -801,6 +804,8 @@ const App = struct {
             if (app.core.windows.get(app.window_id, .vsync_mode) != mode)
                 app.core.windows.set(app.window_id, .vsync_mode, mode);
         }
+        app.pending_background = settings.backgroundImage();
+        app.background_changed.store(true, .release);
         app.menu.checkDisplay(settings);
         app.display_profile.store(settings.effective(.profile), .monotonic);
         app.affine_2x.store(settings.effective(.affine_2x) != 0, .monotonic);
@@ -817,7 +822,9 @@ const App = struct {
         defer app.game_mutex.unlock(app.core.io);
         var current = draft;
         if (!std.meta.eql(app.settingsRom(), rom)) {
-            current.overrides = Settings.load(app.settingsRom()).overrides;
+            const active = Settings.load(app.settingsRom());
+            current.overrides = active.overrides;
+            current.background.overrides = active.background.overrides;
         }
         app.applyDisplayLocked(current);
     }
@@ -2334,8 +2341,14 @@ const App = struct {
             !std.meta.eql(app.display_meters, app.pending_meters) or !std.meta.eql(app.display_capture, app.pending_capture) or
             !std.meta.eql(app.display_state_notice, app.pending_state_notice);
         if (!app.redraw.needed(std.Io.Clock.awake.now(io).nanoseconds, visible, changed, show_fps and app.fps_needs_sample.load(.acquire))) return;
+        const background = if (app.background_changed.swap(false, .acq_rel)) blk: {
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            break :blk app.pending_background;
+        } else null;
         try core.snapshotStart(io);
         defer core.snapshotEnd(io);
+        if (background) |path| app.display_background = path;
         app.display_period_ns = app.pending_period_ns;
         app.display_meters = app.pending_meters;
         app.display_fps = show_fps;
@@ -2368,6 +2381,7 @@ const App = struct {
             app.renderer = try Renderer.init(window.device, window.framebuffer_format);
         }
         const renderer = &app.renderer.?;
+        renderer.background.update(window, renderer.bind_layout, io, &app.display_background);
         const target = try swap_chain.getCurrentTextureView() orelse {
             app.redraw_requested.store(true, .release);
             return;
@@ -2432,8 +2446,9 @@ const App = struct {
         })));
         defer pass.release();
         if (viewport.width > 0 and viewport.height > 0) {
-            pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setPipeline(renderer.pipeline);
+            renderer.background.draw(pass, window, viewport);
+            pass.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, 0, 1);
             pass.setBindGroup(0, group, &.{});
             // Profile in bits 0–1, bicubic in bit 2, LCD grid strength in bits 3–4.
             const filter_bit: u32 = @intFromBool(filter == .bicubic);
@@ -2473,6 +2488,7 @@ const App = struct {
         if (app.renderer) |renderer| {
             if (renderer.mmpx) |mmpx| mmpx.deinit();
             if (renderer.affine_texture) |texture| texture.deinit();
+            renderer.background.deinit();
             renderer.bind_layout.release();
             renderer.bind_group.release();
             renderer.pipeline.release();
@@ -2494,6 +2510,7 @@ fn physicalKey(key: mach.Core.KeyButtonID) Config.Key {
 }
 
 const Renderer = struct {
+    background: @import("background.zig") = .{},
     bind_layout: *gpu.BindGroupLayout,
     mmpx: ?MmpxPass = null,
     mmpx_unavailable: bool = false,

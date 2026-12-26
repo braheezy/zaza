@@ -11,6 +11,13 @@ struct Vertex {
     output.settings = settings;
     output.uv = vec2<f32>(f32((index & 1u) * 2u), f32(index & 2u));
     output.position = vec4<f32>(output.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+    // Background draws use the same triangle, with a centered crop in texture space.
+    if (settings >= 32u) {
+        let coverage = f32((settings - 32u) / 2u) / 65535.0;
+        let scale = select(vec2<f32>(coverage, 1.0), vec2<f32>(1.0, coverage), (settings & 1u) != 0u);
+        output.uv = (output.uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+        output.settings = 0u;
+    }
     return output;
 }
 

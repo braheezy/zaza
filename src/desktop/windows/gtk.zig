@@ -47,6 +47,10 @@ const Api = struct {
     g_signal_handler_disconnect: *const fn (O, c_ulong) callconv(.c) void,
     g_object_unref: *const fn (O) callconv(.c) void,
     g_free: *const fn (?*const anyopaque) callconv(.c) void,
+    gdk_texture_new_from_bytes: *const fn (O, ?*O) callconv(.c) ?O,
+    gdk_texture_get_width: *const fn (O) callconv(.c) c_int,
+    gdk_texture_get_height: *const fn (O) callconv(.c) c_int,
+    gdk_texture_download: *const fn (O, [*]u8, usize) callconv(.c) void,
     g_bytes_new: *const fn ([*]const u8, usize) callconv(.c) O,
     g_bytes_unref: *const fn (O) callconv(.c) void,
     g_memory_input_stream_new_from_bytes: *const fn (O) callconv(.c) O,
@@ -138,7 +142,7 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub const FileKind = enum { rom, patch, replay, backup, bios, mgba, movie, screenshot, copy, folder };
+pub const FileKind = enum { rom, patch, replay, backup, bios, mgba, movie, screenshot, background, copy, folder };
 
 fn filter(dialog: O, label: Str, suffixes: []const Str) void {
     const item = api.gtk_file_filter_new();
@@ -180,6 +184,7 @@ fn picker(a: std.mem.Allocator, parent: ?O, title: Str, kind: FileKind, name: ?S
         .patch => filter(dialog, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)", &.{ "ips", "ups", "bps", "xdelta" }),
         .replay => filter(dialog, "Zaza replays (*.zip)", &.{"zip"}),
         .backup => filter(dialog, "Zaza backups (*.zip)", &.{"zip"}),
+        .background => filter(dialog, "Images (*.png, *.jpg, *.jpeg)", &.{ "png", "jpg", "jpeg" }),
         .screenshot => filter(dialog, "Screenshots (*.png)", &.{"png"}),
         .movie => filter(dialog, "Movies (*.mov)", &.{"mov"}),
         .bios => filter(dialog, "GBA BIOS (*.bin, *.bios, *.rom)", &.{ "bin", "bios", "rom" }),

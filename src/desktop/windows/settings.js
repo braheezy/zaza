@@ -59,7 +59,8 @@ function overrideValue(field, value) {
   return describe(field, value);
 }
 function resetOverride(field) {
-  if (field === 'keyboard') layouts.overrides = null;
+  if (field === 'background') settings.background.overrides = null;
+  else if (field === 'keyboard') layouts.overrides = null;
   else if (field === 'controller') controllers.overrides = null;
   else settings.overrides[field] = null;
 }
@@ -68,6 +69,8 @@ function renderOverrides() {
   const items = Object.entries(settings.overrides)
     .filter(([, value]) => value !== null)
     .map(([field, value]) => [field, settingNames[field], overrideValue(field, value)]);
+  if (settings.background.overrides !== null)
+    items.push(['background', 'Game background', backgroundName(settings.background.overrides)]);
   if (layouts.overrides !== null) {
     const defaults = layouts.defaults.split(',');
     const count = layouts.overrides.split(',').filter((key, i) => key !== defaults[i]).length;
@@ -106,6 +109,7 @@ function renderOverrides() {
 }
 document.querySelector('#reset-all').onclick = () => {
   for (const field of Object.keys(settings.overrides)) resetOverride(field);
+  resetOverride('background');
   resetOverride('keyboard');
   resetOverride('controller');
   previewDisplay();
@@ -113,9 +117,30 @@ document.querySelector('#reset-all').onclick = () => {
   document.querySelector('#save').focus();
 };
 const displayFields = new Set([...document.querySelectorAll('#display [data-field]')].map(el => el.dataset.field));
+displayFields.add('background');
+const backgroundSelect = document.querySelector('#background');
+function backgroundName(path) {
+  return path ? path.split('/').pop() : 'Plain black';
+}
+function setBackground(path) {
+  settings.background[scope.value] = path;
+  previewDisplay();
+  render();
+}
+document.querySelector('#choose-background').onclick = () => {
+  document.title = 'action:' + ++editorRequests + ':background';
+};
+backgroundSelect.onchange = () => setBackground(backgroundSelect.value === 'inherit' ? null : backgroundSelect.value);
 function render() {
   if (!document.querySelector('#overrides').hidden) renderOverrides();
   const perGame = scope.value === 'overrides';
+  const path = settings.background[scope.value];
+  backgroundSelect.replaceChildren();
+  if (perGame) backgroundSelect.add(new Option('Use default (' + backgroundName(settings.background.defaults) + ')', 'inherit'));
+  backgroundSelect.add(new Option('Plain black', ''));
+  if (path) backgroundSelect.add(new Option(backgroundName(path), path));
+  backgroundSelect.value = path ?? 'inherit';
+  backgroundSelect.title = path ?? settings.background.defaults;
   for (const select of document.querySelectorAll('[data-field], [data-mode]')) {
     const field = select.dataset.field ?? select.dataset.mode;
     select.replaceChildren();

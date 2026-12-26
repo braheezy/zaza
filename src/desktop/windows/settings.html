@@ -12,6 +12,7 @@ select:not([size]):enabled:hover{border-color:var(--border)}
 @media(forced-colors:active){select:not([size]){appearance:auto;background:none;border-color:ButtonText}}
 .card{margin:14px 0;border-block:1px solid color-mix(in srgb,var(--text) 18%,transparent)}
 .row{padding:8px 0}.row+.row{border-top:1px solid color-mix(in srgb,var(--text) 12%,transparent)}
+body>footer{position:sticky;bottom:0;background:var(--background);padding:8px 0}
 footer{justify-content:flex-end}button{padding:3px 14px}
 [hidden]{display:none!important}fieldset{border:0;margin:0;padding:0}
 nav{display:flex;gap:3px;padding:3px;border-radius:6px;background:color-mix(in srgb,var(--text) 7%,var(--background));margin:14px 0}nav label{flex:1;text-align:center;position:relative;cursor:pointer;padding:5px;border-radius:4px}
@@ -19,6 +20,8 @@ nav label:has(:checked){background:var(--background);box-shadow:0 1px 3px #0002;
 nav label:has(input:focus-visible){outline:2px solid var(--focus)}nav input{position:absolute;opacity:0}
 #input p,#launch{font-size:13px;color:color-mix(in srgb,var(--text) 74%,var(--background))}
 .stacked{display:block}.control{margin-top:8px}#volume{flex:1}#level{min-width:4ch;text-align:right}
+.background-controls{display:flex;gap:6px;min-width:0;max-width:63%}
+#background{min-width:0;flex:1;text-overflow:ellipsis}
 #audio-output{max-width:62%;min-width:0}
 #channels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
 #game-name{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -55,7 +58,12 @@ nav label:has(input:focus-visible){outline:2px solid var(--focus)}nav input{posi
 <label class="row">Scaling<select data-field="scaling"></select></label>
 <label class="row">Filtering<select data-field="filtering"></select></label>
 <label class="row">LCD pixel grid (2×, 3×, …)<select data-field="pixel_grid"></select></label>
-<label class="row">Sharpness<select data-field="sharpness"></select></label></section>
+<label class="row">Sharpness<select data-field="sharpness"></select></label>
+<div class="row"><label for="background">Game background</label>
+<div class="background-controls">
+<select id="background"></select>
+<button type="button" id="choose-background" aria-label="Choose background image">Choose…</button>
+</div></div></section>
 <section id="input" class="card" hidden><label class="row">Run-ahead<select data-field="run_ahead"></select></label><div class="row">Keyboard and controller<button id="configure-input">Configure Input…</button></div></section>
 <dialog id="controller-editor" aria-label="Configure input">
 <header tabindex="-1" autofocus><div id="devices" role="group" aria-label="Input device"><button aria-pressed="true">Keyboard</button><button aria-pressed="false">Controller</button></div>

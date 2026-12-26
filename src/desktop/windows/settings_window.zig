@@ -33,14 +33,22 @@ fn Context(comptime Player: type) type {
             const script = try std.fmt.allocPrintSentinel(a, "updateOutputs({f})", .{std.json.fmt(outputs.items, .{})}, 0);
             objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(script), @as(?*objc.objc.Id, null) });
         }
-        fn action(self: *@This(), request: []const u8, _: *objc.objc.Id) !void {
+        fn action(self: *@This(), request: []const u8, web: *objc.objc.Id) !void {
+            if (std.mem.eql(u8, request, "background")) {
+                const path = @import("../macos_menu.zig").chooseFile(.background) orelse return;
+                const image = try Settings.Background.init(path);
+                const script = try std.fmt.allocPrintSentinel(std.heap.page_allocator, "setBackground({f})", .{std.json.fmt(image.slice(), .{})}, 0);
+                defer std.heap.page_allocator.free(script);
+                objc.objc.msgSend(web, "evaluateJavaScript:completionHandler:", void, .{ objc.foundation.String.stringWithUTF8String(script), @as(?*objc.objc.Id, null) });
+                return;
+            }
             if (std.mem.startsWith(u8, request, "appearance:")) {
                 try Appearance.apply(self.themes.get(request["appearance:".len..]) orelse return error.UnknownTheme);
                 return;
             }
             const prefix = "display:";
             if (std.mem.startsWith(u8, request, prefix)) {
-                var buffer: [4096]u8 = undefined;
+                var buffer: [16384]u8 = undefined;
                 var scratch = std.heap.FixedBufferAllocator.init(&buffer);
                 const draft = try std.json.parseFromSliceLeaky(Settings, scratch.allocator(), request[prefix.len..], .{});
                 try draft.validate();
@@ -88,7 +96,7 @@ pub fn edit(host: ?*Web.Host, allocator: std.mem.Allocator, rom: ?[32]u8, title:
     try html.writer.writeAll("</textarea><script>" ++ @embedFile("settings.js") ++ "\n" ++ @embedFile("controller.js") ++ "</script>\x00");
     const Editor = Context(@TypeOf(player));
     var context = Editor{ .themes = themes, .player = player, .rom = rom, .output_revision = revision, .live = .{ .pad = gamepad } };
-    const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 520, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
+    const reply = try Web.runWithAction(host, a, "Settings", .{ .width = 520, .height = 570, .beside = if (rom != null) player.player_window else null }, @ptrCast(html.written().ptr), "settings:", &context, Editor.action, Editor.update) orelse return;
     defer a.free(reply);
     const parsed = try std.json.parseFromSlice(struct { appearance: []const u8, settings: Settings, layouts: Layouts, controllers: ControllerLayouts, output_key: []const u8, track_playtime: bool }, a, reply, .{});
     defer parsed.deinit();

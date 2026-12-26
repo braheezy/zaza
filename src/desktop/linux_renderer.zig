@@ -13,6 +13,7 @@ pub const Enlarged = struct {
     pixels: [video.height * 2][video.width * 2][4]u8,
 };
 
+background: @import("background.zig") = .{},
 enhanced: ?*Enlarged,
 settings: Settings,
 texture: *gpu.Texture,
@@ -70,6 +71,7 @@ pub fn deinit(self: Renderer) void {
         panel.group.release();
         panel.texture.release();
     }
+    self.background.deinit();
     self.bind_layout.release();
     self.pipeline.release();
     self.bind_group.release();
@@ -160,8 +162,9 @@ fn drawIn(self: Renderer, window: anytype, target: *gpu.TextureView, view: Viewp
     }));
     defer pass.release();
 
-    pass.setViewport(view.x, view.y, view.width, view.height, 0, 1);
     pass.setPipeline(self.pipeline);
+    if (clear) self.background.draw(pass, window, view);
+    pass.setViewport(view.x, view.y, view.width, view.height, 0, 1);
     pass.setBindGroup(0, self.bind_group, &.{});
     const bicubic: u32 = @intFromBool(filter == .bicubic);
     const grid = @import("../media/processed_screenshot.zig").gridStrength(view.width, view.height, self.settings.effective(.pixel_grid));

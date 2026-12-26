@@ -2,6 +2,7 @@ const std = @import("std");
 const Prefs = @import("preferences.zig");
 const AudioSettings = @import("audio_settings.zig");
 const Settings = @This();
+pub const Background = @import("background_path.zig");
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
 pub const Field = enum { profile, affine_2x, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, run_ahead };
@@ -20,8 +21,13 @@ const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .muted_channels = .{ .max = 63 },
     .run_ahead = .{ .max = 1 },
 };
+background: struct { defaults: Background = .{}, overrides: ?Background = null } = .{},
 defaults: std.enums.EnumFieldStruct(Field, u8, null),
 overrides: std.enums.EnumFieldStruct(Field, ?u8, null),
+
+pub fn backgroundImage(self: *const Settings) Background {
+    return self.background.overrides orelse self.background.defaults;
+}
 
 pub fn effective(self: Settings, comptime field: Field) u8 {
     return @field(self.overrides, @tagName(field)) orelse @field(self.defaults, @tagName(field));
@@ -96,6 +102,10 @@ fn read(comptime field: Field, rom: ?[32]u8) ?u8 {
 
 pub fn load(rom: ?[32]u8) Settings {
     var settings: Settings = undefined;
+    settings.background = .{
+        .defaults = Background.load(null) orelse .{},
+        .overrides = if (rom != null) Background.load(rom) else null,
+    };
     inline for (std.enums.values(Field)) |field| {
         const name = @tagName(field);
         @field(settings.defaults, name) = read(field, null) orelse @field(specs, name).initial;
@@ -110,6 +120,8 @@ pub fn store(comptime field: Field, rom: ?[32]u8, value: ?u8) !void {
 
 pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem.Allocator, changes: *std.ArrayList(Prefs.Change), launch: *Launch) !void {
     try after.validate();
+    try Background.append(a, changes, null, before.background.defaults, after.background.defaults);
+    if (rom != null) try Background.append(a, changes, rom, before.background.overrides, after.background.overrides);
     inline for (std.enums.values(Field)) |field| {
         const name = @tagName(field);
         const global = @field(after.defaults, name);
@@ -157,4 +169,39 @@ test "desktop audio filter, run-ahead and VSync defaults and overrides" {
     try std.testing.expectEqual(1, load(null).effective(.run_ahead));
     try store(.run_ahead, game, null);
     try std.testing.expectEqual(1, load(game).effective(.run_ahead));
+}
+
+test "desktop background round trips through settings and scoped preferences" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fs.path.join(a, &.{ ".zig-cache/tmp", &tmp.sub_path, "zaza.ini" });
+    defer a.free(path);
+    Prefs.user = .{ .io = std.testing.io, .allocator = a, .path = path };
+    defer {
+        a.free(Prefs.user.text);
+        Prefs.user = undefined;
+    }
+    var pool = std.heap.ArenaAllocator.init(a);
+    defer pool.deinit();
+    const scratch = pool.allocator();
+    const rom = [_]u8{7} ** 32;
+    const before = load(rom);
+    var draft = before;
+    const file = "/Games/sky #1; sunset.png";
+    draft.background.defaults = try Background.init(file);
+    draft.background.overrides = .{};
+    const json = try std.json.Stringify.valueAlloc(scratch, draft, .{});
+    const after = try std.json.parseFromSliceLeaky(Settings, scratch, json, .{});
+    var changes: std.ArrayList(Prefs.Change) = .empty;
+    var launch: Launch = .{};
+    try before.appendChanges(after, rom, scratch, &changes, &launch);
+    try Prefs.user.save(changes.items);
+    try std.testing.expectEqualStrings(file, load(null).backgroundImage().slice());
+    try std.testing.expectEqualStrings("", load(rom).backgroundImage().slice());
+    changes.clearRetainingCapacity();
+    draft.background.overrides = null;
+    try after.appendChanges(draft, rom, scratch, &changes, &launch);
+    try Prefs.user.save(changes.items);
+    try std.testing.expectEqualStrings(file, load(rom).backgroundImage().slice());
 }
