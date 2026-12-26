@@ -8,17 +8,19 @@ const Cache = @import("scanline_cache.zig");
 const Display = @import("compositor.zig").Display;
 const Registers = @import("registers.zig");
 
-const batch_size = 8;
+// Start drawing early, then amortize the cost of signaling over longer runs.
+const first_batch = 4;
+const batch_size = 16;
 const Batch = struct {
-    ready: std.Io.Event = .unset,
-    len: usize = 0,
+    ready: std.Io.Event align(std.atomic.cache_line) = .unset,
+    end: usize = 0,
+    last: bool = false,
 };
 const Row = struct {
     line: usize,
     display: Display,
     revisions: Cache.Revisions,
     registers: Registers,
-    mask: [video.width]u8,
 };
 
 io: std.Io,
@@ -26,16 +28,18 @@ allocator: std.mem.Allocator,
 thread: std.Thread = undefined,
 done: std.Io.Event = .unset,
 closing: bool = false,
-// A short batch terminates the frame, including an empty one after 160 rows.
-batches: [video.height / batch_size + 1]Batch = @splat(.{}),
+// One event per published range, including the final (possibly empty) range.
+batches: [1 + @divExact(video.height, batch_size)]Batch = @splat(.{}),
 output: Cache.Output = undefined,
 rows: [video.height]Row = undefined,
+masks: [video.height][video.width]u8 = undefined,
 palettes: [video.height][1024]u8 = undefined,
 objects: [video.height][1024]u8 = undefined,
 vram: [3][96 * 1024]u8 = undefined,
 
 // Producer only. Published storage is immutable until done.
 count: usize = 0,
+published: usize = 0,
 submitted_rows: u64 = 0,
 images: usize = 0,
 oam_dirty: bool = true,
@@ -95,8 +99,8 @@ pub fn submit(self: *Worker, line: usize, display: Display, revisions: Cache.Rev
     row.display.registers = &row.registers;
     row.display.vram = &self.vram[self.images - 1];
     if (display.bg_pixel_mask) |mask| {
-        row.mask = mask.*;
-        row.display.bg_pixel_mask = &row.mask;
+        self.masks[i] = mask.*;
+        row.display.bg_pixel_mask = &self.masks[i];
     }
     if (self.oam_dirty) {
         self.objects[i] = display.oam.*;
@@ -110,23 +114,26 @@ pub fn submit(self: *Worker, line: usize, display: Display, revisions: Cache.Rev
         row.display.palette = &self.palettes[i];
     }
     self.count += 1;
-    if (self.count % batch_size == 0) self.publish(i / batch_size, batch_size);
+    if (self.count % batch_size == first_batch) self.publish(false);
     return true;
 }
 
-fn publish(self: *Worker, index: usize, len: usize) void {
-    const batch = &self.batches[index];
-    batch.len = len;
+fn publish(self: *Worker, last: bool) void {
+    const batch = &self.batches[self.published];
+    self.published += 1;
+    batch.end = self.count;
+    batch.last = last;
     batch.ready.set(self.io);
 }
 
 pub fn finish(self: *Worker) void {
     if (self.count == 0) return;
-    self.publish(self.count / batch_size, self.count % batch_size);
+    self.publish(true);
     self.waitActive(&self.done);
     self.done.reset();
     self.submitted_rows +%= self.count;
     self.count = 0;
+    self.published = 0;
     self.images = 0;
     self.oam_dirty = true;
 }
@@ -146,19 +153,20 @@ fn run(self: *Worker) void {
         var palette_dirty = true;
         var previous_palette: ?*const [1024]u8 = null;
         var previous_oam: ?*const [1024]u8 = null;
+        var start_row: usize = 0;
         for (&self.batches, 0..) |*batch, index| {
             if (index == 0) batch.ready.waitUncancelable(self.io) else self.waitActive(&batch.ready);
             batch.ready.reset();
             if (self.closing) return;
-            const start_row = index * batch_size;
-            for (self.rows[start_row..][0..batch.len]) |*row| {
+            for (self.rows[start_row..batch.end]) |*row| {
                 if (previous_oam != row.display.oam) self.output.cache.tiled.objects.onLatch();
                 previous_oam = row.display.oam;
                 if (previous_palette != row.display.palette) palette_dirty = true;
                 previous_palette = row.display.palette;
                 self.output.draw(row.line, row.display, row.revisions, &palette_dirty);
             }
-            if (batch.len < batch_size) break;
+            if (batch.last) break;
+            start_row = batch.end;
         }
         self.done.set(self.io);
     }

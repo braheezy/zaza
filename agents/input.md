@@ -2,9 +2,14 @@
 
 ## Threaded video
 
-Pass `--threaded-video` before the ROM path in the desktop player or before
-the command in the CLI. The option lasts for this process. Omit it for
-single-threaded drawing, the default.
+Open **Settings → Display → Threaded video**, choose **On** or **Off** and
+select **Save Changes**. The player applies the change between frames.
+Set it for all games or just the current game. Choose **Use default** to
+remove a game override. The initial default is **Off**.
+
+Pass `--threaded-video` before the ROM path to force it on for that player
+process, even if the saved setting is off. The CLI uses only the launch flag,
+which goes before the command.
 
 ```sh
 zig build run -Doptimize=ReleaseFast -- --threaded-video game.gba

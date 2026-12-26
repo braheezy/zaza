@@ -10,8 +10,9 @@ pub const Revisions = @import("tiled_rows.zig").Revisions;
 worker: ?*@import("worker.zig") = null,
 // Waking a worker costs more than reusing a screen of cached rows. Allow
 // alternating heavy/light frames before switching back to inline drawing.
-composited_rows: usize = 0,
+active_rows: usize = 0,
 light_frames: u2 = 0,
+streaming_vram: bool = false,
 // Host preference for an unobserved frame. Never serialized.
 skip_pixels: bool = false,
 // Only the frame runner owns palette memory between scanlines.
@@ -26,6 +27,24 @@ source_bytes: [video.bitmap_size_bytes]u8 = undefined,
 palette: [512]u8 = @splat(0),
 aligned_text: [video.height]?Display.AlignedTextRow = @splat(null),
 tiled: @import("tiled_rows.zig") = .{},
+// Keep the worker's counter away from the producer's active_rows.
+composited_rows: usize = 0,
+
+pub fn finishWorkload(self: *ScanlineCache, extra: usize) void {
+    // Full-screen effects can still coincide with a guest sleeping through
+    // scanout. Both CPU and compositor need work for parallelism to pay off.
+    if (!self.tiled.visible_vram_write) self.streaming_vram = false;
+    // Each enhanced row draws three more samples, so even a short burst
+    // of CPU work can cover the handoff in a transformed scene.
+    const min_active: usize = if (extra >= video.height / 2) video.height / 16 else video.height / 4;
+    if (self.streaming_vram) {
+        self.light_frames = 2;
+    } else if (self.active_rows < min_active or self.composited_rows + 3 * extra < video.height / 2) {
+        self.light_frames +|= 1;
+    } else {
+        self.light_frames = 0;
+    }
+}
 
 /// Check whether the rendered row still matches its source and refresh the cached inputs on a miss.
 fn reuse(

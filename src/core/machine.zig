@@ -1496,6 +1496,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
     if (line == 0) {
         self.rendered_lines = 0;
         self.scanline_cache.composited_rows = 0;
+        self.scanline_cache.active_rows = 0;
         if (!self.scanline_cache.skip_pixels) self.scanline_cache.tiled.startFrame(revisions);
     }
     const cache = &self.scanline_cache;
@@ -1503,10 +1504,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
         self.finishDrawing();
         cache.tiled.finishFrame(revisions);
         const extra = if (self.affine_output) |out| out.rows.count() else 0;
-        cache.light_frames = if (cache.composited_rows + extra < video.height / 4)
-            cache.light_frames +| 1
-        else
-            0;
+        cache.finishWorkload(extra);
     };
     if (!self.supportsDisplayMode() or self.rendered_lines != line) return;
     self.rendered_lines += 1;
@@ -1519,6 +1517,10 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
         return;
     }
     if (self.rendered_lines == video.height) self.rendered_frame_number = edge / timing.cycles_per_frame;
+
+    // A single scheduler advance spanning many HBlanks is usually an idle poll.
+    if (self.bus.power_mode == .running and edge - self.elapsed_cycles < timing.cycles_per_line)
+        cache.active_rows += 1;
 
     // Sample the visible line before the bus applies HBlank DMA writes.
     var display = self.currentDisplay();
@@ -1536,6 +1538,7 @@ fn renderAtHBlank(self: *Machine, edge: u64) void {
         if (worker.submit(line, display, revisions, output)) return;
         // Streaming VRAM exhausted the snapshot budget. Resume in order.
         self.finishDrawing();
+        cache.streaming_vram = true;
         self.bus.bg_palette_dirty = true;
     }
     output.draw(line, display, revisions, &self.bus.bg_palette_dirty);

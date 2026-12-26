@@ -5,7 +5,7 @@ const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
 const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
-const VideoWorker = @import("libzaza").VideoWorker;
+const VideoThread = @import("video_thread.zig");
 const Machine = @import("libzaza").Emulator;
 const Source = @import("../library/library_archive.zig").Source;
 const GameFiles = @import("../library/game_files.zig");
@@ -50,7 +50,7 @@ const black: video.Rgb = .{ .red = 0, .green = 0, .blue = 0 };
 const Modules = mach.Modules(.{ mach.Core, App });
 const Storage = struct { root: []const u8, cheats: []const u8, states: []const u8, saves: []const u8, recordings: []const u8 };
 
-pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, volume: ?u8, new_window: bool, worker: ?*VideoWorker) !void {
+pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u8, launch: Settings.Launch, new_window: bool) !void {
     const arena = init.arena.allocator();
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const data_root = try std.fs.path.join(arena, &.{ home, "Library/Application Support/Zaza" });
@@ -67,7 +67,6 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         std.log.err("loading zaza.ini: {s}", .{@errorName(err)});
         return err;
     };
-    const launch = Settings.Launch.fromFlag(volume);
     const watching = if (Outputs.watch()) true else |err| blk: {
         std.log.warn("audio device notifications unavailable: {s}", .{@errorName(err)});
         break :blk false;
@@ -85,8 +84,8 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
         .states = try std.fs.path.join(arena, &.{ data_root, "States" }),
         .saves = try std.fs.path.join(arena, &.{ data_root, "Saves" }),
     };
-    app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch_audio = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
-    app.video_worker = worker;
+    app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
+    defer app.video_thread.deinit();
     defer app.closeAudio();
     if (path) |initial| if (std.ascii.endsWithIgnoreCase(initial, ".zip")) {
         app.replay_path = initial;
@@ -334,7 +333,7 @@ const App = struct {
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
     window_id: mach.ObjectID = undefined,
-    launch_audio: Settings.Launch = .{},
+    launch: Settings.Launch = .{},
     pending_sunlight: ?struct { rom: [32]u8, level: u8 } = null,
     pending_volume: ?u8 = null,
     show_meters: bool = false,
@@ -355,7 +354,7 @@ const App = struct {
     cartridge_generation: u64 = 0,
     frame: video.Frame = @splat(@splat(black)),
     app_thread: mach.Thread = undefined,
-    video_worker: ?*VideoWorker = null,
+    video_thread: VideoThread = .{},
     startup_error: ?anyerror = null,
     graphics_warning_shown: bool = false,
     mmpx_warning_pending: std.atomic.Value(bool) = .init(false),
@@ -658,7 +657,7 @@ const App = struct {
         defer app.reporting_recovery = false;
         if (audio_failed) {
             app.audio_suspended = true;
-            app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch_audio)) catch unreachable;
+            app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch)) catch unreachable;
             if (detail == null and Menu.replayPrompt("Audio output stopped", "Gameplay can continue silently. To reconnect later, choose Audio → Retry Audio Output.", "Retry Audio"))
                 app.performCommand(.retry_audio, 0);
         }
@@ -669,7 +668,7 @@ const App = struct {
     }
 
     fn retryAudio(app: *App) void {
-        app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch_audio)) catch unreachable;
+        app.switchOutput(null, Settings.load(app.settingsRom()).playback(app.launch)) catch unreachable;
         app.audio_suspended = false;
         app.selectOutput(Outputs.preference(), false) catch |err| {
             Menu.showError("Couldn’t restart audio", "Audio output", err);
@@ -781,8 +780,9 @@ const App = struct {
             game.session.setRunAhead(settings.effective(.run_ahead) == 1) catch |err|
                 std.log.warn("Run-ahead unavailable: {s}", .{@errorName(err)});
         }
+        app.video_thread.configure(app.core.io, app.core.allocator, settings, app.launch);
         app.applyDisplayLocked(settings);
-        app.applyAudioLocked(settings.playback(app.launch_audio));
+        app.applyAudioLocked(settings.playback(app.launch));
         const controller_layout = Controller.effective(app.settingsRom());
         if (!std.meta.eql(controller_layout, app.controller_layout)) {
             app.controller_layout = controller_layout;
@@ -842,7 +842,7 @@ const App = struct {
         if (require_match and key.len != 0 and
             (selected == null or !std.mem.eql(u8, selected.?.key, key))) return error.OutputDeviceDisconnected;
 
-        const mix = Settings.load(app.settingsRom()).playback(app.launch_audio);
+        const mix = Settings.load(app.settingsRom()).playback(app.launch);
         app.switchOutput(selected, mix) catch |err| {
             if (require_match or selected == null or selected.?.format.object == outputs.default_id) return err;
             try app.switchOutput(outputs.choose(""), mix);
@@ -1061,6 +1061,7 @@ const App = struct {
         _ = try std.fmt.hexToBytes(&digest, manifest.image);
         var settings = Settings.load(digest);
         if (manifest.display) |display| try display.apply(&settings);
+        app.video_thread.configure(app.core.io, app.core.allocator, settings, app.launch);
         app.applyDisplayLocked(settings);
         app.replay_title = title;
         app.core.windows.lock();
@@ -1216,9 +1217,9 @@ const App = struct {
                 defer app.game_mutex.unlock(app.core.io);
                 const rom = app.settingsRom();
                 const settings = Settings.load(rom);
-                defer app.applyAudioLocked(Settings.load(rom).playback(app.launch_audio));
+                defer app.applyAudioLocked(Settings.load(rom).playback(app.launch));
                 try settings.storeEffective(.volume, rom, volume);
-                app.launch_audio.volume = null;
+                app.launch.volume = null;
             },
             .toggle_meters => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -1304,13 +1305,13 @@ const App = struct {
                         var arena = std.heap.ArenaAllocator.init(app.core.allocator);
                         defer arena.deinit();
                         var changes: std.ArrayList(Prefs.Change) = .empty;
-                        try settings.appendChanges(after, rom, arena.allocator(), &changes, &app.launch_audio);
+                        try settings.appendChanges(after, rom, arena.allocator(), &changes, &app.launch);
                         try Prefs.user.save(changes.items);
                     },
                     .toggle_channel => try settings.storeEffective(.muted_channels, rom, settings.effective(.muted_channels) ^ (@as(u8, 1) << @intCast(slot))),
                     .toggle_mute => {
-                        try settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch_audio).muted));
-                        app.launch_audio.muted = null;
+                        try settings.storeEffective(.muted, rom, @intFromBool(!settings.playback(app.launch).muted));
+                        app.launch.muted = null;
                     },
                     else => unreachable,
                 }
@@ -1360,7 +1361,7 @@ const App = struct {
             defer app.game_mutex.unlock(app.core.io);
             app.syncSettingsLocked();
         }
-        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, pane == .audio_settings, pane == .configure_input, &app.launch_audio, &app.config, &app.gamepad, app);
+        try @import("windows/settings_window.zig").edit(host, app.core.allocator, rom, title, app.audio != null, pane == .audio_settings, pane == .configure_input, &app.launch, &app.config, &app.gamepad, app);
     }
 
     fn showGameDetails(app: *App, host: *DialogHost, entry: @import("../library/library.zig").Entry, rom: ?Source, patch: ?Source) !void {
@@ -1410,7 +1411,7 @@ const App = struct {
             .fault = game.fault,
             .revision = @import("build_info").revision,
             .display = Replay.Display.from(settings),
-            .audio = settings.playback(app.launch_audio),
+            .audio = settings.playback(app.launch),
             .speed = game.session.speed.effective(app.fast_forward_key != null or app.controller_fast.load(.acquire), game.paused),
             .paused = game.paused,
         };
@@ -1544,7 +1545,7 @@ const App = struct {
             app.bindings_changed = true;
             app.game_mutex.unlock(io);
         }
-        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch_audio));
+        try @import("windows/link_window.zig").open(app.core.allocator, io, app.storage.root, app.options, Settings.load(null).playback(app.launch));
     }
 
     fn manageStates(app: *App) !void {
@@ -2052,8 +2053,8 @@ const App = struct {
         app.next_frame_ns = @max(now_ns, deadline_ns + frame_period_ns);
         app.game_mutex.lockUncancelable(io);
         defer app.game_mutex.unlock(io);
-        if (app.video_worker) |worker| worker.bind();
-        defer if (app.video_worker) |worker| worker.unbind();
+        if (app.video_thread.worker) |worker| worker.bind();
+        defer if (app.video_thread.worker) |worker| worker.unbind();
         var produced_audio = false;
         defer if (app.liveAudio()) |audio| audio.updateIdle(now_ns, produced_audio);
         if (core.graphics_failed.load(.acquire)) return;
@@ -2473,6 +2474,7 @@ const App = struct {
         defer Players.forgetTitle();
         app.gamepad.hid.stop();
         app.app_thread.join();
+        app.video_thread.deinit();
         defer if (app.affine_buffers) |buffers| app.core.allocator.destroy(buffers);
         if (app.replay_arena) |*arena| arena.deinit();
         defer app.closeAudio();

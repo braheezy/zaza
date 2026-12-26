@@ -408,3 +408,30 @@ test "threaded video matches scanout, DMA, IRQs and audio through mid-frame chan
         try std.testing.expectEqualSlices(u8, outputs[0].buffered(), outputs[1].buffered());
     }
 }
+
+test "threaded video drains a short frame on budget exhaustion and detects idle scanout" {
+    const Worker = @import("../display/worker.zig");
+    const worker = try Worker.start(std.testing.io, std.testing.allocator);
+    defer worker.stop();
+    worker.bind();
+    defer worker.unbind();
+
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea }); // B to self.
+    machine.bus.writeData(u16, Bus.palette_base, 0x001f);
+    try std.testing.expectError(error.InstructionBudgetExceeded, machine.runToVBlank(1200));
+    const rows = machine.rendered_lines;
+    try std.testing.expect(rows > 4 and rows < video.height);
+    try std.testing.expectEqual(rows, worker.submitted_rows);
+    try std.testing.expectEqual(video.decodeColor(0x001f), machine.rendered_frame[rows - 1][0]);
+    try std.testing.expect(machine.scanline_cache.worker == null);
+
+    machine.bus.writeData(u16, Bus.palette_base, 0x03e0);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(video.height, worker.submitted_rows);
+    try std.testing.expectEqual(video.decodeColor(0x03e0), machine.rendered_frame[rows][0]);
+    try machine.runFrame(0);
+    const submitted = worker.submitted_rows;
+    try machine.runFrame(0);
+    try std.testing.expectEqual(submitted, worker.submitted_rows);
+}

@@ -31,15 +31,29 @@ during verification.
 The built-in cartridge keeps the ARM CPU busy scrolling one affine layer
 over another with alpha blending and mosaic. It exercises sustained overlap.
 A game that waits for VBlank during scanout has less work to overlap.
-The [worker](../src/display/worker.zig) takes batches of eight lines, using
-registers, pixel masks, palette, latched OAM and VRAM captured before HBlank
-DMA. It shares unchanged snapshots within a frame. After three distinct VRAM
-images it drains queued lines and draws the rest inline. After two consecutive
-frames with fewer than 40 combined compositor calls and enhanced rows, the
-frame runner draws inline until the workload picks up again.
+The [worker](../src/display/worker.zig) starts after four lines and takes
+the next lines in groups of 16. A full frame requires 11 notifications,
+down from 21. Each row uses registers, pixel masks, palette, latched OAM
+and VRAM captured before HBlank DMA. Unchanged snapshots are shared within
+a frame. If a fourth VRAM image is needed, the frame runner drains queued
+lines and resumes inline drawing while VRAM keeps changing during scanout.
+
+The [scheduler](../src/display/scanline_cache.zig) looks for both CPU work
+and drawing during visible lines. It discounts HALT and long idle polls.
+Each enhanced row contributes three additional samples per pixel. After two
+light frames the worker sleeps until emulation and drawing are busy again.
 
 ### Apple Silicon results
 
+The updated scheduler verified all 8,400 frames below on macOS. It reduced
+worker rows from 48,480 to 960 for Mario Kart and from 159,360 to 128,800
+for native Castlevania. The built-in scroll gained 48.5%, Castlevania at
+2× gained 14.4%, and Advance Wars 2 gained 7.7% over inline drawing in
+this run. Mario Kart lost 3.4%. Native Castlevania lost 13.1% in that
+panel and 1.4% in a repeat alongside the previous build. These are
+scene-specific measurements. Fewer handoffs do not guarantee higher FPS.
+
+The following table records the first implementation at `a3b77d2` in
 ReleaseFast on macOS, with other builds idle. All 8,400 measured frames
 matched in the verification pass. The worker column counts scanlines
 regardless of the number of samples per pixel. Only the second row requests 2× affine sampling.

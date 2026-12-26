@@ -181,7 +181,9 @@ The accelerated renderer shall produce results equivalent to the reference rende
 
 On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
 
-The [desktop player and CLI](input.md#threaded-video) accept `--threaded-video`.
+The [desktop player](input.md#threaded-video) saves a global default and
+per-game overrides in Settings → Display. Both the player and CLI accept
+`--threaded-video` for one launch.
 [Native hosts](embedding.md) can bind a Zig worker for ordinary frame calls.
 On Apple Silicon the [paired benchmark](profiling.md#threaded-video) verified
 native and enhanced pixels. [Machine tests](../src/tests/machine_display_tests.zig)

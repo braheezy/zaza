@@ -11,6 +11,7 @@ const choices = {
   profile: ['Raw', 'Original GBA', 'GBA SP (AGS-101)'],
   affine_2x: ['Native', '2× affine backgrounds'],
   vsync: ['Off', 'On'],
+  threaded_video: ['Off', 'On'],
   scaling: ['Integer', 'Fractional'],
   filtering: ['Nearest neighbor', 'Bicubic', 'MMPX (2×)'],
   pixel_grid: ['Off', 'Light', 'Strong'],
@@ -51,6 +52,7 @@ function describe(field, value) {
 }
 const settingNames = {
   run_ahead: 'Run-ahead',
+  threaded_video: 'Threaded video',
   affine_2x: 'Internal resolution', vsync: 'Vertical sync (VSync)', profile: 'Display profile', scaling: 'Scaling', filtering: 'Filtering', pixel_grid: 'LCD pixel grid', sharpness: 'Sharpness',
   audio_filter: 'Low-pass filter', volume: 'Volume', muted: 'Mute audio', muted_channels: 'Mute channels'
 };
@@ -118,6 +120,8 @@ document.querySelector('#reset-all').onclick = () => {
 };
 const displayFields = new Set([...document.querySelectorAll('#display [data-field]')].map(el => el.dataset.field));
 displayFields.add('background');
+displayFields.delete('threaded_video'); // Scheduling changes take effect on save.
+if (launch.threaded_video) document.querySelector('#video-hint').textContent = 'Forced on by --threaded-video for this launch.';
 const backgroundSelect = document.querySelector('#background');
 function backgroundName(path) {
   return path ? path.split('/').pop() : 'Plain black';
