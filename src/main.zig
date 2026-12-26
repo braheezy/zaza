@@ -13,6 +13,7 @@ const web = @import("cli/web.zig");
 
 const usage =
     "Usage: zaza-cli [options] session <game.gba> [--render=last] [--record <transcript>]\n" ++
+    "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba]\n" ++
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
@@ -42,6 +43,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (std.mem.eql(u8, command, "replay-bundle") and args.len >= 2) return bundles.run(init, options, args[1..]);
         if (std.mem.eql(u8, command, "replay")) return replay.replayInput(init.io, arena, options, args[1..]);
+        if (std.mem.eql(u8, command, "link")) return session_cli.link(init, options, args[1..]);
         if (std.mem.eql(u8, command, "session")) {
             if (args.len < 2) return error.InvalidArguments;
             var record: ?[]const u8 = null;

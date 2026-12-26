@@ -56,10 +56,11 @@ fn mode(player: *Emulator) ?u2 {
     return if (port.registers[0x15] & 0x80 == 0) port.mode() else null;
 }
 
-// Two stations support the crossed normal-mode pair. With more stations the
-// GBA cable shares the clock and routes each SO to the following station's SI.
+// A two-player normal-mode cable crosses the data lines. The e-Reader
+// uses the GBA multiplayer cable even during the 32-bit download phase.
+// Its parent SI stays grounded and each child receives the preceding SO.
 fn normalInput(self: *const Cable, station: usize) ?usize {
-    if (self.count == 2) return 1 - station;
+    if (self.count == 2 and self.players[1].machine.bus.e_reader == null) return 1 - station;
     return if (station == 0) null else station - 1;
 }
 
@@ -88,6 +89,13 @@ fn service(self: *Cable, earliest: u64) void {
         } else if (earliest >= t.end) {
             self.complete(t);
             self.transfer = null;
+        } else if (t.mode == 1 and t.parent == 0 and self.count == 2 and self.normalInput(0) == null) {
+            // The cable models whole words, not individual clock edges. The
+            // e-Reader can rearm its external clock in the previous IRQ while
+            // the next word is in flight. It has no return data line to sample.
+            const child = self.players[1];
+            if (mode(child) == 1 and child.machine.bus.serial.registers[8] & 0x81 == 0x80)
+                self.transfer.?.participants[1] = true;
         }
         return;
     }
@@ -251,4 +259,35 @@ test "serial link cable exchanges guest ROM data and interrupts both endpoints" 
             }
         }
     }
+}
+
+test "serial link cable keeps parent SI low during e-Reader normal-mode downloads" {
+    const storage = try std.testing.allocator.alloc(Emulator, 2);
+    defer std.testing.allocator.free(storage);
+    const rom = [_]u8{0} ** 256;
+    try storage[0].init(&rom, .{});
+    var reader_rom = rom;
+    @memcpy(reader_rom[0xac..0xb0], "PSAE");
+    try storage[1].init(&reader_rom, .{});
+    var cable = try Cable.connect(&storage[0], &storage[1]);
+    defer cable.disconnect();
+    const parent = &storage[0].machine.bus.serial;
+    const child = &storage[1].machine.bus.serial;
+    for ([_]@TypeOf(parent){ parent, child }) |port| {
+        port.write(u16, 0x04000134, 0);
+        port.write(u16, 0x04000128, 0x2003);
+    }
+    cable.lines();
+    try std.testing.expectEqual(8, parent.read(u8, 0x04000128) & 12);
+    child.write(u16, 0x04000128, 0x5008);
+    parent.write(u16, 0x04000128, 0x5009);
+    parent.write(u32, 0x04000120, 0x12345678);
+    parent.write(u16, 0x04000128, 0x5089);
+    cable.service(0);
+    child.write(u16, 0x04000128, 0x5088);
+    cable.service(120);
+    cable.service(cable.transfer.?.end);
+    try std.testing.expectEqual(0, parent.read(u8, 0x04000128) & 4);
+    try std.testing.expectEqual(4, child.read(u8, 0x04000128) & 4);
+    try std.testing.expectEqual(0x12345678, child.read(u32, 0x04000120));
 }

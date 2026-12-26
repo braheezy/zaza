@@ -1,0 +1,59 @@
+step 250 none | none
+step 3 none | A
+step 90 none | none
+step 3 none | Down
+step 15 none | none
+step 3 none | A
+step 90 none | none
+step 3 none | Down
+step 15 none | none
+step 3 none | A
+step 300 none | none
+step 3 Start | none
+step 90 none | none
+step 3 Start | none
+step 90 none | none
+step 3 A | none
+step 220 none | none
+step 3 Start | none
+step 100 none | none
+step 3 Start | none
+step 100 none | none
+step 3 Down | none
+step 15 none | none
+step 3 Down | none
+step 15 none | none
+step 3 Down | none
+step 15 none | none
+step 3 A | none
+step 250 none | none
+step 3 Right | none
+step 70 none | none
+step 3 Right | none
+step 70 none | none
+step 3 A | none
+step 110 none | none
+step 3 A | none
+step 190 none | none
+step 3 A | A
+step 120 none | none
+step 3 A | none
+step 700 none | none
+screen 1 download1.png
+screen 2 download2.png
+scan 2 level.raw
+step 600 none | none
+screen 1 return1.png
+screen 2 return2.png
+step 600 none | none
+screen 1 accepted1.png
+screen 2 accepted2.png
+step 3 A | none
+step 180 none | none
+screen 1 choose1.png
+screen 2 choose2.png
+step 3 A | none
+step 260 none | none
+screen 1 game1.png
+screen 2 game2.png
+quit

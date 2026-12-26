@@ -853,12 +853,42 @@ Open the US e-Reader cartridge (PSAE), choose **Scan Card**, and wait for **Scan
 
 - A raw strip contains 1,872 or 2,912 bytes. Extract the individual `.raw` files from any nested ZIPs first.
 - A bitmap must be an uncompressed 1-bit Windows BMP with one pixel per dot. Use 635 × 40 or 985 × 40 pixels, or add a two-pixel margin on all sides for 639 × 44 or 989 × 44. Photos and full card artwork need conversion first.
-- In a local link window press **F3** to send a strip to the first e-Reader. A complete transfer to a second game still needs verification.
+- In a local link window press **F3** to send a strip to the first e-Reader. For Super Mario Advance 4, use the game as Player 1 and the US e-Reader as Player 2. Choose **Communication → To Game Boy Advance** on the reader and **Level Card** in the game.
 - In a CLI session enter `scan path/to/strip.raw` on a separate line and advance with `step`. Paths may contain spaces. Stop input recording before scanning. Save states include the current swipe.
 
 Fresh flash includes synthetic camera calibration. Loading an existing battery save replaces it. If an old save lacks calibration, try a separate fresh save and keep the original.
 
 The scanner follows [GBATEK’s register descriptions](https://rust-console.github.io/gbatek-gbaonly/#gba-cart-e-reader-io-ports) and [dot-code format](https://rust-console.github.io/gbatek-gbaonly/#gba-cart-e-reader-dotcode-format). It approximates exposure and swipe timing. The US firmware was tested with the short Aipom strip and both Air Hockey-e strips.
+
+## Headless link sessions
+
+Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process, with a shared cable clock. Each player starts with fresh battery memory unless you pass `--save` before `link`, which loads and persists Player 1 only.
+
+Send one command per line on standard input. The separator in a step is a literal pipe. Provide one button group per player. For example, these commands hold Start on Player 1 and A on Player 2 for three frames, then release both and capture the two screens.
+
+```text
+step 3 Start | A
+step 60 none | none
+screen 1 game.png
+screen 2 reader.png
+quit
+```
+
+Use `scan 2 path/to/level.raw` when the second player is ready for a card. The player numbers start at 1. Only `step` advances time. Successful commands report `ok` and the shared frame number. Screenshots require a new filename.
+
+### Reproduce the Super Mario Advance 4 transfer
+
+Use the US Super Mario Advance 4 and US e-Reader ROMs with the bundled BIOS and fresh saves. From the repository root, set `GAME`, `READER`, and `CARD` to absolute paths, using the extracted US Airship’s Revenge raw strip for `CARD`. The [input sequence](../test/ereader-link.txt) drives both players through World-e and saves screenshots in a new temporary directory.
+
+```sh
+repo="$PWD"
+out="$(mktemp -d)"
+ln -s "$CARD" "$out/level.raw"
+(cd "$out" && "$repo/zig-out/bin/zaza-cli" link "$GAME" "$READER" < "$repo/test/ereader-link.txt")
+echo "$out"
+```
+
+Check `return2.png` for “Communication Complete!” on the reader and `accepted1.png` for “Airship’s Revenge” in the game. At frame 4,621, `game1.png` shows Mario on the airship.
 
 ## Local link cable
 

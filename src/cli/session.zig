@@ -502,3 +502,106 @@ fn parse(line: []const u8, rom: []const u8) !Command {
     }
     return error.UnknownCommand;
 }
+
+// Each station has independent cartridge state. Only the parent uses --save.
+pub fn link(init: std.process.Init, options: cartridge.Options, paths: []const [:0]const u8) !void {
+    if (paths.len < 2 or paths.len > zaza.LinkCable.capacity) return error.InvalidPlayerCount;
+    const arena = init.arena.allocator();
+    const settings = try options.emulatorOptions(init.io, arena);
+    const players = try arena.alloc(*zaza.Emulator, paths.len);
+    for (players, paths) |*slot, path| {
+        slot.* = try arena.create(zaza.Emulator);
+        try slot.*.init(try cartridge.loadRom(init.io, arena, path), settings);
+    }
+    var save = try options.save.open(init.io, arena, players[0].saveMemory());
+    defer if (save) |session| session.close(init.io);
+    var cable = try zaza.LinkCable.connectPlayers(players);
+    defer cable.disconnect();
+    var in_buffer: [4096]u8 = undefined;
+    var out_buffer: [256]u8 = undefined;
+    var reader = std.Io.File.stdin().reader(init.io, &in_buffer);
+    var writer = std.Io.File.stdout().writer(init.io, &out_buffer);
+    var frame: u64 = 0;
+    while (try reader.interface.takeDelimiter('\n')) |line| {
+        const cmd = std.mem.trim(u8, line, " \t\r");
+        if (std.mem.eql(u8, cmd, "quit")) break;
+        const action = parseLink(cmd, players.len) catch |err| {
+            try replyError(&writer.interface, err);
+            continue;
+        };
+        switch (action) {
+            .step => |step| {
+                for (0..step.frames) |_| try cable.runPlayersFrame(step.keys[0..players.len]);
+                frame += step.frames;
+            },
+            .file => |file| {
+                const machine = players[file.index];
+                if (file.scan_card) {
+                    scan(init, machine, file.path, false) catch |err| {
+                        try replyError(&writer.interface, err);
+                        continue;
+                    };
+                } else {
+                    var pixels: video.Frame = undefined;
+                    machine.snapshotFrame(&pixels) catch |err| {
+                        try replyError(&writer.interface, err);
+                        continue;
+                    };
+                    screenshot.write(init.io, init.gpa, file.path, &pixels, .exclusive) catch |err| {
+                        try replyError(&writer.interface, err);
+                        continue;
+                    };
+                }
+            },
+        }
+        try writer.interface.print("ok {d}\n", .{frame});
+        try writer.interface.flush();
+    }
+    if (save) |*session| try session.flush(init.io);
+}
+
+const LinkAction = union(enum) {
+    step: struct { frames: u32, keys: [zaza.LinkCable.capacity]input.Buttons },
+    file: struct { scan_card: bool, index: usize, path: []const u8 },
+};
+
+fn parseLink(line: []const u8, count: usize) !LinkAction {
+    var words = std.mem.tokenizeAny(u8, line, " \t");
+    const verb = words.next() orelse return error.EmptyCommand;
+    if (std.mem.eql(u8, verb, "step")) {
+        const frames = try std.fmt.parseInt(u32, words.next() orelse return error.MissingFrameCount, 10);
+        if (frames == 0) return error.InvalidFrameCount;
+        var keys: [zaza.LinkCable.capacity]input.Buttons = @splat(0);
+        var groups = std.mem.splitScalar(u8, words.rest(), '|');
+        for (keys[0..count]) |*key| {
+            const group = groups.next() orelse return error.InvalidPlayerCount;
+            var buttons = std.mem.tokenizeAny(u8, group, " \t");
+            key.* = try input.parseButtons(&buttons);
+        }
+        if (groups.next() != null) return error.InvalidPlayerCount;
+        return .{ .step = .{ .frames = frames, .keys = keys } };
+    }
+    const card = std.mem.eql(u8, verb, "scan");
+    if (!card and !std.mem.eql(u8, verb, "screen")) return error.UnknownCommand;
+    const player = try std.fmt.parseInt(usize, words.next() orelse return error.MissingPlayer, 10);
+    if (player == 0 or player > count) return error.InvalidPlayer;
+    const path = std.mem.trim(u8, words.rest(), " \t");
+    if (path.len == 0) return error.MissingPath;
+    return .{ .file = .{ .scan_card = card, .index = player - 1, .path = path } };
+}
+
+test "serial link CLI validates all player groups before stepping" {
+    const step = (try parseLink("step 12 A Start | none | B", 3)).step;
+    try std.testing.expectEqual(12, step.frames);
+    try std.testing.expectEqual(9, step.keys[0]);
+    try std.testing.expectEqual(0, step.keys[1]);
+    try std.testing.expectEqual(2, step.keys[2]);
+    try std.testing.expectError(error.InvalidPlayerCount, parseLink("step 1 A", 2));
+    try std.testing.expectError(error.InvalidPlayerCount, parseLink("step 1 A | B | A", 2));
+    try std.testing.expectError(error.InvalidPlayer, parseLink("screen 0 foo.png", 2));
+    try std.testing.expectError(error.InvalidPlayer, parseLink("scan 3 card.raw", 2));
+    const file = (try parseLink("scan 2 level card.raw", 2)).file;
+    try std.testing.expect(file.scan_card);
+    try std.testing.expectEqual(1, file.index);
+    try std.testing.expectEqualStrings("level card.raw", file.path);
+}
