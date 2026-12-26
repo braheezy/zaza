@@ -14,6 +14,8 @@ on:
       - test/web_cli.py
       - test/session_cli.py
       - test/spectator_cli.py
+      - test/spectator_relay.py
+      - scripts/spectator.py
       - .github/scripts/package-web.py
       - test/cputest.zig
       - test/direct_sound_rom.zig
@@ -70,6 +72,9 @@ jobs:
 
       - name: Check the local session spectator
         run: python3 test/spectator_cli.py zig-out/bin/zaza-cli
+
+      - name: Check spectator publishing and archived playback
+        run: python3 test/spectator_relay.py zig-out/bin/zaza-cli
 
       - name: Test standalone CLI and static site downloads
         run: |

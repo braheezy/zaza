@@ -11,6 +11,7 @@ const Preview = struct { id: usize, frames: u64, inputs: []const u8, image: ?[]c
 io: Io,
 gpa: std.mem.Allocator,
 title: []const u8,
+journal: ?Io.File = null,
 jobs: Io.Group = .init,
 mutex: Io.Mutex = .init,
 revision: u64 = 0,
@@ -23,6 +24,36 @@ first: u64 = 0,
 next_sample: u64 = 0,
 sample_bytes: usize = 0,
 
+pub fn openLog(self: *Spectator, path: []const u8) !void {
+    const file = try Io.Dir.cwd().createFile(self.io, path, .{ .exclusive = true });
+    errdefer file.close(self.io);
+    try file.writeStreamingAll(self.io, "{\"version\":1}\n");
+    self.journal = file;
+}
+
+// Write complete lines before publishing to local readers. Never hold the
+// viewer mutex during disk I/O or let a failed log interrupt emulation.
+fn record(self: *Spectator, kind: []const u8, bytes: []const u8) void {
+    const file = self.journal orelse return;
+    var buffer: [4096]u8 = undefined;
+    var writer = file.writerStreaming(self.io, &buffer);
+    writeEvent(&writer.interface, kind, bytes) catch {
+        std.log.err("spectator log write failed, recording stopped", .{});
+        file.close(self.io);
+        self.journal = null;
+    };
+}
+
+fn writeEvent(out: *Io.Writer, kind: []const u8, bytes: []const u8) !void {
+    try out.print("{{\"{s}\":{s}}}\n", .{ kind, bytes });
+    try out.flush();
+}
+
+pub fn finishLog(self: *Spectator) !void {
+    const file = self.journal orelse return error.SpectatorLogFailed;
+    try file.writeStreamingAll(self.io, "{\"end\":true}\n");
+}
+
 pub fn start(self: *Spectator) !void {
     const address = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
     var server = try address.listen(self.io, .{});
@@ -34,6 +65,7 @@ pub fn start(self: *Spectator) !void {
 
 pub fn deinit(self: *Spectator) void {
     self.jobs.cancel(self.io);
+    if (self.journal) |file| file.close(self.io);
     self.gpa.free(self.json);
     while (self.first < self.next_sample) self.evict();
     for (self.log[0..self.len]) |event| self.gpa.free(event.text);
@@ -102,6 +134,7 @@ fn append(self: *Spectator, machine: *const gba.Emulator, frame: u64) !void {
         .image = try image(scratch.allocator(), machine),
     }, .{}, &data.writer);
     const bytes = try data.toOwnedSlice();
+    self.record("sample", bytes);
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     while (self.next_sample - self.first >= self.samples.len or self.sample_bytes + bytes.len > 64 * 1024 * 1024)
@@ -196,6 +229,7 @@ fn publish(self: *Spectator, state: anytype, batch: anytype, map: anytype, text:
         .map = map.entries.values(),
     }, .{}, &data.writer);
     const next = try data.toOwnedSlice();
+    self.record("session", next);
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     self.gpa.free(self.json);

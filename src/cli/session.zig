@@ -27,8 +27,10 @@ pub fn run(
     resume_path: ?[]const u8,
     render_last: bool,
     watch: ?[]const u8,
-    spectate: bool,
+    local_viewer: bool,
+    spectator_log: ?[]const u8,
 ) !void {
+    const spectate = local_viewer or spectator_log != null;
     const arena = init.arena.allocator();
     const machine = try arena.create(zaza.Emulator);
     const rom = try cartridge.loadRom(init.io, arena, path);
@@ -95,10 +97,11 @@ pub fn run(
     var viewer: Spectator = .{ .io = init.io, .gpa = init.gpa, .title = std.fs.path.stem(path) };
     defer if (spectate) viewer.deinit();
     if (spectate) {
+        if (spectator_log) |output| try viewer.openLog(output);
         state.viewer = &viewer;
         viewer.capture(machine, state.frame);
         viewer.update(&state, &batch, &map, "", false);
-        try viewer.start();
+        if (local_viewer) try viewer.start();
     }
     while (try reader.interface.takeDelimiter('\n')) |line| {
         if (std.mem.startsWith(u8, line, "scan ")) {
@@ -368,6 +371,7 @@ pub fn run(
         try file.link(init.io);
     }
     if (save) |*session| try session.flush(init.io);
+    if (spectator_log != null) try viewer.finishLog();
 }
 
 // Publishing is best-effort after startup. A missing sink cannot undo a step.

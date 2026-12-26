@@ -784,6 +784,12 @@ Viewers shall be able to follow the active game and see the observations behind 
 
 The [local spectator page](./input.md#watching-an-agent-play) shows the active screen, inputs, candidate outcomes, agent messages and map discoveries. The [spectator test](../test/spectator_cli.py) checks that previews stay separate until committed and commentary stays out of replays.
 
+- [x] **REQ-156 — Remote spectating and session history**
+
+An operator shall be able to publish an agent run to a separate viewer host without exposing emulator controls. Viewers shall be able to replay from the beginning with synchronized observations and commentary. A publishing interruption shall not interrupt play or prevent later catch-up.
+
+The [spectator log and publisher](./input.md#publishing-and-replaying-a-spectator-session) support live and recorded viewing. The [relay test](../test/spectator_relay.py) checks interrupted transfers, session mismatches and historical observations.
+
 ### Desktop TAS authoring
 
 - [ ] **REQ-150 — TAS timeline editor**

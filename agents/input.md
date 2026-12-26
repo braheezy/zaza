@@ -712,7 +712,7 @@ rendering so the game can resume partway through the screen.
 | `restore [name]` | Return to a checkpoint, keeping every saved branch available. |
 | `checkpoints` | List checkpoint names and frame numbers without advancing. |
 | `drop [name]` | Free a checkpoint without changing the active game. |
-| `say Comparing the two exits` | Post a viewer message without advancing. Requires `--spectate`. |
+| `say Comparing the two exits` | Post a viewer message without advancing. Requires `--spectate` or `--spectator-log`. |
 | `quit` or end of input | Flush any configured cartridge save and exit. |
 
 Step, screen, checkpoint, restore and drop reply on stdout with `ok <current frame>`.
@@ -794,6 +794,63 @@ Previews and probes never replace the active screen. Use `sheet` or
 `keyframes` separately to show the evidence behind a decision. The watch
 file contains only native game pixels. Using `--watch` alone starts no
 network service.
+
+### Publishing and replaying a spectator session
+
+On the homelab, give each run a fresh file. The agent still drives stdin
+and reads stdout. Logging alone opens no listener. Add `--spectate` for
+the local preview or `--record play.txt` for a separate input transcript.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --spectator-log play.ndjson
+```
+
+To watch the growing file or replay it after exit on the same machine, run
+this in a second terminal. Open the URL it prints.
+
+```sh
+python3 scripts/spectator.py serve play.ndjson --port 8080
+```
+
+For a separate web host, put `scripts/spectator.py` and
+`src/cli/spectator.html` there with the same relative paths. Both machines
+need Python 3.9+ on macOS or Linux. The example assumes an SSH host named
+`viewer`, a project directory at `/srv/zaza` and a writable archive
+directory at `/srv/runs` on the web host.
+
+Run the viewer on the web host. It can start before the first event arrives.
+
+```sh
+python3 /srv/zaza/scripts/spectator.py serve /srv/runs/play.ndjson --port 8080
+```
+
+Run the publisher on the homelab after Zaza creates the log.
+
+```sh
+python3 scripts/spectator.py push play.ndjson viewer /srv/runs/play.ndjson \
+  --remote-script /srv/zaza/scripts/spectator.py
+```
+
+The publisher follows the file until Zaza writes the end marker. After a
+disconnect, rerun the same push command. It checks the existing bytes and
+resumes at the first missing byte. A mismatched file is left untouched.
+If Zaza stops without an end marker, stop the publisher manually. Complete
+events remain playable. Keep an eye on disk space on both machines as
+the log grows for the entire session.
+
+The web host serves the page and its two JSON feeds on loopback. To make
+them public, route a dedicated site's root to that listener through your
+HTTPS reverse proxy. The viewer has no login or emulator controls.
+Review what you share. The archive includes game names, screens, commands
+shown in the activity feed, candidate previews, map notes and explicit
+`say` messages. Zaza does not send ROMs, save files or raw RAM dumps.
+
+Each line of the version 1 log is a JSON object. The header is followed
+by `sample` screens and `session` dashboard snapshots, then an `end`
+marker on clean exit. The archive viewer keeps the whole run seekable and
+shows the activity, map and candidates at the selected point. Separate
+decisions at a single game frame get separate positions a second apart.
+Playback skips real time spent waiting for the agent.
 
 ### Input polling and lag frames
 

@@ -177,7 +177,11 @@ function controls(){
   el('live').textContent=live && playing?'● Live':'Go live';
   el('position').textContent=current.id<latest.first?'Expired':!playing?'Paused':live?'':'Replay';
   el('seek').setAttribute('aria-valuetext','Frame '+current.frame);
-  el('context').hidden=live;
+  el('context').hidden=live||latest.archive;
+  if(latest.archive){
+    el('live').textContent=latest.ended?'End':live && playing?'● Live':'Go live';
+    showContext(live?latest:current.context||current);
+  }
 }
 function cancelLoad(){
   if(request)request.abort();
@@ -191,6 +195,11 @@ async function load(from,seek=false){
     if(!res.ok||res.status===204)throw Error();
     const samples=await res.json();
     if(request!==pending)return;
+    let context;
+    for(const sample of samples){
+      context=sample.context||context;
+      sample.context=context;
+    }
     queue=samples;
     if(seek)display(queue.shift());
   }catch{
@@ -223,7 +232,7 @@ function tick(now){
   if(!due)due=now;
   while(queue.length && queue[0].id<=latest.latest){
     const delta=queue[0].frame-next.frame;
-    const interval=(delta>0 && delta<=4?delta:4)*1000/(59.73*Number(el('speed').value));
+    const interval=(queue[0].holdMs || (delta>0 && delta<=4?delta:4)*1000/59.73)/Number(el('speed').value);
     if(now<due+interval)break;
     due+=interval;
     next=queue.shift();
@@ -240,6 +249,12 @@ function render(s){
   el('restart').textContent=s.first?'↤ Earliest':'↤ From start';
   if(!current)display({...s,id:s.latest});
   else controls();
+  if(!s.archive)showContext(s);
+}
+let shownRevision;
+function showContext(s){
+  if(s.revision===shownRevision)return;
+  shownRevision=s.revision;
   const feed=el('activity');feed.replaceChildren();
   for(const e of s.events){
     const item=node('article',''),time=node('time','F '+e.frame);
@@ -273,7 +288,7 @@ async function poll(){
     const res=await fetch('/session.json?since='+revision,{cache:'no-store',signal:AbortSignal.timeout(4000)});
     if(!res.ok)throw Error();
     if(res.status!==204){const snapshot=await res.json();render(snapshot);revision=snapshot.revision}
-    el('status').textContent='Connected';el('status').className='online';
+    el('status').textContent=latest?.ended?'Recorded':latest?'Connected':'Waiting for session';el('status').className='online';
   }catch{el('status').textContent='Disconnected';el('status').className=''}
   setTimeout(poll,el('status').className?350:1800);
 }
