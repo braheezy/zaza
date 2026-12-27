@@ -33,13 +33,15 @@ The application shall be a production-quality Game Boy Advance emulator capable 
 
 The emulator shall reproduce observable GBA hardware behavior as accurately as possible, including cycle-level timing interactions.
 
-- [ ] **REQ-003 — Performance**
+- [x] **REQ-003 — Performance**
 
 The emulator shall prioritize efficient execution, low latency, minimal memory overhead, and hardware-accelerated graphics.
 Hardware fidelity and deterministic replay take precedence over throughput.
 ARM64 macOS builds and ARM64 and x86-64 Linux builds enable native translation of hot ARM sequences in internal work RAM by default. The portable interpreter handles other targets and instructions outside JIT coverage.
 The long-term throughput goal is to exceed mGBA across the benchmark corpus with equivalent emulated work and output settings.
 Use stock Zaza as the baseline for individual optimization trials and mGBA for periodic corpus comparisons.
+
+The [benchmark baseline](./profiling-baseline.md) tracks throughput, CPU time and resident memory. The GPU presents frames, and players can adjust [audio buffering](./input.md) and VSync to reduce latency. [Optimization trials](./performance-experiments.md) compare output against stock Zaza. REQ-105 and REQ-106 track speed targets separately.
 
 - [x] **REQ-004 — Complete desktop application**
 
@@ -580,9 +582,11 @@ The desktop player polls input before emulation and offers optional one-frame ru
 
 Normal gameplay shall avoid excessive memory allocation, redundant frame copies, unnecessary GPU synchronization, and avoidable background CPU usage. An agent shall be able to branch from a checkpoint and run many independent instances on one machine. Keep CPU time per emulated frame and incremental memory per instance low so more branches can advance within a fixed CPU and memory budget.
 
-- [ ] **REQ-110 — Memory safety**
+- [x] **REQ-110 — Memory safety**
 
 The application shall enforce explicit memory ownership and lifecycle management, with automated checks for leaks, invalid accesses, and resource lifetime errors.
+
+[CI](../.github/workflows/ci.yml) runs Zig tests with Debug safety checks on macOS and Linux. The [display worker](../src/display/worker.zig) releases its allocation on startup failure or shutdown. Its [machine test](../src/tests/machine_display_tests.zig) uses the leak-checking test allocator. [Battery file tests](../src/state/battery_file.zig) check that a failed load releases the save lock.
 
 - [ ] **REQ-111 — Concurrency**
 
