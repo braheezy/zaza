@@ -9,6 +9,7 @@ const Notice = @import("fps.zig").Achievement;
 const Handle = ?*c.rc_client_t;
 const escaped = @import("../library/library_page.zig").escaped;
 
+boards: @import("leaderboards.zig") = .{},
 cache: @import("achievement_cache.zig") = .{},
 machine: ?*gba.Emulator,
 handle: *c.rc_client_t,
@@ -29,9 +30,9 @@ saved_token_hash: ?[32]u8 = null,
 overlay_enabled: bool = true,
 sound_pending: bool = false,
 banner: ?Notice = null,
-unlocks: [8]Notice = undefined,
-unlock_count: usize = 0,
-unlock_until: i96 = 0,
+notices: [8]Notice = undefined,
+notice_count: usize = 0,
+notice_until: i96 = 0,
 challenges: std.ArrayList(struct { id: u32, notice: Notice }) = .empty,
 until: i96 = 0,
 rewind: std.AutoHashMapUnmanaged(*const gba.Emulator.Checkpoint, []u8) = .empty,
@@ -109,6 +110,7 @@ pub fn destroy(self: *Client) void {
     // v12.5 can dispatch a pending mastery event on unload after clearing
     // client->game. Flush it while the game is still attached.
     if (c.rc_client_is_game_loaded(self.handle) != 0) c.rc_client_reset(self.handle);
+    self.boards.clear(self.handle, a);
     c.rc_client_destroy(self.handle);
     self.challenges.deinit(a);
     self.clearRewind();
@@ -206,6 +208,7 @@ pub fn unloadGame(self: *Client) void {
     // Flush mastery before rcheevos drops the game. Keep the account and
     // HTTP queue alive so an outstanding award can still complete.
     if (c.rc_client_is_game_loaded(self.handle) != 0) c.rc_client_reset(self.handle);
+    self.boards.clear(self.handle, self.http.allocator);
     c.rc_client_unload_game(self.handle);
     self.cancelRetry();
     self.machine = null;
@@ -220,8 +223,8 @@ pub fn unloadGame(self: *Client) void {
     self.banner = null;
     self.until = 0;
     self.sound_pending = false;
-    self.unlock_count = 0;
-    self.unlock_until = 0;
+    self.notice_count = 0;
+    self.notice_until = 0;
 }
 
 pub fn loadGame(self: *Client, machine: *gba.Emulator) void {
@@ -380,17 +383,24 @@ fn notify(self: *Client, status: []const u8) void {
 
 pub fn overlay(self: *Client, now: i96) ?Notice {
     if (!self.overlay_enabled) return null;
-    if (self.unlock_count != 0) {
-        if (self.unlock_until == 0) self.unlock_until = now + 4 * std.time.ns_per_s;
-        if (now < self.unlock_until) return self.unlocks[0];
-        self.unlock_count -= 1;
-        std.mem.copyForwards(Notice, self.unlocks[0..self.unlock_count], self.unlocks[1..][0..self.unlock_count]);
-        self.unlock_until = 0;
-        if (self.unlock_count != 0) return self.overlay(now);
+    if (self.notice_count != 0) {
+        if (self.notice_until == 0) self.notice_until = now + 4 * std.time.ns_per_s;
+        if (now < self.notice_until) return self.notices[0];
+        self.notice_count -= 1;
+        std.mem.copyForwards(Notice, self.notices[0..self.notice_count], self.notices[1..][0..self.notice_count]);
+        self.notice_until = 0;
+        if (self.notice_count != 0) return self.overlay(now);
     }
     if (now < self.until) return self.banner;
+    if (self.boards.tracker(self.handle)) |live| return live;
     if (self.challenges.items.len != 0) return self.challenges.items[0].notice;
     return null;
+}
+
+fn queueNotice(self: *Client, notice: Notice) void {
+    if (!self.overlay_enabled or self.notice_count == self.notices.len) return;
+    self.notices[self.notice_count] = notice;
+    self.notice_count += 1;
 }
 
 fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
@@ -398,15 +408,18 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
     const ach = e.*.achievement;
     var buf: [80]u8 = undefined;
     switch (e.*.type) {
+        c.RC_CLIENT_EVENT_LEADERBOARD_STARTED, c.RC_CLIENT_EVENT_LEADERBOARD_FAILED, c.RC_CLIENT_EVENT_LEADERBOARD_SUBMITTED => {
+            self.boards.attempt(self.http.allocator, e.*.leaderboard.*.id, e.*.type == c.RC_CLIENT_EVENT_LEADERBOARD_STARTED);
+            if (e.*.type == c.RC_CLIENT_EVENT_LEADERBOARD_STARTED) self.until = 0;
+        },
+        c.RC_CLIENT_EVENT_LEADERBOARD_SCOREBOARD => self.queueNotice(self.boards.record(self.handle, e.*)),
         c.RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED => {
             self.sound_pending = true;
             self.cache.action = .save;
-            if (!self.overlay_enabled or self.unlock_count == self.unlocks.len) return;
-            const next = &self.unlocks[self.unlock_count];
-            self.unlock_count += 1;
-            next.* = .{ .kind = .unlock };
-            Notice.label(&next.title, std.mem.span(ach.*.title));
-            Notice.label(&next.detail, std.fmt.bufPrint(&buf, "Unlocked +{d} pts", .{ach.*.points}) catch unreachable);
+            var notice: Notice = .{ .kind = .unlock };
+            Notice.label(&notice.title, std.mem.span(ach.*.title));
+            Notice.label(&notice.detail, std.fmt.bufPrint(&buf, "Unlocked +{d} pts", .{ach.*.points}) catch unreachable);
+            self.queueNotice(notice);
         },
         c.RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW, c.RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE => {
             self.banner = .{ .kind = .progress, .percent = @intFromFloat(@min(100, @max(0, ach.*.measured_percent))) };
@@ -595,10 +608,14 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     try w.writeAll("</div></div>");
     var summary: c.rc_client_user_game_summary_t = .{};
     c.rc_client_get_user_game_summary(self.handle, &summary);
-    if (summary.num_core_achievements == 0) return w.writeAll("</header>");
+    if (summary.num_core_achievements == 0) {
+        try w.writeAll("</header>");
+        return self.boards.markup(self.handle, w);
+    }
     try w.print("<div class=totals><b>{d} of {d} unlocked</b><span>{d} / {d} pts</span></div><progress aria-label='Achievements unlocked' value='{d}' max='{d}'></progress></header>", .{
         summary.num_unlocked_achievements, summary.num_core_achievements, summary.points_unlocked, summary.points_core, summary.num_unlocked_achievements, summary.num_core_achievements,
     });
+    try self.boards.markup(self.handle, w);
     const list = c.rc_client_create_achievement_list(self.handle, c.RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE, c.RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
     if (list == null) return;
     defer c.rc_client_destroy_achievement_list(list);

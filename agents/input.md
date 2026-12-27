@@ -46,6 +46,12 @@ saves and fast-forward. Hardcore enables leaderboard submissions. The
 explains that the service credits unrecognized clients with Softcore unlocks
 until approval.
 
+Choose **Leaderboards** in the RetroAchievements window to search available
+boards. **Top 10** and **Near me** fetch rankings on demand and highlight
+your row. In Hardcore, the overlay shows the current attempt and the rank
+returned by RetroAchievements after submission. The list also shows your
+most recent result and personal best for that board.
+
 In Softcore, rewind checkpoints and the last 32 distinct saved states retain achievement
 counters in memory during the login. Loading another state resets those
 counters. Earned achievements stay on the account. Run-ahead previews, replay

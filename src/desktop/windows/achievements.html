@@ -31,6 +31,19 @@ p{color:var(--muted);margin-top:2px}
 progress{display:block;width:100%;height:6px;appearance:none;border:0;background:var(--control);border-radius:6px;overflow:hidden}
 progress::-webkit-progress-bar{background:var(--control)}
 progress::-webkit-progress-value{background:var(--accent);border-radius:6px}
+#views{display:flex;flex-basis:100%;gap:3px;margin-bottom:4px;border-bottom:1px solid var(--border)}
+#views button{flex:1;border-radius:0;border-bottom:2px solid transparent}
+#views [aria-pressed=true]{border-color:var(--accent);font-weight:600}
+.boards article{display:block}
+.boards .score{font-variant-numeric:tabular-nums;margin:5px 0}
+.boards button{font-size:12px;background:var(--control);margin:2px 5px 0 0}
+.boards [aria-pressed=true]{background:var(--accent);color:var(--on_accent)}
+.boards table{width:100%;border-collapse:collapse;text-align:left;margin-top:8px;font-size:12px}
+.boards td,.boards th{padding:4px 6px;border-bottom:1px solid var(--border)}
+.boards th{font-weight:500;color:var(--muted)}
+.boards td:first-child{width:3em}
+.boards :is(td,th):last-child{text-align:right;white-space:nowrap}
+.boards [data-me=true]{font-weight:600;background:var(--control)}
 nav{padding:0 16px 12px;flex-wrap:wrap;gap:6px}
 input[type=search]{appearance:none;min-width:100px;flex:1;padding:5px 7px;border:1px solid var(--border);border-radius:6px}
 #filters{display:flex;background:var(--control);padding:2px;border-radius:7px}
@@ -70,6 +83,10 @@ label{display:flex;align-items:center;gap:4px;color:var(--text)}
 </style>
 <div id="summary"><header>Connecting to RetroAchievements…</header></div>
 <nav hidden>
+  <div id="views" role="group" aria-label="Show" hidden>
+    <button aria-pressed="true">Achievements</button>
+    <button aria-pressed="false">Leaderboards</button>
+  </div>
   <input type="search" placeholder="Find achievement" aria-label="Find achievement">
   <div id="filters" role="group" aria-label="Filter achievements">
     <button value="all" aria-pressed="true">All</button>
@@ -138,20 +155,41 @@ sound.onchange=()=>{
 volume.onchange=()=>document.title='ra:'+volume.value;
 document.querySelector('#choose').onclick=()=>document.title='ra:choose';
 preview.onclick=()=>document.title='ra:preview';
-let selected='all';
+const views=document.querySelector('#views');
+let selected='all', boards=false;
+function showBoards(value){
+  boards=value;
+  views.children[0].setAttribute('aria-pressed',String(!boards));
+  views.children[1].setAttribute('aria-pressed',String(boards));
+  document.querySelector('#filters').hidden=boards;
+  search.placeholder=boards?'Find leaderboard':'Find achievement';
+  search.setAttribute('aria-label',search.placeholder);
+  main.setAttribute('aria-label',boards?'Leaderboards':'Achievements');
+  search.value='';
+  main.scrollTop=0;
+  filter();
+}
+views.children[0].onclick=()=>showBoards(false);
+views.children[1].onclick=()=>showBoards(true);
+groups.onclick=e=>{
+  const button=e.target.closest('button[data-view]');
+  if(button) document.title='ra:'+button.dataset.view+':'+button.closest('article').dataset.board;
+};
 function filter(){
   const query=search.value.trim().toLowerCase();
   let total=0;
   for(const group of groups.children){
+    if(group.classList.contains('boards')!==boards){group.hidden=true;continue}
     let count=0;
     for(const row of group.querySelectorAll('article')){
-      row.hidden=(selected!=='all' && selected!==row.dataset.state) || !row.textContent.toLowerCase().includes(query);
+      row.hidden=(!boards && selected!=='all' && selected!==row.dataset.state) || !row.textContent.toLowerCase().includes(query);
       if(!row.hidden) count++;
     }
     group.hidden=!count;
     group.firstElementChild.dataset.count=count;
     total+=count;
   }
+  document.querySelector('#empty').textContent=boards?'No matching leaderboards':'No matching achievements';
   document.querySelector('#empty').hidden=total>0 || !groups.children.length;
 }
 // WebKit handles disk caching. Keep decoded artwork across panel refreshes,
@@ -189,6 +227,9 @@ function updateList(markup,enabled){
   reuseArtwork(template.content);
   groups.append(template.content);
   document.querySelector('nav').hidden=!groups.children.length;
+  const hasBoards=!!groups.querySelector('.boards'), hasAchievements=!!groups.querySelector('section:not(.boards)');
+  views.hidden=!hasBoards || !hasAchievements;
+  if(views.hidden && boards!==hasBoards) showBoards(hasBoards);
   overlay.checked=enabled;
   filter();
   main.scrollTop=scroll;

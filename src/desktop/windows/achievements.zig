@@ -99,9 +99,13 @@ pub const Panel = struct {
             self.unlocked = true;
         }
         if (!self.visible or self.choosing) return;
-        const command = self.native.command();
+        const command = self.native.command(client);
         switch (command) {
             .close => return self.close(),
+            .scores => {
+                self.native.eval("document.title='ra:ready'");
+                self.next_update = 0;
+            },
             .retry => {
                 self.native.eval("document.title='ra:ready'");
                 client.retryNow();
@@ -123,8 +127,8 @@ pub const Panel = struct {
             .on => client.overlay_enabled = true,
             .off => {
                 client.overlay_enabled = false;
-                client.unlock_count = 0;
-                client.unlock_until = 0;
+                client.notice_count = 0;
+                client.notice_until = 0;
             },
             .none => {},
         }
@@ -221,6 +225,7 @@ const Command = enum {
     off,
     close,
     retry,
+    scores,
     hardcore,
     softcore,
     silent,
@@ -234,7 +239,14 @@ const Command = enum {
     full,
     out,
 
-    fn parse(msg: []const u8) Command {
+    fn parse(msg: []const u8, client: *Client) Command {
+        const near = std.mem.startsWith(u8, msg, "ra:near:");
+        if (client.ready and (near or std.mem.startsWith(u8, msg, "ra:top:"))) {
+            const prefix: []const u8 = if (near) "ra:near:" else "ra:top:";
+            const id = std.fmt.parseInt(u32, msg[prefix.len..], 10) catch return .none;
+            client.boards.fetch(client.handle, id, near);
+            return .scores;
+        }
         if (!std.mem.startsWith(u8, msg, "ra:")) return .none;
         return std.meta.stringToEnum(Command, msg[3..]) orelse .none;
     }
@@ -254,7 +266,7 @@ const Linux = struct {
     fn present(self: *Linux) void {
         gtk.api.gtk_window_present(self.host.window);
     }
-    fn command(self: *Linux) Command {
+    fn command(self: *Linux, client: *Client) Command {
         // Service GTK without waiting or starving Mach's frame loop.
         for (0..12) |_| {
             if (gtk.api.g_main_context_iteration(null, 0) == 0) break;
@@ -263,7 +275,7 @@ const Linux = struct {
         const msg = self.host.message orelse return .none;
         self.host.message = null;
         defer a.free(msg);
-        return .parse(msg);
+        return .parse(msg, client);
     }
     fn eval(self: *Linux, js: [:0]const u8) void {
         self.host.evalPage(js);
@@ -307,10 +319,10 @@ const Mac = struct {
     fn present(self: *Mac) void {
         send(self.panel, "orderFront:", void, .{@as(?*Id, null)});
     }
-    fn command(self: *Mac) Command {
+    fn command(self: *Mac, client: *Client) Command {
         if (!send(self.panel, "isVisible", bool, .{})) return .close;
         const title = send(self.web, "title", ?*Id, .{}) orelse return .none;
-        return .parse(std.mem.span(send(title, "UTF8String", [*:0]const u8, .{})));
+        return .parse(std.mem.span(send(title, "UTF8String", [*:0]const u8, .{})), client);
     }
     fn eval(self: *Mac, js: [:0]const u8) void {
         send(self.web, "evaluateJavaScript:completionHandler:", void, .{ string(js), @as(?*Id, null) });

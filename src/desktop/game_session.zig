@@ -650,8 +650,61 @@ const test_definitions =
     \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
     \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
     \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
-    \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[]}]}
+    \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[{"ID":4401,"Title":"Coins & Gems","Description":"Get coins","Mem":"STA:0xH000C=1::CAN:0xH000D=1::SUB:0xH000D=2::VAL:0x 000E","Format":"VALUE"}]}]}
 ;
+
+test "RetroAchievements leaderboards show live attempts, results and player rankings" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const game = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
+    defer game.deinit(io);
+    game.configureBoot(true, false);
+    const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "Token" });
+    game.attachAccount(client);
+    try client.mock("r=login2",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    try client.mock("r=achievementsets", test_definitions);
+    try client.mock("r=startsession",
+        \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
+    );
+    try game.runFrame(0, false);
+    const ram = &game.machine.machine.bus.iwram;
+    ram[12] = 1;
+    ram[14] = 17;
+    try game.runFrame(0, false);
+    try std.testing.expectEqualStrings("17", std.mem.sliceTo(&client.overlay(0).?.detail, 0));
+    var html: std.Io.Writer.Allocating = .init(a);
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "Coins &amp; Gems") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "Live · 17") != null);
+    ram[13] = 2;
+    try game.runFrame(0, false);
+    try client.mock("r=submitlbentry&u=User&t=Token&i=4401&s=17",
+        \\{"Success":true,"Response":{"Score":17,"BestScore":23,"TopEntries":[{"User":"User","Score":23,"Rank":2}],"RankInfo":{"Rank":2,"NumEntries":"7"}}}
+    );
+    try std.testing.expectEqualStrings("17  RANK 2/7", std.mem.sliceTo(&client.overlay(0).?.detail, 0));
+    try std.testing.expect(!client.sound_pending);
+    const response =
+        \\{"Success":true,"LeaderboardData":{"LBID":4401,"GameID":1234,"LowerIsBetter":0,"LBTitle":"Coins","LBDesc":"Get coins","LBFormat":"VALUE","LBMem":"STA:0xH000C=1::CAN:0xH000D=1::SUB:0xH000D=2::VAL:0x 000E","LBAuthor":null,"LBCreated":"2013-10-20 22:12:21","LBUpdated":"2021-06-14 08:18:19","TotalEntries":7,"Entries":[{"User":"A < B","Score":44,"Rank":1,"Index":1,"DateSubmitted":1615654895},{"User":"User","Score":23,"Rank":2,"Index":2,"DateSubmitted":1615654895}]}}
+    ;
+    client.boards.fetch(client.handle, 4401, false);
+    try client.mock("r=lbinfo&i=4401&c=10", response);
+    html.writer.end = 0;
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-me='true'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "Best 23") != null);
+    client.boards.fetch(client.handle, 4401, true);
+    try client.mock("r=lbinfo&i=4401&u=User&c=10", response);
+    client.boards.fetch(client.handle, 4401, false);
+    client.unloadGame();
+    try client.mock("r=lbinfo", response);
+    try std.testing.expect(client.boards.scores == null);
+}
 
 test "RetroAchievements Hardcore requires a clean boot and submits an independent unlock" {
     const io = std.testing.io;
