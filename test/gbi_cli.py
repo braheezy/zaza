@@ -43,3 +43,16 @@ with tempfile.TemporaryDirectory() as tmp:
     with zipfile.ZipFile(root / "movie.zip", "a") as archive:
         archive.writestr("another.txt", log)
     run("import-gbi", "movie.zip", error="AmbiguousGbiMovie")
+
+    run("bundle-gbi", "loop.gba", "movie.txt", "preview.zip", "--frames", "3")
+    with zipfile.ZipFile(root / "preview.zip") as archive:
+        lines = archive.read("recording.zaza-session").decode().splitlines()
+        assert lines[2:5] == ["step 1 none", "step 1 a right", "step 1 a right"]
+        assert lines[5].startswith("end 3 ")
+    run("bundle-gbi", "loop.gba", "movie.txt", "preview.zip", error="PathAlreadyExists")
+    run("replay-bundle", "preview.zip", "--rom", "loop.gba")
+
+    (root / "shoulders.txt").write_text("00000030 0100\n00000074 0200\n")
+    assert run("import-gbi", "shoulders.txt") == "step 1 l\nstep 1 r\n"
+    run("import-gbi", "shoulders.txt", "--frames", "3", error="InvalidFrameCount")
+    assert run("import-gbi", "movie.txt", "--frames", "7").endswith("step 3 none\n")

@@ -1385,14 +1385,32 @@ zig-out/bin/zaza-cli import-gbi run.zip --frames 323 > prefix.steps
   zig-out/bin/zaza-cli --boot session game.gba --record branch.txt
 ```
 
-The prefix covers frames 0 through 322. Every step supplies the full button
+To watch a route, create a fresh desktop replay and use **File → Open
+Replay…** in Zaza. Supply the matching ROM locally. The ZIP includes the
+initial machine state and save data. The CLI reads the initial save without
+writing it back. Omit `--save` for blank storage and add `--boot` for BIOS
+startup. Use `--frames` after the output path to limit a preview. Bundle
+creation supports up to one million frames.
+
+```sh
+zig-out/bin/zaza-cli --save initial.sav bundle-gbi game.gba run.zip watch.zip
+zig-out/bin/zaza-cli replay-bundle watch.zip --rom game.gba
+```
+
+The replay check verifies Zaza can reproduce its recorded endpoint. It
+cannot tell whether the game followed the console route.
+
+The 323-frame prefix above covers frames 0 through 322. Every step supplies the full button
 mask. Append commands to continue or explore another route. Without
 `--frames`, output ends after one frame of the last change. The log gives
-no duration for that final hold. Add more steps explicitly if needed.
+no duration for that final hold. If the last change releases all buttons,
+`--frames` can extend playback with idle frames up to a total of one million.
+This lets the game finish an ending sequence after the final input.
 
 The supported subset is based on the EZGames/GoddessMaria SMA4 GBI log.
 Each row has eight hex timestamp digits, a space and four hex button digits
-using the low ten bits in Zaza movie order. The importer assumes 4096 CPU
+in low-to-high bit order A, B, Select, Start, Right, Left, Up, Down, L, R.
+The importer swaps the two shoulder bits for Zaza. The importer assumes 4096 CPU
 cycles per tick and assigns each change to the frame containing the tick
 start. The first change must fall in frame zero. All changes must fit a
 single sampling phase across 280896-cycle frames, with at most one change
@@ -1402,6 +1420,25 @@ Subframe playback and arbitrary GBI timings are unsupported.
 Conversion does not establish hardware provenance or sync. Check the
 recording source, ROM revision, BIOS, initial save and boot alignment
 separately before using a route as hardware evidence.
+
+### Reproducing the SMA4 console route
+
+The [TASBot archive](https://runs.tas.bot/runs.html) lists the
+[GBI log](https://runs.tas.bot/movies/EZGamesGoddessMariaSMA4SMB3.zip)
+for EZGames69 and GoddessMaria’s run. With the USA ROM (SHA-1
+`69e81f41394f02d64cad206adb26b3cd43690770`), start at cartridge entry
+using bundled emibios. Let the game format a **new disposable save** first.
+Use a fresh directory for the following outputs.
+
+```sh
+zaza-cli --save initial.sav replay game.gba 800 startup.png
+zaza-cli --save initial.sav bundle-gbi game.gba EZGamesGoddessMariaSMA4SMB3.zip SMA4.zip --frames 40800
+zaza-cli replay-bundle SMA4.zip --rom game.gba --image ending.png
+```
+
+The 39,433 input frames end at the castle door. The additional 1,367 idle
+frames show the rescue and thank-you message. This reproduces the route
+in Zaza without establishing identical hardware timing.
 
 ## Verifiable input movies
 

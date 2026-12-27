@@ -16,6 +16,7 @@ const usage =
     "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba] [--save2 <file>] [--save3 <file>] [--save4 <file>] [--spectate] [--spectator-log <events.ndjson>]\n" ++
     "       zaza-cli [options] netplay <host|join> <IPv4> <port> <player1.gba> <player2.gba>\n" ++
     "       " ++ web.usage ++
+    "       zaza-cli [options] bundle-gbi <game.gba> <movie.txt|movie.zip> <replay.zip> [--frames <count>]\n" ++
     "       zaza-cli import-gbi <movie.txt|movie.zip> [--frames <count>]\n" ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
@@ -53,6 +54,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len > 0) {
         const command = args[0];
+        if (std.mem.eql(u8, command, "bundle-gbi")) return @import("cli/gbi.zig").bundle(init, options, args[1..]);
         if (std.mem.eql(u8, command, "import-gbi")) return @import("cli/gbi.zig").run(init, args[1..]);
         if (std.mem.eql(u8, command, "inspect-replay") and args.len >= 2) {
             if (args.len == 2) return bundles.inspect(init, args[1], false);

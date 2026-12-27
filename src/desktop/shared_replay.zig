@@ -119,10 +119,14 @@ pub fn writeRecording(a: Allocator, io: Io, path: []const u8, manifest: Manifest
 }
 
 pub fn writeBytes(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcript: []const u8, state: []const u8, diagnostic: ?[]const u8) !void {
+    return writeBytesMode(a, io, path, manifest, transcript, state, diagnostic, true);
+}
+
+pub fn writeBytesMode(a: Allocator, io: Io, path: []const u8, manifest: Manifest, transcript: []const u8, state: []const u8, diagnostic: ?[]const u8, replace: bool) !void {
     try manifest.validate();
     _ = try footer(transcript);
     if (diagnostic) |report| if (report.len > limits[3]) return error.InvalidReplay;
-    var output = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    var output = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = replace });
     defer output.deinit(io);
     var archive: Zip = .{ .a = a, .io = io, .file = output.file };
     const json = try std.json.Stringify.valueAlloc(a, manifest, .{});
@@ -131,7 +135,7 @@ pub fn writeBytes(a: Allocator, io: Io, path: []const u8, manifest: Manifest, tr
     if (diagnostic) |report| try archive.add(names[3], .{ .bytes = report });
     try archive.finish();
     try output.file.sync(io);
-    try output.replace(io);
+    if (replace) try output.replace(io) else try output.link(io);
 }
 
 pub const Bundle = struct {
