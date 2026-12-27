@@ -88,6 +88,13 @@ pub fn number(store: Store, rom: ?[32]u8, key: []const u8) ?u8 {
     return std.fmt.parseInt(u8, store.get(rom, key) orelse return null, 10) catch null;
 }
 
+// Enable only after RAdmin verifies Zaza. Ignore pre-approval preferences.
+pub const hardcore_approved = false;
+
+pub fn hardcore(store: Store) bool {
+    return hardcore_approved and store.number(null, "achievement_hardcore") == 1;
+}
+
 pub fn resumeOnLaunch(store: Store) bool {
     return (store.number(null, "resume_on_launch") orelse 1) != 0;
 }

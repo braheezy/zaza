@@ -57,6 +57,8 @@ pub const Action = enum(isize) {
     save_processed_screenshot,
     save_diagnostic,
     toggle_movie,
+    close_window,
+    achievements,
     cheats,
     toggle_pause,
     toggle_fast_forward,
@@ -95,6 +97,7 @@ scan_item: *Id,
 gate_item: *Id,
 progress_gate_item: *Id,
 beast_gate_item: *Id,
+achievements_item: *Id,
 cheats_item: *Id,
 stop_item: *Id,
 restart_item: *Id,
@@ -204,7 +207,20 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     separator(file_menu);
-    _ = addCommand(file_menu, target, action, .quit, "Close Player Window", "w");
+    _ = addCommand(file_menu, target, action, .close_window, "Close Window", "w");
+    // Leave targets unset so AppKit routes shortcuts to the focused editor,
+    // including the secure field in the RetroAchievements modal.
+    const edit = addSubmenu(bar, "Edit");
+    inline for (.{
+        .{ "Cut", "cut:", "x" },
+        .{ "Copy", "copy:", "c" },
+        .{ "Paste", "paste:", "v" },
+        .{ "Select All", "selectAll:", "a" },
+    }) |command| {
+        _ = send(edit, "addItemWithTitle:action:keyEquivalent:", *Id, .{
+            string(command[0]), sel_registerName(command[1]), string(command[2]),
+        });
+    }
     const emulation = addSubmenu(bar, "Emulation");
     send(emulation, "setAutoenablesItems:", void, .{false});
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
@@ -229,6 +245,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(accessories, "setDelegate:", void, .{audio_delegate});
     const rumble_item = addCommand(accessories, target, action, .test_rumble, "Test Rumble", "");
     send(rumble_item, "setEnabled:", void, .{false});
+    const achievements_item = addCommand(emulation, target, action, .achievements, "RetroAchievements…", "");
     const cheats_item = addCommand(emulation, target, action, .cheats, "Cheats…", "");
     send(accessories, "setAutoenablesItems:", void, .{false});
     const scan_item = addCommand(accessories, target, action, .scan_card, "Scan e-Reader Card…", "");
@@ -346,6 +363,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
         .gate_item = gate_item,
         .progress_gate_item = progress_gate_item,
         .beast_gate_item = beast_gate_item,
+        .achievements_item = achievements_item,
         .cheats_item = cheats_item,
         .stop_item = stop_item,
         .restart_item = restart_item,
@@ -593,6 +611,7 @@ pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @imp
     send(menu.beast_gate_item, "setEnabled:", void, .{loaded});
     send(menu.progress_gate_item, "setEnabled:", void, .{loaded});
     send(menu.gate_item, "setEnabled:", void, .{loaded});
+    send(menu.achievements_item, "setEnabled:", void, .{loaded});
     send(menu.cheats_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setEnabled:", void, .{loaded});
     send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
@@ -654,9 +673,10 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background, card }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background, card, wav }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
+        .wav => "Choose Achievement Sound",
         .card => "Scan e-Reader Card",
         .background => "Choose Game Background",
         .rom => "Open ROM",
@@ -680,7 +700,7 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, 
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .card) "raw" else if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .wav) "wav" else if (kind == .card) "raw" else if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
     if (kind == .card) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bmp")})});
     if (kind == .background) for ([_][:0]const u8{ "jpg", "jpeg" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
@@ -992,4 +1012,30 @@ fn showAssociationError(context: ?*anyopaque) callconv(.c) void {
     defer err.release();
     const alert = send(class("NSAlert"), "alertWithError:", *Id, .{err});
     _ = send(alert, "runModal", isize, .{});
+}
+
+pub fn achievementLogin() !?@import("windows/achievements.zig").Credentials {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string("RetroAchievements")});
+    send(alert, "setInformativeText:", void, .{string("Zaza saves a login token in Keychain for automatic sign-in. RetroAchievements receives the ROM hash, activity and unlocks.")});
+    const view = send(send(class("NSView"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{PercentControl.frame(0, 0, 300, 64)});
+    defer view.release();
+    const user = send(send(class("NSTextField"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{PercentControl.frame(0, 34, 300, 26)});
+    defer user.release();
+    const password = send(send(class("NSSecureTextField"), "alloc", *Id, .{}), "initWithFrame:", *Id, .{PercentControl.frame(0, 0, 300, 26)});
+    defer password.release();
+    send(user, "setPlaceholderString:", void, .{string("Username")});
+    send(password, "setPlaceholderString:", void, .{string("Password")});
+    send(view, "addSubview:", void, .{user});
+    send(view, "addSubview:", void, .{password});
+    send(user, "setNextKeyView:", void, .{password});
+    send(alert, "setAccessoryView:", void, .{view});
+    inline for (.{ "Sign In", "Cancel" }) |title| _ = send(alert, "addButtonWithTitle:", *Id, .{string(title)});
+    send(send(alert, "window", *Id, .{}), "setInitialFirstResponder:", void, .{user});
+    if (send(alert, "runModal", isize, .{}) != 1000) return null;
+    return try @import("windows/achievements.zig").Credentials.init(
+        std.mem.span(send(send(user, "stringValue", *Id, .{}), "UTF8String", [*:0]const u8, .{})),
+        std.mem.span(send(send(password, "stringValue", *Id, .{}), "UTF8String", [*:0]const u8, .{})),
+    );
 }

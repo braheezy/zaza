@@ -1,0 +1,11 @@
+--- rc_internal.h
++++ rc_internal.h
+@@ -120,7 +120,7 @@
+ 
+ #define RC_ALLOC_WITH_TRAILING(container_type, trailing_type, trailing_field, trailing_count, parse) ((container_type*)rc_alloc(\
+           (parse)->buffer, &(parse)->offset, \
+-          RC_OFFSETOF((*(container_type*)NULL),trailing_field) + trailing_count * sizeof(trailing_type), \
++          __builtin_offsetof(container_type, trailing_field) + trailing_count * sizeof(trailing_type), \
+           RC_ALIGNOF(container_type), &(parse)->scratch, 0))
+ #define RC_GET_TRAILING(container_pointer, container_type, trailing_type, trailing_field) (trailing_type*)(&((container_type*)(container_pointer))->trailing_field)
+ 

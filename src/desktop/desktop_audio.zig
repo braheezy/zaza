@@ -73,6 +73,7 @@ pub fn start(self: *Playback, allocator: std.mem.Allocator, settings: @import("a
 
 pub fn deinit(self: *Playback) void {
     self.player.deinit();
+    self.buffer.notification.deinit();
     // Linux keeps its device watcher alive across stream replacements.
     if (@import("builtin").os.tag != .linux) self.context.deinit();
     self.pcm.deinit();
@@ -87,7 +88,7 @@ pub fn publish(self: *Playback) void {
 }
 
 pub fn updateIdle(self: *Playback, now_ns: i96, produced: bool) void {
-    const should_pause = self.idle.desired(now_ns, produced) orelse return;
+    const should_pause = self.idle.desired(now_ns, produced or self.buffer.notification.active.load(.acquire)) orelse return;
     const result = if (should_pause) self.player.pause() else self.player.play();
     result catch |err| {
         self.idle.retry_after = now_ns + std.time.ns_per_s;

@@ -68,6 +68,11 @@ pub fn build(b: *Build) void {
     const revision = b.option([]const u8, "build-revision", "Override the Git revision in build metadata") orelse
         b.runAllowFail(&.{ "git", "describe", "--always", "--dirty" }, &git_status, .ignore) catch "unknown";
     build_info.addOption([]const u8, "revision", std.mem.trimEnd(u8, revision, "\r\n"));
+    // Connect requires a numeric client version, including for development builds.
+    const tag = b.option([]const u8, "release-version", "Release tag for the desktop client") orelse
+        b.runAllowFail(&.{ "git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*" }, &git_status, .ignore) catch @import("build.zig.zon").version;
+    const version = std.SemanticVersion.parse(std.mem.trim(u8, tag, "v\r\n")) catch @panic("Invalid release version");
+    build_info.addOption([]const u8, "version", b.fmt("{d}.{d}.{d}", .{ version.major, version.minor, version.patch }));
     build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
     cli.root_module.addOptions("build_info", build_info);
@@ -251,6 +256,38 @@ fn addLinuxInput(b: *Build, module: *Module, target: Build.ResolvedTarget, optim
     module.addImport("linux_input", b.addTranslateC(.{ .root_source_file = header, .target = target, .optimize = optimize }).createModule());
 }
 
+fn addAchievements(b: *Build, module: *Module, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?Build.LazyPath {
+    const dep = b.lazyDependency("rcheevos", .{}) orelse return null;
+    const api = b.addWriteFiles().add("rcheevos.h", "#include <rc_client.h>\n#include <rc_api_runtime.h>\n");
+    const translate = b.addTranslateC(.{ .root_source_file = api, .target = target, .optimize = optimize });
+    translate.addIncludePath(dep.path("include"));
+    const bindings = translate.createModule();
+    const client = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    client.addIncludePath(dep.path("include"));
+    // GBA uses the whole ROM MD5. No disc readers, external clients or editor.
+    // Use Clang's offsetof and unsigned shifts in the upstream parser.
+    const files = b.addWriteFiles();
+    const patched: []const []const u8 = &.{ "rc_internal.h", "runtime_progress.c" };
+    _ = files.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = patched });
+    inline for (patched) |name| {
+        const patch = b.addSystemCommand(&.{ "patch", "-s", "-o" });
+        const output = patch.addOutputFileArg(name);
+        patch.addFileArg(dep.path("src/rcheevos/" ++ name));
+        patch.addFileArg(b.path("patches/rcheevos/" ++ name ++ ".patch"));
+        _ = files.addCopyFile(output, "rcheevos/" ++ name);
+    }
+    client.addCSourceFiles(.{ .root = files.getDirectory(), .files = &.{
+        "rc_client.c",          "rc_compat.c",           "rc_util.c",               "rc_version.c",       "rhash/md5.c",
+        "rapi/rc_api_common.c", "rapi/rc_api_runtime.c", "rapi/rc_api_user.c",      "rapi/rc_api_info.c", "rcheevos/alloc.c",
+        "rcheevos/condition.c", "rcheevos/condset.c",    "rcheevos/consoleinfo.c",  "rcheevos/format.c",  "rcheevos/lboard.c",
+        "rcheevos/memref.c",    "rcheevos/operand.c",    "rcheevos/richpresence.c", "rcheevos/runtime.c", "rcheevos/runtime_progress.c",
+        "rcheevos/trigger.c",   "rcheevos/value.c",
+    } });
+    bindings.linkLibrary(b.addLibrary(.{ .name = "rcheevos", .linkage = .static, .root_module = client }));
+    module.addImport("rcheevos", bindings);
+    return dep.path("LICENSE");
+}
+
 fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
@@ -260,6 +297,8 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     }) orelse return;
     const mach = dep.module("mach");
     const app = frontendModule(b, target, optimize, "src/app.zig", imports);
+    const rc_license = addAchievements(b, app, target, optimize) orelse return;
+    desktop.dependOn(&b.addInstallFile(rc_license, "share/licenses/rcheevos/LICENSE").step);
     app.addOptions("build_info", build_info);
     app.addImport("z7z", archive);
     app.addImport("rarz", rar);
@@ -288,6 +327,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     patchMach(b, dep, mach, &.{ "Core.zig", "sysgpu/metal.zig" });
     // Mach adds its Objective-C bridge after Zig fetches the lazy desktop dependencies.
     app.addImport("objc", mach.import_table.get("objc") orelse return);
+    app.linkFramework("Security", .{});
     app.linkFramework("UniformTypeIdentifiers", .{});
     app.linkFramework("AVFoundation", .{});
     app.linkFramework("CoreMedia", .{});
@@ -315,6 +355,7 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     inline for (notice_files) |file| {
         desktop.dependOn(&b.addInstallFile(b.path(file), bundle ++ "Resources/licenses/" ++ file).step);
     }
+    desktop.dependOn(&b.addInstallFile(rc_license, bundle ++ "Resources/licenses/rcheevos/LICENSE").step);
     desktop.dependOn(&b.addInstallFile(parser.path("LICENCE"), bundle ++ "Resources/licenses/ini/LICENCE").step);
     desktop.dependOn(&b.addInstallFile(rar_license, bundle ++ "Resources/licenses/rarz/LICENSE").step);
     runStep(b, "run", "Run the desktop player", b.addRunArtifact(player));
@@ -330,6 +371,7 @@ fn addTests(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Optim
     if (target.result.os.tag == .linux) addLinuxInput(b, module, target, optimize);
     module.addImport("rarz", rar);
     module.addImport("z7z", archive);
+    _ = addAchievements(b, module, target, optimize);
     module.addImport("libzaza", module);
     module.addImport("ini", ini);
     module.addAnonymousImport("direct_sound_rom", .{ .root_source_file = rom });

@@ -1,5 +1,60 @@
 # Playing and replaying input
 
+## RetroAchievements
+
+With a game open, choose **Emulation → RetroAchievements…** on macOS or
+**F1 → RetroAchievements…** on Linux. Sign in with your RetroAchievements
+username and password. A resizable window opens and updates during play.
+Click the player to keep playing with the list visible. Search titles and
+descriptions, or choose **Locked** or **Earned** to narrow the list. Close
+the window to hide it and reopen it from the same menu.
+
+After a successful sign-in, Zaza stores your username and the login token
+issued by RetroAchievements in macOS Keychain or Linux Secret Service.
+Zaza never saves your password. Opening another game automatically signs
+you in and starts tracking, even with the achievement window closed.
+**Sign out** stops tracking in this player and removes the saved login.
+If the token expires, open RetroAchievements again to sign in.
+
+Linux needs `libsecret-1.so.0` and a running Secret Service provider for
+automatic sign-in. If the credential store is unavailable, you can still
+sign in for the current game. Zaza keeps credentials out of settings,
+backups and recordings.
+
+The **In-game overlay** shows active challenges, measured progress and
+unlocks in the upper-left corner, below any speed or save-state notices.
+Turn it off in the achievement window to hide notices
+without stopping tracking. The overlay stays out of video recordings.
+
+Sign-in is optional. While signed in, Zaza sends credentials
+over HTTPS, identifies the loaded ROM by its MD5 hash and sends activity and
+unlocks through rcheevos. Patches change the hash. If the game is unrecognized,
+check that the ROM revision matches a supported version.
+
+If the connection drops after tracking starts, rcheevos keeps evaluating
+achievements and retries pending unlocks. Zaza stores unconfirmed Softcore
+awards in a separate keychain entry for each account. Signing out leaves
+these awards pending. The next successful login to that account retries
+them with the original game hash and unlock time, even in another game.
+If the keychain is unavailable, keep the game open until the unlocks sync.
+
+Starting a game offline allows browsing a cached list. Tracking begins when
+Zaza reconnects and loads the achievement set. Earlier gameplay is not
+evaluated retroactively.
+
+Zaza currently supports Softcore only. Hardcore and leaderboard submissions
+are disabled pending [RetroAchievements verification](https://docs.retroachievements.org/general/hardcore-compliance-requirements).
+Previously saved Hardcore settings have no effect.
+
+Choose **Leaderboards** in the RetroAchievements window to search available
+boards. **Top 10** and **Near me** fetch rankings on demand and highlight
+your row.
+
+In Softcore, rewind checkpoints and the last 32 distinct saved states retain achievement
+counters in memory during the login. Loading another state resets those
+counters. Earned achievements stay on the account. Run-ahead previews, replay
+viewers and headless sessions do not submit unlocks.
+
 ## Threaded video
 
 Open **Settings → Display → Threaded video**, choose **On** or **Off** and

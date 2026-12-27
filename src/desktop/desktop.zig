@@ -178,7 +178,7 @@ const Game = struct {
             .digest = digest,
             .options = startup,
             .preferences = preferences,
-            .paths = .{ .states = storage.states, .cheats = storage.cheats },
+            .paths = .{ .root = storage.root, .states = storage.states, .cheats = storage.cheats },
         });
         errdefer session.deinit(io);
         const machine = session.machine;
@@ -187,6 +187,7 @@ const Game = struct {
         _ = fingerprint(rom, &sha1);
         if (patch_base == null) library_hash = sha1;
         try session.loadCheats(io, &sha1);
+        session.configureBoot(Prefs.user.hardcore(), preferences == null);
         var game: Game = .{
             .arena = undefined, // Take ownership after the final load allocation.
             .session = session,
@@ -281,6 +282,8 @@ const App = struct {
     gyro_motion: bool = true,
     gyro_input: std.atomic.Value(i8) = .init(0),
     tilt_pad: ?TiltPad = null,
+    idle_account: ?*@import("achievements.zig") = null,
+    achievement_panel: @import("windows/achievements.zig").Panel = .{},
     tilt_rom: ?[32]u8 = null,
     tilt_input: std.atomic.Value(u16) = .init(0),
     menu: Menu = undefined,
@@ -344,6 +347,8 @@ const App = struct {
     display_speed_notice: ?Config.Speed = null,
     pending_capture: Fps.Capture = .{},
     display_capture: Fps.Capture = .{},
+    pending_achievement: ?Fps.Achievement = null,
+    display_achievement: ?Fps.Achievement = null,
     pending_state_notice: ?Fps.StateNotice = null,
     display_state_notice: ?Fps.StateNotice = null,
     audio: ?*Playback,
@@ -510,12 +515,16 @@ const App = struct {
         }
         if (app.reporting_recovery or app.quick_open) return;
         if (app.game_mutex.tryLock()) {
+            if (app.game) |*game| {
+                app.achievement_panel.poll(game.session, std.Io.Clock.awake.now(app.core.io).nanoseconds);
+            }
             if (app.pause_menu_dirty) {
                 app.pause_menu_dirty = false;
                 if (app.game) |*game| app.menu.updateGameControls(true, game.paused, game.session.speed);
             }
             const recording = if (app.game) |*game| game.recording != null else false;
             app.game_mutex.unlock(app.core.io);
+            app.achievement_panel.serviceSettings(app);
             const fps = app.fps_enabled.load(.monotonic) != 0;
             if (fps != app.menu_fps or recording != app.menu_recording) {
                 app.menu.updateIndicators(fps, recording);
@@ -1137,6 +1146,11 @@ const App = struct {
         }
         switch (action) {
             .retry_audio => unreachable,
+            .close_window => {
+                if (app.achievement_panel.visible and objc.objc.msgSend(app.achievement_panel.native.panel, "isKeyWindow", bool, .{})) {
+                    app.achievement_panel.close();
+                } else app.core.exit();
+            },
             .open_replay => if (Menu.chooseFile(.replay)) |path| {
                 Players.launchWindow(app.core.io, app.core.allocator, path) catch |err| Menu.showError("Couldn’t open replay", path, err);
             },
@@ -1173,7 +1187,7 @@ const App = struct {
                 if (game.recording != null) return error.ScanDuringRecording;
                 if (game.session.history.cursor != null) app.finishRewindLocked(game);
                 try game.session.machine.scanCard(raw);
-                game.session.history.clear();
+                game.session.clearHistory();
             },
             .battle_chip_gate, .progress_chip_gate, .beast_link_gate => {
                 app.game_mutex.lockUncancelable(app.core.io);
@@ -1241,6 +1255,7 @@ const App = struct {
                 app.show_meters = !app.show_meters;
                 app.menu.checkMeters(app.show_meters);
             },
+            .achievements => app.achievements() catch |err| Menu.showError("Couldn’t update RetroAchievements", "RetroAchievements", err),
             .cheats => app.editCheats() catch |err| Menu.showError("Couldn’t save cheats", "Cheats", err),
             .import_mgba => app.importMgba() catch |err| Menu.showError("Couldn’t import the mGBA state", "Save state", err),
             .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
@@ -1269,6 +1284,7 @@ const App = struct {
                 if (action == .toggle_pause) {
                     game.togglePause();
                 } else {
+                    if (action == .toggle_half_speed and !game.session.allowAssist()) return;
                     game.session.speed = if (action == .toggle_fast_forward)
                         game.session.speed.cycleFastForward()
                     else if (game.session.speed == .half) .normal else .half;
@@ -1280,7 +1296,7 @@ const App = struct {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
-                if (game.paused and game.session.history.cursor == null) game.frames_to_advance +|= 1;
+                if (game.paused and game.session.history.cursor == null and game.session.allowAssist()) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings, .audio_settings, .configure_input => {
@@ -1526,6 +1542,27 @@ const App = struct {
         game.refresh_frame = true;
     }
 
+    fn achievements(app: *App) !void {
+        const dialog = @import("windows/achievements.zig");
+        const io = app.core.io;
+        const generation = app.cartridge_generation;
+        const signed_in = blk: {
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            const game = app.game orelse return;
+            break :blk !game.session.needsLogin();
+        };
+        if (!signed_in) {
+            const credentials = try dialog.prompt() orelse return;
+            defer credentials.deinit();
+            app.game_mutex.lockUncancelable(io);
+            defer app.game_mutex.unlock(io);
+            if (app.cartridge_generation != generation or app.game == null) return error.CartridgeChanged;
+            try dialog.signIn(app.game.?.session, io, credentials);
+        }
+        try app.achievement_panel.open(app.player_window);
+    }
+
     fn editCheats(app: *App) !void {
         const core = app.core;
         const game = if (app.game) |*g| g else return;
@@ -1617,10 +1654,12 @@ const App = struct {
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*g| g else return error.NoCartridge;
+        if (!game.session.allowAssist()) return;
         const next = try mgba.decode(core.allocator, game.session.machine, data);
         defer core.allocator.destroy(next);
         try game.stopRecording(app.core.io);
         game.session.machine.* = next.*;
+        if (game.session.achievements) |client| client.reset();
         app.didLoadState(game);
         game.state_notice.show(.{ .kind = .loaded });
     }
@@ -1633,12 +1672,13 @@ const App = struct {
         switch (action) {
             .save_state => {
                 if (game.fault != null) return error.LoadStateFirst;
-                try game.session.states.saveSlot(core.allocator, core.io, slot, game.session.machine, if (slot == 0 or replace) .replace else .exclusive);
+                try game.session.applyStateChoice(core.allocator, core.io, &.{}, .{ .action = .save_slot, .row = slot, .name = "", .replace = slot == 0 or replace });
                 game.state_notice.show(.{ .kind = .saved, .slot = slot });
             },
             .load_state => {
+                if (!game.session.allowAssist()) return;
                 try game.stopRecording(app.core.io);
-                try game.session.states.load(core.allocator, core.io, slot, game.session.machine);
+                try game.session.applyStateChoice(core.allocator, core.io, &.{}, .{ .action = .load_slot, .row = slot, .name = "" });
                 app.didLoadState(game);
                 game.state_notice.show(.{ .kind = .loaded, .slot = slot });
             },
@@ -1693,6 +1733,8 @@ const App = struct {
             try movie.stop();
         }
         app.flushPlaytimeLocked();
+        app.achievement_panel.close();
+        app.idle_account = game.session.takeAccount(core.io);
         game.deinit(core.io);
         app.game = null;
         app.cartridge_generation +%= 1;
@@ -1804,7 +1846,14 @@ const App = struct {
             next.session.save = battery;
         }
         app.flushPlaytimeLocked();
-        if (app.game) |*current| current.deinit(core.io);
+        if (app.game) |*current| {
+            current.session.switchAchievements(core.io, next.session);
+            if (next.session.achievements == null) app.achievement_panel.close();
+            current.deinit(core.io);
+        } else if (app.idle_account) |client| {
+            app.idle_account = null;
+            next.session.attachAccount(client);
+        }
         app.cartridge_generation +%= 1;
         app.rumble_until.store(0, .release);
         app.clear_frame = false;
@@ -1950,6 +1999,9 @@ const App = struct {
         const bindings, const idle = blk: {
             app.game_mutex.lockUncancelable(core.io);
             defer app.game_mutex.unlock(core.io);
+            if (app.game) |*game| {
+                game.session.pollAchievements(core.io);
+            } else if (app.idle_account) |client| client.poll();
             if (app.bindings_changed) {
                 app.keys = .{};
                 app.bindings_changed = false;
@@ -2131,6 +2183,7 @@ const App = struct {
         }
         app.pending_capture = .{};
         app.pending_state_notice = null;
+        app.pending_achievement = null;
         if (app.clear_frame) {
             app.pending = @splat(@splat(black));
             app.pending_affine = false;
@@ -2138,6 +2191,7 @@ const App = struct {
             app.clear_frame = false;
         }
         const game = if (app.game) |*current| current else return;
+        if (game.session.achievements) |client| app.pending_achievement = client.overlay(now_ns);
         if (game.fault != null) {
             game.playtime.sample(now_ns, false);
             app.pending_state_notice = .{ .kind = .stopped };
@@ -2359,6 +2413,7 @@ const App = struct {
         const changed = invalidated or app.pending != null or app.display_fps != show_fps or
             app.display_period_ns != app.pending_period_ns or app.display_speed_notice != app.pending_speed_notice or
             !std.meta.eql(app.display_meters, app.pending_meters) or !std.meta.eql(app.display_capture, app.pending_capture) or
+            !std.meta.eql(app.display_achievement, app.pending_achievement) or
             !std.meta.eql(app.display_state_notice, app.pending_state_notice);
         if (!app.redraw.needed(std.Io.Clock.awake.now(io).nanoseconds, visible, changed, show_fps and app.fps_needs_sample.load(.acquire))) return;
         const background = if (app.background_changed.swap(false, .acq_rel)) blk: {
@@ -2374,6 +2429,7 @@ const App = struct {
         app.display_fps = show_fps;
         app.display_speed_notice = app.pending_speed_notice;
         app.display_capture = app.pending_capture;
+        app.display_achievement = app.pending_achievement;
         app.display_state_notice = app.pending_state_notice;
         if (app.pending) |next_frame| {
             app.display_affine_generation = app.pending_affine_generation;
@@ -2427,15 +2483,17 @@ const App = struct {
         }
         const use_affine = want_affine and renderer.affine_texture != null;
         if (new_frame or use_affine != renderer.uploaded_affine or sharpness != renderer.uploaded_sharpness or !std.meta.eql(renderer.uploaded_meters, app.display_meters) or renderer.uploaded_speed != app.display_speed_notice or renderer.overlay_enabled != app.display_fps or
+            !std.meta.eql(renderer.uploaded_achievement, app.display_achievement) or
             !std.meta.eql(renderer.uploaded_capture, app.display_capture) or !std.meta.eql(renderer.uploaded_state_notice, app.display_state_notice) or (app.display_fps and (renderer.uploaded_fps != renderer.fps.tenths or renderer.uploaded_hitch != renderer.fps.hitch)))
         {
-            try renderer.upload(queue, &app.frame, if (use_affine) app.display_affine else null, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice, app.display_capture);
+            try renderer.upload(queue, &app.frame, if (use_affine) app.display_affine else null, sharpness, app.display_fps, app.display_speed_notice, app.display_meters, app.display_state_notice, app.display_capture, app.display_achievement);
             if (renderer.mmpx) |*pass| pass.valid = false;
             renderer.uploaded_affine = use_affine;
             renderer.uploaded_sharpness = sharpness;
             renderer.uploaded_meters = app.display_meters;
             renderer.uploaded_speed = app.display_speed_notice;
             renderer.uploaded_capture = app.display_capture;
+            renderer.uploaded_achievement = app.display_achievement;
             renderer.uploaded_state_notice = app.display_state_notice;
             renderer.uploaded_revision = app.frame_revision;
             renderer.overlay_enabled = app.display_fps;
@@ -2483,6 +2541,7 @@ const App = struct {
     pub fn deinit(app: *App, io: std.Io) !void {
         app.rumble.close();
         app.motion.stop();
+        app.achievement_panel.close();
         if (app.tilt_pad) |*panel| panel.close();
         objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
         defer Players.forgetTitle();
@@ -2493,6 +2552,7 @@ const App = struct {
         if (app.replay_arena) |*arena| arena.deinit();
         defer app.closeAudio();
         app.flushPlaytimeLocked();
+        if (app.idle_account) |client| client.destroy();
         // Mach exits the process after this callback, so publish SRAM here.
         if (app.game) |*game| {
             game.stopRecording(io) catch |err|
@@ -2550,6 +2610,7 @@ const Renderer = struct {
     uploaded_meters: ?Fps.Meters = null,
     uploaded_speed: ?Config.Speed = null,
     uploaded_capture: Fps.Capture = .{},
+    uploaded_achievement: ?Fps.Achievement = null,
     uploaded_state_notice: ?Fps.StateNotice = null,
 
     const size = gpu.Extent3D{ .width = video.width, .height = video.height };
@@ -2598,7 +2659,7 @@ const Renderer = struct {
         return .{ .pipeline = @ptrCast(pipeline), .bind_layout = bind_layout, .bind_group = bind_group, .texture = @ptrCast(texture) };
     }
 
-    fn upload(self: *const Renderer, queue: *mach.Core.Metal.Queue, pixels_rgb: *const video.Frame, enhanced: ?*const video.AffineFrame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice, capture: Fps.Capture) !void {
+    fn upload(self: *const Renderer, queue: *mach.Core.Metal.Queue, pixels_rgb: *const video.Frame, enhanced: ?*const video.AffineFrame, sharpness: u8, show_fps: bool, speed: ?Config.Speed, meters: ?Fps.Meters, state_notice: ?Fps.StateNotice, capture: Fps.Capture, achievement: ?Fps.Achievement) !void {
         var pixels: [video.height][video.width][4]u8 = undefined;
         var sharpened: video.Frame = undefined;
         for (&pixels, Sharpness.apply(pixels_rgb, sharpness, &sharpened)) |*target_row, *source_row| {
@@ -2611,6 +2672,7 @@ const Renderer = struct {
         if (state_notice) |notice| notice.draw(&pixels, if (speed != null) 11 else 2);
         if (meters) |levels| levels.draw(&pixels);
         capture.draw(&pixels, show_fps);
+        if (achievement) |popup| popup.draw(&pixels, speed != null, state_notice != null, show_fps, capture);
         if (enhanced) |samples| return self.affine_texture.?.upload(queue, pixels_rgb, samples, &pixels);
         try queue.writeTexture(&.{ .texture = self.texture }, std.mem.asBytes(&pixels).ptr, @sizeOf(@TypeOf(pixels)), &.{
             .bytes_per_row = video.width * 4,

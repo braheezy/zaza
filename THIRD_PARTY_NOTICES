@@ -3,8 +3,18 @@ Zaza third-party notices
 
 Components vary by build. The following notices cover files included in
 the source tree and dependencies whose packages omit their license text.
-The build copies the ini and rarz licenses from their packages separately
-where applicable.
+The build copies the ini, rarz and rcheevos licenses from their packages
+separately where applicable.
+
+rcheevos
+--------
+
+rcheevos 12.5.0 — RetroAchievements client and runtime (C, desktop only)
+Copyright (c) 2018 RetroAchievements.org
+MIT license, distributed in licenses/rcheevos/LICENSE
+Source: https://github.com/RetroAchievements/rcheevos/tree/v12.5.0
+Zaza patches the parser's trailing member offset calculation and the unsigned
+32-bit progress reader in the build cache. See patches/rcheevos/.
 
 emibios
 -------

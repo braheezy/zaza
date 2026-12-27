@@ -136,6 +136,7 @@ fn gameStartup(arena: std.mem.Allocator, root: []const u8, game: Library.Game, l
         .preferences = if (game.checkpoint == null) &Prefs.user else null,
         .options = if (game.checkpoint) |saved| saved.meta.cartridge.options else try @import("bios_settings.zig").resolve(arena, root, &Prefs.user, digest, launch),
         .paths = .{
+            .root = root,
             .states = try std.fs.path.join(arena, &.{ root, "states" }),
             .cheats = try std.fs.path.join(arena, &.{ root, "cheats" }),
         },
@@ -154,6 +155,7 @@ fn loadGameFiles(arena: std.mem.Allocator, io: std.Io, root: []const u8, game: L
     if (std.Io.Dir.cwd().access(io, session.cheat_path, .{})) |_| {
         try session.loadCheats(io, null);
     } else |err| if (err != error.FileNotFound) return err;
+    session.configureBoot(Prefs.user.hardcore(), game.resume_game or game.checkpoint != null);
     if (!game.resume_game and game.checkpoint == null) return .{ .reused = reused };
     const checkpoint = game.checkpoint orelse try Last.readPath(arena, io, try Last.gamePath(arena, root, game.hash, .zaza));
     try checkpoint.restore(session.gpa, session.states, session.machine, if (reused orelse session.save) |save| save.exists else false);
@@ -258,7 +260,7 @@ fn localOffset(io: std.Io) i64 {
 }
 
 const Players = @import("linux_players.zig");
-const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, cheats, toggle_mute, library, restart_game, stop_game };
+const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, achievements, cheats, toggle_mute, library, restart_game, stop_game };
 fn allowedInReplay(command: Command) bool {
     return switch (command) {
         .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
@@ -291,6 +293,7 @@ const App = struct {
     meters: bool = false,
     viewport: @import("viewport.zig") = .{ .x = 0, .y = 0, .width = gba.video.width, .height = gba.video.height },
     notice: Fps.StateNotice.Timer = .{},
+    achievement_panel: @import("windows/achievements.zig").Panel = .{},
     slot: usize = 0,
     paused: bool = false,
     settings: Settings,
@@ -301,6 +304,7 @@ const App = struct {
     motion_pad: MotionPad = .{},
     device: @import("linux_controller.zig") = .{},
     audio: ?*Playback = null,
+    preview_running: bool = false,
     renderer: ?Renderer = null,
     enhanced: ?*Renderer.Enlarged,
     affine: ?*gba.video.AffineFrame,
@@ -337,6 +341,7 @@ const App = struct {
     fn run(app: *App, core: *mach.Core, mod: mach.Mod(App), cm: mach.Mod(mach.Core), io: std.Io) !void {
         try core.init(io);
         defer core.deinit() catch {};
+        defer app.achievement_panel.close();
         app.resetPad();
         defer {
             app.motion_pad.cancel();
@@ -470,8 +475,10 @@ const App = struct {
                                 .r => cmd = .restart_game,
                                 .period => cmd = .stop_game,
                                 .f => session.speed = session.speed.cycleFastForward(),
-                                .j => session.speed = if (session.speed == .half) .normal else .half,
-                                .right_bracket => step = app.paused,
+                                .j => if (session.allowAssist()) {
+                                    session.speed = if (session.speed == .half) .normal else .half;
+                                },
+                                .right_bracket => step = app.paused and session.allowAssist(),
                                 .i => cmd = .import_mgba,
                                 .v => cmd = .movie,
                                 .t => if (app.motion_pad.face.kind != .none) app.motion_pad.toggle() else break :shortcut,
@@ -496,7 +503,9 @@ const App = struct {
                         .f1 => cmd = .menu,
                         .f3 => cmd = .scan_card,
                         .f2 => session.speed = session.speed.cycleFastForward(),
-                        .f4 => session.speed = if (session.speed == .half) .normal else .half,
+                        .f4 => if (session.allowAssist()) {
+                            session.speed = if (session.speed == .half) .normal else .half;
+                        },
                         .f11 => cmd = .report,
                         .f12 => cmd = if (key.mods.shift) .processed else .screenshot,
                         .f5 => cmd = .save_state,
@@ -504,7 +513,7 @@ const App = struct {
                         .f6 => cmd = .states,
                         .f7 => cmd = .cheats,
                         .f9 => cmd = .library,
-                        .f10 => step = app.paused,
+                        .f10 => step = app.paused and session.allowAssist(),
                         .space => cmd = .toggle_pause,
                         else => {},
                     };
@@ -579,6 +588,17 @@ const App = struct {
             const rewinding = rewind_key != null or controller_rewind;
             const paused = app.paused or (!focused and app.pause_unfocused);
             const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
+            if (app.viewer == null) session.pollAchievements(io);
+            app.achievement_panel.poll(session, std.Io.Clock.awake.now(io).nanoseconds);
+            app.achievement_panel.serviceSettings(app);
+            if (app.preview_running) {
+                if (!app.paused or app.audio == null) {
+                    app.preview_running = false;
+                } else if (!app.audio.?.buffer.notification.active.load(.acquire)) {
+                    app.audio.?.player.pause() catch {};
+                    app.preview_running = false;
+                }
+            }
             if (!rewinding and speed != shown_speed) {
                 try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
                 shown_speed = speed;
@@ -758,6 +778,7 @@ const App = struct {
             session.save = null;
             next.save = save;
         }
+        session.switchAchievements(io, next);
         session.deinit(io);
         app.cartridge_pool.deinit();
         app.cartridge_pool.* = pool;
@@ -926,6 +947,7 @@ const App = struct {
             .new_player => try gtk.newPlayer(io, a),
             .test_rumble => try app.device.pulse(std.Io.Clock.awake.now(io).nanoseconds, true),
             .import_mgba => {
+                if (!app.session.allowAssist()) return false;
                 const mgba = @import("../state/mgba_state.zig");
                 const path = try gtk.choose(a, null, "Import mGBA State", .mgba) orelse return false;
                 defer a.free(path);
@@ -936,6 +958,7 @@ const App = struct {
                 defer a.destroy(next);
                 try app.capture.stop(io);
                 app.session.machine.* = next.*;
+                if (app.session.achievements) |client| client.reset();
                 app.session.clearHistory();
                 app.notice.show(.{ .kind = .loaded });
             },
@@ -972,19 +995,20 @@ const App = struct {
                 const raw = try @import("card.zig").choose(io) orelse return false;
                 defer a.free(raw);
                 try app.session.machine.scanCard(raw);
-                app.session.history.clear();
+                app.session.clearHistory();
             },
             .save_state => {
                 if (app.slot != 0) {
                     app.session.states.refresh(io);
                     if (app.session.states.occupied[app.slot] and !try Menu.confirmReplace(app.slot)) return false;
                 }
-                try app.session.states.saveSlot(a, io, app.slot, app.session.machine, if (app.slot == 0 or app.session.states.occupied[app.slot]) .replace else .exclusive);
+                try app.session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = app.slot, .name = "", .replace = app.slot == 0 or app.session.states.occupied[app.slot] });
                 app.notice.show(.{ .kind = .saved, .slot = app.slot });
             },
             .load_state => {
+                if (!app.session.allowAssist()) return false;
                 try app.capture.stop(io);
-                try app.session.states.load(a, io, app.slot, app.session.machine);
+                try app.session.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = app.slot, .name = "" });
                 app.notice.show(.{ .kind = .loaded, .slot = app.slot });
                 app.session.clearHistory();
             },
@@ -1008,6 +1032,15 @@ const App = struct {
                 app.motion_pad.cancel();
                 app.motion_pad.rest = draft.tilt;
                 if (!std.meta.eql(current, draft.chip)) bus.serial.selectGate(draft.chip);
+            },
+            .achievements => {
+                const dialog = @import("windows/achievements.zig");
+                if (app.session.needsLogin()) {
+                    const credentials = try dialog.prompt() orelse return false;
+                    defer credentials.deinit();
+                    try dialog.signIn(app.session, io, credentials);
+                }
+                try app.achievement_panel.open({});
             },
             .cheats => {
                 try app.session.loadCheats(io, null);
@@ -1033,6 +1066,9 @@ const App = struct {
                     if (app.session.machine.machine.bus.rtc) |*clock| clock.battery = previous.battery;
                 }
                 if (app.audio) |audio| app.session.machine.setAudioCapture(&audio.capture);
+                app.session.configureBoot(Prefs.user.hardcore(), false);
+                if (app.session.hardcore_boot) app.session.speed = .normal;
+                app.session.restartAchievements();
                 app.session.clearHistory();
                 app.paused = false;
             },
@@ -1120,6 +1156,7 @@ const App = struct {
             .fps = if (app.config.show_fps) app.fps else null,
             .capture = .{ .input = app.capture.indicator.visible(now), .video = app.capture.video_indicator.visible(now) },
             .notice = app.notice.visible(now),
+            .achievement = if (app.session.achievements) |client| client.overlay(now) else null,
         });
     }
 };
