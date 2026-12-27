@@ -89,6 +89,18 @@ function setPaused(value) {
 }
 $("#pause").onclick = () => setPaused(!paused);
 const volume = $("#volume");
+const volumeKey = "zaza:demo-volume";
+try {
+    const saved = localStorage.getItem(volumeKey);
+    if (saved !== null && /^(100|[1-9]?\d)$/.test(saved)) volume.value = saved;
+} catch { /* Storage can be disabled. Keep the default volume. */ }
+
+function saveVolume() {
+    try {
+        localStorage.setItem(volumeKey, volume.value);
+    } catch { /* The slider still works for this visit. */ }
+}
+
 function setMuted(value) {
     if (session.demo && !session.audio) {
         session.audio = new AudioContext();
@@ -101,9 +113,15 @@ function setMuted(value) {
     $("#mute").textContent = muted ? "Unmute" : "Mute";
     session.gain.gain.value = muted ? 0 : session.demo ? volume.valueAsNumber / 100 : .6;
 }
-volume.oninput = () => setMuted(volume.valueAsNumber === 0);
+volume.oninput = () => {
+    setMuted(volume.valueAsNumber === 0);
+    saveVolume();
+};
 $("#mute").onclick = () => {
-    if (session.demo && muted && !volume.valueAsNumber) volume.value = volume.defaultValue;
+    if (session.demo && muted && !volume.valueAsNumber) {
+        volume.value = volume.defaultValue;
+        saveVolume();
+    }
     setMuted(!muted);
     canvas.focus({preventScroll:true});
 };
