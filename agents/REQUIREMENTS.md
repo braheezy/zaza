@@ -408,6 +408,8 @@ The application shall support multiple linked GBA instances on one host, includi
 
 The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains open under REQ-067. [Local link cable](./input.md#local-link-cable)
 
+The [headless LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) exercises independent saves from a shared starting point, linked spectator playback and verification of both parties after restart.
+
 - [x] **REQ-069 — Network multiplayer**
 
 Linked systems shall be capable of communicating across a network with synchronization and recovery mechanisms appropriate to the emulated protocol.
@@ -454,7 +456,7 @@ The [library](../src/library/library.css) uses system typography and adapts to n
 
 - [x] **Desktop design and logo refresh** — The [Sunset icon](../src/desktop/branding/sunset.svg), [pixel wordmark](../src/desktop/branding/wordmark.svg) and library ridgeline take their colors and shapes from the [Pages player](../site/player.mjs). The library adapts to light and dark appearances. The artwork stays outside gameplay.
 
-- [ ] **REQ-144 — Desktop accessibility**
+- [ ] **REQ-157 — Desktop accessibility**
 
 Players shall be able to browse the library, launch a game and change settings using only the keyboard. Focus shall be visible, follow a logical order and return to the invoking control when a dialog closes. Controls shall expose their names, roles and states to screen readers. Verify these workflows with VoiceOver on macOS and Orca on Linux.
 
@@ -727,3 +729,87 @@ The project shall provide a loadable libretro core backed by libzaza. A frontend
 Headless sessions shall offer an opt-in `--render=last` mode. For a multi-frame step, compose pixels only for the final frame. Given the same starting state and inputs, the observed framebuffer, guest state and audio shall match full rendering at each step boundary. Preserve display timing, interrupts, DMA and mid-frame effects throughout the step.
 
 [Headless sessions](./input.md#operating-a-game-from-an-agent) accept `--render=last`. [Machine tests](../src/tests/machine_display_tests.zig) compare CPU and bus state, audio samples, and observed frames with HBlank DMA active. A [CLI test](../test/session_cli.py) checks STOP, wake, checkpoint restore, and recording without a commercial ROM.
+
+## 16. Tool-assisted speedrunning (TAS) and headless agent control
+
+Prioritize the controls, observations and replay capabilities shared by TAS authors and agents. An agent shall be able to learn how an unfamiliar game works through play without requiring a human to script the game or supply a memory map.
+
+### Shared controls, exploration and replay
+
+- [x] **REQ-144 — Input polling and lag frames**
+
+Zaza shall report which frames the game polled for input and identify lag frames. A poll alone shall not imply that the game can act on input.
+
+Native hosts can check `inputPolled()` after each frame. The [headless session](./input.md#input-polling-and-lag-frames) reports each step’s polling history and cumulative lag count. The [CLI test](../test/session_cli.py) checks both rendering modes, checkpoint restores and replay.
+
+- [ ] **REQ-148 — Selectable observations**
+
+Authors and agents shall be able to compare screens and inspect read-only GBA state across frames and branches, including tilemaps, sprites, scrolling and changes in RAM. Evaluation harnesses shall be able to restrict observations to visuals, allow hardware inspection or include optional game-specific information.
+
+[Graphics observations](./input.md#inspecting-graphics-and-tilemaps) and [work RAM search](./input.md#finding-addresses-by-comparing-work-ram) support comparing branches. Enforcing observation limits and providing optional game-specific interpretations remain open.
+
+- [x] **REQ-145 — Event-driven execution**
+
+Authors and agents shall be able to apply input until a selected event occurs or a frame limit is reached. Events shall include input polling, screen changes, visual stability and changes to watched memory. Zaza shall report why execution stopped and how many frames elapsed.
+
+[Headless sessions](./input.md#waiting-for-an-input-poll) support bounded waits for input polling, [screen changes and visual stability](./input.md#waiting-for-the-screen-to-change-or-settle), and [changes in work RAM](./input.md#reading-and-watching-work-ram). The [CLI test](../test/session_cli.py) verifies stop reasons, elapsed frames and replay in both rendering modes.
+
+- [x] **REQ-146 — Persistent checkpoints and branches**
+
+Authors and agents shall be able to name checkpoints, revisit earlier decisions and resume alternative input histories across sessions without losing other branches.
+
+[Headless sessions](./input.md#named-checkpoints-and-branches) can save, list, restore and drop named checkpoints. The [CLI test](../test/session_cli.py) resumes a recorded session, compares two branches at the same frame and verifies the continued recording.
+
+- [x] **REQ-147 — Batched exploration**
+
+Authors and agents shall be able to try multiple input sequences from the same checkpoint in one request, compare their outcomes and continue from a selected result. Trying alternatives shall leave the active game unchanged until selection.
+
+[Headless sessions](./input.md#comparing-candidate-actions) can preview multiple routes, inspect candidate screens and work RAM, and commit one result. The [CLI test](../test/session_cli.py) checks isolation and replay of the selected inputs in both rendering modes.
+
+- [x] **REQ-149 — Compact visual comparisons**
+
+Authors and agents shall be able to request visual summaries of changes over time or across branches, including highlighted differences, keyframes and side-by-side outcomes.
+
+[Candidate contact sheets](./input.md#candidate-contact-sheets) show the starting screen and each alternative with optional pixel highlighting. The [keyframes command](./input.md#keyframes-over-time) summarizes transitions during steps and event waits. The [CLI test](../test/session_cli.py) compares panels with individual screenshots in both rendering modes.
+
+- [x] **REQ-153 — Compact action language**
+
+The headless interface shall let authors and agents express movement and other actions concisely using timed button combinations, waits, repetition and named sequences. They shall be able to compose, replay and shorten sequences while checking that they still reach the intended outcome.
+
+[Headless actions](./input.md#composing-and-shortening-actions) support named sequences, repeats and frame prefixes in both execution and exploration. The [CLI test](../test/session_cli.py) compares shortened candidates and verifies replay from expanded inputs.
+
+- [ ] **REQ-151 — Verifiable input movies**
+
+Authors and agents shall be able to export a selected route as uninterrupted frame-by-frame inputs, excluding discarded attempts and session commands. A documented movie format shall specify initial conditions and input timing so users can calculate duration independently and reproduce a run from power-on. Automated replay checks shall compare machine state at regular intervals across supported platforms and report the first mismatch.
+
+### Headless agent learning and memory
+
+- [x] **REQ-154 — Learning from play**
+
+An agent shall be able to relate actions to changes in graphics and memory, test its interpretations by replaying alternative actions and define reusable movements from the results. For example, it could learn how to move one tile and distinguish a blocked path from a change in facing direction.
+
+[Movement probes](./input.md#probing-movement) compare four directional trials against idle play. The [CLI test](../test/session_cli.py) checks movement timing, a possible obstruction, coordinate candidates and reproduction with a named action.
+
+- [x] **REQ-152 — Persistent maps and game knowledge**
+
+An agent shall be able to build, query and revise maps, landmarks, routes and learned game rules as it plays. It shall be able to retain discoveries across restores and sessions while distinguishing what it learned on other branches from the current game state.
+
+[Exploration maps](./input.md#building-an-exploration-map) retain agent annotations, directed paths and observation sources in ROM-specific JSON files. The [CLI test](../test/session_cli.py) checks candidate discoveries, checkpoint restores, route queries, revisions and cross-session loading.
+
+- [x] **REQ-155 — Spectating agent play**
+
+Viewers shall be able to follow the active game and see the observations behind an agent’s decisions during play. The presentation shall distinguish speculative outcomes from committed progress without controlling the session. Each viewer shall be able to pause, replay from any retained point at different speeds and return to live play independently.
+
+The [local spectator page](./input.md#watching-an-agent-play) shows the active screen, inputs, candidate outcomes, agent messages and map discoveries. The [spectator test](../test/spectator_cli.py) checks that previews stay separate until committed and commentary stays out of replays.
+
+- [x] **REQ-156 — Remote spectating and session history**
+
+An operator shall be able to publish an agent run to a separate viewer host without exposing emulator controls. Viewers shall be able to replay from the beginning with synchronized observations and commentary. A publishing interruption shall not interrupt play or prevent later catch-up.
+
+The [spectator log and publisher](./input.md#publishing-and-replaying-a-spectator-session) support live and recorded viewing. The [relay test](../test/spectator_relay.py) checks interrupted transfers, session mismatches and historical observations.
+
+### Desktop TAS authoring
+
+- [ ] **REQ-150 — TAS timeline editor**
+
+A desktop timeline editor shall let authors inspect and edit frame-by-frame inputs, see lag frames, rerecord from earlier frames and compare branches.

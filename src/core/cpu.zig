@@ -125,10 +125,10 @@ pub inline fn accessRam(
             return cost;
         }
         if (load and region == 4) {
-            const value = bus.readPassiveIo(T, aligned) orelse return null;
             if (bus.readEndsBatch(aligned)) return null;
             const cost = timing.ramAccessCycles(T, 4) + 1;
             if (cost > budget) return null;
+            const value = bus.readPassiveIo(T, aligned) orelse return null;
             self.writeGeneralRegister(register, op.loadValue(value, address));
             self.internal_cycles += 1;
             return cost;

@@ -681,19 +681,610 @@ rendering so the game can resume partway through the screen.
 | `step 60 none` | Advance 60 frames with all buttons released. |
 | `step 1 cheat-button none` | Hold only the cheat-device button for this frame. Recorded steps can also combine it with GBA buttons. |
 | `step 4 Right A` | Hold exactly Right and A for four frames. |
+| `run-until input-polled 60 Right` | Hold Right through the first frame that reads KEYINPUT, for at most 60 frames. |
+| `run-until screen-changed 60 A` | Hold A through the first visible change, up to 60 frames. |
+| `run-until screen-stable 120 stable=6` | Release all buttons and wait up to 120 frames for six consecutive unchanged frames. |
+| `graphics` | Read display mode, enabled backgrounds and sprite positions as JSON. |
+| `graphics tiles 0` | Inspect the first page of BG0 map entries. |
+| `graphics diff 0 from=fork` | Find BG0 entries that differ from checkpoint `fork`. |
+| `memory-search start u16` | Snapshot aligned 16-bit values across both work RAM regions. |
+| `memory-search changed` | Keep candidate addresses that changed since the last search sample. |
+| `memory 0x02001234 bytes=2` | Read two bytes of work RAM without advancing. |
+| `run-until memory-changed 0x02001234 bytes=2 60 Right` | Hold Right until either byte changes or 60 frames elapse. |
+| `polls` | Report the cumulative lag count and polling history of the latest step without advancing. |
 | `screen /tmp/turn-1.png` | Write the current 240×160 framebuffer to a fresh path without advancing. Use `.bmp` for BMP. |
-| `checkpoint` | Remember the machine and frame number in the session’s single in-memory slot. A later checkpoint replaces it. |
-| `restore` | Return to the remembered frame. The checkpoint remains available until replaced or the session exits. |
+| `map mark town -1 0 West gate` | Annotate a location using agent-assigned coordinates. |
+| `map path town -1 0 east open` | Record a traversable path in one direction. |
+| `map show town -1 0 2` | Retrieve observations within two cells of the gate. |
+| `map route town -1 0 0 1` | Find a shortest route along known open paths. |
+| `map save town.json` | Save all areas and observations to a fresh file. |
+| `map load town.json` | Replace the session map with a saved map for this ROM. |
+| `define tap 1 A, 2 none` | Name a sequence without advancing. |
+| `act @tap*3, 4 Right` | Run the sequence three times and hold Right for four frames. |
+| `actions` | List the names and frame lengths of saved actions. |
+| `undefine tap` | Remove the named action. |
+| `probe movement 1 release=24` | Try idle and four directions, then compare motion and work RAM. |
+| `explore 12 Right, 4 none \| 16 Left` | Preview two input sequences from the active frame. |
+| `step 90 keyframes=6 none` | Advance 90 frames and retain up to six screens for comparison. |
+| `keyframes [--diff] history.png` | Write the last captured sequence to a fresh PNG path. |
+| `sheet [--diff] routes.png` | Save the starting screen and all candidate outcomes in one PNG. |
+| `candidate 1 memory 02000000 bytes=2` | Read two bytes from the first preview. |
+| `candidate 2 screen left.png` | Capture the second preview to a fresh path. |
+| `commit 2` | Continue from the second preview and release the batch. |
+| `checkpoint [name]` | Save the machine, frame and lag count. Reusing a name replaces that checkpoint. |
+| `restore [name]` | Return to a checkpoint, keeping every saved branch available. |
+| `checkpoints` | List checkpoint names and frame numbers without advancing. |
+| `drop [name]` | Free a checkpoint without changing the active game. |
+| `say Comparing the two exits` | Post a viewer message without advancing. Requires `--spectate` or `--spectator-log`. |
 | `quit` or end of input | Flush any configured cartridge save and exit. |
 
-Step, screen, checkpoint, and restore reply on stdout with `ok <current frame>`.
-Restoring before the first checkpoint returns `error NoCheckpoint` and leaves the game running.
+Step, screen, checkpoint, restore and drop reply on stdout with `ok <current frame>`.
+Restoring or dropping a missing checkpoint returns `error NoCheckpoint` and leaves the game running.
 Invalid commands and capture errors reply with `error <reason>`; the session
 stays open. Quit closes stdout. Guest logs and fatal errors go to stderr.
 
 A session step counts input samples during cartridge sleep (STOP). The hardware
 clock stays frozen and the CLI keeps accepting buttons, so a recorded wake
 combination replays at the same input sample.
+
+### Watching an agent play
+
+For a read-only browser preview, start a session and open the loopback URL
+printed on stderr. Keep the session open while watching.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --spectate
+```
+
+Try these commands on stdin, pausing between lines to see each update.
+
+```text
+step 120 none
+say Comparing the two exits
+explore 16 Left | 16 Right
+candidate 1 map mark room -1 0 Left exit
+commit 1
+```
+
+The main screen shows committed play and the buttons at the displayed frame. Click a
+candidate to enlarge it without choosing it. The page shows up to 12
+previews, the latest 12 actions and messages, and the agent’s map by area.
+Map annotations retain their source frame and candidate. Messages from
+`say` stay out of replay transcripts.
+
+Use **From start** to replay the session, or drag the slider to a screen
+and press **Play**. Speeds range from 0.5× to 8×. **Go live** skips to the
+latest screen. Each viewer can pause and seek independently. Activity,
+candidate screens and map entries stay live during replay.
+
+Zaza keeps up to 1,800 screens or 64 MiB of playback data in memory.
+Once older screens expire, **Earliest** starts at the oldest remaining
+screen. History begins when the viewer service starts, including when
+resuming a transcript. It ends when the session closes.
+
+Normal steps sample every fourth frame and at the end of each input.
+The page picks up new samples when the command finishes and plays them
+at game speed, skipping time spent waiting for the next command.
+Checkpoint restores and branch commits jump to the resulting screen.
+With `--render=last`, steps that skip rendering show only the final screen.
+There is no audio.
+
+The page polls `/session.json` for the latest snapshot. Append
+`?since=<revision>` to receive HTTP 204 when unchanged. The `first` and
+`latest` fields are inclusive sample IDs in viewing order. Fetch
+`/playback.json?from=<id>` for up to 24 samples, starting at the earliest
+available ID if the requested sample expired. HTTP 204 means no samples
+are available from that ID.
+
+Anyone with access to the local port can see the game name,
+screens, displayed commands, messages and annotations. The listener
+serves no ROM or save files and stops when the session exits.
+
+For a standalone image source, start a session with a fresh local PNG path.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --watch live.png --record play.txt
+```
+
+Point an image source that reloads changed files at `live.png`. Zaza
+publishes the starting screen and replaces the PNG atomically after each
+successful step, event wait, action sequence, restore or candidate commit.
+The last image stays visible while the agent decides and after exit.
+A long step produces one update at its end. Use smaller steps for more
+frequent updates. Update failures after startup are logged to stderr.
+
+Previews and probes never replace the active screen. Use `sheet` or
+`keyframes` separately to show the evidence behind a decision. The watch
+file contains only native game pixels. Using `--watch` alone starts no
+network service.
+
+### Publishing and replaying a spectator session
+
+On the homelab, give each run a fresh file. The agent still drives stdin
+and reads stdout. Logging alone opens no listener. Add `--spectate` for
+the local preview or `--record play.txt` for a separate input transcript.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --spectator-log play.ndjson
+```
+
+To watch the growing file or replay it after exit on the same machine, run
+this in a second terminal. Open the URL it prints.
+
+```sh
+python3 scripts/spectator.py serve play.ndjson --port 8080
+```
+
+For a separate web host, put `scripts/spectator.py` and
+`src/cli/spectator.html` there with the same relative paths. Both machines
+need Python 3.9+ on macOS or Linux. The example assumes an SSH host named
+`viewer`, a project directory at `/srv/zaza` and a writable archive
+directory at `/srv/runs` on the web host.
+
+Run the viewer on the web host. It can start before the first event arrives.
+
+```sh
+python3 /srv/zaza/scripts/spectator.py serve /srv/runs/play.ndjson --port 8080
+```
+
+Run the publisher on the homelab after Zaza creates the log.
+
+```sh
+python3 scripts/spectator.py push play.ndjson viewer /srv/runs/play.ndjson \
+  --remote-script /srv/zaza/scripts/spectator.py
+```
+
+The publisher follows the file until Zaza writes the end marker. After a
+disconnect, rerun the same push command. It checks the existing bytes and
+resumes at the first missing byte. A mismatched file is left untouched.
+If Zaza stops without an end marker, stop the publisher manually. Complete
+events remain playable. Keep an eye on disk space on both machines as
+the log grows for the entire session.
+
+The web host serves the page and its two JSON feeds on loopback. To make
+them public, route a dedicated site's root to that listener through your
+HTTPS reverse proxy. The viewer has no login or emulator controls.
+Review what you share. The archive includes game names, screens, commands
+shown in the activity feed, candidate previews, map notes and explicit
+`say` messages. Zaza does not send ROMs, save files or raw RAM dumps.
+
+Each line of the version 1 log is a JSON object. The header is followed
+by `sample` screens and `session` dashboard snapshots, then an `end`
+marker on clean exit. The archive viewer keeps the whole run seekable and
+shows the activity, map and candidates at the selected point. Separate
+decisions at a single game frame get separate positions a second apart.
+Playback skips real time spent waiting for the agent.
+
+### Input polling and lag frames
+
+After `step 3 none`, a reply of `ok 3 lag=2 polls=100` to `polls` means the
+game read the keypad during the first frame and skipped it during the next two.
+Read the digits from left to right, one per input sample in the latest step.
+A `1` means at least one read touched either byte of KEYINPUT. A `0` marks a
+lag frame, including a sample spent asleep without a read. Reads of KEYCNT
+alone, keypad interrupts and button changes do not count. Games can poll
+during animations and still ignore a button press.
+
+`lag` counts lag frames since session start along the current branch.
+`restore` rolls back that count and clears the step history. Before the first
+step and immediately after a restore, the reply shows `polls=-`. Queries
+leave the history intact and are omitted from recordings.
+
+### Waiting for an input poll
+
+Send `run-until input-polled <limit> [buttons]` with a positive frame limit.
+Omit the buttons to release all keys or use the same button names as `step`.
+Each request advances at least one input sample. It stops at the end of the
+first sample that reads KEYINPUT, even if that sample is the last one allowed.
+
+For example, starting from frame 20, `run-until input-polled 60 Right` might
+return `ok 23 elapsed=3 reason=input-polled`. A subsequent `polls` would show
+`polls=001`. If no poll occurs, the reply is `ok 80 elapsed=60 reason=limit`
+for the same starting frame. Samples spent in STOP count toward the limit.
+
+The session draws every frame during the wait, even with `--render=last`, so
+`screen` can capture the exact stopping frame. Recordings store the actual
+duration and buttons as a regular `step`, such as `step 3 Right`.
+
+### Waiting for the screen to change or settle
+
+Use `run-until screen-changed <limit> [buttons]` to stop on the first frame
+that differs from the screen at the start of the request. A change to any
+RGB pixel in the native 240×160 image counts.
+
+Use `run-until screen-stable <limit> [stable=N] [buttons]` to wait for
+consecutive frames that each match the preceding screen. The default is
+three unchanged frames. Set `stable=N` to a positive integer to adjust it.
+The first comparison uses the screen before the command. Any change resets
+the count. A screen that starts still can satisfy this wait immediately
+after N frames. To wait for an animation to start and finish, use
+`screen-changed` first, then `screen-stable`.
+
+Both commands follow the same button, rendering and recording rules as
+`input-polled`. A reply such as `ok 86 elapsed=6 reason=screen-stable`
+includes the final frame and elapsed samples. A match on the final allowed
+frame wins. Otherwise the wait expires with `reason=limit`. A blinking
+cursor or moving background can keep resetting the count.
+
+### Inspecting graphics and tilemaps
+
+Use `graphics` to inspect display registers and sprite attributes at the
+current frame. Each reply begins with `ok <frame>` followed by one JSON
+object. Queries leave the game, polling history and recording unchanged.
+For example, try moving in two directions and inspect the results before
+committing either one.
+
+```text
+checkpoint fork
+graphics
+explore 16 Right | 16 Left
+candidate 1 graphics
+candidate 2 graphics
+candidate 1 graphics diff 0
+commit 1
+graphics diff 0 from=fork
+```
+
+- `mode` and `forced_blank` describe the display. Each enabled background
+  has an `id`, `kind` and `priority`. Text layers report pixel offsets
+  `scroll_x` and `scroll_y`. Affine and bitmap layers report signed
+  reference registers `ref_x_256` and `ref_y_256` in 1/256-pixel units.
+  Tiled layers include map dimensions in tiles and byte offsets `map_base`
+  and `char_base` relative to VRAM.
+- `sprites` lists enabled objects whose canvases intersect the screen when
+  OBJ is enabled. The `id` is the OAM slot. Positions are screen pixels,
+  with negative coordinates for objects crossing the top or left edge.
+  Width and height include affine double sizing. Transparency, windows
+  and other layers can hide an object. Slots can be reused between frames.
+
+Use `graphics tiles <id> [offset=N]` to read up to 32 cells in row order.
+Coordinates are absolute tilemap indices, independent of scroll. Each
+backed cell has a raw `entry` and a decoded `tile` index. Text entries
+include flip and palette bits. A text cell outside background VRAM has
+only coordinates. Bitmap layers have no tilemap.
+
+Use `graphics diff <id> [from=name] [offset=N]` for changed entries with
+the previous raw value in `before` when available. By default, a candidate
+compares against the active game and the active game compares against
+the unnamed checkpoint. Use `from=-` to explicitly select that slot.
+Both maps must have the same kind and dimensions. Scrolling alone or
+redrawing tile artwork can change the screen without changing map entries.
+The response includes the total `count` and, if present, a `next` offset
+for the next page of results. Keep the game paused between pages.
+
+### Reading and watching work RAM
+
+Use `memory <address> [bytes=N]` to inspect a range. Addresses are hexadecimal
+with an optional `0x` prefix. The decimal byte count defaults to one. The
+entire range must fit in physical EWRAM (`0x02000000` through `0x0203ffff`)
+or IWRAM (`0x03000000` through `0x03007fff`). Mirrors and hardware registers
+are excluded. The reply lists bytes in increasing address order, so
+`ok 42 data=3412` represents the little-endian halfword `0x1234` at frame 42.
+Reads leave the frame, polling history and recording unchanged.
+
+Use `run-until memory-changed <address> [bytes=N] <limit> [buttons]` to
+compare the range with its starting contents after each input sample.
+The first difference returns `reason=memory-changed`, including on the final
+allowed frame. Otherwise the reply reports `reason=limit`. Changes that
+revert within a frame are invisible. Issue `memory` again to read the result.
+As with other waits, the transcript records only the elapsed step and buttons.
+
+### Finding addresses by comparing work RAM
+
+Use `memory-search` when you know what changed in the game but don't know
+where it is stored. For example, try a movement, then compare the result
+with standing still for the same number of frames from the same checkpoint.
+
+```text
+checkpoint
+memory-search start u16
+step 20 Right
+memory-search changed
+restore
+step 20 none
+memory-search changed
+```
+
+The first filter keeps values that changed during movement. The second keeps
+those that also differ between the two routes. A counter that advanced
+equally on both routes drops out. Test the remaining addresses with more
+actions before interpreting them as coordinates.
+
+- `memory-search start [u8|u16|u32]` replaces the search with a snapshot of
+  all physical EWRAM and IWRAM. Values are unsigned, little-endian and
+  aligned to their width. The default is `u8`.
+- `memory-search changed`, `unchanged`, `increased` and `decreased` compare
+  current values against the previous sample. `memory-search equal 0x20`
+  keeps values matching a number in decimal or hexadecimal. Each filter
+  samples the remaining candidates and makes the results the new baseline.
+- `memory-search list [offset]` shows saved results without sampling again.
+  Filters and lists show up to 16 addresses in ascending order. For example,
+  `ok 40 count=1 0x02001234=17->18` shows one match with its previous and
+  current decimal values. If the reply ends in `next=16`, send
+  `memory-search list 16` for the next page.
+
+Searches stay in the current session across checkpoint restores. They leave
+emulation, polling history and recordings unchanged. Use `memory` to read a
+live value or `run-until memory-changed` to watch a discovered address.
+
+### Building an exploration map
+
+Choose an area name and a coordinate system for the game. North decreases
+Y and east increases X. The agent assigns locations and interprets the
+evidence. Zaza does not assume which sprite is the player, how far an input
+moves it or whether a button press succeeded.
+
+For example, inspect two possible moves from the west gate.
+
+```text
+map mark town -1 0 West gate
+map note town -1 0 Hold Right for 16 frames to move east
+explore 16 Right | 16 Up
+sheet gate.png
+candidate 1 graphics
+candidate 2 graphics
+```
+
+If the first candidate moved east and the second was blocked, record both
+observations before committing either one.
+
+```text
+candidate 1 map path town -1 0 east open
+candidate 2 map path town -1 0 north blocked
+commit 1
+map mark town 0 0 Station
+map show town -1 0 1
+map route town -1 0 0 0
+map save discoveries.json
+```
+
+The route reply includes `{"steps":["east"]}`. Routes minimize the number
+of grid moves within one area. They only follow recorded `open` directions.
+A return trip requires a separate observation. Unknown or blocked paths
+are excluded. An unreachable destination returns `error NoKnownRoute`.
+Queries never move the player.
+
+- `map mark AREA X Y TEXT` and `map note AREA X Y TEXT` store a landmark
+  and a free-form observation, such as a learned movement rule.
+- `map path AREA X Y DIRECTION STATUS` records one outgoing edge. Use
+  `north`, `east`, `south` or `west` and either `open` or `blocked`.
+- Repeating a command revises that entry. Use `map forget AREA X Y KIND`
+  to remove a `mark`, `note` or direction without touching the rest.
+- `map show AREA` lists all entries in that area. Add `X Y` for one cell
+  or `X Y RADIUS` for an inclusive square. Area names accept 1–64 ASCII
+  letters, digits, dots, hyphens or underscores. Coordinates are signed integers.
+- `map route AREA X Y TARGET_X TARGET_Y` returns directions as JSON.
+
+Each entry identifies the frame and, when available, the screen fingerprint
+at annotation time. Prefix `map mark`, `map note` or `map path` with
+`candidate N` to use that preview's frame and fingerprint and record its
+batch-local ID. These are observations from past play. They survive restores
+and branch selection and do not indicate the player's current location.
+
+Map commands stay out of replay transcripts. Save to a fresh JSON path
+before quitting, then use `map load discoveries.json` in the next session.
+A successful load replaces all areas. A malformed file or a different ROM
+fingerprint leaves the current map intact.
+
+### Composing and shortening actions
+
+Use the same sequence language in `act`, `define` and each `explore`
+alternative. A term such as `8 Right A` holds exactly those buttons for
+eight frames. Use `4 none` to wait with all buttons released. Separate
+terms with commas. Each term replaces the previous button mask. Repeating
+a hold keeps the buttons down. Include a release to make separate taps.
+
+```text
+define tap 1 A, 2 none
+define move 12 Right, 4 none
+define route @move*2, @tap
+actions
+act @route
+```
+
+This route takes 35 frames. `actions` reports `tap=3 move=16 route=35`.
+The `polls` query after `act` describes the final step, as it does after
+committing an exploration result. Lag counts include the whole sequence.
+
+To try shorter versions, use `@name:N` for the first N frames, even if that
+cuts a hold short. For example, compare two moves with less idle time and
+inspect the outcomes before choosing one.
+
+```text
+explore @move*2 | @move:14*2 | @move:12*2
+sheet moves.png
+candidate 3 memory 0x02001234 bytes=2
+commit 3
+```
+
+Use an address relevant to the game. Matching screens alone cannot confirm
+that two sequences reach the same state. The agent decides which version
+meets the objective.
+
+Names are case-sensitive and accept ASCII letters, digits, underscores and
+hyphens. References expand when the command is accepted. Replacing or
+removing `move` leaves the saved `route` and existing candidates intact.
+The entire sequence must validate before execution. Repeat counts and
+prefix lengths must be positive. A prefix cannot exceed its action's duration.
+Each sequence can expand to at most 4,096 steps.
+
+Definitions survive checkpoint restores within the session. Recordings
+contain the expanded steps of executed or committed actions. Replay needs
+no definitions, and `--resume` starts with an empty action list.
+
+### Probing movement
+
+Use `probe movement HOLD [release=N]` when you don't know how long to hold
+a direction or which object moves. It starts five trials at the current
+frame. Candidate 1 stays idle, 2 presses Up, 3 Down, 4 Left and 5 Right.
+Each trial runs for HOLD frames followed by N released frames (default
+zero). The active game stays paused. A successful probe replaces the
+previous exploration batch.
+
+```text
+checkpoint fork
+probe movement 1 release=24
+sheet directions.png
+candidate 5 graphics
+candidate 5 memory 02000000 bytes=2
+```
+
+The JSON report compares each trial to idle at the same elapsed frame.
+Use an address from the report for the memory query. The example address
+is illustrative.
+
+- Each direction lists up to eight `signals` from text background scrolling
+  and matching sprite slots along the tested axis. Positive displacement
+  follows the requested direction. `first` and `last_change` are one-based
+  frame offsets of the first and last observed displacement changes.
+  `pixels` is the last comparable displacement and `peak` is the signed
+  displacement with the greatest magnitude. If motion continues through
+  the last frame, try a longer release.
+- `possible_block` flags a direction with no observed displacement when
+  its opposite shows positive displacement. A turn, a menu, a disappearing
+  sprite or a short hold can also explain this result. Check the screens
+  and repeat before marking a path blocked.
+- `coordinates` lists up to 16 unsigned byte or aligned little-endian
+  halfword addresses. For an X candidate, Left lowers the idle value
+  (`minus`), Right raises it (`plus`), and Up and Down leave it unchanged.
+  Y uses Up and Down respectively. A wall can prevent a match. These
+  patterns can also describe a camera or cursor. Validate them from
+  another location before relying on them.
+
+To keep the Right trial, use `commit 5`. To test a shorter version, try
+`define east 1 Right, 24 none` followed by `explore @east | @east:16`
+from the same starting point. Neither the probe nor its guesses enter
+the map automatically. Only committed inputs enter the replay.
+
+### Comparing candidate actions
+
+Use `explore` to try several routes from the current game state. Separate
+alternatives with `|` and steps within a route with commas. Each step uses
+the frame count and buttons from `step`. For example, try moving right,
+moving left, or interacting and waiting.
+
+```text
+checkpoint fork
+explore 16 Right | 16 Left | 1 A, 15 none
+candidate 1 screen right.png
+candidate 2 screen left.png
+candidate 3 memory 0x02001234 bytes=2
+commit 3
+```
+
+The single reply starts with `ok <active frame> count=3`. Each alternative
+reports its one-based `id`, total `elapsed` frames, `lag` frames during the
+route, `ram` bytes that differ from the starting work RAM, and a `screen`
+fingerprint (the first eight bytes of the RGB frame digest, or `unavailable`).
+Matching screens can hide different game states. Use `candidate` with
+`screen`, `graphics` or `memory` to inspect a result. These replies give the candidate's
+ending frame. The active game, RAM search and checkpoints stay unchanged.
+
+`commit` adopts the selected result without replaying it. Only that route's
+steps enter the recording. The next `polls` describes its final step.
+To try again from the fork, send `restore fork` before another `explore`.
+
+Each candidate holds a machine copy in memory. IDs apply only to the latest
+successful batch. Committing, advancing, restoring, changing a sensor or
+accessory, or loading another batch releases the previous results. Invalid
+requests leave them available. Previews do not persist across sessions.
+
+### Candidate contact sheets
+
+After `explore`, use `sheet` to compare every outcome before choosing one.
+
+```text
+explore 16 Right | 16 Left | 1 A, 15 none
+sheet routes.png
+sheet --diff changes.png
+commit 3
+```
+
+The first panel shows the starting screen. Read the remaining panels from
+left to right, then top to bottom. Each header gives the candidate ID for
+`commit`, elapsed frames (`F`) and the number of pixels whose RGB values
+differ from the starting screen (`Px`). Each image occupies 240×160 pixels
+below its header.
+
+The default sheet preserves the original colors. With `--diff`, the starting
+screen stays in full color, unchanged pixels dim and changed pixels take on
+an orange tint. The comparison uses the final frame of each route, so it
+can miss an animation that returns to the starting image.
+
+Choose a fresh `.png` path. Capturing a sheet leaves the active game,
+recording and candidates intact.
+
+### Keyframes over time
+
+Add `keyframes=N` before the buttons in a `step` or `run-until` request to
+capture a transition. Choose 3–16 panels, including the starting screen.
+Use `keyframes` to write the image before advancing again.
+
+```text
+step 90 keyframes=6 A
+keyframes animation.png
+keyframes --diff changes.png
+run-until screen-stable 300 stable=6 keyframes=8
+keyframes transition.png
+```
+
+A reply such as `ok 90 frames=0,12,48,90` lists frame offsets from the
+start of the request. Read the panels in chronological order. The first
+panel shows the starting screen. Each later panel shows the elapsed frame
+count and how many pixels differ from the **previous displayed panel**.
+With `--diff`, those differences appear in orange.
+
+Capture renders every frame even with `--render=last`. Repeated images
+collapse into one panel. A completely still screen produces only the start
+panel. Once the sheet fills, Zaza keeps the start and latest image and
+favors intermediate frames with larger pixel changes. Small changes such
+as a cursor movement can drop out. Increase the panel count or shorten
+the step to see more detail.
+
+Writing a PNG leaves the captured frames available. The next advance,
+restore or candidate commit clears them. The recording stores only the
+actual step and buttons, so replay does not create images.
+
+### Named checkpoints and branches
+
+Save a decision point and each outcome you want to revisit. For example,
+send these commands to a session started with `--record routes.txt`.
+
+```text
+checkpoint fork
+step 20 Right
+checkpoint east
+restore fork
+step 20 Left
+checkpoint west
+checkpoints
+restore east
+quit
+```
+
+The list replies `ok 20 count=3 fork=0 east=20 west=20` when starting at
+frame zero. Names are case-sensitive and accept ASCII letters, digits,
+dots, underscores and hyphens. A single `-` in the list denotes the unnamed
+slot. Omit the name to use that slot. Each slot holds a machine snapshot
+in memory. Use `drop west` to release one. Restoring a slot discards any
+unsaved progress since the last checkpoint and keeps RAM search results.
+
+To continue in a new process, use the same starting ROM, BIOS, boot mode
+and initial battery data as the original recording.
+
+```sh
+zig-out/bin/zaza-cli session game.gba --resume routes.txt --record continued.txt
+```
+
+Zaza replays the headless transcript and checks the final frame and screen
+digest before accepting commands. Startup time depends on the full recorded
+history. Send `checkpoints` to see the restored slots and `restore west` to
+continue the other route. The lag count resumes with the active branch.
+The last-step polling history and RAM search start empty.
+
+The optional new recording includes the original commands and the continuation.
+The source transcript stays unchanged. Without a recording, new checkpoints
+last until exit. Desktop recordings and replay ZIPs cannot be resumed this way.
 
 ### Recording and replaying a session
 
@@ -708,7 +1299,7 @@ zig-out/bin/zaza-cli replay-session game.gba attempt.zaza-session final.png
 ```
 
 The transcript is published on `quit` or end of input and requires a fresh
-path. It contains successful `step`, `checkpoint`, and `restore` commands in
+path. It includes successful `step`, `checkpoint`, `restore` and `drop` commands in
 order. `screen` commands and their output paths are omitted. Replay prints one
 `ok <current frame>` after verification. Omit the image path to verify without
 writing an image.
@@ -891,7 +1482,16 @@ The scanner follows [GBATEK’s register descriptions](https://rust-console.gith
 
 For two separate processes, see [direct peer play](./netplay.md).
 
-Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process, with a shared cable clock. Each player starts with fresh battery memory unless you pass `--save` before `link`, which loads and persists Player 1 only.
+Run `zaza-cli link player1.gba player2.gba` with two to four ROM paths in cable order. The CLI runs independent emulators in one process with a shared cable clock. Supply `--save` before `link` for Player 1 and `--save2`, `--save3` or `--save4` after the ROMs for the other stations. Each player needs a distinct file to persist progress. Omitted saves start fresh and disappear at exit.
+
+To branch from one completed in-game save, close the original session and copy the file to two fresh paths. Keep the original as a recovery point. This example uses the same game twice.
+
+```sh
+zig-out/bin/zaza-cli --save left.sav link game.gba game.gba --save2 right.sav \
+  --spectate --spectator-log cable.ndjson
+```
+
+Both [spectator modes](#watching-an-agent-play) show all screens and inputs in cable order on a shared timeline, including after a restore. Use `say` for commentary. The archive can be [published separately](#publishing-and-replaying-a-spectator-session).
 
 Send one command per line on standard input. The separator in a step is a literal pipe. Provide one button group per player. For example, these commands hold Start on Player 1 and A on Player 2 for three frames, then release both and capture the two screens.
 
@@ -931,6 +1531,19 @@ echo "$out"
 ```
 
 Check `return2.png` for “Communication Complete!” on the reader and `accepted1.png` for “Airship’s Revenge” in the game. At frame 4,621, `game1.png` shows Mario on the airship.
+
+### Reproducing the LeafGreen trade
+
+The [optional trade test](../test/leafgreen/trade.py) takes an English USA/Europe Rev 1 ROM and a new output directory. Build with `zig build cli -Doptimize=ReleaseFast` first.
+
+```sh
+python3 test/leafgreen/trade.py zig-out/bin/zaza-cli leafgreen.gba zig-out/leafgreen-run
+python3 scripts/spectator.py serve zig-out/leafgreen-run/trade.ndjson
+```
+
+Use `opening.ndjson` to watch the route from power-on. The [opening inputs](../test/leafgreen/opening.txt) obtain Bulbasaur, deliver Oak’s Parcel, collect the Pokédex, catch Pidgey and save upstairs in Viridian. The [linked inputs](../test/leafgreen/exchange.txt) take two copies into the Cable Club and exchange different party slots. Both copies have the same trainer identity. The game accepted this pairing on the tested cartridge.
+
+The test compares both spectator images to independent captures after the exchange, then reboots both saves and checks the party screens. Player 1 has two level 3 Pidgey and Player 2 has two level 6 Bulbasaur. The test replays recorded decisions and depends on the ROM revision and input timing.
 
 ## Desktop netplay
 

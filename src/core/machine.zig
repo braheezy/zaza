@@ -2554,6 +2554,7 @@ test "mapped keypad and display control reads stay in the batch up to a device e
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
         try std.testing.expectEqualDeep(reference.bus, machine.bus);
         try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
+        try std.testing.expect(machine.bus.input_polled);
         try std.testing.expectEqual(@as(u32, 0xffff_ffff) - buttons, machine.cpu.registers[3]);
         try std.testing.expectEqual(@as(u32, 0x4001), machine.cpu.registers[4]);
         try std.testing.expectEqual(@as(u32, 0x0001_0403), machine.cpu.registers[5]);

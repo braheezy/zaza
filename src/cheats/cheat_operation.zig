@@ -95,7 +95,10 @@ const Hook = struct {
     cheat_button: bool,
 
     fn apply(self: Hook, machine: *Machine, buttons: u10) void {
+        // Reads made by a cheat hook are not game input polls.
+        const polled = machine.inputPolled();
         run(self.ops, machine, buttons, self.cheat_button);
+        machine.machine.bus.input_polled = polled;
     }
 };
 

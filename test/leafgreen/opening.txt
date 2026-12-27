@@ -1,0 +1,151 @@
+define tapA18 2 A, 18 none
+define tapA24 2 A, 24 none
+define tapA20 2 A, 20 none
+define tapA21 2 A, 21 none
+define tapA22 2 A, 22 none
+define tapB24 2 B, 24 none
+define tapB20 2 B, 20 none
+define tapA23 2 A, 23 none
+define tapB23 2 B, 23 none
+define tapB19 2 B, 19 none
+define tapB22 2 B, 22 none
+define tapB42 2 B, 42 none
+define tapB25 2 B, 25 none
+define tapB26 2 B, 26 none
+define tapB21 2 B, 21 none
+define tapDown14 2 Down, 14 none
+say Starting a fresh LeafGreen game to reach the Cable Club.
+act 480 none, @tapA18*35
+act @tapA24*30
+act @tapA20*55
+act @tapA21*15
+act 150 none
+act @tapA22*46, 150 none
+act @tapA22*12, 420 none
+act @tapA22*6, 250 none
+act 130 none
+checkpoint home
+map mark home 0 0 Bedroom
+act 53 Right, 5 none, 55 Up, 80 none
+act 24 Left, 30 Up, 110 none
+act 32 Up, 100 none
+act 18 Left, 10 none, 35 Up, 100 none
+act 40 Right, 100 none
+act 16 Down, 15 none, 36 Right, 100 none
+act 16 Down, 16 none, 36 Right, 110 none
+act 16 Right, 16 none, 24 Up, 130 none
+act 34 Up, 130 none
+act 26 Left, 130 none
+act 72 Down, 20 none, 65 Left, 16 none, 60 Down, 140 none
+act 32 Left, 20 none, 32 Down, 150 none
+checkpoint pallet
+map mark pallet 0 0 Home
+say Heading north to meet Oak.
+act 80 Right, 20 none, 170 Up, 120 none
+act 16 Right, 18 none, 72 Up, 110 none
+act @tapA20*75
+act @tapA22*45, 100 none
+act 2 B, 40 none, 48 Right, 20 none
+act @tapB24*10, 34 Right, 30 none
+act @tapB20*16, 30 Right, 20 none
+checkpoint lab
+say Choosing Bulbasaur. I plan to trade it for a wild Pokémon after the fork.
+act @tapA22*10
+act @tapA24*12, 150 none
+act @tapA20*8, 180 none
+act @tapB20*25, 100 Down, 100 none
+act @tapB20*12, 100 Down, 150 none
+say Rival battle. Using Tackle until the fight ends.
+act @tapA24*135
+act @tapA23*115
+act @tapB23*49, 90 Down, 150 none
+act 16 Left, 15 none, 28 Down, 150 none
+checkpoint outside
+say Bulbasaur won and reached level 6. Heading to the Viridian Mart for Oak’s Parcel.
+act 80 Left, 20 none, 235 Up, 25 none
+act 32 Right, 16 none, 170 Up, 30 none
+act 16 Down, 15 none, 32 Right, 15 none, 208 Up, 60 none
+act @tapB20*12, 16 Right, 18 none, 220 Up, 50 none
+act @tapB19*25, 16 Right, 18 none, 215 Up, 100 none
+act 16 Left, 15 none, 210 Up, 80 none
+checkpoint route
+map mark route1 0 0 South ledge
+act 104 Right, 20 none, 132 Up, 90 none
+restore route
+act 115 Left, 20 none, 150 Up, 100 none
+act @tapB20*10, 16 Down, 16 none, 16 Right, 20 none, 2 A, 170 none
+act 2 B, 25 none, 2 Down, 20 none, 2 Right, 20 none
+act 2 A, 160 none, 100 Up, 40 none
+act 2 B, 110 none, 120 Up, 60 none
+checkpoint turn
+act 96 Right, 20 none, 200 Up, 30 none
+act 48 Left, 18 none, 40 Up, 15 none, 64 Right, 20 none
+act 44 Up, 18 none, 130 Right, 16 none, 160 Up, 40 none
+act 410 none, 2 Down, 20 none, 2 Right, 20 none, 2 A, 110 none, 2 B, 125 none
+act 2 Down, 20 none, 2 Right, 20 none, 2 A, 110 none, 2 B, 130 none
+act 50 none, 110 Up, 25 none
+act 128 Up, 25 none
+checkpoint north
+act 170 Left, 20 none, 220 Up, 50 none
+checkpoint city
+map mark viridian 0 0 West of Pokémon Center
+act 105 Up, 20 none, 144 Right, 30 none
+act 72 Right, 20 none, 32 Up, 195 none
+act @tapB22*45
+say Returning to Pallet Town with the parcel.
+act 115 Down, 155 none, 80 Left, 17 none, 125 Down, 35 none
+act 80 Left, 20 none, 390 Down, 45 none
+act 32 Left, 18 none, 220 Down, 30 none
+act 160 Down, 30 none
+act 40 Left, 20 none, 210 Down, 25 none
+act 105 Right, 20 none, 150 Down, 25 none
+act 32 Right, 20 none, 260 Down, 30 none
+act 530 none
+act 2 B, 320 none, 2 Down, 20 none, 2 Right, 20 none, 2 A, 130 none, 2 B, 190 none
+act 78 Left, 20 none, 236 Down, 30 none
+act 16 Left, 20 none, 310 Down, 30 none
+act @tapB42*5, 285 none, 2 Down, 20 none, 2 Right, 20 none, 2 A, 120 none, 2 B, 170 none, 290 Down, 25 none
+act @tapB23*10, 130 Down, 20 none
+act @tapB20*8, 32 Left, 20 none, 210 Down, 20 none
+act 80 Up, 20 none
+act 80 Right, 20 none, 32 Up, 175 none, 125 Up, 25 none
+checkpoint delivery
+act 2 A, 120 none, @tapB25*48
+act @tapB25*50
+act 50 none
+say Pokédex received. Next up is catching a second party member on Route 1.
+act @tapB23*100, 180 none
+act @tapB23*55, 180 Down, 145 none
+checkpoint dex
+act 64 Left, 20 none, 390 Up, 35 none
+act @tapB24*22, 150 none
+checkpoint wild
+say A level 3 Pidgey. Trying a Poké Ball at full health.
+act 2 Right, 20 none, 2 A, 65 none
+act 2 Right, 36 none, 2 Right, 36 none
+checkpoint ball
+act 2 A, 36 none, 2 A, 600 none
+act 250 none
+say Pidgey caught on the first throw. Both trade prerequisites are met.
+act @tapB26*30, 160 none
+checkpoint caught
+act 132 Up, 30 none
+act 82 Left, 20 none, 110 Up, 35 none
+act 83 Right, 20 none, 150 Up, 25 none
+checkpoint middle
+act 48 Left, 18 none, 40 Up, 15 none, 64 Right, 20 none, 44 Up, 18 none, 130 Right, 16 none, 165 Up, 30 none
+act @tapB22*25, 2 Down, 20 none, 2 Right, 20 none, 2 A, 125 none, 2 B, 180 none, 170 Up, 30 none
+act 100 Up, 20 none, 170 Left, 20 none, 220 Up, 50 none
+act 64 Right, 15 none, 55 Up, 175 none
+act 32 Up, 20 none, 146 Left, 165 none
+act @tapB22*80, 130 none
+act @tapB21*75, 60 none
+act 146 Right, 20 none, 32 Up, 24 none
+act 16 Left, 18 none, 3 Up, 18 none, 2 A, 120 none
+act 115 none
+act @tapB25*20, 2 Start, 35 none
+map mark viridian2F 0 0 Cable Club
+say Saving at the Cable Club. Both players will start from copies of this save.
+act @tapDown14*4, 2 A, 140 none
+act 2 A, 450 none
+quit

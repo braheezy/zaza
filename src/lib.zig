@@ -3,6 +3,7 @@ const Machine = @import("core/machine.zig");
 const MatrixMemory = @import("hardware/matrix_memory.zig");
 const std = @import("std");
 pub const VideoWorker = @import("display/worker.zig");
+pub const Sprite = @import("display/sprite_scanline.zig").Descriptor;
 pub const video = @import("display/video.zig");
 pub const input = @import("core/input.zig");
 pub const LinkCable = @import("core/link_cable.zig");
@@ -92,6 +93,11 @@ pub const Emulator = struct {
     pub fn runFrame(self: *Emulator, buttons: input.Buttons) !void {
         try self.machine.runFrame(buttons);
         if (self.machine.bus.audio.capture) |sink| if (sink.failure) |err| return err;
+    }
+
+    /// Did the last frame sample KEYINPUT? A read need not affect gameplay.
+    pub fn inputPolled(self: *const Emulator) bool {
+        return self.machine.bus.input_polled;
     }
 
     /// Advance one frame and return the filled prefix of buffer. A temporary

@@ -12,8 +12,8 @@ const bundles = @import("cli/replay_bundle.zig");
 const web = @import("cli/web.zig");
 
 const usage =
-    "Usage: zaza-cli [options] session <game.gba> [--render=last] [--record <transcript>]\n" ++
-    "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba]\n" ++
+    "Usage: zaza-cli [options] session <game.gba> [--spectate] [--spectator-log <events.ndjson>] [--watch <live.png>] [--render=last] [--resume <transcript>] [--record <transcript>]\n" ++
+    "       zaza-cli [options] link <player1.gba> <player2.gba> [player3.gba] [player4.gba] [--save2 <file>] [--save3 <file>] [--save4 <file>] [--spectate] [--spectator-log <events.ndjson>]\n" ++
     "       zaza-cli [options] netplay <host|join> <IPv4> <port> <player1.gba> <player2.gba>\n" ++
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
@@ -65,18 +65,34 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, command, "session")) {
             if (args.len < 2) return error.InvalidArguments;
             var record: ?[]const u8 = null;
+            var resume_path: ?[]const u8 = null;
+            var spectate = false;
+            var spectator_log: ?[]const u8 = null;
+            var watch: ?[]const u8 = null;
             var render_last = false;
             var rest = args[2..];
             while (rest.len != 0) {
                 if (!render_last and std.mem.eql(u8, rest[0], "--render=last")) {
                     render_last = true;
                     rest = rest[1..];
+                } else if (!spectate and std.mem.eql(u8, rest[0], "--spectate")) {
+                    spectate = true;
+                    rest = rest[1..];
+                } else if (spectator_log == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--spectator-log")) {
+                    spectator_log = rest[1];
+                    rest = rest[2..];
+                } else if (watch == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--watch")) {
+                    watch = rest[1];
+                    rest = rest[2..];
+                } else if (resume_path == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--resume")) {
+                    resume_path = rest[1];
+                    rest = rest[2..];
                 } else if (record == null and rest.len >= 2 and std.mem.eql(u8, rest[0], "--record")) {
                     record = rest[1];
                     rest = rest[2..];
                 } else return error.InvalidArguments;
             }
-            return session_cli.run(init, options, args[1], record, render_last);
+            return session_cli.run(init, options, args[1], record, resume_path, render_last, watch, spectate, spectator_log);
         }
         if (std.mem.eql(u8, command, "replay-session") and (args.len == 3 or args.len == 4)) {
             const output = if (args.len == 4) args[3] else null;
