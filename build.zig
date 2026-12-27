@@ -85,6 +85,11 @@ pub fn build(b: *Build) void {
     const branches = emulatorExecutable(b, "zaza-bench-branches", branch_module);
     runStep(b, "bench-branches", "Benchmark checkpoint branches on a cartridge", b.addRunArtifact(branches));
 
+    const regression = b.addSystemCommand(&.{"python3"});
+    regression.addFileArg(b.path("test/branch_regression.py"));
+    regression.addArtifactArg(branches);
+    runStep(b, "bench-regression", "Compare headless branch performance and output digests", regression);
+
     const audio_buffer = frontendModule(b, target, optimize, "src/desktop/playback_buffer.zig", &.{.{ .name = "libzaza", .module = lib }});
     const audio_bench = frontendModule(b, target, optimize, "test/bench_audio.zig", &.{
         .{ .name = "playback_buffer", .module = audio_buffer },

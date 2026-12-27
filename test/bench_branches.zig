@@ -57,21 +57,38 @@ fn observe(emu: *Emulator) !Digest {
     return digest;
 }
 
-fn runSynthetic(emu: *Emulator, leaf: usize) !Digest {
+const phases = [_][]const u8{ "bitmap", "sprites", "blend" };
+const Trace = struct {
+    ns: [phases.len]i96,
+    outputs: [phases.len]Digest,
+};
+
+fn runSynthetic(io: std.Io, emu: *Emulator, leaf: usize, trace: *Trace) !Digest {
     var audio: zaza.AudioBuffer = undefined;
+    var frame: Digest = undefined;
     const start = std.mem.readInt(u32, emu.workRam(.iwram)[0..4], .little);
-    for (shallow) |stage| {
-        for (0..stage.frames) |_| {
+    for (0..phases.len) |phase| {
+        var hash = std.crypto.hash.Blake3.init(.{});
+        const before = now(io);
+        for (0..40) |i| {
+            const stage = shallow[(phase * 40 + i) / 60];
             const pcm = try emu.runFrameWithAudio(stage.buttons(leaf), &audio);
             if (!emu.inputPolled()) return error.MissingInputPoll;
             if (pcm.len < 4 or std.mem.allEqual(u8, pcm, 0)) return error.MissingAudio;
+            hash.update(pcm);
         }
+        trace.ns[phase] = now(io) - before;
+        if (std.mem.readInt(u32, emu.workRam(.iwram)[0..4], .little) != start + (phase + 1) * 40) return error.MissingVBlank;
+        frame = try observe(emu);
+        hash.update(&frame);
+        hash.final(&trace.outputs[phase]);
     }
-    if (std.mem.readInt(u32, emu.workRam(.iwram)[0..4], .little) != start + 120) return error.MissingVBlank;
-    return observe(emu);
+    return frame;
 }
 
 const Worker = struct {
+    io: std.Io,
+    traces: *[32]Trace,
     emu: Emulator,
     root: *const Emulator.Checkpoint,
     results: *[32]Digest,
@@ -90,7 +107,7 @@ const Worker = struct {
         var leaf = w.index;
         while (leaf < w.results.len) : (leaf += w.stride) {
             w.emu.restore(w.root);
-            w.results[leaf] = try runSynthetic(&w.emu, leaf);
+            w.results[leaf] = try runSynthetic(w.io, &w.emu, leaf, &w.traces[leaf]);
         }
     }
 };
@@ -152,13 +169,14 @@ pub fn main(init: std.process.Init) !void {
     for (0..frames) |i| try emu.runFrame(input.buttonsForFrame(@intCast(i)));
 
     const checkpoints = try arena.alloc(Emulator.Checkpoint, if (mode == .shared) stages.len else 1);
+    var traces: [32]Trace = undefined;
     var results: [32]Digest = undefined;
     var copy_ns: i96 = 0;
     var run_ns: i96 = 0;
     var guest_frames: usize = 0;
     const workers = try arena.alloc(Worker, if (scale) value else 0);
     for (workers, 0..) |*worker, i| {
-        worker.* = .{ .emu = undefined, .root = &checkpoints[0], .results = &results, .index = i, .stride = workers.len };
+        worker.* = .{ .io = init.io, .traces = &traces, .emu = undefined, .root = &checkpoints[0], .results = &results, .index = i, .stride = workers.len };
         try worker.emu.init(rom, .{});
     }
     const start = now(init.io);
@@ -198,10 +216,20 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // Independently restore and replay every entire path, in reverse order.
-    for (0..results.len) |i| {
-        const id = results.len - 1 - i;
+    for (0..results.len) |offset| {
+        const id = results.len - 1 - offset;
         emu.restore(&checkpoints[0]);
-        const frame = if (scale) try runSynthetic(emu, id) else blk: {
+        const frame = if (scale) blk: {
+            var replay: Trace = undefined;
+            const final = try runSynthetic(init.io, emu, id, &replay);
+            for (phases, 0..) |name, i| {
+                if (!std.mem.eql(u8, &traces[id].outputs[i], &replay.outputs[i])) {
+                    std.debug.print("branch={d} phase={s} ", .{ id, name });
+                    return error.BranchOutputMismatch;
+                }
+            }
+            break :blk final;
+        } else blk: {
             for (stages) |stage| try advance(emu, stage.buttons(id), stage.frames);
             break :blk try observe(emu);
         };
@@ -217,8 +245,19 @@ pub fn main(init: std.process.Init) !void {
     var aggregate: Digest = undefined;
     std.crypto.hash.Blake3.hash(std.mem.asBytes(&results), &aggregate, .{});
     if (scale) {
-        std.debug.print("instances={d} guest_frames={d} elapsed_ms={d:.2} emulated_s_per_s={d:.2} verified=32 distinct_frames={d} digest={x}\n", .{
-            value, guest_frames, milliseconds(elapsed), @as(f64, @floatFromInt(guest_frames)) * 280896 * 1000 / 16777216 / milliseconds(elapsed), distinct, &aggregate,
+        for (phases, 0..) |name, i| {
+            var total: i96 = 0;
+            var hash = std.crypto.hash.Blake3.init(.{});
+            for (&traces) |*trace| {
+                total += trace.ns[i];
+                hash.update(&trace.outputs[i]);
+            }
+            var digest: Digest = undefined;
+            hash.final(&digest);
+            std.debug.print("{s}_ms={d:.4} {s}_digest={x} ", .{ name, milliseconds(total) / traces.len, name, &digest });
+        }
+        std.debug.print("optimize={s} instances={d} guest_frames={d} elapsed_ms={d:.2} emulated_s_per_s={d:.2} verified=32 distinct_frames={d} digest={x}\n", .{
+            @tagName(@import("builtin").mode), value, guest_frames, milliseconds(elapsed), @as(f64, @floatFromInt(guest_frames)) * 280896 * 1000 / 16777216 / milliseconds(elapsed), distinct, &aggregate,
         });
         return;
     }

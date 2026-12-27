@@ -219,13 +219,23 @@ samples are in `.zig-cache/bench/suite-menu-study/`.
 ## Headless branch scaling
 
 December 26, 2026, Apple M3 Pro, macOS 27.2.1, Zig 0.16.0-dev.3142+5ccfeb926,
-core at `945b59c`. Run each count in a fresh process for independent peak RSS.
+core at `437d031`. From the repository root, run the first command before
+a change and the second after it on the same machine.
 
 ```sh
-for n in 1 2 4 8 16 32; do
-  zig build bench-branches -Doptimize=ReleaseFast -- --scale "$n" || exit 1
-done
+zig build bench-regression -Doptimize=ReleaseFast -- --output before.json
+zig build bench-regression -Doptimize=ReleaseFast -- --baseline before.json --output after.json
 ```
+
+The [runner](../test/branch_regression.py) alternates ascending and descending
+worker counts over five passes, using a fresh process per sample. JSON reports
+include raw samples and medians. Add `--instances 1 4 --runs 3` for a shorter
+check. Without a baseline the runner still checks the pinned audio and video
+digests. With a baseline it also fails if median throughput falls or median peak
+RSS or phase time rises by more than 15% at any count. Adjust with
+`--threshold PERCENT`. Repeat noisy failures on an idle host. The host check
+compares OS family, architecture, logical CPU count and available CPU model.
+Keep compiler and build settings consistent between runs.
 
 The [generated ARM cartridge](../test/branch_rom.zig) uses VBlank interrupts
 to pace updates. After two warmup frames, each branch runs three phases.
@@ -236,21 +246,24 @@ to pace updates. After two warmup frames, each branch runs three phases.
 
 Keypad history controls the pitch of PSG square channel 2 throughout.
 The benchmark checks for a keypad read and nonzero PCM each frame and
-120 VBlank callbacks per path. Workers
-share a starting checkpoint and split 32 paths of 120 frames each. Timing
-includes checkpoint creation, thread startup and teardown, restores, emulation
-and final framebuffer hashing. Peak RSS includes the warmup emulator.
-Serial replay checks each path after measurement.
+120 VBlank callbacks per path. Workers share a starting checkpoint and split
+32 paths of 120 frames each. Each phase digest covers all PCM and the last
+frame of that phase across the 32 paths. Serial replay checks each path after
+measurement. Review intentional output changes before updating the pinned
+digests. Inspect a single sample with
+`zig build bench-branches -Doptimize=ReleaseFast -- --scale 1`.
 
-| Active instances | Aggregate emulated seconds per second | Peak RSS (bytes) |
-| ---: | ---: | ---: |
-| 1 | 73.18 | 6275072 |
-| 2 | 145.04 | 7602176 |
-| 4 | 291.93 | 10289152 |
-| 8 | 323.86 | 15630336 |
-| 16 | 365.28 | 26263552 |
-| 32 | 380.51 | 45072384 |
+Aggregate speed includes checkpoint creation, thread startup and teardown,
+restores, emulation and hashing. Peak RSS includes the warmup emulator.
+Phase times are mean wall milliseconds per branch for 40 frames including
+PCM hashing and excluding the final snapshot. Concurrent phases overlap.
+Each column reports the median of five samples.
 
-Each count produced 32 distinct frames and the same aggregate BLAKE3 digest
-`2b113b619dc212151fe2a77114400f14b96308a41c0885ea3d568ab8af9f7c8b`.
-These are single samples. Repeat runs before attributing small differences to a change.
+| Workers | Aggregate speed | Peak RSS (MiB) | Bitmap (ms) | Sprites (ms) | Blend (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 70.50× | 6.02 | 9.28 | 8.70 | 10.27 |
+| 2 | 142.13× | 7.28 | 9.01 | 8.58 | 10.16 |
+| 4 | 247.81× | 9.86 | 9.87 | 9.38 | 11.13 |
+| 8 | 376.54× | 14.94 | 12.97 | 12.55 | 14.44 |
+| 16 | 412.80× | 25.09 | 21.49 | 21.75 | 21.72 |
+| 32 | 426.79× | 45.31 | 36.15 | 47.35 | 39.22 |
