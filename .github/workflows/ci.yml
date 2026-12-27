@@ -12,6 +12,7 @@ on:
       - .github/scripts/accuracy.sh
       - test/accuracy.py
       - test/web_cli.py
+      - test/gbi_cli.py
       - test/session_cli.py
       - test/wait.movie
       - test/link_checkpoint.py
@@ -68,6 +69,9 @@ jobs:
 
       - name: Build desktop, CLI, libretro and web player
         run: zig build desktop cli libretro web
+
+      - name: Check GBI input conversion and branching
+        run: python3 test/gbi_cli.py zig-out/bin/zaza-cli
 
       - name: Compare headless session rendering modes
         run: python3 test/session_cli.py zig-out/bin/zaza-cli

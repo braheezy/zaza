@@ -1373,6 +1373,36 @@ row-major RGB bytes, or `unavailable` if the display mode could not be captured.
 Replay checks the starting fields and final result before writing the optional
 image. ROM, BIOS, and save contents stay outside the transcript.
 
+## Importing frame-aligned GBI inputs
+
+Use `import-gbi` to turn a Game Boy Interface text log or a ZIP containing
+one text log into session commands. The importer reads up to 8 MiB and
+ignores the GBI launcher settings. It never extracts files or opens a ROM.
+
+```sh
+zig-out/bin/zaza-cli import-gbi run.zip --frames 323 > prefix.steps
+{ cat prefix.steps; printf 'checkpoint fork\nstep 1 B\nquit\n'; } |
+  zig-out/bin/zaza-cli --boot session game.gba --record branch.txt
+```
+
+The prefix covers frames 0 through 322. Every step supplies the full button
+mask. Append commands to continue or explore another route. Without
+`--frames`, output ends after one frame of the last change. The log gives
+no duration for that final hold. Add more steps explicitly if needed.
+
+The supported subset is based on the EZGames/GoddessMaria SMA4 GBI log.
+Each row has eight hex timestamp digits, a space and four hex button digits
+using the low ten bits in Zaza movie order. The importer assumes 4096 CPU
+cycles per tick and assigns each change to the frame containing the tick
+start. The first change must fall in frame zero. All changes must fit a
+single sampling phase across 280896-cycle frames, with at most one change
+per frame. The entire input is checked before any steps are emitted.
+Subframe playback and arbitrary GBI timings are unsupported.
+
+Conversion does not establish hardware provenance or sync. Check the
+recording source, ROM revision, BIOS, initial save and boot alignment
+separately before using a route as hardware evidence.
+
 ## Verifiable input movies
 
 Use a movie to share the route active when a headless recording ends. Restore
