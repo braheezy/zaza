@@ -187,6 +187,7 @@ const Game = struct {
         _ = fingerprint(rom, &sha1);
         if (patch_base == null) library_hash = sha1;
         try session.loadCheats(io, &sha1);
+        session.configureBoot(Prefs.user.hardcore(), preferences == null);
         var game: Game = .{
             .arena = undefined, // Take ownership after the final load allocation.
             .session = session,
@@ -523,7 +524,7 @@ const App = struct {
             }
             const recording = if (app.game) |*game| game.recording != null else false;
             app.game_mutex.unlock(app.core.io);
-            app.achievement_panel.serviceSound(app);
+            app.achievement_panel.serviceSettings(app);
             const fps = app.fps_enabled.load(.monotonic) != 0;
             if (fps != app.menu_fps or recording != app.menu_recording) {
                 app.menu.updateIndicators(fps, recording);
@@ -1283,6 +1284,7 @@ const App = struct {
                 if (action == .toggle_pause) {
                     game.togglePause();
                 } else {
+                    if (action == .toggle_half_speed and !game.session.allowAssist()) return;
                     game.session.speed = if (action == .toggle_fast_forward)
                         game.session.speed.cycleFastForward()
                     else if (game.session.speed == .half) .normal else .half;
@@ -1294,7 +1296,7 @@ const App = struct {
                 app.game_mutex.lockUncancelable(app.core.io);
                 defer app.game_mutex.unlock(app.core.io);
                 const game = if (app.game) |*current| current else return;
-                if (game.paused and game.session.history.cursor == null) game.frames_to_advance +|= 1;
+                if (game.paused and game.session.history.cursor == null and game.session.allowAssist()) game.frames_to_advance +|= 1;
             },
             .default_rom_app => Menu.requestDefaultRomApp(),
             .settings, .audio_settings, .configure_input => {
@@ -1652,6 +1654,7 @@ const App = struct {
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
         const game = if (app.game) |*g| g else return error.NoCartridge;
+        if (!game.session.allowAssist()) return;
         const next = try mgba.decode(core.allocator, game.session.machine, data);
         defer core.allocator.destroy(next);
         try game.stopRecording(app.core.io);
@@ -1673,6 +1676,7 @@ const App = struct {
                 game.state_notice.show(.{ .kind = .saved, .slot = slot });
             },
             .load_state => {
+                if (!game.session.allowAssist()) return;
                 try game.stopRecording(app.core.io);
                 try game.session.applyStateChoice(core.allocator, core.io, &.{}, .{ .action = .load_slot, .row = slot, .name = "" });
                 app.didLoadState(game);
@@ -1848,8 +1852,7 @@ const App = struct {
             current.deinit(core.io);
         } else if (app.idle_account) |client| {
             app.idle_account = null;
-            client.loadGame(next.session.machine);
-            next.session.achievements = client;
+            next.session.attachAccount(client);
         }
         app.cartridge_generation +%= 1;
         app.rumble_until.store(0, .release);

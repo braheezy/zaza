@@ -35,7 +35,7 @@ pub fn signIn(session: *Session, io: std.Io, credentials: Credentials) !void {
     if (session.needsLogin()) {
         const client = try Client.login(session.gpa, io, session.machine, credentials.user, credentials.password);
         session.disconnect();
-        session.achievements = client;
+        session.attachAccount(client);
     }
 }
 
@@ -54,7 +54,7 @@ fn linuxLogin() !?Credentials {
     host.load(
         \\<!doctype html><html lang=en><meta charset=utf-8><meta name=color-scheme content="light dark">
         \\<style>body{font:14px system-ui;margin:22px}input{display:block;width:100%;margin:4px 0 12px}input,button{font:inherit}</style>
-        \\<p>Zaza saves a login token in your keyring for automatic softcore sign-in. RetroAchievements receives the ROM hash, activity and unlocks.</p>
+        \\<p>Zaza saves a login token in your keyring for automatic sign-in. RetroAchievements receives the ROM hash, activity and unlocks.</p>
         \\<form autocomplete=off><label>Username<input id=user autofocus required></label>
         \\<label>Password<input type=password id=password required></label><button>Sign in</button></form>
     , null);
@@ -74,7 +74,7 @@ pub const Panel = struct {
     ready: bool = false,
     next_update: i96 = 0,
     last: ?u64 = null,
-    sound_action: Command = .none,
+    settings_action: Command = .none,
     unlocked: bool = false,
     choosing: bool = false,
 
@@ -113,12 +113,12 @@ pub const Panel = struct {
                 return;
             },
             .ready => {
-                if (!self.ready) self.sound_action = .ready;
+                if (!self.ready) self.settings_action = .ready;
                 self.ready = true;
             },
-            .silent, .chime, .custom, .choose, .preview, .low, .medium, .high, .full => {
+            .hardcore, .softcore, .silent, .chime, .custom, .choose, .preview, .low, .medium, .high, .full => {
                 self.native.eval("document.title='ra:ready'");
-                self.sound_action = command;
+                self.settings_action = command;
             },
             .on => client.overlay_enabled = true,
             .off => {
@@ -134,31 +134,32 @@ pub const Panel = struct {
     }
 
     // File pickers run a nested UI loop. Always release the game lock first.
-    pub fn serviceSound(self: *Panel, app: anytype) void {
-        if (self.choosing or (self.sound_action == .none and !self.unlocked)) return;
-        const action = self.sound_action;
-        self.sound_action = .none;
+    pub fn serviceSettings(self: *Panel, app: anytype) void {
+        if (self.choosing or (self.settings_action == .none and !self.unlocked)) return;
+        const action = self.settings_action;
+        self.settings_action = .none;
         const unlocked = self.unlocked;
         self.unlocked = false;
-        const message = self.applySound(app, action, unlocked) catch |err| switch (err) {
+        const message = self.applySettings(app, action, unlocked) catch |err| switch (err) {
             error.InvalidWav, error.UnsupportedWav => "Choose a mono or stereo PCM or float WAV.",
             error.TooLong, error.StreamTooLong => "Choose a WAV up to 5 seconds and 8 MB.",
             error.NoPlaybackDevice => "Audio output unavailable.",
             error.Muted => "Unmute Zaza to preview the sound.",
             error.FileNotFound, error.NoWav => "WAV unavailable. Choose another file.",
-            else => "Couldn’t update the unlock sound.",
+            else => "Couldn’t update settings.",
         };
         if (!self.visible or (action == .none and message.len == 0)) return;
         const settings = Sound.Settings.load();
-        const js = std.fmt.allocPrintSentinel(a, "soundSettings({d},{d},{f},{f})", .{
-            @intFromEnum(settings.mode), settings.volume, std.json.fmt(std.fs.path.basename(settings.path.slice()), .{}), std.json.fmt(message, .{}),
+        const js = std.fmt.allocPrintSentinel(a, "panelSettings({d},{d},{f},{f},{})", .{
+            @intFromEnum(settings.mode), settings.volume, std.json.fmt(std.fs.path.basename(settings.path.slice()), .{}), std.json.fmt(message, .{}), Prefs.user.hardcore(),
         }, 0) catch return;
         defer a.free(js);
         self.native.eval(js);
     }
 
-    fn applySound(self: *Panel, app: anytype, action: Command, unlocked: bool) ![]const u8 {
+    fn applySettings(self: *Panel, app: anytype, action: Command, unlocked: bool) ![]const u8 {
         switch (action) {
+            .hardcore, .softcore => try Prefs.saveNumber(null, "achievement_hardcore", @intFromBool(action == .hardcore)),
             .choose => {
                 self.choosing = true;
                 defer self.choosing = false;
@@ -220,6 +221,8 @@ const Command = enum {
     off,
     close,
     retry,
+    hardcore,
+    softcore,
     silent,
     chime,
     custom,

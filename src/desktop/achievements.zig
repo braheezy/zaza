@@ -54,6 +54,21 @@ pub fn loginToken(a: std.mem.Allocator, io: std.Io, machine: *gba.Emulator, save
     return self;
 }
 
+pub fn hardcore(self: *const Client) bool {
+    return c.rc_client_get_hardcore_enabled(self.handle) != 0;
+}
+
+/// Only configure a detached game. Switching on a live game would require
+/// handling RC_CLIENT_EVENT_RESET before any more frames can be evaluated.
+pub fn setMode(self: *Client, enabled: bool) void {
+    std.debug.assert(!self.ready and c.rc_client_is_game_loaded(self.handle) == 0);
+    c.rc_client_set_hardcore_enabled(self.handle, @intFromBool(enabled));
+}
+
+pub fn restricted(self: *Client) void {
+    self.notify("Unavailable in Hardcore");
+}
+
 fn tokenHash(token: []const u8) [32]u8 {
     var hash: [32]u8 = undefined;
     std.crypto.hash.Blake3.hash(token, &hash, .{});
@@ -232,8 +247,8 @@ fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callco
             self.cache.action = .save;
             self.status = "Tracking achievements";
             var buf: [48]u8 = undefined;
-            self.notify(std.fmt.bufPrint(&buf, "{d}/{d} unlocked", .{
-                summary.num_unlocked_achievements, summary.num_core_achievements,
+            self.notify(std.fmt.bufPrint(&buf, "{s}{d}/{d} unlocked", .{
+                if (self.hardcore()) @as([]const u8, "Hardcore  ") else "", summary.num_unlocked_achievements, summary.num_core_achievements,
             }) catch unreachable);
         },
         c.RC_NO_GAME_LOADED, c.RC_NOT_FOUND => self.setStatus("Unrecognized ROM or no achievement set"),
@@ -273,7 +288,7 @@ pub fn reset(self: *Client) void {
 }
 
 fn capture(self: *Client) ?[]u8 {
-    if (!self.ready) return null;
+    if (!self.ready or self.hardcore()) return null;
     const a = self.http.allocator;
     const bytes = a.alloc(u8, c.rc_client_progress_size(self.handle)) catch return null;
     if (c.rc_client_serialize_progress_sized(self.handle, bytes.ptr, bytes.len) == c.RC_OK) return bytes;
@@ -541,7 +556,7 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     try w.writeAll("<header><div class=account>");
     const user = c.rc_client_get_user_info(self.handle);
     if (user != null) try escaped(w, std.mem.span(user.*.username)) else try w.writeAll("RetroAchievements");
-    try w.writeAll(" · Softcore");
+    try w.writeAll(if (self.hardcore()) " · Hardcore" else " · Softcore");
     if (self.retry_at != null) {
         try w.writeAll("<span class='connection offline'>Offline <button id=retry>Retry</button></span>");
     } else if (self.reconnecting()) {

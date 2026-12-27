@@ -38,7 +38,7 @@ pub fn update(self: *Cache, a: Allocator, io: std.Io, root: []const u8, rom: [32
         job.await(io);
         self.write = null;
     }
-    const path = try std.fmt.allocPrint(a, "{s}/cache/achievements/{x}-{x}.json", .{ root, self.account, rom });
+    const path = try std.fmt.allocPrint(a, "{s}/cache/achievements/{x}-{x}{s}.json", .{ root, self.account, rom, if (c.rc_client_get_hardcore_enabled(handle) != 0) @as([]const u8, "-hardcore") else "" });
     defer a.free(path);
     if (self.action == .read) {
         self.offline = try read(a, io, path);

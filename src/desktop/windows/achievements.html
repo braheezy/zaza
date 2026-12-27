@@ -52,7 +52,7 @@ img{position:absolute;inset:0;border-radius:inherit;width:100%;height:100%;objec
 .measure progress{max-width:130px;height:4px;flex:1}
 footer{padding:7px 12px}
 #settings{flex:1;overflow:auto;padding:14px 16px;border-block:1px solid var(--border)}
-#settings h1{margin-bottom:8px}
+#settings h1{margin:18px 0 8px;font-size:14px}
 #settings label,.file{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0}
 #settings select,#settings button{font:inherit;color:var(--text);background:var(--control);border-radius:5px;border:0;padding:5px 8px}
 #settings button:hover,#settings select:hover{background:var(--border)}
@@ -79,6 +79,10 @@ label{display:flex;align-items:center;gap:4px;color:var(--text)}
 </nav>
 <main tabindex="0" aria-label="Achievements"><div id="groups"></div><p id="empty" hidden>No matching achievements</p></main>
 <section id="settings" hidden aria-label="RetroAchievements settings">
+  <label><strong>Hardcore mode</strong><input type="checkbox" id="hardcore"></label>
+  <p>Changes apply on restart. Start fresh with cheats off. Resuming a save state uses Softcore.</p>
+  <p>Hardcore blocks loading states, rewind, cheats, slow motion and frame advance. Fast-forward and in-game saves still work.</p>
+  <p>Hardcore enables leaderboard submissions. RetroAchievements may credit unlocks as Softcore until Zaza is approved.</p>
   <h1>Notifications</h1>
   <label>Unlock sound
     <select id="sound">
@@ -104,11 +108,14 @@ label{display:flex;align-items:center;gap:4px;color:var(--text)}
 <script>
 const summary=document.querySelector('#summary'), groups=document.querySelector('#groups');
 const main=document.querySelector('main'), search=document.querySelector('[type=search]');
-const overlay=document.querySelector('[type=checkbox]'), filters=document.querySelectorAll('#filters button');
+const overlay=document.querySelector('footer [type=checkbox]'), filters=document.querySelectorAll('#filters button');
 const settings=document.querySelector('#settings'), toggle=document.querySelector('#settingsToggle');
 const sound=document.querySelector('#sound'), volume=document.querySelector('#volume');
 const filename=document.querySelector('#filename'), preview=document.querySelector('#preview');
-function soundSettings(mode,level,name,message){
+const hardcore=document.querySelector('#hardcore');
+hardcore.onchange=()=>document.title=hardcore.checked?'ra:hardcore':'ra:softcore';
+function panelSettings(mode,level,name,message,requested){
+  hardcore.checked=requested;
   sound.selectedIndex=mode;
   volume.selectedIndex=Math.max(0,Math.round(level/25)-1);
   volume.disabled=preview.disabled=mode===0;

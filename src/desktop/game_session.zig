@@ -20,6 +20,7 @@ data_root: ?[]const u8 = null,
 keychain_job: ?*Keychain = null,
 keychain_backend: ?Keychain.Backend = null,
 signing_out: bool = false,
+hardcore_boot: bool = false,
 history: History,
 next_rewind_ns: ?i96 = null,
 speed: @import("desktop_config.zig").Speed = .normal,
@@ -96,20 +97,53 @@ pub fn takeAccount(self: *Session, io: std.Io) ?*Achievements {
     return client;
 }
 
+pub fn configureBoot(self: *Session, requested: bool, resumed: bool) void {
+    self.hardcore_boot = requested and !resumed and self.cheats.active.len == 0;
+}
+
+pub fn attachAccount(self: *Session, client: *Achievements) void {
+    client.setMode(self.hardcore_boot);
+    self.achievements = client;
+    if (client.credentials() != null) client.loadGame(self.machine);
+}
+
+pub fn restartAchievements(self: *Session) void {
+    const client = self.achievements orelse return;
+    if (self.signing_out) return;
+    if (client.hardcore() == self.hardcore_boot) {
+        client.clearRewind();
+        client.machine = self.machine;
+        client.reset();
+    } else {
+        client.unloadGame();
+        client.machine = self.machine;
+        self.attachAccount(client);
+    }
+}
+
 pub fn switchAchievements(self: *Session, io: std.Io, next: *Session) void {
     if (!self.signing_out and std.mem.eql(u8, &self.rom_hash, &next.rom_hash)) {
         if (self.achievements) |client| {
             self.finishKeychain(io, false);
             self.achievements = null;
-            client.clearRewind();
-            client.machine = next.machine;
-            client.reset();
             next.achievements = client;
+            next.restartAchievements();
         }
     } else if (self.takeAccount(io)) |client| {
-        client.loadGame(next.machine);
-        next.achievements = client;
+        next.attachAccount(client);
     }
+}
+
+/// A restricted action before keychain lookup finishes disqualifies this boot.
+pub fn allowAssist(self: *Session) bool {
+    if (self.achievements) |client| {
+        if (client.hardcore() and !self.signing_out and (!client.login_failed or client.reconnecting())) {
+            client.restricted();
+            return false;
+        }
+    }
+    self.hardcore_boot = false;
+    return true;
 }
 
 pub fn deinit(self: *Session, io: std.Io) void {
@@ -224,6 +258,7 @@ pub fn loadCheats(self: *Session, io: std.Io, sha1: ?*const [40]u8) !void {
         break :blk try Cheats.restore(self.gpa, "[]", id, available);
     };
     errdefer loaded.deinit();
+    if (loaded.active.len != 0 and !self.allowAssist()) return error.HardcoreRestricted;
     try loaded.patches.rebuild(loaded.arena.allocator(), rom, loaded.active);
     self.cheats.deinit();
     self.cheats = loaded;
@@ -232,6 +267,7 @@ pub fn loadCheats(self: *Session, io: std.Io, sha1: ?*const [40]u8) !void {
 
 /// Takes ownership only after both the patched image and the file are ready.
 pub fn replaceCheats(self: *Session, io: std.Io, edited: *Cheats) !void {
+    if (edited.active.len != 0 and !self.allowAssist()) return error.HardcoreRestricted;
     try edited.patches.rebuild(edited.arena.allocator(), self.machine.machine.bus.rom, edited.active);
     try edited.save(io, self.cheat_path);
     self.cheats.deinit();
@@ -239,11 +275,12 @@ pub fn replaceCheats(self: *Session, io: std.Io, edited: *Cheats) !void {
     self.catalog_loaded = true;
 }
 
-pub fn canRewind(self: *const Session) bool {
-    return self.history.count != 0 and self.history.cursor == null;
+pub fn canRewind(self: *Session) bool {
+    return self.history.count != 0 and self.history.cursor == null and self.allowAssist();
 }
 
 pub fn beginRewind(self: *Session, automatic_start_ns: ?i96) void {
+    if (!self.allowAssist()) return;
     self.history.begin(self.machine);
     self.next_rewind_ns = if (automatic_start_ns) |now| now + 350 * std.time.ns_per_ms else null;
 }
@@ -334,7 +371,7 @@ fn finishKeychain(self: *Session, io: std.Io, closing: bool) void {
                 return;
             }
             const login = job.credentials() orelse return;
-            self.achievements = Achievements.loginToken(self.gpa, io, self.machine, login) catch null;
+            self.attachAccount(Achievements.loginToken(self.gpa, io, self.machine, login) catch return);
         },
         .save => {},
         .remove => if (self.signing_out) self.disconnect(),
@@ -406,7 +443,8 @@ pub fn preview(self: *Session, keys: Input, pad: Input.Pad, frame: *gba.video.Fr
 
 pub const StateChoice = struct { action: enum { create, load, load_slot, save_slot, delete_slot, rename, delete }, row: usize, name: []const u8, replace: bool = false };
 
-pub fn validateChoice(self: *const Session, entries: []const Named.Entry, choice: StateChoice) !void {
+pub fn validateChoice(self: *Session, entries: []const Named.Entry, choice: StateChoice) !void {
+    if ((choice.action == .load or choice.action == .load_slot) and !self.allowAssist()) return error.HardcoreRestricted;
     switch (choice.action) {
         .create => {},
         .delete_slot => if (choice.row == 0 or choice.row >= self.states.occupied.len) return error.InvalidStateSelection,
@@ -532,6 +570,8 @@ test "desktop session commits cheats, predicts without advancing and restores na
     defer reopened.deinit(io);
     try reopened.loadCheats(io, null);
     try std.testing.expectEqual(1, reopened.cheats.active.len);
+    reopened.configureBoot(true, false);
+    try std.testing.expect(!reopened.hardcore_boot);
 }
 
 test "desktop session rewinds automatically until manual selection and branches on release" {
@@ -605,6 +645,76 @@ test "desktop session persists wall clock settings and ignores them for fixed ti
     }
 }
 
+const test_definitions =
+    \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
+    \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
+    \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
+    \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
+    \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[]}]}
+;
+
+test "RetroAchievements Hardcore requires a clean boot and submits an independent unlock" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const game = try testSession(a, root);
+    defer game.deinit(io);
+    game.configureBoot(true, true);
+    try std.testing.expect(!game.hardcore_boot);
+    game.configureBoot(true, false);
+    try std.testing.expect(game.allowAssist());
+    try std.testing.expect(!game.hardcore_boot);
+    game.configureBoot(true, false);
+    const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "Token" });
+    game.attachAccount(client);
+    try std.testing.expect(!game.allowAssist());
+    try client.mock("r=login2",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    try client.mock("r=achievementsets", test_definitions);
+    try client.mock("r=startsession&u=User&t=Token&g=1234&h=1",
+        \\{"Success":true,"Unlocks":[{"ID":5501,"When":1700000000}],"HardcoreUnlocks":[]}
+    );
+    try std.testing.expect(client.ready and client.hardcore());
+    try std.testing.expectEqualStrings("HARDCORE  0/1 UNLOCKED", std.mem.sliceTo(&client.overlay(0).?.title, 0));
+    try game.runFrame(0, false);
+    var problem: Cheats.Problem = .{};
+    var edited = try Cheats.parse(std.testing.allocator,
+        \\[{"name":"Freeze","enabled":true,"code":"32000000 002a"}]
+    , &problem, game.cheatGameId());
+    defer edited.deinit();
+    try std.testing.expectError(error.HardcoreRestricted, game.replaceCheats(io, &edited));
+    try std.testing.expect(!game.canRewind());
+    game.beginRewind(null);
+    try std.testing.expect(game.history.cursor == null);
+    try game.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = 0, .name = "" });
+    try std.testing.expectError(error.HardcoreRestricted, game.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = 0, .name = "" }));
+    try std.testing.expectError(error.HardcoreRestricted, game.applyStateChoice(a, io, &.{}, .{ .action = .load, .row = 0, .name = "" }));
+    const bus = &game.machine.machine.bus;
+    bus.iwram[1] = 3;
+    bus.ewram[2] = 7;
+    bus.save.storage[3] = 4;
+    try game.runFrame(0, false);
+    try client.mock("r=awardachievement&u=User&t=Token&a=5501&h=1",
+        \\{"Success":true,"AchievementID":5501,"Score":5,"SoftcoreScore":5,"AchievementsRemaining":0}
+    );
+    try std.testing.expect(client.sound_pending);
+    const resumed = try testSession(a, root);
+    defer resumed.deinit(io);
+    resumed.configureBoot(true, true);
+    game.switchAchievements(io, resumed);
+    try std.testing.expect(!client.hardcore());
+    try client.mock("r=achievementsets", test_definitions);
+    try client.mock("r=startsession&u=User&t=Token&g=1234&h=0",
+        \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
+    );
+    try std.testing.expect(resumed.allowAssist());
+}
+
 test "RetroAchievements desktop session submits a softcore unlock from committed GBA frames" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -623,13 +733,7 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     );
     try std.testing.expect(client.overlay(0) == null);
     const hash = "42b6279e1c014d9366795490de956bb5";
-    const definitions =
-        \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
-        \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
-        \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
-        \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
-        \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[]}]}
-    ;
+    const definitions = test_definitions;
     try client.mock("r=achievementsets&u=User&t=Token&m=" ++ hash, definitions);
     try client.mock("r=startsession&u=User&t=Token&g=1234&h=0&m=" ++ hash,
         \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
