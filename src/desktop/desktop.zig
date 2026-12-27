@@ -515,8 +515,7 @@ const App = struct {
         if (app.reporting_recovery or app.quick_open) return;
         if (app.game_mutex.tryLock()) {
             if (app.game) |*game| {
-                if (app.achievement_panel.visible)
-                    app.achievement_panel.poll(game.session, std.Io.Clock.awake.now(app.core.io).nanoseconds);
+                app.achievement_panel.poll(game.session, std.Io.Clock.awake.now(app.core.io).nanoseconds);
             }
             if (app.pause_menu_dirty) {
                 app.pause_menu_dirty = false;
@@ -524,6 +523,7 @@ const App = struct {
             }
             const recording = if (app.game) |*game| game.recording != null else false;
             app.game_mutex.unlock(app.core.io);
+            app.achievement_panel.serviceSound(app);
             const fps = app.fps_enabled.load(.monotonic) != 0;
             if (fps != app.menu_fps or recording != app.menu_recording) {
                 app.menu.updateIndicators(fps, recording);

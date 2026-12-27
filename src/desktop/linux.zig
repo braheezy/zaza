@@ -303,6 +303,7 @@ const App = struct {
     motion_pad: MotionPad = .{},
     device: @import("linux_controller.zig") = .{},
     audio: ?*Playback = null,
+    preview_running: bool = false,
     renderer: ?Renderer = null,
     enhanced: ?*Renderer.Enlarged,
     affine: ?*gba.video.AffineFrame,
@@ -584,6 +585,15 @@ const App = struct {
             const speed = session.speed.effective(fast_key != null or gesture.fast, paused or rewinding);
             if (app.viewer == null) session.pollAchievements(io);
             app.achievement_panel.poll(session, std.Io.Clock.awake.now(io).nanoseconds);
+            app.achievement_panel.serviceSound(app);
+            if (app.preview_running) {
+                if (!app.paused or app.audio == null) {
+                    app.preview_running = false;
+                } else if (!app.audio.?.buffer.notification.active.load(.acquire)) {
+                    app.audio.?.player.pause() catch {};
+                    app.preview_running = false;
+                }
+            }
             if (!rewinding and speed != shown_speed) {
                 try core.fmtTitle(window, "{s} · {s}", .{ app.title, speed.label() });
                 shown_speed = speed;

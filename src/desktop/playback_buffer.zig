@@ -11,6 +11,7 @@ const no_cutoff = std.math.maxInt(u64);
 const Stereo = [2]i16;
 const Cursor = std.atomic.Value(u32);
 
+notification: @import("achievement_sound.zig") = .{},
 frames: [capacity]Stereo = undefined,
 published: Cursor = Cursor.init(0),
 consumed: Cursor = Cursor.init(0),
@@ -143,6 +144,9 @@ pub fn discardQueued(self: *Buffer) void {
 pub fn render(user_data: ?*anyopaque, output: []u8) void {
     const self: *Buffer = @ptrCast(@alignCast(user_data.?));
     @memset(output, 0);
+    // Notifications also play while the emulator is paused or priming.
+    const volume = if (self.muted.load(.monotonic)) 0 else self.volume.load(.monotonic);
+    defer self.notification.mix(output, self.rate, self.channels, volume);
     const cutoff = self.discard_before.swap(no_cutoff, .acq_rel);
     var tail = self.consumed.load(.monotonic);
     if (cutoff != no_cutoff) {
@@ -193,7 +197,6 @@ pub fn render(user_data: ?*anyopaque, output: []u8) void {
     };
     const gain = if (hz == 0) 1 else 1 - @exp(-2 * std.math.pi * hz / @as(f32, @floatFromInt(self.rate)));
     // Consume muted audio on schedule so unmuting picks up at the current frame.
-    const volume = if (self.muted.load(.monotonic)) 0 else self.volume.load(.monotonic);
     // Keep the filter engaged across small pacing corrections at native rate.
     const bypass = pacing == null and nominal == self.rate;
     // Q16 ratio contracts the passband when downsampling, including 2x speed.
@@ -376,4 +379,21 @@ test "desktop audio double speed rejects frequencies above output Nyquist across
         try std.testing.expect(@abs(std.mem.readInt(i16, output[4 * i ..][0..2], .little)) < 100);
         try std.testing.expectEqual(0, std.mem.readInt(i16, output[4 * i + 2 ..][0..2], .little));
     }
+}
+
+test "desktop audio RetroAchievements chime respects mute and works while paused" {
+    var buffer: Buffer = .{ .rate = 48000, .channels = 2, .volume = .init(100), .muted = .init(false) };
+    defer buffer.notification.deinit();
+    buffer.setSourceRate(0);
+    var output: [1024]u8 = undefined;
+    try buffer.notification.play(&.{}, false);
+    render(&buffer, &output);
+    try std.testing.expect(!std.mem.allEqual(u8, &output, 0));
+    buffer.muted.store(true, .release);
+    render(&buffer, &output);
+    try std.testing.expect(std.mem.allEqual(u8, &output, 0));
+    buffer.muted.store(false, .release);
+    try buffer.notification.play(&.{ .mode = .off }, false);
+    render(&buffer, &output);
+    try std.testing.expect(std.mem.allEqual(u8, &output, 0));
 }

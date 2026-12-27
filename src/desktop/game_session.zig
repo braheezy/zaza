@@ -656,6 +656,7 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "2/4") != null);
     bus.save.storage[3] = 4;
     try session.runFrame(0, false);
+    try std.testing.expect(client.sound_pending);
     try client.mock("r=awardachievement&u=User&t=Token&a=5501&h=0&m=" ++ hash,
         \\{"Success":true,"AchievementID":5501,"Score":0,"SoftcoreScore":5,"AchievementsRemaining":0}
     );

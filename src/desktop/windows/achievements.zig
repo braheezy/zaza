@@ -2,6 +2,9 @@ const std = @import("std");
 const Client = @import("../achievements.zig");
 const Session = @import("../game_session.zig");
 const a = std.heap.page_allocator;
+const Sound = @import("../achievement_sound.zig");
+const Prefs = @import("../preferences.zig");
+const mac = @import("builtin").os.tag == .macos;
 
 pub const Credentials = struct {
     user: [:0]u8,
@@ -71,6 +74,9 @@ pub const Panel = struct {
     ready: bool = false,
     next_update: i96 = 0,
     last: ?u64 = null,
+    sound_action: Command = .none,
+    unlocked: bool = false,
+    choosing: bool = false,
 
     pub fn open(self: *Panel, parent: anytype) !void {
         if (!self.visible) {
@@ -87,9 +93,14 @@ pub const Panel = struct {
     }
 
     pub fn poll(self: *Panel, session: *Session, now: i96) void {
-        if (!self.visible) return;
         const client = session.achievements orelse return self.close();
-        switch (self.native.command()) {
+        if (client.sound_pending) {
+            client.sound_pending = false;
+            self.unlocked = true;
+        }
+        if (!self.visible or self.choosing) return;
+        const command = self.native.command();
+        switch (command) {
             .close => return self.close(),
             .retry => {
                 self.native.eval("document.title='ra:ready'");
@@ -101,7 +112,14 @@ pub const Panel = struct {
                 session.signOut();
                 return;
             },
-            .ready => self.ready = true,
+            .ready => {
+                if (!self.ready) self.sound_action = .ready;
+                self.ready = true;
+            },
+            .silent, .chime, .custom, .choose, .preview, .low, .medium, .high, .full => {
+                self.native.eval("document.title='ra:ready'");
+                self.sound_action = command;
+            },
             .on => client.overlay_enabled = true,
             .off => {
                 client.overlay_enabled = false;
@@ -113,6 +131,73 @@ pub const Panel = struct {
         if (!self.ready or now < self.next_update) return;
         self.next_update = now + 750 * std.time.ns_per_ms;
         self.refresh(client) catch |err| std.log.warn("Achievement list refresh failed ({s})", .{@errorName(err)});
+    }
+
+    // File pickers run a nested UI loop. Always release the game lock first.
+    pub fn serviceSound(self: *Panel, app: anytype) void {
+        if (self.choosing or (self.sound_action == .none and !self.unlocked)) return;
+        const action = self.sound_action;
+        self.sound_action = .none;
+        const unlocked = self.unlocked;
+        self.unlocked = false;
+        const message = self.applySound(app, action, unlocked) catch |err| switch (err) {
+            error.InvalidWav, error.UnsupportedWav => "Choose a mono or stereo PCM or float WAV.",
+            error.TooLong, error.StreamTooLong => "Choose a WAV up to 5 seconds and 8 MB.",
+            error.NoPlaybackDevice => "Audio output unavailable.",
+            error.Muted => "Unmute Zaza to preview the sound.",
+            error.FileNotFound, error.NoWav => "WAV unavailable. Choose another file.",
+            else => "Couldn’t update the unlock sound.",
+        };
+        if (!self.visible or (action == .none and message.len == 0)) return;
+        const settings = Sound.Settings.load();
+        const js = std.fmt.allocPrintSentinel(a, "soundSettings({d},{d},{f},{f})", .{
+            @intFromEnum(settings.mode), settings.volume, std.json.fmt(std.fs.path.basename(settings.path.slice()), .{}), std.json.fmt(message, .{}),
+        }, 0) catch return;
+        defer a.free(js);
+        self.native.eval(js);
+    }
+
+    fn applySound(self: *Panel, app: anytype, action: Command, unlocked: bool) ![]const u8 {
+        switch (action) {
+            .choose => {
+                self.choosing = true;
+                defer self.choosing = false;
+                const path = if (mac)
+                    @import("../macos_menu.zig").chooseFile(.wav) orelse return ""
+                else
+                    try Linux.gtk.choose(a, self.native.host.window, "Choose Achievement Sound", .wav) orelse return "";
+                defer if (!mac) a.free(path);
+                try Sound.Settings.choose(path);
+            },
+            .silent, .chime, .custom => try Prefs.saveNumber(null, "achievement_sound", switch (action) {
+                .silent => 0,
+                .chime => 1,
+                .custom => 2,
+                else => unreachable,
+            }),
+            .low, .medium, .high, .full => try Prefs.saveNumber(null, "achievement_volume", switch (action) {
+                .low => 25,
+                .medium => 50,
+                .high => 75,
+                .full => 100,
+                else => unreachable,
+            }),
+            else => {},
+        }
+        if (action == .silent or action == .chime or action == .custom or action == .choose) {
+            if (app.audio) |audio| audio.buffer.notification.invalidate();
+        }
+        if (!unlocked and action != .preview) return "";
+        const settings = Sound.Settings.load();
+        if (settings.mode == .off) return "";
+        const audio = app.audio orelse return error.NoPlaybackDevice;
+        if (audio.buffer.muted.load(.monotonic) or audio.buffer.volume.load(.monotonic) == 0) return error.Muted;
+        try audio.buffer.notification.play(&settings, action == .preview);
+        if (!mac and app.paused) {
+            try audio.player.play();
+            app.preview_running = true;
+        }
+        return "";
     }
 
     fn refresh(self: *Panel, client: *Client) !void {
@@ -135,6 +220,15 @@ const Command = enum {
     off,
     close,
     retry,
+    silent,
+    chime,
+    custom,
+    choose,
+    preview,
+    low,
+    medium,
+    high,
+    full,
     out,
 
     fn parse(msg: []const u8) Command {

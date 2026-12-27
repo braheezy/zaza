@@ -27,6 +27,7 @@ keychain_action: ?Keychain.Operation = null,
 keychain_warning: ?[]const u8 = null,
 saved_token_hash: ?[32]u8 = null,
 overlay_enabled: bool = true,
+sound_pending: bool = false,
 banner: ?Notice = null,
 unlocks: [8]Notice = undefined,
 unlock_count: usize = 0,
@@ -203,6 +204,7 @@ pub fn unloadGame(self: *Client) void {
     self.challenges.clearRetainingCapacity();
     self.banner = null;
     self.until = 0;
+    self.sound_pending = false;
     self.unlock_count = 0;
     self.unlock_until = 0;
 }
@@ -382,6 +384,7 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
     var buf: [80]u8 = undefined;
     switch (e.*.type) {
         c.RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED => {
+            self.sound_pending = true;
             self.cache.action = .save;
             if (!self.overlay_enabled or self.unlock_count == self.unlocks.len) return;
             const next = &self.unlocks[self.unlock_count];
