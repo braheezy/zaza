@@ -99,7 +99,7 @@ pub fn takeAccount(self: *Session, io: std.Io) ?*Achievements {
 pub fn switchAchievements(self: *Session, io: std.Io, next: *Session) void {
     if (!self.signing_out and std.mem.eql(u8, &self.rom_hash, &next.rom_hash)) {
         if (self.achievements) |client| {
-            self.finishKeychain(io, true);
+            self.finishKeychain(io, false);
             self.achievements = null;
             client.clearRewind();
             client.machine = next.machine;
@@ -271,7 +271,7 @@ pub fn pollAchievements(self: *Session, io: std.Io) void {
 fn pollClient(self: *Session, io: std.Io) void {
     if (self.achievements) |client| {
         if (!self.signing_out) {
-            if (!client.login_failed) client.poll();
+            if (!client.login_failed or client.retry_at != null) client.poll();
             if (self.data_root) |root| client.cache.update(self.gpa, io, root, self.rom_hash, client.handle) catch {};
         }
     }
@@ -301,7 +301,10 @@ fn syncAccount(self: *Session, io: std.Io, backend: Keychain.Backend) void {
 fn keychainError(self: *Session, op: Keychain.Operation) void {
     const client = self.achievements orelse return;
     client.keychain_warning = switch (op) {
-        .read => return,
+        .read => {
+            if (client.login_failed and !self.signing_out) client.retryLogin(null);
+            return;
+        },
         .save => "Couldn’t save the login in your keychain. You’re signed in for this window only.",
         .remove => "Couldn’t remove the saved login. Unlock your keychain and try signing out again.",
     };
@@ -325,7 +328,11 @@ fn finishKeychain(self: *Session, io: std.Io, closing: bool) void {
     switch (job.op) {
         .read => {
             // A manual sign-in always wins a race with the background lookup.
-            if (closing or self.achievements != null) return;
+            if (closing or self.signing_out) return;
+            if (self.achievements) |client| {
+                client.retryLogin(job.credentials());
+                return;
+            }
             const login = job.credentials() orelse return;
             self.achievements = Achievements.loginToken(self.gpa, io, self.machine, login) catch null;
         },
@@ -335,12 +342,13 @@ fn finishKeychain(self: *Session, io: std.Io, closing: bool) void {
 }
 
 pub fn needsLogin(self: *Session) bool {
-    return if (self.achievements) |client| client.login_failed and client.cache.offline == null and !self.signing_out else true;
+    return if (self.achievements) |client| client.login_failed and !client.reconnecting() and !self.signing_out else true;
 }
 
 pub fn signOut(self: *Session) void {
     const client = self.achievements orelse return;
     if (self.signing_out) return;
+    client.cancelRetry();
     client.overlay_enabled = false;
     client.ready = false;
     client.status = "Signing out…";
@@ -699,6 +707,40 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "Tracking unavailable") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "A &lt; B") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
+
+    // Exercise the normal keychain handoff without waiting for a network timer.
+    const Vault = struct {
+        fn perform(job: *Keychain) !void {
+            try std.testing.expectEqual(.read, job.op);
+            try job.copy("User\nToken");
+        }
+    };
+    const due = offline.retry_at.?;
+    try std.testing.expectEqual(5, offline.retry_seconds);
+    offline.retryDue(due - 1);
+    try std.testing.expect(offline.keychain_action == null);
+    offline.retryDue(due);
+    session.syncAccount(io, Vault.perform);
+    session.finishKeychain(io, false);
+    try offline.mock("r=login2&u=User&t=Token",
+        \\{"Success":true,"User":"User","Token":"Token","Score":0,"Messages":0}
+    );
+    try offline.mock("r=achievementsets", definitions);
+    try offline.mock("r=startsession",
+        \\{"Success":false,"Error":"Temporarily unavailable","Status":503}
+    );
+    try std.testing.expectEqual(10, offline.retry_seconds);
+    try std.testing.expect(offline.cache.offline != null);
+    try std.testing.expect(!offline.ready);
+    offline.retryDue(offline.retry_at.?);
+    try offline.mock("r=achievementsets", definitions);
+    try offline.mock("r=startsession",
+        \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
+    );
+    try std.testing.expect(offline.ready);
+    try std.testing.expect(!offline.reconnecting());
+    try std.testing.expect(offline.cache.offline == null);
+    try std.testing.expectEqualStrings("0/1 UNLOCKED", std.mem.sliceTo(&offline.overlay(0).?.title, 0));
     session.disconnect();
     try session.runFrame(0, false);
 }
@@ -729,6 +771,7 @@ test "RetroAchievements desktop session failed sign-in, unsupported cartridge an
         \\{"Success":false,"Error":"Unknown game","Code":"not_found","Status":404}
     );
     try std.testing.expect(!client.ready);
+    try std.testing.expect(!client.reconnecting());
     try session.runFrame(0, false);
     session.disconnect();
     session.achievements = try RA.login(session.gpa, io, session.machine, "User", "cancel");
@@ -810,8 +853,16 @@ test "RetroAchievements rejects expired tokens but retains the login after a ser
         const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "Token" });
         game.achievements = client;
         try client.mock("r=login2&u=User&t=Token", response);
-        try std.testing.expect(game.needsLogin());
+        try std.testing.expectEqual(i == 1, game.needsLogin());
+        try std.testing.expectEqual(i == 0, client.retry_at != null);
         try std.testing.expectEqual(@as(?Keychain.Operation, if (i == 0) null else .remove), client.keychain_action);
+        if (i == 0) {
+            const due = client.retry_at.?;
+            game.signOut();
+            client.retryDue(due);
+            try std.testing.expectEqual(.remove, client.keychain_action.?);
+            try std.testing.expect(!client.reconnecting());
+        }
         game.disconnect();
     }
 }

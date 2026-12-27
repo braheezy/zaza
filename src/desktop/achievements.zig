@@ -16,6 +16,9 @@ http: std.http.Client,
 queue: std.ArrayList(*Request) = .empty,
 worker: ?std.Io.Future(void) = null,
 deadline: i96 = 0,
+retry_at: ?i96 = null,
+retry_seconds: u8 = 0,
+response_code: c_int = 0,
 status: []const u8 = "Signing in…",
 ready: bool = false,
 login_failed: bool = false,
@@ -102,15 +105,68 @@ fn from(handle: Handle) *Client {
     return @ptrCast(@alignCast(c.rc_client_get_userdata(handle).?));
 }
 
+// Only retry setup. rcheevos manages retries for awards and presence.
+fn retryable(self: *Client, result: c_int) bool {
+    if (self.response_code >= 400)
+        return self.response_code == 408 or self.response_code == 429 or self.response_code >= 500;
+    return result == c.RC_NO_RESPONSE or result == c.RC_API_FAILURE or result == c.RC_INVALID_JSON;
+}
+
+pub fn reconnecting(self: *const Client) bool {
+    return self.retry_seconds != 0;
+}
+
+fn scheduleRetry(self: *Client) void {
+    if (!self.reconnecting()) {
+        self.cache.action = .read;
+        self.setStatus("Offline. Retrying automatically.");
+    }
+    self.retry_seconds = std.math.clamp(self.retry_seconds * 2, 5, 60);
+    self.retry_at = std.Io.Clock.awake.now(self.http.io).nanoseconds + @as(i96, self.retry_seconds) * std.time.ns_per_s;
+}
+
+pub fn cancelRetry(self: *Client) void {
+    self.retry_at = null;
+    self.retry_seconds = 0;
+    self.cache.clear(self.http.allocator, self.http.io);
+}
+
+pub fn retryDue(self: *Client, now: i96) void {
+    const due = self.retry_at orelse return;
+    if (now < due) return;
+    self.retry_at = null;
+    if (self.login_failed) {
+        // Re-read the keychain instead of retaining a second token or password.
+        self.keychain_action = .read;
+    } else {
+        self.loadGame(self.machine.?);
+    }
+}
+
+pub fn retryLogin(self: *Client, saved: ?Keychain.Login) void {
+    if (!self.login_failed or !self.reconnecting()) return;
+    if (saved) |login_info| {
+        if (std.mem.eql(u8, &self.saved_token_hash.?, &tokenHash(login_info.token))) {
+            self.login_failed = false;
+            _ = c.rc_client_begin_login_with_token(self.handle, login_info.username, login_info.token, loggedIn, null);
+            return;
+        }
+    }
+    self.cancelRetry();
+    self.status = "Saved login unavailable. Sign in again.";
+}
+
 fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
     const self = from(handle);
     if (result != c.RC_OK) {
         self.login_failed = true;
+        if (self.saved_token_hash != null and result != c.RC_EXPIRED_TOKEN and result != c.RC_INVALID_CREDENTIALS and self.retryable(result))
+            return self.scheduleRetry();
+        self.cancelRetry();
         if (self.saved_token_hash != null and (result == c.RC_EXPIRED_TOKEN or result == c.RC_INVALID_CREDENTIALS)) {
             self.keychain_action = .remove;
             self.setStatus("Login expired. Sign in again.");
         } else {
-            if (self.saved_token_hash != null) self.cache.action = .read;
             self.setStatus(if (result == c.RC_INVALID_CREDENTIALS) "Check your username and password." else "Sign-in failed. Check your connection.");
         }
         return;
@@ -130,7 +186,7 @@ pub fn unloadGame(self: *Client) void {
     // HTTP queue alive so an outstanding award can still complete.
     if (c.rc_client_is_game_loaded(self.handle) != 0) c.rc_client_reset(self.handle);
     c.rc_client_unload_game(self.handle);
-    self.cache.clear(self.http.allocator, self.http.io);
+    self.cancelRetry();
     self.machine = null;
     self.ready = false;
     self.clearRewind();
@@ -148,7 +204,7 @@ pub fn unloadGame(self: *Client) void {
 
 pub fn loadGame(self: *Client, machine: *gba.Emulator) void {
     self.machine = machine;
-    self.status = "Looking up game…";
+    if (!self.reconnecting()) self.status = "Looking up game…";
     var digest: [16]u8 = undefined;
     std.crypto.hash.Md5.hash(machine.machine.bus.rom, &digest, .{});
     const hash = std.fmt.bytesToHex(digest, .lower) ++ .{0};
@@ -157,6 +213,9 @@ pub fn loadGame(self: *Client, machine: *gba.Emulator) void {
 
 fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callconv(.c) void {
     const self = from(handle);
+    if (result != c.RC_OK and result != c.RC_NO_GAME_LOADED and result != c.RC_NOT_FOUND and self.retryable(result))
+        return self.scheduleRetry();
+    self.cancelRetry();
     switch (result) {
         c.RC_OK => {
             self.ready = true;
@@ -172,7 +231,6 @@ fn loaded(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) callco
         },
         c.RC_NO_GAME_LOADED, c.RC_NOT_FOUND => self.setStatus("Unrecognized ROM or no achievement set"),
         else => {
-            self.cache.action = .read;
             self.setStatus("Could not load achievements.");
         },
     }
@@ -421,6 +479,8 @@ fn finish(self: *Client) void {
     defer a.free(req.body.buffer);
     const body = req.body.buffered();
     defer std.crypto.secureZero(u8, body);
+    self.response_code = req.code;
+    defer self.response_code = 0;
     if (req.code < 0) {
         const msg = "Network unavailable";
         req.callback.?(&.{ .body = msg, .body_length = msg.len, .http_status_code = req.code }, req.data);
@@ -433,6 +493,7 @@ fn finish(self: *Client) void {
 pub fn poll(self: *Client) void {
     const io = self.http.io;
     const now = std.Io.Clock.awake.now(io).nanoseconds;
+    self.retryDue(now);
     if (self.worker) |*f| {
         if (self.queue.items[0].done.load(.acquire) or now >= self.deadline) {
             f.cancel(io);
