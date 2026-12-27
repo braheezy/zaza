@@ -650,11 +650,11 @@ ROM parsing, save-state loading, instruction decoding, memory access, cartridge 
 
 On macOS, `zig build test -Dtest-filter=fuzz --fuzz=1K` explores new inputs. Use a narrower filter such as `-Dtest-filter='fuzz bus'` to focus on one target. Check the fuzzing report for crashes even when the pinned Zig build runner exits successfully. The first run exposed a crash on an unused I/O write at `0x04B01C1C`, now covered by a [bus regression test](../src/core/bus.zig#L1642).
 
-- [ ] **REQ-124 — Performance regression testing**
+- [x] **REQ-124 — Performance regression testing**
 
 CPU performance, rendering throughput, startup time, memory consumption, and frame pacing shall be benchmarked against reproducible baselines. For branching workloads, report aggregate emulated seconds per wall-clock second and peak resident memory as the number of concurrent instances increases on a fixed host.
 
-The [profiling guide](./profiling.md) covers startup, playback, memory, and throughput. The [branch benchmark](../test/bench_branches.zig) measures 32 branches. A scaling run across increasing numbers of concurrent instances is still missing.
+The [profiling guide](./profiling.md) covers startup, playback, memory, and throughput. The [branch benchmark](../test/bench_branches.zig) measures 32 branches. The [headless scaling baseline](./profiling-baseline.md#headless-branch-scaling) records aggregate throughput and peak RSS for 1–32 concurrent instances using a generated cartridge.
 
 ## 14. Distribution and Project Quality
 

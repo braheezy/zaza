@@ -57,15 +57,66 @@ fn observe(emu: *Emulator) !Digest {
     return digest;
 }
 
+fn runSynthetic(emu: *Emulator, leaf: usize) !Digest {
+    var audio: zaza.AudioBuffer = undefined;
+    const start = std.mem.readInt(u32, emu.workRam(.iwram)[0..4], .little);
+    for (shallow) |stage| {
+        for (0..stage.frames) |_| {
+            const pcm = try emu.runFrameWithAudio(stage.buttons(leaf), &audio);
+            if (!emu.inputPolled()) return error.MissingInputPoll;
+            if (pcm.len < 4 or std.mem.allEqual(u8, pcm, 0)) return error.MissingAudio;
+        }
+    }
+    if (std.mem.readInt(u32, emu.workRam(.iwram)[0..4], .little) != start + 120) return error.MissingVBlank;
+    return observe(emu);
+}
+
+const Worker = struct {
+    emu: Emulator,
+    root: *const Emulator.Checkpoint,
+    results: *[32]Digest,
+    index: usize,
+    stride: usize,
+    failure: ?anyerror = null,
+
+    fn run(w: *Worker) void {
+        defer zaza.releaseThreadCache();
+        w.execute() catch |err| {
+            w.failure = err;
+        };
+    }
+
+    fn execute(w: *Worker) !void {
+        var leaf = w.index;
+        while (leaf < w.results.len) : (leaf += w.stride) {
+            w.emu.restore(w.root);
+            w.results[leaf] = try runSynthetic(&w.emu, leaf);
+        }
+    }
+};
+
+fn parallel(workers: []Worker) !void {
+    var threads: [32]std.Thread = undefined;
+    var started: usize = 0;
+    defer for (threads[0..started]) |thread| thread.join();
+    for (workers) |*worker| {
+        threads[started] = try std.Thread.spawn(.{}, Worker.run, .{worker});
+        started += 1;
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     defer zaza.releaseThreadCache();
     const arena = init.arena.allocator();
     const args = (try init.minimal.args.toSlice(arena))[1..];
+    const scale = args.len == 2 and std.mem.eql(u8, args[0], "--scale");
     if (args.len < 2) {
-        std.debug.print("Usage: bench-branches ROM START_FRAME [--input-file PATH] [--save PATH] [--shared] [--deep]\n", .{});
+        std.debug.print("Usage: bench-branches --scale INSTANCES or bench-branches ROM START_FRAME [--input-file PATH] [--save PATH] [--shared] [--deep]\n", .{});
         return error.MissingArguments;
     }
-    const frames = try std.fmt.parseInt(u32, args[1], 10);
+    const value = try std.fmt.parseInt(u32, args[1], 10);
+    if (scale and (value == 0 or value > 32)) return error.InvalidInstanceCount;
+    const frames = if (scale) 2 else value;
     var options = args[2..];
     var stages: []const Stage = &shallow;
     var mode: Mode = .direct;
@@ -91,7 +142,7 @@ pub fn main(init: std.process.Init) !void {
         } else return error.UnknownOption;
         options = options[1..];
     }
-    const rom = try dir.readFileAlloc(init.io, args[0], arena, .limited(zaza.max_rom_size + 1));
+    const rom = if (scale) &@import("branch_rom.zig").rom else try dir.readFileAlloc(init.io, args[0], arena, .limited(zaza.max_rom_size + 1));
     const changes = try zaza.input.parseScript(arena, script);
     if (changes.len > 0 and changes[changes.len - 1].frame >= frames) return error.InputFrameOutsideWarmup;
     const emu = try arena.create(Emulator);
@@ -105,10 +156,19 @@ pub fn main(init: std.process.Init) !void {
     var copy_ns: i96 = 0;
     var run_ns: i96 = 0;
     var guest_frames: usize = 0;
+    const workers = try arena.alloc(Worker, if (scale) value else 0);
+    for (workers, 0..) |*worker, i| {
+        worker.* = .{ .emu = undefined, .root = &checkpoints[0], .results = &results, .index = i, .stride = workers.len };
+        try worker.emu.init(rom, .{});
+    }
     const start = now(init.io);
     emu.checkpoint(&checkpoints[0]);
     copy_ns += now(init.io) - start;
-    for (&results, 0..) |*result, leaf| {
+    if (scale) {
+        try parallel(workers);
+        for (workers) |worker| if (worker.failure) |err| return err;
+        guest_frames = 32 * 120;
+    } else for (&results, 0..) |*result, leaf| {
         // Ordered leaves share all inputs before the first stage that changes.
         var depth: usize = 0;
         if (mode == .shared) {
@@ -141,8 +201,11 @@ pub fn main(init: std.process.Init) !void {
     for (0..results.len) |i| {
         const id = results.len - 1 - i;
         emu.restore(&checkpoints[0]);
-        for (stages) |stage| try advance(emu, stage.buttons(id), stage.frames);
-        if (!std.mem.eql(u8, &results[id], &try observe(emu))) return error.BranchFrameMismatch;
+        const frame = if (scale) try runSynthetic(emu, id) else blk: {
+            for (stages) |stage| try advance(emu, stage.buttons(id), stage.frames);
+            break :blk try observe(emu);
+        };
+        if (!std.mem.eql(u8, &results[id], &frame)) return error.BranchFrameMismatch;
     }
     var distinct: usize = 0;
     for (results, 0..) |digest, i| {
@@ -150,8 +213,15 @@ pub fn main(init: std.process.Init) !void {
             if (std.mem.eql(u8, &digest, &earlier)) break;
         } else distinct += 1;
     }
+    if (scale and distinct != results.len) return error.IndistinguishableBranches;
     var aggregate: Digest = undefined;
     std.crypto.hash.Blake3.hash(std.mem.asBytes(&results), &aggregate, .{});
+    if (scale) {
+        std.debug.print("instances={d} guest_frames={d} elapsed_ms={d:.2} emulated_s_per_s={d:.2} verified=32 distinct_frames={d} digest={x}\n", .{
+            value, guest_frames, milliseconds(elapsed), @as(f64, @floatFromInt(guest_frames)) * 280896 * 1000 / 16777216 / milliseconds(elapsed), distinct, &aggregate,
+        });
+        return;
+    }
     std.debug.print("mode={s} branches=32 stages={d} guest_frames={d} elapsed_ms={d:.2} branches_per_s={d:.2} execution_ms={d:.2} checkpoint_ms={d:.2} checkpoint_bytes={d} verified=32 distinct_frames={d} digest={x}\n", .{
         @tagName(mode), stages.len, guest_frames, milliseconds(elapsed), 32000 / milliseconds(elapsed), milliseconds(run_ns), milliseconds(copy_ns), @sizeOf(Emulator.Checkpoint), distinct, &aggregate,
     });

@@ -215,3 +215,42 @@ The cartridge Thumb runner remains the largest identified CPU cost. An
 idle-menu profile of guest PCs can locate the next common instruction
 sequence before changing dispatch further. Raw timings, captures, and
 samples are in `.zig-cache/bench/suite-menu-study/`.
+
+## Headless branch scaling
+
+December 26, 2026, Apple M3 Pro, macOS 27.2.1, Zig 0.16.0-dev.3142+5ccfeb926,
+core at `945b59c`. Run each count in a fresh process for independent peak RSS.
+
+```sh
+for n in 1 2 4 8 16 32; do
+  zig build bench-branches -Doptimize=ReleaseFast -- --scale "$n" || exit 1
+done
+```
+
+The [generated ARM cartridge](../test/branch_rom.zig) uses VBlank interrupts
+to pace updates. After two warmup frames, each branch runs three phases.
+
+- Frames 1–40 mix keypad history into pixel pairs in EWRAM and use DMA3 to fill Mode 3 rows.
+- Frames 41–80 scroll a tiled Mode 0 background, animate palettes and move 128 sprites.
+- Frames 81–120 add varying alpha blending between sprites and BG0.
+
+Keypad history controls the pitch of PSG square channel 2 throughout.
+The benchmark checks for a keypad read and nonzero PCM each frame and
+120 VBlank callbacks per path. Workers
+share a starting checkpoint and split 32 paths of 120 frames each. Timing
+includes checkpoint creation, thread startup and teardown, restores, emulation
+and final framebuffer hashing. Peak RSS includes the warmup emulator.
+Serial replay checks each path after measurement.
+
+| Active instances | Aggregate emulated seconds per second | Peak RSS (bytes) |
+| ---: | ---: | ---: |
+| 1 | 73.18 | 6275072 |
+| 2 | 145.04 | 7602176 |
+| 4 | 291.93 | 10289152 |
+| 8 | 323.86 | 15630336 |
+| 16 | 365.28 | 26263552 |
+| 32 | 380.51 | 45072384 |
+
+Each count produced 32 distinct frames and the same aggregate BLAKE3 digest
+`2b113b619dc212151fe2a77114400f14b96308a41c0885ea3d568ab8af9f7c8b`.
+These are single samples. Repeat runs before attributing small differences to a change.
