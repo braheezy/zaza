@@ -18,6 +18,8 @@ const usage =
     "       " ++ web.usage ++
     "       zaza-cli inspect-replay <replay.zip> [--details]\n" ++
     "       zaza-cli [--bios <file>] replay-bundle <replay.zip> [--library <folder> | --rom <game.gba> [--patch <file>]...] [--match-only | [--image <file>] [--runs <count>]]\n" ++
+    "       zaza-cli [options] export-movie <game.gba> <transcript> <movie>\n" ++
+    "       zaza-cli [options] verify-movie <game.gba> <movie>\n" ++
     "       zaza-cli [options] replay-session <game.gba> <transcript|replay.zip> [<image>]\n" ++
     "       zaza-cli [options] replay <game.gba> <frames> <image> [--input <script> | --input-file <path>] [--wav <output.wav>]\n" ++
     "       zaza-cli [options] snapshot <game.gba> <steps> <image>\n" ++
@@ -94,6 +96,10 @@ pub fn main(init: std.process.Init) !void {
             }
             return session_cli.run(init, options, args[1], record, resume_path, render_last, watch, spectate, spectator_log);
         }
+        if (std.mem.eql(u8, command, "export-movie") and args.len == 4)
+            return session_cli.replayTranscript(init, options, args[1], .{ .transcript = args[2], .movie_output = args[3] });
+        if (std.mem.eql(u8, command, "verify-movie") and args.len == 3)
+            return session_cli.replayTranscript(init, options, args[1], .{ .transcript = args[2], .verify_movie = true });
         if (std.mem.eql(u8, command, "replay-session") and (args.len == 3 or args.len == 4)) {
             const output = if (args.len == 4) args[3] else null;
             return session_cli.replayTranscript(init, options, args[1], .{

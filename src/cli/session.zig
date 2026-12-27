@@ -10,7 +10,13 @@ const video = zaza.video;
 const screenshot = @import("../media/screenshot.zig");
 
 const transcript_version = "zaza-session 1";
-const ReplayPaths = struct { transcript: []const u8, image: ?[]const u8 };
+const Movie = @import("movie.zig");
+const ReplayPaths = struct {
+    transcript: []const u8,
+    image: ?[]const u8 = null,
+    movie_output: ?[]const u8 = null,
+    verify_movie: bool = false,
+};
 const Spectator = @import("spectator.zig");
 const Movement = @import("movement.zig");
 const Graphics = @import("graphics.zig");
@@ -430,6 +436,7 @@ pub fn verifyTranscript(
         else => return err,
     };
     if (std.mem.eql(u8, signature, &std.zip.local_file_header_sig)) {
+        if (paths.verify_movie or paths.movie_output != null) return error.UnsupportedMovieSource;
         const Replay = @import("../desktop/shared_replay.zig");
         const arena = init.arena.allocator();
         const bundle = try Replay.Bundle.read(arena, init.io, file);
@@ -445,7 +452,9 @@ pub fn verifyTranscript(
     }
     const version = try reader.takeDelimiter('\n') orelse return error.IncompleteTranscript;
     const desktop_recording = std.mem.eql(u8, version, "zaza-session 2");
-    if (!desktop_recording and !std.mem.eql(u8, version, transcript_version))
+    if (paths.movie_output != null and desktop_recording) return error.UnsupportedMovieSource;
+    if (paths.verify_movie and !std.mem.eql(u8, version, Movie.version)) return error.UnsupportedMovieVersion;
+    if (!paths.verify_movie and !desktop_recording and !std.mem.eql(u8, version, transcript_version))
         return error.UnsupportedTranscriptVersion;
 
     const arena = init.arena.allocator();
@@ -485,6 +494,17 @@ pub fn verifyTranscript(
 
     var state: State = .{ .machine = machine, .allocator = init.gpa };
     defer state.deinit();
+    if (paths.verify_movie) return Movie.verify(init.gpa, reader, machine);
+    if (paths.movie_output) |output| {
+        const header = try arena.dupe(u8, start_header.?);
+        const initial = try arena.create(zaza.Emulator.Checkpoint);
+        machine.checkpoint(initial);
+        state.track_route = true;
+        const codec = zaza.StateCodec.init(machine);
+        const frames = try replayBody(init, reader, &state, false, null, null);
+        try Movie.write(init, output, header, codec, initial, state.route, frames);
+        return frames;
+    }
     return replayBody(init, reader, &state, desktop_recording, paths.image, null);
 }
 
@@ -617,7 +637,9 @@ const State = struct {
     slots: std.StringArrayHashMapUnmanaged(*Slot) = .empty,
     step_start: ?*zaza.Emulator.Checkpoint = null,
 
-    const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64, lag: u64 };
+    track_route: bool = false,
+    route: ?*const Movie.Node = null,
+    const Slot = struct { machine: zaza.Emulator.Checkpoint, frame: u64, lag: u64, route: ?*const Movie.Node };
 
     fn deinit(self: *State) void {
         for (self.slots.keys(), self.slots.values()) |name, slot| {
@@ -651,6 +673,7 @@ const State = struct {
                 self.machine.checkpoint(&slot.machine);
                 slot.frame = self.frame;
                 slot.lag = self.lag;
+                slot.route = self.route;
             },
             .drop => |name| {
                 const item = self.slots.fetchOrderedRemove(name) orelse return error.NoCheckpoint;
@@ -662,9 +685,23 @@ const State = struct {
                 self.machine.restore(&slot.machine);
                 self.frame = slot.frame;
                 self.lag = slot.lag;
+                self.route = slot.route;
                 if (self.polls) |*polls| polls.clearRetainingCapacity();
             },
             .step => |step| _ = try self.advance(arena, step, null, null),
+        }
+        if (self.track_route) {
+            switch (control) {
+                .checkpoint, .restore, .drop => return,
+                else => {},
+            }
+            const node = try arena.create(Movie.Node);
+            // Reject unsupported controls only if they survive the final restore.
+            node.* = if (control == .step and !control.step.cheat_button)
+                .{ .previous = self.route, .frames = control.step.frames, .buttons = control.step.buttons }
+            else
+                .{ .previous = self.route, .frames = 0, .buttons = 0 };
+            self.route = node;
         }
     }
 

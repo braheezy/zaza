@@ -13,6 +13,7 @@ on:
       - test/accuracy.py
       - test/web_cli.py
       - test/session_cli.py
+      - test/wait.movie
       - test/link_checkpoint.py
       - test/spectator_cli.py
       - test/spectator_relay.py

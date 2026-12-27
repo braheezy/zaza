@@ -788,6 +788,8 @@ The headless interface shall let authors and agents express movement and other a
 
 Authors and agents shall be able to export a selected route as uninterrupted frame-by-frame inputs, excluding discarded attempts and session commands. A documented movie format shall specify initial conditions and input timing so users can calculate duration independently and reproduce a run from power-on. Automated replay checks shall compare machine state at regular intervals across supported platforms and report the first mismatch.
 
+The [headless movie commands](./input.md#verifiable-input-movies) export the final controller route and verify portable state hashes at startup, every 60 frames and at the end. [Session tests](../test/session_cli.py) compare the same [movie fixture](../test/wait.movie) on the CI matrix. Linux results for this fixture remain unverified.
+
 ### Headless agent learning and memory
 
 - [x] **REQ-154 — Learning from play**

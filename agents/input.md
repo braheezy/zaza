@@ -1373,6 +1373,58 @@ row-major RGB bytes, or `unavailable` if the display mode could not be captured.
 Replay checks the starting fields and final result before writing the optional
 image. ROM, BIOS, and save contents stay outside the transcript.
 
+## Verifiable input movies
+
+Use a movie to share the route active when a headless recording ends. Restore
+the desired checkpoint or commit the desired candidate before quitting.
+Keep the transcript to resume exploration. A movie contains only the winning
+timeline and cannot recover discarded attempts.
+
+```sh
+printf 'step 2 none\ncheckpoint fork\nstep 4 Right A\nrestore fork\nstep 3 Left\nquit\n' |
+  zig-out/bin/zaza-cli --boot session game.gba --record attempts.txt
+zig-out/bin/zaza-cli --boot export-movie game.gba attempts.txt route.movie
+zig-out/bin/zaza-cli --boot verify-movie game.gba route.movie
+```
+
+This produces five frames, two released and three holding Left. Export first
+checks the transcript, then replays the selected inputs from the beginning.
+It publishes a fresh file only if the final serialized machine state matches.
+Both commands print `ok N` on success and exit nonzero on failure.
+
+Use `--boot` throughout for BIOS power-on. Without it, playback starts at
+cartridge entry. Supply the same ROM, BIOS, initial battery bytes and hardware
+options as the original session. Preserve a copy of any initial save before
+recording. Export and verification read that copy without writing it back.
+Version 1 accepts headless `zaza-session 1` recordings with standard GBA
+buttons. Desktop state-based recordings, ZIPs and selected routes requiring
+sensor changes, chip insertion or the cheat button are unsupported.
+
+### Movie format
+
+The file is ASCII with one record per line. See the [CI fixture](../test/wait.movie).
+
+1. `zaza-movie 1`
+2. `start BOOT ROM BIOS SAVE_TYPE SAVE [rtc=SECONDS]` uses the transcript
+   header. BOOT is `bios` or `cartridge`. ROM, BIOS and SAVE are lowercase
+   BLAKE3 digests of the corresponding initial bytes. The optional RTC seed
+   is in Unix seconds. Verification restores it unless an override conflicts.
+3. `frames N` gives the decimal input count. Nominal playback time in seconds
+   is `N × 280896 / 16777216`. Count lag frames too. Pauses and discarded
+   branches contribute no time.
+4. `check 0 HASH` verifies the initial machine state.
+5. Each frame has three hex digits. Set bits 0–9 for A, B, Select, Start,
+   Right, Left, Up, Down, R and L respectively. Apply the entire mask before
+   advancing one frame, starting at frame zero. For example, `011` holds
+   Right and A and `000` releases everything.
+6. Insert `check K HASH` after every 60 frames and after the last frame,
+   once per boundary. HASH is lowercase BLAKE3 of the complete portable
+   [save-state encoding](../src/state/codec.zig) using the starting cartridge
+   identity. A format change can invalidate hashes. Verification stops at
+   the first mismatching check and prints its frame and both records. A
+   mismatch at 60 locates a difference within the first 60 frames, without
+   identifying the precise input that caused it.
+
 ## Headless execution
 
 The same executable can run a complete experiment in one command. Use

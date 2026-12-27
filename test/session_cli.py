@@ -110,6 +110,61 @@ def wait_rom():
     return struct.pack(f"<{len(words)}I", *words)
 
 
+def check_movie(cli, root, extra):
+    def run(*args, commands=None, fail=False):
+        result = subprocess.run([cli, *args], cwd=root, input=commands, text=True,
+                                capture_output=True, timeout=30)
+        assert bool(result.returncode) == fail, (args, result.stdout, result.stderr)
+        return result.stderr if fail else result.stdout
+
+    # Restore a sibling with the same length, overwrite a slot, then drop it.
+    commands = """checkpoint
+step 2 Right A
+checkpoint chosen
+restore
+step 2 Left
+checkpoint other
+restore chosen
+step 58 none
+checkpoint chosen
+restore other
+drop other
+step 60 B
+restore chosen
+drop chosen
+step 1 Start
+quit
+"""
+    assert "error" not in run("session", "wait.gba", "--record", "history.txt", *extra, commands=commands)
+    export = ("export-movie", "wait.gba", "history.txt", "route.movie")
+    assert run(*export) == "ok 61\n"
+    run(*export, fail=True)
+    movie = (root / "route.movie").read_bytes()
+    rows = movie.splitlines()
+    assert rows[2] == b"frames 61"
+    assert rows[4:64] == [b"011"] * 2 + [b"000"] * 58
+    assert rows[65] == b"008"
+    assert run("verify-movie", "wait.gba", "route.movie") == "ok 61\n"
+    assert run("--threaded-video", "verify-movie", "wait.gba", "route.movie") == "ok 61\n"
+    for data, message in [
+        (movie.replace(b"011\n", b"020\n"), "mismatch at frame 60"),
+        (movie.replace(b"check 61 ", b"check 61 f"), "mismatch at frame 61"),
+        (movie.replace(b"011\n", b"fff\n"), "Overflow"),
+        (movie[:movie.index(b"check 60")], "IncompleteMovie"),
+        (movie + b"000\n", "TrailingMovieData"),
+    ]:
+        (root / "bad.movie").write_bytes(data)
+        error = run("verify-movie", "wait.gba", "bad.movie", fail=True)
+        assert message in error, error
+    assert "TranscriptStartMismatch" in run("verify-movie", "stop.gba", "route.movie", fail=True)
+    assert movie == Path(__file__).with_name("wait.movie").read_bytes()
+    assert "error" not in run("--boot", "session", "wait.gba", "--record", "boot.txt",
+                              commands="step 1 none\nquit\n")
+    assert run("--boot", "export-movie", "wait.gba", "boot.txt", "boot.movie") == "ok 1\n"
+    assert run("--boot", "verify-movie", "wait.gba", "boot.movie") == "ok 1\n"
+    assert "TranscriptStartMismatch" in run("verify-movie", "wait.gba", "boot.movie", fail=True)
+
+
 def check_until_poll(cli, root, extra):
     commands = """run-until unknown 1
 run-until input-polled 0
@@ -848,6 +903,7 @@ with tempfile.TemporaryDirectory() as tmp:
         extra = [] if mode == "full" else ["--render=last"]
         check_polls(cli, root, extra)
         (root / "wait.gba").write_bytes(wait_rom())
+        check_movie(cli, root, extra)
         check_until_poll(cli, root, extra)
         check_screen_waits(cli, root, extra)
         check_memory(cli, root, extra)
