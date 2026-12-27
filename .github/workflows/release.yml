@@ -84,7 +84,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          zig build desktop cli libretro web -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
+          zig build desktop cli libretro web -Drelease-version="$GITHUB_REF_NAME" -Doptimize=ReleaseFast -Dtarget="$ARCH-linux-gnu" -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
           python3 .github/scripts/package-web.py "$RUNNER_TEMP/zaza" dist "linux-$ARCH"
       - name: Build and check Linux packages
         run: |

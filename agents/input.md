@@ -33,24 +33,13 @@ check that the ROM revision matches a supported version.
 Keep the game open while unlocks are pending so
 rcheevos can retry. Offline play continues if the service is unavailable.
 
-Softcore is the default. To try **Hardcore mode**, open **Settings** in the
-RetroAchievements window, turn it on and restart the game with cheats off.
-The account line shows the active mode. Resuming a checkpoint or starting
-with active cheats uses Softcore. Changing the setting takes effect on the
-next fresh start.
-
-Hardcore disables rewind, loading or importing save states, enabling cheats,
-half speed and frame advance. You can still create save states, use in-game
-saves and fast-forward. Hardcore enables leaderboard submissions. The
-[RetroAchievements integration guide](https://github.com/RetroAchievements/rcheevos/wiki/rc_client-integration)
-explains that the service credits unrecognized clients with Softcore unlocks
-until approval.
+Zaza currently supports Softcore only. Hardcore and leaderboard submissions
+are disabled pending [RetroAchievements verification](https://docs.retroachievements.org/general/hardcore-compliance-requirements).
+Previously saved Hardcore settings have no effect.
 
 Choose **Leaderboards** in the RetroAchievements window to search available
 boards. **Top 10** and **Near me** fetch rankings on demand and highlight
-your row. In Hardcore, the overlay shows the current attempt and the rank
-returned by RetroAchievements after submission. The list also shows your
-most recent result and personal best for that board.
+your row.
 
 In Softcore, rewind checkpoints and the last 32 distinct saved states retain achievement
 counters in memory during the login. Loading another state resets those

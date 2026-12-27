@@ -98,10 +98,12 @@ label{display:flex;align-items:center;gap:4px;color:var(--text)}
 </nav>
 <main tabindex="0" aria-label="Achievements"><div id="groups"></div><p id="empty" hidden>No matching achievements</p></main>
 <section id="settings" hidden aria-label="RetroAchievements settings">
+  <div id="hardcoreSettings" hidden>
   <label><strong>Hardcore mode</strong><input type="checkbox" id="hardcore"></label>
   <p>Changes apply on restart. Start fresh with cheats off. Resuming a save state uses Softcore.</p>
   <p>Hardcore blocks loading states, rewind, cheats, slow motion and frame advance. Fast-forward and in-game saves still work.</p>
-  <p>Hardcore enables leaderboard submissions. RetroAchievements may credit unlocks as Softcore until Zaza is approved.</p>
+  <p>Hardcore enables leaderboard submissions.</p>
+  </div>
   <h1>Notifications</h1>
   <label>Unlock sound
     <select id="sound">
@@ -133,7 +135,8 @@ const sound=document.querySelector('#sound'), volume=document.querySelector('#vo
 const filename=document.querySelector('#filename'), preview=document.querySelector('#preview');
 const hardcore=document.querySelector('#hardcore');
 hardcore.onchange=()=>document.title=hardcore.checked?'ra:hardcore':'ra:softcore';
-function panelSettings(mode,level,name,message,requested){
+function panelSettings(mode,level,name,message,requested,approved){
+  document.querySelector('#hardcoreSettings').hidden=!approved;
   hardcore.checked=requested;
   sound.selectedIndex=mode;
   volume.selectedIndex=Math.max(0,Math.round(level/25)-1);

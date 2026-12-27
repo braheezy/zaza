@@ -63,7 +63,7 @@ pub fn hardcore(self: *const Client) bool {
 /// handling RC_CLIENT_EVENT_RESET before any more frames can be evaluated.
 pub fn setMode(self: *Client, enabled: bool) void {
     std.debug.assert(!self.ready and c.rc_client_is_game_loaded(self.handle) == 0);
-    c.rc_client_set_hardcore_enabled(self.handle, @intFromBool(enabled));
+    c.rc_client_set_hardcore_enabled(self.handle, @intFromBool(enabled and (@import("builtin").is_test or @import("preferences.zig").hardcore_approved)));
 }
 
 pub fn restricted(self: *Client) void {
@@ -459,6 +459,23 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
     }
 }
 
+fn userAgent(buf: []u8) ![]const u8 {
+    var clause: [80]u8 = undefined;
+    _ = c.rc_client_get_user_agent_clause(null, &clause, clause.len);
+    return std.fmt.bufPrint(buf, "Zaza/{s} ({s}) {s}", .{ @import("build_info").version, @tagName(@import("builtin").os.tag), std.mem.sliceTo(&clause, 0) });
+}
+
+test "RetroAchievements client identity and casual-only registration" {
+    var buf: [128]u8 = undefined;
+    const agent = try userAgent(&buf);
+    const version = @import("build_info").version;
+    const parsed = try std.SemanticVersion.parse(version);
+    try std.testing.expect(parsed.pre == null and parsed.build == null);
+    try std.testing.expectEqualStrings("Zaza/" ++ version ++ " (" ++ @tagName(@import("builtin").os.tag) ++ ") rcheevos/12.5", agent);
+    const prefs: @import("preferences.zig") = .{ .io = std.testing.io, .allocator = std.testing.allocator, .path = "", .text = "[defaults]\nachievement_hardcore=1\n" };
+    try std.testing.expect(!prefs.hardcore());
+}
+
 const Request = struct {
     url: []u8,
     post: []u8,
@@ -470,10 +487,8 @@ const Request = struct {
 
     fn run(req: *Request, http: *std.http.Client) void {
         defer req.done.store(true, .release);
-        var clause: [80]u8 = undefined;
-        _ = c.rc_client_get_user_agent_clause(null, &clause, clause.len);
         var agent: [128]u8 = undefined;
-        const ua = std.fmt.bufPrint(&agent, "Zaza/0.0.1 ({s}) {s}", .{ @tagName(@import("builtin").os.tag), std.mem.sliceTo(&clause, 0) }) catch return;
+        const ua = userAgent(&agent) catch return;
         // Only set definitions can be large. Bound decompressed data and
         // reserve a trailing NUL for the C JSON parser.
         const limit: usize = if (std.mem.startsWith(u8, req.post, "r=achievementsets&")) 8 * 1024 * 1024 else 256 * 1024;

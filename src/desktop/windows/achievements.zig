@@ -154,8 +154,8 @@ pub const Panel = struct {
         };
         if (!self.visible or (action == .none and message.len == 0)) return;
         const settings = Sound.Settings.load();
-        const js = std.fmt.allocPrintSentinel(a, "panelSettings({d},{d},{f},{f},{})", .{
-            @intFromEnum(settings.mode), settings.volume, std.json.fmt(std.fs.path.basename(settings.path.slice()), .{}), std.json.fmt(message, .{}), Prefs.user.hardcore(),
+        const js = std.fmt.allocPrintSentinel(a, "panelSettings({d},{d},{f},{f},{},{})", .{
+            @intFromEnum(settings.mode), settings.volume, std.json.fmt(std.fs.path.basename(settings.path.slice()), .{}), std.json.fmt(message, .{}), Prefs.user.hardcore(), Prefs.hardcore_approved,
         }, 0) catch return;
         defer a.free(js);
         self.native.eval(js);
@@ -163,7 +163,7 @@ pub const Panel = struct {
 
     fn applySettings(self: *Panel, app: anytype, action: Command, unlocked: bool) ![]const u8 {
         switch (action) {
-            .hardcore, .softcore => try Prefs.saveNumber(null, "achievement_hardcore", @intFromBool(action == .hardcore)),
+            .hardcore, .softcore => if (Prefs.hardcore_approved) try Prefs.saveNumber(null, "achievement_hardcore", @intFromBool(action == .hardcore)),
             .choose => {
                 self.choosing = true;
                 defer self.choosing = false;

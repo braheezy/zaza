@@ -68,6 +68,11 @@ pub fn build(b: *Build) void {
     const revision = b.option([]const u8, "build-revision", "Override the Git revision in build metadata") orelse
         b.runAllowFail(&.{ "git", "describe", "--always", "--dirty" }, &git_status, .ignore) catch "unknown";
     build_info.addOption([]const u8, "revision", std.mem.trimEnd(u8, revision, "\r\n"));
+    // Connect requires a numeric client version, including for development builds.
+    const tag = b.option([]const u8, "release-version", "Release tag for the desktop client") orelse
+        b.runAllowFail(&.{ "git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*" }, &git_status, .ignore) catch @import("build.zig.zon").version;
+    const version = std.SemanticVersion.parse(std.mem.trim(u8, tag, "v\r\n")) catch @panic("Invalid release version");
+    build_info.addOption([]const u8, "version", b.fmt("{d}.{d}.{d}", .{ version.major, version.minor, version.patch }));
     build_info.addOption(bool, "block_jit", block_jit);
     const cli = installFrontend(b, cli_step, "zaza-cli", frontendModule(b, target, optimize, "src/main.zig", imports), check);
     cli.root_module.addOptions("build_info", build_info);
