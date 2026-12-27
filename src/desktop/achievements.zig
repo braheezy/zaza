@@ -512,7 +512,7 @@ const Request = struct {
 };
 
 fn send(raw: [*c]const c.rc_api_request_t, callback: c.rc_client_server_callback_t, data: ?*anyopaque, handle: Handle) callconv(.c) void {
-    from(handle).enqueue(raw.*, callback, data) catch fail(callback, data);
+    from(handle).enqueue(raw, callback, data) catch fail(callback, data);
 }
 
 fn fail(callback: c.rc_client_server_callback_t, data: ?*anyopaque) void {
@@ -520,7 +520,7 @@ fn fail(callback: c.rc_client_server_callback_t, data: ?*anyopaque) void {
     callback.?(&.{ .body = msg, .body_length = msg.len, .http_status_code = c.RC_API_SERVER_RESPONSE_CLIENT_ERROR }, data);
 }
 
-fn enqueue(self: *Client, raw: c.rc_api_request_t, callback: c.rc_client_server_callback_t, data: ?*anyopaque) !void {
+fn enqueue(self: *Client, raw: *const c.rc_api_request_t, callback: c.rc_client_server_callback_t, data: ?*anyopaque) !void {
     const a = self.http.allocator;
     if (raw.post_data == null or !std.mem.startsWith(u8, std.mem.span(raw.url), "https://retroachievements.org/")) return error.UnexpectedEndpoint;
     try self.queue.ensureUnusedCapacity(a, 1);
@@ -584,9 +584,10 @@ pub fn recoverAward(self: *Client, now: i96) !void {
     for (self.queue.items) |queued| {
         if (queued.award) |other| if (other.id == award.id) return;
     }
-    var raw = try award.request(login_info, std.Io.Clock.real.now(self.http.io).toSeconds());
+    var raw: c.rc_api_request_t = undefined;
+    try award.initRequest(&raw, login_info, std.Io.Clock.real.now(self.http.io).toSeconds());
     defer c.rc_api_destroy_request(&raw);
-    try self.enqueue(raw, null, null);
+    try self.enqueue(&raw, null, null);
     const req = self.queue.pop().?;
     req.award = award;
     self.queue.insertAssumeCapacity(0, req);

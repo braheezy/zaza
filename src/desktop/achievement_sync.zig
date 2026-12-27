@@ -29,10 +29,11 @@ pub const Award = struct {
         return .{ .id = id, .hash = hash[0..32].*, .earned = now - elapsed };
     }
 
-    pub fn request(self: Award, login: Vault.Login, now: i64) !c.rc_api_request_t {
-        var raw: c.rc_api_request_t = undefined;
+    // The URL and POST data can point into raw.buffer. Keep the request at
+    // the same address until the queue has copied both strings.
+    pub fn initRequest(self: Award, raw: *c.rc_api_request_t, login: Vault.Login, now: i64) !void {
         const hash = self.hash ++ .{0};
-        const result = c.rc_api_init_award_achievement_request(&raw, &.{
+        const result = c.rc_api_init_award_achievement_request(raw, &.{
             .username = login.username.ptr,
             .api_token = login.token.ptr,
             .achievement_id = self.id,
@@ -41,7 +42,6 @@ pub const Award = struct {
             .seconds_since_unlock = std.math.lossyCast(u32, now -| self.earned),
         });
         if (result != c.RC_OK) return error.InvalidAward;
-        return raw;
     }
 
     pub fn accepted(self: Award, response: *const c.rc_api_server_response_t) bool {
