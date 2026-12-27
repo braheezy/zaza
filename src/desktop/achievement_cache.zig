@@ -6,6 +6,31 @@ const Cache = @This();
 const Allocator = std.mem.Allocator;
 const limit = 8 * 1024 * 1024;
 
+pub const Details = struct {
+    rarity: ?f32 = null,
+    unlocked: ?i64 = null,
+
+    pub fn from(ach: *const c.rc_client_achievement_t, hardcore: bool) Details {
+        const rate = if (hardcore) ach.rarity_hardcore else ach.rarity;
+        return .{
+            .rarity = if (rate >= 0 and rate <= 100) rate else null,
+            .unlocked = if (ach.state == c.RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED and ach.unlock_time > 0) ach.unlock_time else null,
+        };
+    }
+
+    pub fn markup(self: Details, w: *std.Io.Writer) !void {
+        if (self.rarity == null and self.unlocked == null) return;
+        try w.writeAll("<div class=details>");
+        if (self.rarity) |rate| {
+            try w.writeAll("<span title='Share of players who earned this achievement'>");
+            if (rate > 0 and rate < 0.01) try w.writeAll("&lt;0.01") else try w.print("{d:.2}", .{rate});
+            try w.writeAll("% earned</span>");
+        }
+        if (self.unlocked) |seconds| try w.print("<time data-seconds='{d}'></time>", .{seconds});
+        try w.writeAll("</div>");
+    }
+};
+
 const Row = struct {
     id: u32,
     title: []const u8,
@@ -13,6 +38,7 @@ const Row = struct {
     points: u32,
     earned: bool,
     image: []const u8,
+    details: Details = .{},
 };
 const List = struct { title: []const u8, rows: []const Row };
 
@@ -60,6 +86,7 @@ fn snapshot(a: Allocator, handle: *c.rc_client_t) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const tmp = arena.allocator();
+    const hardcore = c.rc_client_get_hardcore_enabled(handle) != 0;
     var rows: std.ArrayList(Row) = .empty;
     for (0..list.*.num_buckets) |i| {
         const bucket = list.*.buckets[i];
@@ -71,6 +98,7 @@ fn snapshot(a: Allocator, handle: *c.rc_client_t) ![]u8 {
                 .title = std.mem.span(ach.*.title),
                 .description = std.mem.span(ach.*.description),
                 .points = ach.*.points,
+                .details = Details.from(ach, hardcore),
                 .earned = ach.*.state == c.RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED,
                 .image = if (c.rc_client_achievement_get_image_url(ach, ach.*.state, &url, url.len) == c.RC_OK)
                     try tmp.dupe(u8, std.mem.sliceTo(&url, 0))
@@ -125,7 +153,9 @@ fn read(a: Allocator, io: std.Io, path: []const u8) ![]u8 {
         try escaped(w, row.title);
         try w.writeAll("</b><p>");
         try escaped(w, row.description);
-        try w.print("</p></div><span class=points>{d} pts</span></article>", .{row.points});
+        try w.writeAll("</p>");
+        try row.details.markup(w);
+        try w.print("</div><span class=points>{d} pts</span></article>", .{row.points});
     }
     try w.writeAll("</section>");
     return html.toOwnedSlice();

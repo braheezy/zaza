@@ -649,7 +649,7 @@ const test_definitions =
     \\{"Success":true,"GameId":1234,"Title":"Test GBA","ConsoleId":5,"ImageIconUrl":"https://example.org/Images/1.png",
     \\"RichPresenceGameId":1234,"RichPresencePatch":"","Sets":[{"AchievementSetId":1,"GameId":1234,"Title":null,"Type":"core",
     \\"ImageIconUrl":"https://example.org/Images/1.png","Achievements":[{"ID":5501,"Title":"A < B","Description":"Read RAM",
-    \\"Flags":3,"Points":5,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
+    \\"Flags":3,"Points":5,"Rarity":37.5,"RarityHardcore":2.25,"MemAddr":"0xH0001=3_0xH008002=7_M:0xH048003=4","Author":"User","BadgeName":"00234",
     \\"Created":1367266583,"Modified":1376929305}],"Leaderboards":[{"ID":4401,"Title":"Coins & Gems","Description":"Get coins","Mem":"STA:0xH000C=1::CAN:0xH000D=1::SUB:0xH000D=2::VAL:0x 000E","Format":"VALUE"}]}]}
 ;
 
@@ -733,6 +733,10 @@ test "RetroAchievements Hardcore requires a clean boot and submits an independen
         \\{"Success":true,"Unlocks":[{"ID":5501,"When":1700000000}],"HardcoreUnlocks":[]}
     );
     try std.testing.expect(client.ready and client.hardcore());
+    var html: std.Io.Writer.Allocating = .init(a);
+    try client.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "2.25% earned") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-seconds") == null);
     try std.testing.expectEqualStrings("HARDCORE  0/1 UNLOCKED", std.mem.sliceTo(&client.overlay(0).?.title, 0));
     try game.runFrame(0, false);
     var problem: Cheats.Problem = .{};
@@ -802,6 +806,7 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     var html: std.Io.Writer.Allocating = .init(a);
     try client.markup(&html.writer);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "A &lt; B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "37.50% earned") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "2/4") != null);
     try session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = 0, .name = "" });
     session.beginRewind(null);
@@ -836,6 +841,7 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try client.markup(&html.writer);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-state='earned'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-seconds='") != null);
     // Finish the cache write as the cartridge goes away. No OS keychain
     // access in this test.
     client.keychain_action = null;
@@ -850,6 +856,9 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
         \\{"Success":true,"Unlocks":[{"ID":5501,"When":1700000000}],"HardcoreUnlocks":[]}
     );
     try std.testing.expectEqualStrings("1/1 UNLOCKED", std.mem.sliceTo(&account.overlay(now).?.title, 0));
+    html.writer.end = 0;
+    try account.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-seconds='1700000000'") != null);
     session.disconnect();
 
     const offline = try RA.loginToken(session.gpa, io, session.machine, .{ .username = "User", .token = "Token" });
@@ -863,7 +872,9 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     html.writer.end = 0;
     try offline.markup(&html.writer);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "Tracking unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "data-seconds='") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "A &lt; B") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "37.50% earned") != null);
     try std.testing.expect(std.mem.indexOf(u8, html.written(), "1 of 1 unlocked") != null);
 
     // Exercise the normal keychain handoff without waiting for a network timer.

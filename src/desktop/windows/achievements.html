@@ -61,6 +61,8 @@ article:hover{background:var(--surface)}
 img{position:absolute;inset:0;border-radius:inherit;width:100%;height:100%;object-fit:cover}
 [data-state=earned] .badge:after{content:'✓';position:absolute;bottom:-4px;right:-4px;border-radius:50%;background:var(--accent);color:var(--on_accent);border:2px solid var(--background);width:15px;text-align:center;font:bold 11px/15px system-ui}
 .points{white-space:nowrap;padding-top:1px}
+.details{display:flex;gap:2px 10px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:5px}
+.details time{white-space:nowrap}
 .measure{margin-top:6px;gap:8px}
 .measure progress{max-width:130px;height:4px;flex:1}
 footer{padding:7px 12px}
@@ -207,9 +209,18 @@ function reuseArtwork(fragment){
     if(cached && !cached.isConnected && !fragment.contains(cached)) image.replaceWith(cached);
   }
 }
+const shortTime=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+const fullTime=new Intl.DateTimeFormat(undefined,{dateStyle:'full',timeStyle:'long'});
 function updateList(markup,enabled){
   const template=document.createElement('template');
   template.innerHTML=markup;
+  for(const time of template.content.querySelectorAll('time[data-seconds]')){
+    const date=new Date(Number(time.dataset.seconds)*1000);
+    if(!Number.isFinite(date.getTime())){time.remove();continue}
+    time.dateTime=date.toISOString();
+    time.textContent='Unlocked '+shortTime.format(date);
+    time.title=fullTime.format(date);
+  }
   const header=template.content.querySelector('header');
   const scroll=main.scrollTop;
   if(!summary.firstElementChild.isEqualNode(header)){

@@ -619,6 +619,7 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     const list = c.rc_client_create_achievement_list(self.handle, c.RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE, c.RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
     if (list == null) return;
     defer c.rc_client_destroy_achievement_list(list);
+    const is_hardcore = self.hardcore();
     for (0..list.*.num_buckets) |i| {
         const bucket = list.*.buckets[i];
         try w.writeAll("<section><h2>");
@@ -634,6 +635,7 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
             try w.writeAll("</b><p>");
             try escaped(w, std.mem.span(ach.*.description));
             try w.writeAll("</p>");
+            try @import("achievement_cache.zig").Details.from(ach, is_hardcore).markup(w);
             if (!earned and ach[0].measured_progress[0] != 0) {
                 try w.print("<div class=measure><progress aria-label='Progress' max=100 value='{d:.1}'></progress>", .{ach.*.measured_percent});
                 try escaped(w, std.mem.sliceTo(ach.*.measured_progress[0..], 0));
