@@ -16,7 +16,7 @@ For reproduction, `sh test/hardware/build.sh --archive` builds the full collecti
 | stopWake | SDK wake control passed on hardware. |
 | tiles | Photograph the middle 160 pixels and side controls. BG1 requests tile 512 from block 3. BG0 and BG2 swap patterns halfway down. Zaza shows red vertical stripes above cyan horizontal stripes. |
 | tileDemo | Original SDK scene that prompted the tiles test. Already checked visually. |
-| fifo | PH 0 disables DMA. PH 1–26 set timer 0 to overflow after 13 + PH ticks, then change the reload to zero. Timer 1 measures the Thumb sequences in fifo.s. Zaza ADD drops from 80 to 22 at 15 and LDM from 90 to 32 at 25. Hardware readings are in the checklist. |
+| fifo | PH 0 disables DMA. PH 1–26 set timer 0 to overflow after 13 + PH ticks, then change the reload to zero. Timer 1 measures the Thumb sequences in fifo.s. Zaza matches all ADD phases and all LDM phases except 22. See the [comparison](../../agents/hardware-verification.md#stereo-fifo-scheduling-investigation). |
 | vblank | Capture all eight binary rows. The checklist explains the two bytes per row. |
 | sm64bench | Wait for BENCH DONE. Zaza displayed 1228 frames and 99.7% at 30 FPS. |
 

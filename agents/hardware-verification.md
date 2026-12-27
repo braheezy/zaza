@@ -23,28 +23,31 @@ For each result, record the console model, exact ROM build, and observed output.
   zig objcopy -O binary -j .text /tmp/vblank-poll.o /tmp/vblank-poll.gba
   ```
 
-- [x] **Stereo FIFO DMA measurement (REQ-040, REQ-019).** The [phase sweep](../test/hardware/fifo.jpg) below covers the register-only and multi-word cases. Replaying the same binary on 2026-12-26 reproduced the discrepancy. Use this capture for the timing fix. No repeat console run is needed.
+- [x] **Stereo FIFO DMA measurement (REQ-040, REQ-019).** The [phase sweep](../test/hardware/fifo.jpg) below covers the register-only and multi-word cases. The current replay matches 53 of 54 cycle counts. Use this capture for the remaining LDM boundary. No repeat console run is needed.
 
   From the repository root, run `zig build cli` followed by `zig-out/bin/zaza-cli replay test/hardware/zig-out/fifo.gba 120 zig-out/fifo-review.bmp`. Compare the ADD and LDM columns with the capture below. The [probe](../test/hardware/fifo.s) measures elapsed CPU cycles between timer reads, so the result alone cannot isolate the FIFO request delay from DMA bus arbitration.
 
 ### Stereo FIFO scheduling investigation
 
-A temporary trace of the matching ROM in Zaza recorded Timer 1 at both CPU reads, Timer 0 overflow and entry to `serviceSoundDma`. These examples use raw Timer 1 counts. For example, ADD phase 14 read 13,553, overflowed and serviced at 13,573, then read 13,633. LDM phase 24 read 17,548, overflowed and serviced at 17,578, then read 17,638.
+The [CPU bus](../src/core/bus.zig) clocks the sample at timer overflow and makes the FIFO request eligible three clocks later. Each CPU bus access can grant a ready transfer. The first takeover clock can overlap the internal cycle after a load. This model is inferred from the sweep. The photo measures elapsed cycles and cannot establish the exact internal scheduling of the GBA.
 
-| Sequence | Baseline cycles | Last phase stalled in Zaza | Last phase stalled on GBA |
-| --- | ---: | ---: | ---: |
-| 16 ADDs | 22 | 14 | 12 |
-| Four-word EWRAM LDM | 32 | 24 | 21 |
+| Phase | ADD hardware | ADD Zaza | LDM hardware | LDM Zaza |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 22 | 22 | 32 | 32 |
+| 1–11 | 80 | 80 | 90 | 90 |
+| 12 | 80 | 80 | 89 | 89 |
+| 13–17 | 22 | 22 | 89 | 89 |
+| 18–21 | 22 | 22 | 90 | 90 |
+| 22 | 22 | 22 | 32 | 90 |
+| 23–26 | 22 | 22 | 32 | 32 |
 
-In this probe Zaza sees overflow at phase + 6 clocks. The [bus](../src/core/bus.zig) clocks the FIFOs and can immediately service both requests during peripheral advancement. During a CPU timer read, service waits until after the read. At ADD phase 15 and LDM phase 25 the overflow falls one clock before the second read and the read already wins. The measured 58-clock transfer cost agrees with hardware at early phases.
-
-A uniform two-phase shift of the current cutoff predicts 12 and 22. It misses LDM phase 22 and cannot explain the 57-clock penalty at phases 12–17. That six-phase window spans the duration of one EWRAM word access. Test whether DMA takeover at the final data beat can overlap the load's internal cycle. This is a hypothesis. Preserve FIFO sample consumption on timer overflow and check bus arbitration separately against all 54 readings before changing the shared DMA model.
+The [regression test](../src/core/machine.zig) runs the Thumb sequences with timed and batched execution. It permits the known phase 22 difference. At that phase Zaza grants the refill before the timer data read. The GBA reads the counter first. Changing the delay globally would also move the ADD cutoff and the six-phase LDM overlap window, which already match.
 
 ## Original GBA with EZ-Flash Air, 2026-12-22
 
 The hashes identify the local builds prepared for this session.
 
-- [fifo.gba](../test/hardware/fifo.jpg) — Phase 0 gave ADD/LDM 22/32. ADD took 80 cycles at phases 1–12 and 22 at 13–26. LDM took 90 at 1–11, 89 at 12–17, 90 at 18–21 and 32 at 22–26. Zaza dropped to baseline at 15 and 25 respectively and missed the 89-cycle interval. See [timed instructions](../test/hardware/fifo.s). SHA-256 `0d9b1bab0921bba3d5892ab58e9338623c8507db5105d3672193e0505cf4b2f5`.
+- [fifo.gba](../test/hardware/fifo.jpg) — Phase 0 gave ADD/LDM 22/32. ADD took 80 cycles at phases 1–12 and 22 at 13–26. LDM took 90 at 1–11, 89 at 12–17, 90 at 18–21 and 32 at 22–26. Before bus arbitration, Zaza dropped to baseline at 15 and 25 respectively and missed the 89-cycle interval. See [timed instructions](../test/hardware/fifo.s). SHA-256 `0d9b1bab0921bba3d5892ab58e9338623c8507db5105d3672193e0505cf4b2f5`.
 - [sm64bench.gba](../test/hardware/sm64bench.jpg) — BENCH DONE, 1,228 frames, 100.0% at 30 FPS. SHA-256 `e4430508f8a21dcbdf7f5f9e81aeaca1c6a518f7bb3b24726a5d083151b20107`.
 - [tiles.gba](../test/hardware/tiles.jpg) — Red vertical stripes in the upper center and cyan horizontal stripes in the lower center match Zaza, including the side controls. SHA-256 `5e2b6ed8fbfca5a41014d9e0b898f082ec9a62bc04ade78ea5f1eebf3cdfde56`.
 - [vblank.gba](../test/hardware/vblank.jpg) — Seven readable words from top to bottom are A004 A002 A004 9F00 9F00 9F06 A002. The first visible line is below the top edge. Leave trial numbers unassigned. Zaza showed A002 A004 A002 A002 9F00 9F00 9F00 9F06. The final visible A002 follows 9F06 on hardware. SHA-256 `975468f8375743ea4a1f973d856111e2cb4e20265302be38208fae58548a71ac`.

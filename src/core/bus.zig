@@ -104,6 +104,7 @@ ime_enabled: bool = false,
 waitcnt: u16 = 0,
 bus_cycles: u64 = 0,
 cpu_internal_cycles: u64 = 0,
+// Earliest CPU boundary for immediate DMA or a pending FIFO refill.
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
 dma_sequential: bool = false,
@@ -298,10 +299,8 @@ fn advanceTimersAndSerial(self: *Bus, cycles: u64) void {
         self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch);
         if (self.audio.master_enabled) self.audio.psg.advance(batch);
         if (self.timers.overflowed != 0) {
-            self.sound_dma_requests |= self.audio.clockFifos(self.timers.overflowed);
-            // A long DMA stall can span several FIFO refills before the CPU runs again.
-            if (self.sound_dma_requests != 0 and self.instruction_bus_origin == null and !self.dma_active)
-                self.serviceSoundDma();
+            const requests = self.audio.clockFifos(self.timers.overflowed);
+            if (requests != 0) self.queueSoundDma(requests, remaining - batch);
         }
         self.audio.sample_phase +%= @truncate(batch);
         if (self.audio.sample_phase == 0) {
@@ -328,12 +327,62 @@ fn advancePeripherals(self: *Bus, cycles: u64) void {
         self.advanceCartridge(cycles);
     self.advanceTimers(cycles - self.timer_elapsed);
     self.timer_elapsed = 0;
-    if (self.sound_dma_requests != 0) self.serviceSoundDma();
 }
 
-fn serviceSoundDma(self: *Bus) void {
-    self.runDma(.special);
-    self.sound_dma_requests = 0;
+fn fifoRequest(channel: DMA.Channel) u2 {
+    if (channel.control & DMA.enable == 0 or channel.trigger() != .special) return 0;
+    return switch (channel.next_destination & ~@as(u32, 3)) {
+        Audio.base + 0x40 => 1,
+        Audio.base + 0x44 => 2,
+        else => 0,
+    };
+}
+
+// Clock the sample immediately. The request must propagate before DMA can
+// take the bus. Anchor the deadline to overflow, even inside a long access.
+fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
+    const latency = 3;
+    const ready = (self.bus_cycles + self.cpu_internal_cycles + latency) -| remaining;
+    const fresh = requests & ~self.sound_dma_requests;
+    for (self.dma.channels[1..3]) |*channel| {
+        const request = fifoRequest(channel.*) & fresh;
+        if (request == 0) continue;
+        self.sound_dma_requests |= request;
+        channel.ready_at = ready;
+        self.scheduleDma(ready);
+    }
+    // Long device-only intervals can span several refills.
+    if (remaining >= latency and self.instruction_bus_origin == null and !self.dma_active)
+        self.arbitrateDma();
+}
+
+// A multi-word CPU transfer exposes a new arbitration point after each
+// access. Only materialize timers if the transfer crossed an overflow.
+fn syncDmaBoundary(self: *Bus) void {
+    if (!self.audio.master_enabled) return;
+    const origin = self.instruction_bus_origin orelse return;
+    const elapsed = self.bus_cycles - origin;
+    // A batched timer read may already have sampled part of the deferred
+    // interval. Flush that interval before charging this instruction.
+    const pending = self.deferred_cycles + elapsed - self.timer_elapsed;
+    if (pending < self.timers.cyclesUntilOverflow()) return;
+    self.flushDeferred();
+    self.advanceTimers(elapsed - self.timer_elapsed);
+    self.timer_elapsed = elapsed;
+    self.batch_deadline = 0;
+}
+
+// A load's internal cycle can run during the first clock of DMA takeover.
+pub fn overlapSoundDma(self: *Bus) bool {
+    self.syncDmaBoundary();
+    if (self.sound_dma_requests == 0) return false;
+    const now = self.bus_cycles + self.cpu_internal_cycles;
+    for (self.dma.channels[1..3]) |channel| {
+        if (self.sound_dma_requests & fifoRequest(channel) == 0 or channel.ready_at > now) continue;
+        self.arbitrateDma();
+        return true;
+    }
+    return false;
 }
 
 // Before the next display edge, VCOUNT and DISPSTAT stay valid.
@@ -442,17 +491,38 @@ pub fn irqLine(self: *const Bus) bool {
 }
 
 pub fn arbitrateDma(self: *Bus) void {
+    if (self.dma_active) return;
+    self.syncDmaBoundary();
     const ready = self.immediate_dma_at orelse return;
-    if (self.dma_active or self.bus_cycles + self.cpu_internal_cycles < ready) return;
+    const now = self.bus_cycles + self.cpu_internal_cycles;
+    if (now < ready) return;
     self.immediate_dma_at = null;
+    if (self.sound_dma_requests != 0) {
+        var pending: u2 = 0;
+        for (self.dma.channels[1..3]) |channel| {
+            const request = self.sound_dma_requests & fifoRequest(channel);
+            if (request == 0 or channel.ready_at <= now) continue;
+            pending |= request;
+            self.scheduleDma(channel.ready_at);
+        }
+        // FIFO writes advance timers during a CPU instruction. A request
+        // raised by those writes belongs to the next arbitration boundary.
+        const granted = self.sound_dma_requests & ~pending;
+        self.sound_dma_requests = pending;
+        if (granted != 0) self.runDmaRequests(.special, granted);
+    }
     self.runDma(.immediate);
 }
 
-fn scheduleImmediateDma(self: *Bus, ready: u64) void {
+fn scheduleDma(self: *Bus, ready: u64) void {
     self.immediate_dma_at = @min(self.immediate_dma_at orelse ready, ready);
 }
 
 pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
+    self.runDmaRequests(trigger, self.sound_dma_requests);
+}
+
+fn runDmaRequests(self: *Bus, trigger: DMA.Trigger, requests: u2) void {
     self.dma_active = true;
     defer self.dma_active = false;
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
@@ -462,18 +532,13 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
         if (channel.control & DMA.enable == 0 or channel.trigger() != trigger) continue;
         if (trigger == .special) {
             if (index != 1 and index != 2) continue;
-            const request: u2 = switch (channel.next_destination & ~@as(u32, 3)) {
-                Audio.base + 0x40 => 1,
-                Audio.base + 0x44 => 2,
-                else => continue,
-            };
-            if (self.sound_dma_requests & request == 0) continue;
+            if (requests & fifoRequest(channel) == 0) continue;
             // Sound DMA forces four words to a fixed destination.
             channel.latched_count = 4;
             channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
         }
         if (trigger == .immediate and channel.ready_at > self.bus_cycles + self.cpu_internal_cycles) {
-            self.scheduleImmediateDma(channel.ready_at);
+            self.scheduleDma(channel.ready_at);
             continue;
         }
         // Pending channels share one bus takeover before the CPU resumes.
@@ -1349,7 +1414,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
             // DMA may take ownership at a bus boundary two clocks after enable.
             const ready = self.bus_cycles + self.cpu_internal_cycles + 2;
             self.dma.channels[index].ready_at = ready;
-            self.scheduleImmediateDma(ready);
+            self.scheduleDma(ready);
         }
         return;
     }
@@ -2284,6 +2349,32 @@ test "timed display reads sample both HBlank edges on the data beat" {
     bus.advanceDevices(timing.hblank_start - 2, timing.cycles_per_line - timing.hblank_start + 1);
     bus.instruction_bus_origin = bus.bus_cycles;
     try std.testing.expectEqual(@as(u32, 1 << 16), bus.readData(u32, dispstat_address));
+}
+
+test "FIFO DMA preserves a second timer request during a bus grant" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u16, 0x04000084, 0x80);
+    bus.writeData(u16, 0x04000082, 0xda00);
+    for (1..3) |i| {
+        const index: u32 = @intCast(i);
+        const base = DMA.base + index * 12;
+        bus.writeData(u32, base, ewram_base);
+        bus.writeData(u32, base + 4, Audio.base + 0x40 + (index - 1) * 4);
+        bus.writeData(u32, base + 8, 0xb6400004);
+    }
+    // Timer 1 clocks FIFO B once during FIFO A's first transfer.
+    bus.timers.write(u32, Timers.base + 4, 0x0080fff8);
+    bus.timers.write(u16, Timers.base + 4, 0);
+    bus.queueSoundDma(1, 0);
+    bus.instruction_bus_origin = bus.bus_cycles;
+    bus.bus_cycles += 3;
+    bus.arbitrateDma();
+    try std.testing.expectEqual(ewram_base + 16, bus.dma.channels[1].next_source);
+    try std.testing.expectEqual(ewram_base, bus.dma.channels[2].next_source);
+    try std.testing.expectEqual(2, bus.sound_dma_requests);
+    bus.arbitrateDma();
+    try std.testing.expectEqual(ewram_base + 16, bus.dma.channels[2].next_source);
+    try std.testing.expectEqual(0, bus.sound_dma_requests);
 }
 
 test "simultaneous FIFO DMA refills share the bus entry and exit clocks" {

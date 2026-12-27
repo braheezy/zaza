@@ -246,7 +246,7 @@ The emulator shall accurately reproduce the GBA audio subsystem, including its f
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
-[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md) matches the 58-cycle stall at phase 1. Zaza still stalls ADD at phases 13–14 and LDM at 22–24 after hardware returns to baseline. LDM also takes 90 cycles instead of 89 at phases 12–17. Resolve these differences with REQ-019 using the existing capture.
+[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md#stereo-fifo-scheduling-investigation) matches all 27 ADD measurements and 26 of 27 LDM measurements. LDM phase 22 still includes a 58-cycle stall absent from the GBA capture. Track the remaining boundary with REQ-019.
 
 - [x] **REQ-041 — Audio output**
 
