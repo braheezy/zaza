@@ -53,9 +53,49 @@
   </section>
   <section id="features">
     <h2>Features</h2>
-    <figure id="speed">
+    <p>We aim to offer everything you’d expect from a modern GBA emulator, from rewind and save states to multiplayer and support for unusual cartridges.</p>
+    <dl>
+      <dt>In your browser</dt>
+      <dd>Play GBA games with a keyboard or touchscreen. Your <a href="browser-saves.html">in-game saves</a> stay in this browser.</dd>
+    </dl>
+    <h3>On macOS and Linux</h3>
+    <dl>
+      <dt>Game library</dt>
+      <dd>Choose your <a href="guide.html">games folder</a> to browse by cover or search by title. Zaza finds box art automatically for recognized games. Sort by playtime to find your most-played titles.</dd>
+      <dt>ROM hacks</dt>
+      <dd>Play <a href="rom-hacks.html">ROM hacks and fan translations</a> without changing the original game file. Zaza suggests a base game for recognized patches and remembers your choice.</dd>
+      <dt>Saves and rewind</dt>
+      <dd>Rewind a missed jump and try again. Keep a <a href="saves.html">named save state</a> before a boss fight, or fast-forward through a familiar cutscene.</dd>
+      <dt>Controls</dt>
+      <dd><a href="controls.html">Remap keys and controller buttons</a> for each game. Set up turbo A and B or put quick save and quick load on your controller.</dd>
+      <dt>Cartridge hardware</dt>
+      <dd>Adjust the sunlight in <i>Boktai</i> or use the right stick to simulate a tilt sensor or gyroscope. Zaza also supports real-time clocks and rumble on compatible controllers.</dd>
+      <dt>Accessories</dt>
+      <dd><a href="accessories.html">Scan e-Reader cards</a> to load extra levels in <i>Super Mario Advance 4</i>, or insert BattleChips in <i>Mega Man Battle Network 4</i>.</dd>
+      <dt>Local multiplayer</dt>
+      <dd>Share a keyboard with up to four players using a <a href="multiplayer.html">virtual link cable</a>. Single-Pak games need just one cartridge. Wireless Adapter support is experimental.</dd>
+      <dt>Netplay</dt>
+      <dd><a href="netplay.html">Play a link game</a> on two computers over a trusted LAN or VPN. Keep separate saves, store both on the host, or play a temporary session.</dd>
+      <dt>Achievements</dt>
+      <dd>Track challenges with <a href="achievements.html">RetroAchievements</a> in Softcore mode. See how rare an unlock is, check when you earned it, or browse leaderboard rankings.</dd>
+      <dt>Picture and sound</dt>
+      <dd>Choose crisp pixels, the softer colors of the original GBA, or the brighter backlit SP look. Adjust the pixel grid, sharpness, and <a href="settings.html">audio filter</a> per game.</dd>
+      <dt>Recordings</dt>
+      <dd>Take a screenshot, record a video with sound, or <a href="recordings.html">save a replay</a> of your button presses. A friend with the same game can play back the run in Zaza.</dd>
+    </dl>
+    <h3>For developers</h3>
+    <dl>
+      <dt>Command line</dt>
+      <dd>Watch a headless session in your browser, compare possible moves from the same frame, and <a href="sessions.html">verify a recorded run</a> from its inputs.</dd>
+      <dt>Publishing</dt>
+      <dd><a href="publish.html">Package a GBA game for the web</a> with a standalone player, embed it with <a href="webassembly.html">WebAssembly</a>, or build a native player with <a href="libzaza.html">libzaza</a>.</dd>
+    </dl>
+  </section>
+  <section id="speed">
+    <h2>Speed</h2>
+    <p>On supported Macs and Linux PCs, Zaza’s just-in-time (JIT) compiler turns frequently used GBA code into native instructions. Even without the JIT, Zaza runs a highly optimized single-threaded interpreter. It executes instructions in batches, caches the results of repetitive polling loops, and skips idle cycles when the GBA’s CPU is halted.</p>
+    <figure>
       <figcaption>
-        <h3>Speed</h3>
         Uncapped frames per second · Apple M3 Pro
       </figcaption>
       <table aria-label="Emulator speed in frames per second">
@@ -74,23 +114,15 @@
       </details>
       <p><a href="benchmarks.html">Explore all 1,589 ROM benchmarks →</a></p>
     </figure>
-    <figure id="accuracy">
-      <figcaption><h3>Accuracy</h3></figcaption>
+  </section>
+  <section id="accuracy">
+    <h2>Accuracy</h2>
+    <div>
       <p>We run automated tests to check how Zaza handles graphics, sound, and timing. We also run <a href="https://github.com/braheezy/zaza/tree/main/test/hardware#readme">hardware tests</a> on an original Game Boy Advance.</p>
       <ul aria-label="Test suite pass rates">
         <!-- suite scores -->
       </ul>
-    </figure>
-    <div id="compatibility">
-      <h3>Compatibility</h3>
-      <p>Every <a href="compatibility.html">commercial GBA game</a> should work in Zaza. If a game won’t start or you get stuck because of a glitch, <a href="https://github.com/braheezy/zaza/issues/new">report a bug</a>.</p>
-      <p>Supported hardware in the desktop app</p>
-      <ul>
-        <li>Sunlight sensor</li>
-        <li>Tilt sensor and gyroscope</li>
-        <li>Real-time clock</li>
-        <li>Rumble on compatible controllers</li>
-      </ul>
+      <p id="compatibility">Check the <a href="compatibility.html">game compatibility list</a> to see which commercial games passed a 3,000-frame boot test. That covers about 50 seconds from startup. Glitches can still appear later.</p>
     </div>
   </section>
   <section id="install">

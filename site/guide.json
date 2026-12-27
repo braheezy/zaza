@@ -3,9 +3,15 @@
     "label": "Desktop",
     "pages": {
       "guide": "Open a game",
+      "rom-hacks": "ROM hacks",
       "controls": "Keyboard and controller",
       "saves": "Save and load",
       "settings": "Display and sound",
+      "accessories": "Cartridge accessories",
+      "multiplayer": "Local multiplayer",
+      "netplay": "Netplay",
+      "achievements": "RetroAchievements",
+      "recordings": "Recordings and replays",
       "compatibility": "Game compatibility"
     }
   },
@@ -22,7 +28,8 @@
     "pages": {
       "libzaza": "Use libzaza in Zig",
       "webassembly": "Embed the web player",
-      "cli": "Command line"
+      "cli": "Command line",
+      "sessions": "Sessions and input movies"
     }
   }
 }

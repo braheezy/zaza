@@ -1,0 +1,19 @@
+<p>Use a headless session to try several inputs from the same frame. Keep the transcript to revisit the attempts, or export the chosen path as a verifiable input movie. For a video or a desktop replay ZIP, see <a href="recordings.html">Recordings and replays</a>.</p>
+<h2>Watch a session</h2>
+<p>Put the <a href="sunset.gba" download>Sunset demo</a> beside <a href="cli.html">zaza-cli</a>. Run this command and open the local address printed in the terminal.</p>
+<pre><code class="language-bash">./zaza-cli session sunset.gba --spectate</code></pre>
+<p>Enter these commands one at a time. The first advances the demo by 120 frames. The second previews two different lengths of time from that point. Choose the longer preview with the third command.</p>
+<pre><code>step 120 none
+explore 60 none | 180 none
+commit 2</code></pre>
+<p>Use <strong>From start</strong> to watch the recent history or drag the slider to inspect a frame. <strong>Go live</strong> returns to the latest screen. Seeking affects only your view. Enter <code>quit</code> in the terminal to end the session and close the viewer service.</p>
+<h2>Export a single route</h2>
+<p>Start a fresh recording. This example saves a checkpoint after two frames, tries Right and A, then restores the checkpoint and holds Left for three frames. Sunset ignores buttons, so you can test the recording process without playing a game.</p>
+<pre><code class="language-bash">printf 'step 2 none\ncheckpoint fork\nstep 4 Right A\nrestore fork\nstep 3 Left\nquit\n' |
+  ./zaza-cli session sunset.gba --record attempts.txt
+./zaza-cli export-movie sunset.gba attempts.txt route.movie
+./zaza-cli verify-movie sunset.gba route.movie</code></pre>
+<p>Both movie commands should print <code>ok 5</code>. The transcript includes the discarded attempt. The movie contains the five frames on the final path. Export replays that path and checks the final machine state before writing the file.</p>
+<h2>Verify another run</h2>
+<p>Use the same ROM, BIOS, initial save data, and hardware settings for all three commands. If you recorded with <code>--boot</code>, put it before each command name. Keep a copy of the initial save before you start.</p>
+<p>Version 1 accepts headless session transcripts with standard GBA buttons. Desktop recordings, replay ZIPs, and routes that require sensor changes, chip insertion, or the cheat button cannot be exported.</p>

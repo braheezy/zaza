@@ -1,0 +1,15 @@
+<p>Play a two-player link cable game on two computers. Each computer runs both GBAs and shows its local player’s screen. For up to four players sharing a keyboard, use <a href="multiplayer.html">local multiplayer</a>.</p>
+<p><strong>Use a trusted LAN or VPN.</strong> Netplay connections are unencrypted and have no authentication. Keep the port off the public internet. Persistent save modes send both starting saves to the other computer.</p>
+<h2>Before you connect</h2>
+<p>Use matching Zaza builds, BIOS files, and startup settings. Both players need the same game files in the same order. You can use one game for both slots or two different games.</p>
+<ol>
+  <li>On Mac, choose <strong>File → Netplay…</strong>. On Linux, open Player 1’s game on both computers, then choose <strong>F1 → Netplay…</strong>.</li>
+  <li>Choose the same <strong>Game saves</strong> setting on both computers. The default, <strong>Temporary</strong>, starts fresh and discards progress on exit.</li>
+  <li>Player 1 selects <strong>Host</strong>, enters the host’s private IPv4 address, and chooses the games. Share that address, the TCP port (8765 by default), and the input delay (three frames by default) with Player 2.</li>
+  <li>Once the host is waiting, Player 2 selects <strong>Join</strong> and enters the same settings. When both games start, use the game’s link menu on each computer.</li>
+</ol>
+<h2>Save a trade or continue a game</h2>
+<p>Choose <strong>Each player keeps their slot</strong> to keep Player 1’s save on the host and Player 2’s on the guest. Choose <strong>Host keeps both slots</strong> to load and store both saves on the host. Netplay saves are separate from single-player and local multiplayer saves. Keep the same roles and save mode next time.</p>
+<p>Save inside the game and wait for <strong>Save verified</strong>. Closing either window ends the session for both players. Zaza checks the saves again before writing them to disk. If the check fails, it uses the last verified checkpoint.</p>
+<h2>Pause or reconnect</h2>
+<p>Press <kbd>Space</kbd> to pause or resume both games. If the connection drops, leave both windows open for up to 20 seconds. Zaza tries to reconnect and rolls both games back to the last shared checkpoint. Once both screens say <strong>Paused</strong>, press <kbd>Space</kbd> to continue.</p>
