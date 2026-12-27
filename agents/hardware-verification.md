@@ -43,6 +43,18 @@ The [CPU bus](../src/core/bus.zig) clocks the sample at timer overflow and makes
 
 The [regression test](../src/core/machine.zig) runs the Thumb sequences with timed and batched execution. It permits the known phase 22 difference. At that phase Zaza grants the refill before the timer data read. The GBA reads the counter first. Changing the delay globally would also move the ADD cutoff and the six-phase LDM overlap window, which already match.
 
+### FIFO phase 22 follow-up
+
+- [ ] **One new console capture.** Run `test/hardware/zig-out/pending/fifoedge.gba` (SHA-256 `41e38bb54b0f2022fba2e7201b177cd087c49cbd220e78f50df8538e62ba012c`). No input is needed. Photograph all nine rows once the last row appears. Column 0 disables DMA. Other columns vary Timer 0 overflow by one clock at a time.
+
+In Zaza the request becomes eligible at phase + 9 relative to the first timer read. For the original LDM, phases 21, 22 and 23 land at clocks 30, 31 and 32. Clock 31 is the boundary between the fetch and data access of the final LDRH. The original ADD case at phase 12 has the same tie at clock 21, yet the photo shows a stall there. A uniform tie-breaking change would move the error to ADD.
+
+The [new probe](../test/hardware/fifoedge.zig) reuses the [original assembly](../test/hardware/fifo.s) for rows 1–2. ADD16 subtracts ten from the nonzero phase to compensate for its shorter duration. Zaza gives `22 80 80 80 80 22 22` for ADD16 and `32 90 90 90 90 32 32` for each remaining row. Compare column 22 across the [matched sequences](../test/hardware/fifoedge.s).
+
+- ADD26 B and LDM4 B have equal baseline durations and aligned branch targets. LDM4 B+2 changes the target's halfword alignment.
+- ADD29 and LDM4 ADD3 replace the three-clock branch with three register operations.
+- LDM3 ADD6 and ADD6 LDM3 move the last memory access six clocks while holding the total duration fixed. Both end with a branch.
+
 ## Original GBA with EZ-Flash Air, 2026-12-22
 
 The hashes identify the local builds prepared for this session.

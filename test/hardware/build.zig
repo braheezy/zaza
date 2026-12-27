@@ -14,6 +14,13 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("savebus.zig"),
     });
     savebus.step.root_module.addAssemblyFile(b.path("savebus.s"));
+    const edge = sdk.addExecutable(.{
+        .name = "fifoedge",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("fifoedge.zig"),
+    });
+    edge.step.root_module.addAssemblyFile(b.path("fifo.s"));
+    edge.step.root_module.addAssemblyFile(b.path("fifoedge.s"));
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {

@@ -5,7 +5,7 @@ case "${1:-}" in
     "")
         zig build --prefix zig-out/pending
         cd zig-out/pending
-        shasum -a 256 savebus.gba sweep.gba > SHA256SUMS
+        shasum -a 256 fifoedge.gba savebus.gba sweep.gba > SHA256SUMS
         exit 0
         ;;
     --archive) zig build -Darchive=true ;;
@@ -25,7 +25,7 @@ if rom.count(sample) != 1 or rom.count(b"DE01  NZCV") != 1:
 control = rom.replace(sample, bytes.fromhex("01e0") + sample[2:])
 Path("control.gba").write_bytes(control.replace(b"DE01  NZCV", b"E001  NZCV"))
 PYCONTROL
-shasum -a 256 branch.gba control.gba savebus.gba sweep.gba trace.gba dma.gba fifo.gba keys.gba stopWake.gba tileDemo.gba tiles.gba vblank.gba > SHA256SUMS
+shasum -a 256 branch.gba control.gba fifoedge.gba savebus.gba sweep.gba trace.gba dma.gba fifo.gba keys.gba stopWake.gba tileDemo.gba tiles.gba vblank.gba > SHA256SUMS
 if [ -f ../../../../sm64-gba/build/demo/sm64bench.gba ]; then
     cp ../../../../sm64-gba/build/demo/sm64bench.gba .
     shasum -a 256 sm64bench.gba >> SHA256SUMS
