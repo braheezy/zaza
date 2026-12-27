@@ -253,7 +253,10 @@ fn addLinuxInput(b: *Build, module: *Module, target: Build.ResolvedTarget, optim
 
 fn addAchievements(b: *Build, module: *Module, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?Build.LazyPath {
     const dep = b.lazyDependency("rcheevos", .{}) orelse return null;
-    const bindings = b.addTranslateC(.{ .root_source_file = dep.path("include/rc_client.h"), .target = target, .optimize = optimize }).createModule();
+    const api = b.addWriteFiles().add("rcheevos.h", "#include <rc_client.h>\n#include <rc_api_runtime.h>\n");
+    const translate = b.addTranslateC(.{ .root_source_file = api, .target = target, .optimize = optimize });
+    translate.addIncludePath(dep.path("include"));
+    const bindings = translate.createModule();
     const client = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     client.addIncludePath(dep.path("include"));
     // GBA uses the whole ROM MD5. No disc readers, external clients or editor.

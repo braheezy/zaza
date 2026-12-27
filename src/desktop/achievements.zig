@@ -4,11 +4,13 @@ const std = @import("std");
 const gba = @import("libzaza");
 const c = @import("rcheevos");
 const Client = @This();
+const Sync = @import("achievement_sync.zig");
 const Keychain = @import("achievement_keychain.zig");
 const Notice = @import("fps.zig").Achievement;
 const Handle = ?*c.rc_client_t;
 const escaped = @import("../library/library_page.zig").escaped;
 
+sync: Sync = .{},
 boards: @import("leaderboards.zig") = .{},
 cache: @import("achievement_cache.zig") = .{},
 machine: ?*gba.Emulator,
@@ -116,6 +118,7 @@ pub fn destroy(self: *Client) void {
     self.clearRewind();
     for (self.saves) |slot| if (slot) |saved| a.free(saved.progress);
     self.cache.clear(a, self.http.io);
+    self.sync.deinit(self.http.io);
     self.http.deinit();
     a.destroy(self);
 }
@@ -198,6 +201,8 @@ fn loggedIn(result: c_int, _: [*c]const u8, handle: Handle, _: ?*anyopaque) call
     // from a second player window when a delayed login completes.
     if (self.credentials()) |value| {
         self.cache.identify(value.username);
+        self.sync.account = self.cache.account;
+        self.sync.change(self.http.io, .restore);
         if (self.saved_token_hash == null or !std.mem.eql(u8, &self.saved_token_hash.?, &tokenHash(value.token)))
             self.keychain_action = .save;
     }
@@ -477,6 +482,7 @@ test "RetroAchievements client identity and casual-only registration" {
 }
 
 const Request = struct {
+    award: ?Sync.Award = null,
     url: []u8,
     post: []u8,
     callback: c.rc_client_server_callback_t,
@@ -523,6 +529,10 @@ fn enqueue(self: *Client, raw: c.rc_api_request_t, callback: c.rc_client_server_
     const url = try a.dupe(u8, std.mem.span(raw.url));
     errdefer a.free(url);
     req.* = .{ .url = url, .post = try a.dupe(u8, std.mem.span(raw.post_data)), .callback = callback, .data = data };
+    if (callback != null and self.sync.backend != null) {
+        req.award = Sync.Award.parse(req.post, std.Io.Clock.real.now(self.http.io).toSeconds());
+        if (req.award) |award| self.sync.change(self.http.io, .{ .add = award });
+    }
     self.queue.appendAssumeCapacity(req);
 }
 
@@ -538,12 +548,48 @@ fn finish(self: *Client) void {
     defer std.crypto.secureZero(u8, body);
     self.response_code = req.code;
     defer self.response_code = 0;
-    if (req.code < 0) {
-        const msg = "Network unavailable";
-        req.callback.?(&.{ .body = msg, .body_length = msg.len, .http_status_code = req.code }, req.data);
-    } else {
-        req.callback.?(&.{ .body = body.ptr, .body_length = body.len - 1, .http_status_code = req.code }, req.data);
+    const msg = "Network unavailable";
+    const response: c.rc_api_server_response_t = if (req.code < 0)
+        .{ .body = msg, .body_length = msg.len, .http_status_code = req.code }
+    else
+        .{ .body = body.ptr, .body_length = body.len - 1, .http_status_code = req.code };
+    if (req.award) |award| {
+        if (award.accepted(&response)) {
+            self.sync.change(self.http.io, .{ .remove = award });
+            for (self.sync.recovered.items, 0..) |item, i| {
+                if (item.id != award.id) continue;
+                _ = self.sync.recovered.orderedRemove(i);
+                if (self.sync.recovered.items.len == 0) self.notify("Unlocks synced");
+                break;
+            }
+        } else if (req.callback == null) {
+            // Give other awards a turn, even if one keeps failing.
+            const items = &self.sync.recovered;
+            if (items.items.len > 1) {
+                const first = items.orderedRemove(0);
+                items.appendAssumeCapacity(first);
+            }
+            self.sync.retry_at = std.Io.Clock.awake.now(self.http.io).nanoseconds + 60 * std.time.ns_per_s;
+        }
     }
+    if (req.callback) |callback| callback(&response, req.data);
+}
+
+// Only replay awards recovered at login. rcheevos manages retries for
+// unlocks earned in this process. Rebuild using the current token and age.
+pub fn recoverAward(self: *Client, now: i96) !void {
+    if (self.worker != null or self.sync.recovered.items.len == 0 or now < self.sync.retry_at) return;
+    const login_info = self.credentials() orelse return;
+    const award = self.sync.recovered.items[0];
+    for (self.queue.items) |queued| {
+        if (queued.award) |other| if (other.id == award.id) return;
+    }
+    var raw = try award.request(login_info, std.Io.Clock.real.now(self.http.io).toSeconds());
+    defer c.rc_api_destroy_request(&raw);
+    try self.enqueue(raw, null, null);
+    const req = self.queue.pop().?;
+    req.award = award;
+    self.queue.insertAssumeCapacity(0, req);
 }
 
 /// Called from the desktop event loop even while paused.
@@ -559,6 +605,10 @@ pub fn poll(self: *Client) void {
         }
     }
     c.rc_client_idle(self.handle);
+    self.sync.pump(io, false);
+    self.recoverAward(now) catch {
+        self.sync.retry_at = now + 60 * std.time.ns_per_s;
+    };
     if (self.worker == null and self.queue.items.len != 0) {
         self.deadline = now + 20 * std.time.ns_per_s;
         self.worker = io.concurrent(Request.run, .{ self.queue.items[0], &self.http }) catch null;
@@ -595,6 +645,8 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
         try w.writeAll("<span class='connection online'>Online</span>");
     }
     try w.writeAll("</div>");
+    if (self.sync.failed) try w.writeAll("<p role=alert>Keychain unavailable. Pending unlocks may not survive quitting.</p>");
+    if (self.sync.recovered.items.len != 0) try w.print("<p role=status>Pending unlocks · {d}</p>", .{self.sync.recovered.items.len});
     if (self.keychain_warning) |message| {
         try w.writeAll("<p role=alert>");
         try escaped(w, message);

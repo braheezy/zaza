@@ -301,6 +301,9 @@ pub fn advanceRewind(self: *Session, now_ns: i96) bool {
 /// Only the desktop gameplay loops call this. Replay and headless sessions
 /// never read credentials or start network requests.
 pub fn pollAchievements(self: *Session, io: std.Io) void {
+    if (self.achievements) |client| {
+        if (self.data_root) |root| client.sync.enable(root, Keychain.system);
+    }
     self.pollClient(io);
     self.syncAccount(io, Keychain.system);
 }
@@ -1077,4 +1080,100 @@ test "RetroAchievements desktop session handles an unavailable keychain without 
     game.finishKeychain(io, false);
     try std.testing.expect(game.needsLogin());
     try std.testing.expect(!client.ready);
+}
+
+test "RetroAchievements persists an interrupted award and syncs only for its account" {
+    const Vault = struct {
+        var bytes: [4096]u8 = undefined;
+        var len: usize = 0;
+        var entry: [96]u8 = undefined;
+        var key_len: usize = 0;
+
+        fn perform(job: *Keychain) !void {
+            try std.testing.expectStringStartsWith(job.entry, "PendingAwards-");
+            const matches = std.mem.eql(u8, entry[0..key_len], job.entry);
+            switch (job.op) {
+                .read => if (matches and len > 0) try job.copy(bytes[0..len]),
+                .save => {
+                    key_len = job.entry.len;
+                    @memcpy(entry[0..key_len], job.entry);
+                    len = job.data.?.len;
+                    @memcpy(bytes[0..len], job.data.?);
+                },
+                .remove => if (matches) {
+                    len = 0;
+                },
+            }
+        }
+    };
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    {
+        const game = try testSession(a, root);
+        defer game.deinit(io);
+        const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "OldToken" });
+        client.sync.enable(root, Vault.perform);
+        game.attachAccount(client);
+        try client.mock("r=login2",
+            \\{"Success":true,"User":"User","Token":"OldToken","Score":0,"Messages":0}
+        );
+        try client.mock("r=achievementsets", test_definitions);
+        try client.mock("r=startsession",
+            \\{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}
+        );
+        try game.runFrame(0, false);
+        const bus = &game.machine.machine.bus;
+        bus.iwram[1] = 3;
+        bus.ewram[2] = 7;
+        bus.save.storage[3] = 4;
+        try game.runFrame(0, false);
+        try std.testing.expect(client.sound_pending);
+        // Quit with no HTTP confirmation.
+    }
+    try std.testing.expect(Vault.len > 0);
+    try std.testing.expect(std.mem.indexOf(u8, Vault.bytes[0..Vault.len], "OldToken") == null);
+    {
+        const game = try testSession(a, root);
+        defer game.deinit(io);
+        const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "Other", .token = "OtherToken" });
+        client.sync.enable(root, Vault.perform);
+        game.attachAccount(client);
+        try client.mock("r=login2",
+            \\{"Success":true,"User":"Other","Token":"OtherToken","Score":0,"Messages":0}
+        );
+        client.sync.pump(io, true);
+        try std.testing.expectEqual(0, client.sync.recovered.items.len);
+    }
+    {
+        const game = try testSession(a, root);
+        defer game.deinit(io);
+        const client = try Achievements.loginToken(game.gpa, io, game.machine, .{ .username = "User", .token = "NewToken" });
+        client.sync.enable(root, Vault.perform);
+        game.attachAccount(client);
+        try client.mock("r=login2",
+            \\{"Success":true,"User":"User","Token":"NewToken","Score":0,"Messages":0}
+        );
+        client.sync.pump(io, true);
+        try std.testing.expectEqual(1, client.sync.recovered.items.len);
+        client.sync.recovered.items[0].earned -= 60;
+        try client.recoverAward(0);
+        const post = "r=awardachievement&u=User&t=NewToken&a=5501&h=0&m=42b6279e1c014d9366795490de956bb5&o=";
+        try client.mock(post,
+            \\{"Success":false,"Error":"Server unavailable"}
+        );
+        try std.testing.expectEqual(1, client.sync.recovered.items.len);
+        try client.recoverAward(client.sync.retry_at);
+        try client.mock(post,
+            \\{"Success":false,"Error":"User already has this achievement awarded."}
+        );
+        try std.testing.expectEqual(0, client.sync.recovered.items.len);
+        try std.testing.expect(!client.sound_pending);
+        try client.mock("r=achievementsets", test_definitions);
+    }
+    try std.testing.expectEqual(0, Vault.len);
 }

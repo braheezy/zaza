@@ -1,10 +1,9 @@
-//! One RetroAchievements login per OS user. Only the username and the
-//! server-issued login token enter this module. Never use a file fallback.
+//! Login and per-account pending awards use separate OS vault entries.
 const std = @import("std");
 const Job = @This();
 const a = std.heap.page_allocator;
 const service = "com.github.braheezy.zaza.RetroAchievements";
-const account = "RetroAchievements";
+
 pub const Operation = enum { read, save, remove };
 pub const Backend = *const fn (*Job) anyerror!void;
 pub const system = switch (@import("builtin").os.tag) {
@@ -13,6 +12,7 @@ pub const system = switch (@import("builtin").os.tag) {
     else => @compileError("Unsupported desktop platform"),
 };
 
+entry: [:0]const u8 = "RetroAchievements",
 op: Operation,
 io: std.Io,
 data: ?[:0]u8 = null,
@@ -53,7 +53,8 @@ pub fn deinit(self: *Job) void {
 }
 
 pub fn copy(self: *Job, bytes: []const u8) !void {
-    if (bytes.len > 4096 or std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidLogin;
+    const limit: usize = if (std.mem.eql(u8, self.entry, "RetroAchievements")) 4096 else 256 * 1024;
+    if (bytes.len > limit or std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidLogin;
     self.data = try a.dupeZ(u8, bytes);
 }
 
@@ -91,7 +92,7 @@ const Mac = struct {
         const not_found = -25300;
         const name = CFStringCreateWithCString(null, service, 0x08000100) orelse return error.OutOfMemory;
         defer CFRelease(name);
-        const key = CFStringCreateWithCString(null, account, 0x08000100) orelse return error.OutOfMemory;
+        const key = CFStringCreateWithCString(null, job.entry.ptr, 0x08000100) orelse return error.OutOfMemory;
         defer CFRelease(key);
         // Borrow the keys and values for the duration of each Security call.
         const query = CFDictionaryCreateMutable(null, 0, null, null) orelse return error.OutOfMemory;
@@ -169,18 +170,18 @@ const Linux = struct {
         defer if (err) |failure| lib.g_error_free(failure);
         switch (job.op) {
             .read => {
-                const value = lib.secret_password_lookup_sync(schema, null, &err, @as(Str, "account"), @as(Str, account), end);
+                const value = lib.secret_password_lookup_sync(schema, null, &err, @as(Str, "account"), @as(Str, job.entry.ptr), end);
                 if (err != null) return error.KeychainReadFailed;
                 const password = value orelse return;
                 defer lib.secret_password_free(password);
                 try job.copy(std.mem.span(password));
             },
             .save => {
-                if (lib.secret_password_store_sync(schema, null, "Zaza RetroAchievements", job.data.?, null, &err, @as(Str, "account"), @as(Str, account), end) == 0)
+                if (lib.secret_password_store_sync(schema, null, "Zaza RetroAchievements", job.data.?, null, &err, @as(Str, "account"), @as(Str, job.entry.ptr), end) == 0)
                     return error.KeychainWriteFailed;
             },
             .remove => {
-                _ = lib.secret_password_clear_sync(schema, null, &err, @as(Str, "account"), @as(Str, account), end);
+                _ = lib.secret_password_clear_sync(schema, null, &err, @as(Str, "account"), @as(Str, job.entry.ptr), end);
                 if (err != null) return error.KeychainDeleteFailed;
             },
         }

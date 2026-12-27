@@ -30,8 +30,17 @@ Sign-in is optional. While signed in, Zaza sends credentials
 over HTTPS, identifies the loaded ROM by its MD5 hash and sends activity and
 unlocks through rcheevos. Patches change the hash. If the game is unrecognized,
 check that the ROM revision matches a supported version.
-Keep the game open while unlocks are pending so
-rcheevos can retry. Offline play continues if the service is unavailable.
+
+If the connection drops after tracking starts, rcheevos keeps evaluating
+achievements and retries pending unlocks. Zaza stores unconfirmed Softcore
+awards in a separate keychain entry for each account. Signing out leaves
+these awards pending. The next successful login to that account retries
+them with the original game hash and unlock time, even in another game.
+If the keychain is unavailable, keep the game open until the unlocks sync.
+
+Starting a game offline allows browsing a cached list. Tracking begins when
+Zaza reconnects and loads the achievement set. Earlier gameplay is not
+evaluated retroactively.
 
 Zaza currently supports Softcore only. Hardcore and leaderboard submissions
 are disabled pending [RetroAchievements verification](https://docs.retroachievements.org/general/hardcore-compliance-requirements).
