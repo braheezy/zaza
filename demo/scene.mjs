@@ -1,16 +1,52 @@
 import { writeFileSync } from "node:fs";
 
-function draw(t) {
-    const pixels = new Uint16Array(240*160);
-    function paint(color, x, y, width, height) {
-        const rgb = parseInt(color.slice(1),16);
-        const bgr555 = (rgb>>19) | ((rgb>>6)&992) | ((rgb<<7)&31744);
-        for (let row=Math.max(0,y); row<Math.min(160,y+height); row++) {
-            pixels.fill(bgr555, row*240+Math.max(0,x), row*240+Math.min(240,x+width));
+const frames = 512;
+const night = [0x0b102b,0x10183a,0x172047,0x1e2b55,0x283862,0x354877,0x49608a,0x647fa1,
+    0x364671,0x232f55,0x151d3b,0x090e24];
+const dusk = [0x383054,0x493862,0x674770,0x895377,0xb56679,0xdb8075,0xf49e73,0xffc580,
+    0x986080,0x604568,0x393052,0x231f39];
+const day = [0x2465ac,0x307ec1,0x4296d2,0x61acde,0x7bc6e4,0x9edeea,0xc2ebeb,0xfff3cd,
+    0x81a7bc,0x497799,0x2a506b,0x143044];
+
+const clamp = x => Math.max(0, Math.min(1,x));
+function mix(a,b,f) {
+    return [0,8,16].reduce((rgb,shift) => rgb | (Math.round(
+        ((a>>shift)&255)*(1-f) + ((b>>shift)&255)*f
+    ) << shift),0);
+}
+
+function draw(frame) {
+    const phase = frame*2*Math.PI/frames;
+    const t = phase*4;
+    // Leave a short twilight between the two crossings of the horizon.
+    const elevation = -Math.sin(phase - .49);
+    const darkness = clamp((.46-elevation)/1.05);
+    const daylight = clamp((elevation-.46)/.48);
+    const palette = dusk.map((c,i) => mix(mix(c,night[i],darkness),day[i],daylight));
+    const ink = 11, cream = 12, disc = 13, halo = 14;
+    palette[cream] = 0xfff1c9;
+    const moon = elevation < 0;
+    palette[disc] = moon ? 0xe0faff : mix(0xffefb5,0xffffed,daylight);
+    palette[halo] = moon ? 0x93c8e7 : mix(0xffca79,0xfff6ad,daylight);
+    const stars = palette.length;
+    for (const sky of palette.slice(0,8)) {
+        for (const brightness of [.38,.68,1]) {
+            palette.push(mix(sky,0xfff6df,brightness*clamp((.62-elevation)*3)));
         }
     }
-    const ink = "#231f39", cream = "#fff1c9";
-    const bands = ["#383054","#493862","#674770","#895377","#b56679","#db8075","#f49e73","#ffc580"];
+    // Two reflected palettes for ripple troughs and crests.
+    const reflection = palette.length;
+    const lake = mix(palette[2],palette[10],.55);
+    for (const strength of [.48,.8]) {
+        for (const color of palette.slice(0,reflection)) palette.push(mix(lake,color,strength));
+    }
+    const pixels = new Uint8Array(240*160);
+    function paint(color, x, y, width, height) {
+        if (x>=240 || x+width<=0) return;
+        for (let row=Math.max(0,y); row<Math.min(160,y+height); row++) {
+            pixels.fill(color, row*240+Math.max(0,x), row*240+Math.min(240,x+width));
+        }
+    }
     // Interlock adjacent inks in short horizontal stitches. Leave a few rows
     // of solid color between transitions so the sky still reads in bands.
     const stitches = [
@@ -27,13 +63,13 @@ function draw(t) {
         "#####.#######.##",
         "###########.####",
     ];
-    paint(bands[0],0,0,240,110);
-    for (let i=1; i<bands.length; i++) {
+
+    for (let i=1; i<8; i++) {
         const edge = i*13;
-        paint(bands[i],0,edge+6,240,110-edge-6);
+        paint(i,0,edge+6,240,110-edge-6);
         stitches.forEach((row,y) => {
             for (let x=0; x<240; x++) {
-                if (row[(x+i*5)%16] === "#") paint(bands[i],x,edge-6+y,1,1);
+                if (row[(x+i*5)%16] === "#") paint(i,x,edge-6+y,1,1);
             }
         });
     }
@@ -45,34 +81,55 @@ function draw(t) {
     for (let i=0; i<68; i++) {
         const x=random(240), y=random(66);
         const glow = Math.sin(t*(2+i%4)+i*2.4);
-        const light = glow > .5 ? cream : glow > -.6 ? "#e7b7b1" : "#b18eab";
-        paint(light,x,y,1,1);
+        function sparkle(x,y) {
+            if (x<0 || x>=240 || y<0) return;
+            const i = y*240+x;
+            if (pixels[i]<8) pixels[i] = stars + pixels[i]*3 + (glow>.5 ? 2 : glow>-.6 ? 1 : 0);
+        }
+        sparkle(x,y);
         if (i%9 === 0 && glow > -.6) {
-            paint(light,x-1,y,3,1);
-            paint(light,x,y-1,1,3);
-            if (glow > .72) paint(cream,x,y-2,1,5);
+            sparkle(x-1,y);
+            sparkle(x+1,y);
+            sparkle(x,y-1);
+            sparkle(x,y+1);
+            if (glow>.72) {
+                sparkle(x,y-2);
+                sparkle(x,y+2);
+            }
         }
     }
-    for (let y=-19; y<17; y++) {
-        const w=Math.round(Math.sqrt(19*19-y*y));
-        paint(cream,120-w,94+y,w*2,1);
+    const radius = moon ? 12 : 19;
+    const cy = 110+radius+4-Math.round((75+radius-18)*Math.abs(elevation));
+    for (let y=-radius-1; y<=radius+1; y++) {
+        if (cy+y>=110) continue;
+        for (const r of [radius+1,radius]) {
+            if (Math.abs(y)>r) continue;
+            const w=Math.floor(Math.sqrt(r*r-y*y));
+            paint(r===radius ? disc : halo,120-w,cy+y,2*w+1,1);
+        }
     }
-    for (const [color, base, phase] of [["#986080",86,14],["#604568",95,0],["#393052",106,8]]) {
+    for (const [color, base, phase] of [[8,86,14],[9,95,0],[10,106,8]]) {
         for (let x=0; x<240; x++) {
             const y=base+Math.round(22-Math.abs(120-x)*.33+5*Math.sin((x+phase)/9))+random(2);
             paint(color,x,y,1,110-y);
         }
     }
-    paint("#71527a",0,110,240,50);
-    for (let i=0; i<210; i++) {
-        const y=random(50);
-        // Ripple crests travel toward shore. The reflected sun follows the same phase.
-        const wave = Math.sin(2*t - y*.64);
-        const drift = Math.round((1+y/22)*wave + Math.sin(t+y*.37));
-        paint("#493862",random(240)+drift,110+y,random(21),1);
-        const glint = Math.cos(2*t-y*.64+i*.12);
-        const tint = y<12 ? cream : glint>.7 ? "#ffc580" : glint<-.65 ? "#d88281" : "#f49e73";
-        paint(tint,106+random(22)+drift,110+y,Math.max(0,random(10)+Math.round(2*glint)),1);
+    // Sample the unobscured landscape before adding the near bank and lettering.
+    // Each short facet shares a slope. Steeper slopes stretch the light path
+    // towards the viewer, while calm facets mirror the distant ridgelines.
+    for (let depth=0; depth<50; depth++) {
+        const wave = Math.sin(2*t-depth*.64);
+        for (let x=0; x<240;) {
+            const end = Math.min(240,x+4+random(13));
+            const slope = Math.sin(t+random(32))*.58 + wave*.42;
+            const dx = Math.round((2+depth*.16)*slope);
+            const sy = Math.min(109,109-Math.round(depth*(1.19+slope*.91)));
+            const tint = slope>-.15 ? 2*reflection : reflection;
+            for (; x<end; x++) {
+                const source = pixels[sy*240+Math.max(0,Math.min(239,x+dx))];
+                pixels[(110+depth)*240+x] = source===disc && slope>.28 ? disc : source+tint;
+            }
+        }
     }
     for (const side of [0,1]) {
         for (let x=0; x<110; x++) {
@@ -90,22 +147,27 @@ function draw(t) {
         }
     }
     const glyphs = {z:[127,127,7,14,28,56,112,127,127],a:[62,127,3,63,127,99,99,127,59]};
-    for (const [offset,color] of [[4,ink],[0,cream]]) {
+    for (const [offset,color] of [[3,ink],[0,cream]]) {
         [..."zaza"].forEach((letter,i) => glyphs[letter].forEach((bits,y) => {
-            for (let x=0; x<7; x++) if (bits & (64>>x)) paint(color,58+32*i+x*4,25+y*4+offset,4,4);
+            for (let x=0; x<7; x++) if (bits & (64>>x)) paint(color,74+24*i+x*3,7+y*3+offset,3,3);
         }));
     }
-    return pixels;
+    return {
+        colors: palette.map(rgb => (rgb>>19) | ((rgb>>6)&992) | ((rgb<<7)&31744)),
+        pixels: new Uint16Array(pixels.buffer),
+    };
 }
 
-// One full frame, then sparse Mode 3 writes, including the wrap to frame zero.
+// Mode 4 stores two adjacent indices per VRAM write. The first palette and
+// bitmap are followed by palette + sparse halfword changes through the wrap.
 const first = draw(0);
-const words = [...first];
+const words = [first.colors.length,frames,...first.colors,...first.pixels];
 let previous = first;
-for (let frame=1; frame<=128; frame++) {
-    const next = frame===128 ? first : draw(frame*Math.PI/64);
-    for (let i=0; i<next.length; i++) {
-        if (previous[i] !== next[i]) words.push(i,next[i]);
+for (let frame=1; frame<=frames; frame++) {
+    const next = frame===frames ? first : draw(frame);
+    words.push(...next.colors);
+    for (let i=0; i<next.pixels.length; i++) {
+        if (previous.pixels[i] !== next.pixels[i]) words.push(i,next.pixels[i]);
     }
     words.push(0xffff);
     previous = next;

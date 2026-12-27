@@ -11,9 +11,13 @@ fn vBlank(_: gba.interrupt.InterruptFlags) callconv(.c) void {
 
 export fn main() void {
     const words: [*]const u16 = @ptrCast(&data);
-    const screen: *volatile [240 * 160]u16 = @ptrFromInt(0x06000000);
-    for (0..screen.len) |i| screen[i] = words[i];
-    gba.display.ctrl.* = .initMode3(.{});
+    const palette: [*]volatile u16 = @ptrFromInt(0x05000000);
+    const colors: usize = words[0];
+    const frames = words[1];
+    for (0..colors) |i| palette[i] = words[2 + i];
+    const screen: *volatile [240 * 160 / 2]u16 = @ptrFromInt(0x06000000);
+    for (0..screen.len) |i| screen[i] = words[2 + colors + i];
+    gba.display.ctrl.* = .initMode4(.{});
     gba.interrupt.init();
     music.init(&songs.soundbank) catch unreachable;
     gba.interrupt.isr_default_redirect = vBlank;
@@ -21,12 +25,14 @@ export fn main() void {
 
     // Mix every VBlank, update only the changed pixels every fifth refresh.
     while (true) {
-        var cursor: usize = screen.len;
-        for (0..128) |_| {
+        var cursor: usize = 2 + colors + screen.len;
+        for (0..frames) |_| {
             for (0..5) |_| {
                 gba.audio.frame();
                 gba.bios.vblankIntrWait();
             }
+            for (0..colors) |i| palette[i] = words[cursor + i];
+            cursor += colors;
             while (words[cursor] != 0xffff) : (cursor += 2)
                 screen[words[cursor]] = words[cursor + 1];
             cursor += 1;

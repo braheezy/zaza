@@ -88,7 +88,8 @@ function setPaused(value) {
     }
 }
 $("#pause").onclick = () => setPaused(!paused);
-$("#mute").onclick = () => {
+const volume = $("#volume");
+function setMuted(value) {
     if (session.demo && !session.audio) {
         session.audio = new AudioContext();
         session.gain = session.audio.createGain();
@@ -96,9 +97,14 @@ $("#mute").onclick = () => {
         session.audio.resume();
         if (paused) setPaused(false);
     }
-    muted = !muted;
+    muted = value;
     $("#mute").textContent = muted ? "Unmute" : "Mute";
-    session.gain.gain.value = muted ? 0 : .6;
+    session.gain.gain.value = muted ? 0 : session.demo ? volume.valueAsNumber / 100 : .6;
+}
+volume.oninput = () => setMuted(volume.valueAsNumber === 0);
+$("#mute").onclick = () => {
+    if (session.demo && muted && !volume.valueAsNumber) volume.value = volume.defaultValue;
+    setMuted(!muted);
     canvas.focus({preventScroll:true});
 };
 
@@ -153,7 +159,7 @@ async function startDemo() {
     muted = true;
     session = { demo:true, emu, deadline:performance.now(), audioEnd:0 };
     $("#bar").hidden = false;
-    $("#mute").hidden = !window.AudioContext;
+    volume.hidden = $("#mute").hidden = !window.AudioContext;
     $("#mute").textContent = "Unmute";
     $("#soundtrack").hidden = false;
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -207,7 +213,7 @@ async function load(file, chooseGame) {
             status.textContent = "Save unavailable. Progress won’t be stored for this session.";
         }
         if (session?.demo) muted = false;
-        $("#soundtrack").hidden = true;
+        volume.hidden = $("#soundtrack").hidden = true;
         $("#mute").textContent = muted ? "Unmute" : "Mute";
         session?.audio?.close();
         session = { game, emu, audio, gain, audioEnd:0, saved, saveKey };
@@ -232,8 +238,8 @@ async function load(file, chooseGame) {
         loading = $("#open").disabled = $("#random").disabled = false;
     }
 }
-$("#open").onclick = () => $("input").click();
-$("input").onchange = event => {
+$("#open").onclick = () => $("input[type=file]").click();
+$("input[type=file]").onchange = event => {
     if (event.target.files.length) load(event.target.files[0]);
     event.target.value = "";
 };

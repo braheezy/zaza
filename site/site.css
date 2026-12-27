@@ -77,6 +77,10 @@ button:disabled { opacity: .6 }
 #open { background: var(--accent); color: var(--on_accent) }
 #open:hover { filter: brightness(1.12) }
 #bar, #credit, #status:not(:empty) { margin: .65rem 0 0; font-size: .9rem }
+#sound { display: grid; gap: .2rem }
+#sound:has(#volume:not([hidden])) { width: 5.5rem; flex: none }
+#bar:has(#volume:not([hidden])) { align-items: start }
+#volume { width: 100%; min-width: 0; margin: 0; height: 1.4rem; accent-color: var(--accent); cursor: pointer }
 #soundtrack { flex: 1; color: var(--muted); line-height: 1.35 }
 #title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 dl { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .55rem; font-size: .92rem; margin: 0 }
