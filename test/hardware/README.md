@@ -1,6 +1,6 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The pending builds are `zig-out/pending/savebus.gba` and `zig-out/pending/sweep.gba`. The sweep checks the extension of the DE01 fix across all reserved Thumb branch encodings.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `savebus.gba` and `sweep.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing capture is complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 

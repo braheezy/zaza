@@ -23,7 +23,22 @@ For each result, record the console model, exact ROM build, and observed output.
   zig objcopy -O binary -j .text /tmp/vblank-poll.o /tmp/vblank-poll.gba
   ```
 
-- [ ] **CPU bus ownership during stereo FIFO DMA.** Bad Apple refills both sound FIFOs from EWRAM on the same timer overflow. Zaza and mGBA each budget 58 clocks for the eight words, but they resume the polling loop at different times when the request arrives partway through an instruction. For a hardware probe, use a free-running timer to timestamp a fixed Thumb instruction sequence with DMA disabled, then repeat with both channels armed and vary the overflow phase. Include a multi-beat load and a register-only instruction to distinguish a stall at the next bus access from a stall at the instruction boundary. Record the timer deltas and disassembly for each phase.
+- [x] **Stereo FIFO DMA measurement (REQ-040, REQ-019).** The [phase sweep](../test/hardware/fifo.jpg) below covers the register-only and multi-word cases. Replaying the same binary on 2026-12-26 reproduced the discrepancy. Use this capture for the timing fix. No repeat console run is needed.
+
+  From the repository root, run `zig build cli` followed by `zig-out/bin/zaza-cli replay test/hardware/zig-out/fifo.gba 120 zig-out/fifo-review.bmp`. Compare the ADD and LDM columns with the capture below. The [probe](../test/hardware/fifo.s) measures elapsed CPU cycles between timer reads, so the result alone cannot isolate the FIFO request delay from DMA bus arbitration.
+
+### Stereo FIFO scheduling investigation
+
+A temporary trace of the matching ROM in Zaza recorded Timer 1 at both CPU reads, Timer 0 overflow and entry to `serviceSoundDma`. These examples use raw Timer 1 counts. For example, ADD phase 14 read 13,553, overflowed and serviced at 13,573, then read 13,633. LDM phase 24 read 17,548, overflowed and serviced at 17,578, then read 17,638.
+
+| Sequence | Baseline cycles | Last phase stalled in Zaza | Last phase stalled on GBA |
+| --- | ---: | ---: | ---: |
+| 16 ADDs | 22 | 14 | 12 |
+| Four-word EWRAM LDM | 32 | 24 | 21 |
+
+In this probe Zaza sees overflow at phase + 6 clocks. The [bus](../src/core/bus.zig) clocks the FIFOs and can immediately service both requests during peripheral advancement. During a CPU timer read, service waits until after the read. At ADD phase 15 and LDM phase 25 the overflow falls one clock before the second read and the read already wins. The measured 58-clock transfer cost agrees with hardware at early phases.
+
+A uniform two-phase shift of the current cutoff predicts 12 and 22. It misses LDM phase 22 and cannot explain the 57-clock penalty at phases 12–17. That six-phase window spans the duration of one EWRAM word access. Test whether DMA takeover at the final data beat can overlap the load's internal cycle. This is a hypothesis. Preserve FIFO sample consumption on timer overflow and check bus arbitration separately against all 54 readings before changing the shared DMA model.
 
 ## Original GBA with EZ-Flash Air, 2026-12-22
 

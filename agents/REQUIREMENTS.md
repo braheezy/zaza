@@ -246,6 +246,8 @@ The emulator shall accurately reproduce the GBA audio subsystem, including its f
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
+[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md) matches the 58-cycle stall at phase 1. Zaza still stalls ADD at phases 13–14 and LDM at 22–24 after hardware returns to baseline. LDM also takes 90 cycles instead of 89 at phases 12–17. Resolve these differences with REQ-019 using the existing capture.
+
 - [x] **REQ-041 — Audio output**
 
 The application shall provide low-latency stereo output with configurable output devices, volume, and quality-preserving sample-rate conversion.
@@ -274,9 +276,11 @@ The application shall support recording audio output in a lossless format.
 
 The emulator shall support standard commercial GBA cartridges, homebrew applications, and ROM images using supported cartridge layouts.
 
-- [ ] **REQ-046 — Save hardware**
+- [x] **REQ-046 — Save hardware**
 
 SRAM, EEPROM, and Flash save hardware shall be accurately emulated, including relevant sizes, command protocols, and timing.
+
+The [save implementation](../src/hardware/save_memory.zig) supports 32 KiB SRAM, 512 B and 8 KiB EEPROM, and 64 and 128 KiB Flash. Tests cover Flash unlock, programming and erase timing, [DMA3 transfers at both EEPROM sizes](../src/core/bus.zig) and [EEPROM busy polling](../src/core/machine.zig). All 12 [save bus read timings](./hardware-verification.md) matched the GBA. Flash erase duration is approximate. The flashcart run measured bus timing only. Revisit retail chip timing under REQ-120 if a game or trace exposes a discrepancy.
 
 - [x] **REQ-047 — Save detection**
 
@@ -442,11 +446,17 @@ The application shall support both Wayland and X11 environments.
 
 [CI](../.github/workflows/ci.yml) covers Apple Silicon and both Linux architectures. On Linux, Mach uses Vulkan with Wayland or X11. The player handles [window activation](../src/desktop/linux_activation.zig) and [file drops](../src/desktop/linux_drop.zig) on both display servers.
 
-- [ ] **REQ-075 — Native appearance**
+- [x] **REQ-075 — Native appearance**
 
 The UI shall follow modern platform conventions for typography, window behavior, controls, menus, keyboard shortcuts, and visual layout without requiring native widget frameworks.
 
+The [library](../src/library/library.css) uses system typography and adapts to narrow windows. The [macOS player](./input.md#macos-player) uses AppKit menus, standard shortcuts and file pickers. The [Linux player](./input.md#linux-player) uses GTK dialogs and an F1 quick menu. Both support [keyboard navigation in the library](./input.md#game-library).
+
 - [x] **Desktop design and logo refresh** — The [Sunset icon](../src/desktop/branding/sunset.svg), [pixel wordmark](../src/desktop/branding/wordmark.svg) and library ridgeline take their colors and shapes from the [Pages player](../site/player.mjs). The library adapts to light and dark appearances. The artwork stays outside gameplay.
+
+- [ ] **REQ-144 — Desktop accessibility**
+
+Players shall be able to browse the library, launch a game and change settings using only the keyboard. Focus shall be visible, follow a logical order and return to the invoking control when a dialog closes. Controls shall expose their names, roles and states to screen readers. Verify these workflows with VoiceOver on macOS and Orca on Linux.
 
 - [x] **REQ-076 — Custom Zig GUI**
 
@@ -620,7 +630,7 @@ The [CPU runner](../test/cputest.zig) compares instruction results with [referen
 
 Timing-sensitive behavior and emulator discrepancies shall be evaluated against real GBA hardware evidence when available.
 
-The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, and keypad interrupts. Remaining checks cover other branch offsets and flags, VCOUNT at VBlank IRQ entry, and CPU stalls during stereo FIFO DMA.
+The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, and keypad interrupts. Hardware verification continues as needed. Reuse existing captures first and batch new probes when a specific discrepancy requires a console measurement.
 
 - [ ] **REQ-121 — Cross-platform consistency**
 
