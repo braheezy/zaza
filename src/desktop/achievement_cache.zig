@@ -113,7 +113,7 @@ fn read(a: Allocator, io: std.Io, path: []const u8) ![]u8 {
     var html: std.Io.Writer.Allocating = .init(a);
     errdefer html.deinit();
     const w = &html.writer;
-    try w.writeAll("<p role=alert>Offline · Cached list · Tracking unavailable</p><h1>");
+    try w.writeAll("<p role=alert>Cached list · Tracking unavailable</p><h1>");
     try escaped(w, list.title);
     var earned: usize = 0;
     for (list.rows) |row| earned += @intFromBool(row.earned);

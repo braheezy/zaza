@@ -14,6 +14,12 @@ button:hover{background:var(--control)}
 header{padding:14px 16px 12px}
 .account,.points,.totals span,.measure,footer{font-size:12px;color:var(--muted)}
 .game,article,.totals,.measure,footer,nav{display:flex;align-items:center;gap:10px}
+.account{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.connection{margin-left:auto;display:flex;align-items:center;gap:5px}
+.connection:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.online:before{background:#35a467}
+.offline:before{background:#d79027}
+#retry{background:var(--control);color:var(--text);padding:2px 7px}
 .game{margin-top:10px}
 .game>div,.info{min-width:0;flex:1}
 h1,h2,p{margin:0}
@@ -130,6 +136,9 @@ document.addEventListener('keydown',event=>{
   if((event.metaKey||event.ctrlKey) && event.key==='f'){event.preventDefault();search.select()}
   if(event.key==='Escape' && !search.value) document.title='ra:close';
 });
+summary.onclick=e=>{
+  if(e.target.id==='retry') document.title='ra:retry';
+};
 overlay.onchange=()=>document.title=overlay.checked?'ra:on':'ra:off';
 document.querySelector('#logout').onclick=()=>document.title='ra:out';
 document.title='ra:ready';

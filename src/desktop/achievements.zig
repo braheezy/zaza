@@ -21,6 +21,7 @@ retry_seconds: u8 = 0,
 response_code: c_int = 0,
 status: []const u8 = "Signing in…",
 ready: bool = false,
+disconnected: bool = false,
 login_failed: bool = false,
 keychain_action: ?Keychain.Operation = null,
 keychain_warning: ?[]const u8 = null,
@@ -129,6 +130,10 @@ pub fn cancelRetry(self: *Client) void {
     self.retry_at = null;
     self.retry_seconds = 0;
     self.cache.clear(self.http.allocator, self.http.io);
+}
+
+pub fn retryNow(self: *Client) void {
+    self.retryDue(self.retry_at orelse return);
 }
 
 pub fn retryDue(self: *Client, now: i96) void {
@@ -411,8 +416,14 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
         },
         c.RC_CLIENT_EVENT_GAME_COMPLETED => self.setStatus("All achievements unlocked!"),
         c.RC_CLIENT_EVENT_SERVER_ERROR => self.setStatus("RetroAchievements request failed"),
-        c.RC_CLIENT_EVENT_DISCONNECTED => self.setStatus("Unlocks pending - Retrying"),
-        c.RC_CLIENT_EVENT_RECONNECTED => self.setStatus("Unlocks synced"),
+        c.RC_CLIENT_EVENT_DISCONNECTED => {
+            self.disconnected = true;
+            self.setStatus("Unlocks pending - Retrying");
+        },
+        c.RC_CLIENT_EVENT_RECONNECTED => {
+            self.disconnected = false;
+            self.setStatus("Unlocks synced");
+        },
         else => {},
     }
 }
@@ -527,7 +538,17 @@ pub fn markup(self: *Client, w: *std.Io.Writer) !void {
     try w.writeAll("<header><div class=account>");
     const user = c.rc_client_get_user_info(self.handle);
     if (user != null) try escaped(w, std.mem.span(user.*.username)) else try w.writeAll("RetroAchievements");
-    try w.writeAll(" · Softcore</div>");
+    try w.writeAll(" · Softcore");
+    if (self.retry_at != null) {
+        try w.writeAll("<span class='connection offline'>Offline <button id=retry>Retry</button></span>");
+    } else if (self.reconnecting()) {
+        try w.writeAll("<span class=connection>Reconnecting…</span>");
+    } else if (self.disconnected) {
+        try w.writeAll("<span class='connection offline'>Offline</span>");
+    } else if (user != null and !self.login_failed) {
+        try w.writeAll("<span class='connection online'>Online</span>");
+    }
+    try w.writeAll("</div>");
     if (self.keychain_warning) |message| {
         try w.writeAll("<p role=alert>");
         try escaped(w, message);

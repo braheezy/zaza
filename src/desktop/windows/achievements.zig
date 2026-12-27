@@ -91,6 +91,11 @@ pub const Panel = struct {
         const client = session.achievements orelse return self.close();
         switch (self.native.command()) {
             .close => return self.close(),
+            .retry => {
+                self.native.eval("document.title='ra:ready'");
+                client.retryNow();
+                self.next_update = 0;
+            },
             .out => {
                 self.native.eval("document.title='ra:ready'");
                 session.signOut();
@@ -129,6 +134,7 @@ const Command = enum {
     on,
     off,
     close,
+    retry,
     out,
 
     fn parse(msg: []const u8) Command {

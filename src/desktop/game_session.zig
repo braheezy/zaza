@@ -719,7 +719,13 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try std.testing.expectEqual(5, offline.retry_seconds);
     offline.retryDue(due - 1);
     try std.testing.expect(offline.keychain_action == null);
-    offline.retryDue(due);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "id=retry") != null);
+    offline.retryNow();
+    offline.retryNow();
+    html.writer.end = 0;
+    try offline.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "Reconnecting") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), "id=retry") == null);
     session.syncAccount(io, Vault.perform);
     session.finishKeychain(io, false);
     try offline.mock("r=login2&u=User&t=Token",
@@ -740,6 +746,9 @@ test "RetroAchievements desktop session submits a softcore unlock from committed
     try std.testing.expect(offline.ready);
     try std.testing.expect(!offline.reconnecting());
     try std.testing.expect(offline.cache.offline == null);
+    html.writer.end = 0;
+    try offline.markup(&html.writer);
+    try std.testing.expect(std.mem.indexOf(u8, html.written(), ">Online</span>") != null);
     try std.testing.expectEqualStrings("0/1 UNLOCKED", std.mem.sliceTo(&offline.overlay(0).?.title, 0));
     session.disconnect();
     try session.runFrame(0, false);
