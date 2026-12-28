@@ -2040,7 +2040,7 @@ fn runRomTransferSpan(
         }
         const fetch_address = pc + 8;
         const miss = if (nonsequential or fetch_address & 0x1ffff == 0) first else sequential;
-        var fetch = if (prefetch) fifo.fetch(u32, fetch_address, .sequential, miss, half) else miss;
+        var fetch = if (prefetch) fifo.fetch(u32, fetch_address, .sequential, miss, half, first) else miss;
         if (branch) {
             fetch += if (prefetch) fifo.refill(u32, next_pc, first, sequential) else first + sequential;
             const target_offset = next_pc & 0x01ff_ffff;

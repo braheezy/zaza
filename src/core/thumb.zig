@@ -598,7 +598,7 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
         const window: u2 = @truncate(pc >> 25);
         const sequential = timing.gamePakAccessCycles(u16, .sequential, bus.waitcnt, window);
         const prefetch = bus.prefetchEnabled();
-        if ((!prefetch and fifo.next_address == null) or (prefetch and fifo.progress == 0 and fifo.next_address == pc + 4 and fifo.halfword_cycles == sequential)) {
+        if ((!prefetch and fifo.next_address == null) or (prefetch and fifo.progress == 0 and !fifo.paused and !fifo.started and fifo.next_address == pc + 4 and fifo.halfword_cycles == sequential)) {
             const offset = @TypeOf(code).offset(pc);
             const internal_before = self.internal_cycles;
             const first = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, window);
@@ -621,13 +621,12 @@ pub fn runRomThumbToBackedge(self: *Cpu, bus: anytype, code: anytype, limit: usi
                 const reduced = remainder_loop.run(self, bus.rom, left, room - 1, .{
                     .first = first,
                     .sequential = sequential,
-                    .prefetch = prefetch,
+                    .prefetch = if (prefetch) &bus.cartridge_prefetch else null,
                 });
                 if (self.instruction_address != pc) {
                     const pair = code.read(u32, self.instruction_address);
                     self.pipeline = .{ @as(u16, @truncate(pair)), pair >> 16 };
                     bus.prefetch_word = (pair >> 16) * 0x0001_0001;
-                    if (prefetch) bus.cartridge_prefetch.next_address = self.instruction_address + 4;
                 }
                 break :remainder native_loop.Run{ .steps = reduced.steps, .cycles = reduced.cycles, .fetch = reduced.fetch };
             } else if (@import("jit/target.zig").supported) native: {
@@ -994,9 +993,9 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
         }
         const miss = if (nonsequential or address & 0x1_FFFF == 0) first else sequential;
         var fetch = if (!prefetch) miss else if (continues and address & 0x1_FFFF != 0)
-            fifo.consume(u16, address)
+            fifo.consume(u16, address, first)
         else
-            fifo.fetch(u16, address, .sequential, miss, sequential);
+            fifo.fetch(u16, address, .sequential, miss, sequential, first);
         if (executed.flow == .branch) {
             cursor = self.instruction_address;
             const refill = first + sequential;

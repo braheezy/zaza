@@ -118,7 +118,7 @@ pub fn advanceWarsLoop(comptime profile: Profile, cpu: *const Cpu, bus: *const B
     const queue = cpu.pipeline orelse return null;
     const fifo = bus.cartridge_prefetch;
     if (bus.waitcnt != 0x45B7 or fifo.next_address != layout.key_sampled + 4 or
-        fifo.halfword_cycles != 2 or fifo.progress != 2 or !bus.next_fetch_nonsequential or
+        fifo.halfword_cycles != 2 or fifo.progress != 2 or !fifo.started or fifo.paused or !bus.next_fetch_nonsequential or
         queue[0] != layout.literal_load or queue[1] != 0x1C10 or
         bus.prefetch_word != 0x1C10_1C10 or
         bus.next_rom_data_address != null or bus.dma_bus_word != null or

@@ -132,7 +132,7 @@ fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip
         const op = word(bytes, i);
         const addr = pc + 4 + @as(u32, @intCast(2 * i));
         const miss = if (nonseq) first else seq;
-        var fetch = if (prefetch) fifo.fetch(u16, addr, .sequential, miss, seq) else miss;
+        var fetch = if (prefetch) fifo.fetch(u16, addr, .sequential, miss, seq, first) else miss;
         i += 1;
         if (op & 0xf000 == 0xd000 and (i == bytes.len / 2 or skip)) {
             const target = if (i == bytes.len / 2) pc else blk: {

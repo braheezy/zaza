@@ -1,6 +1,7 @@
 //! Retire complete iterations of the Thumb unsigned remainder loop.
 const std = @import("std");
 const Cpu = @import("cpu.zig");
+const timing = @import("timing.zig");
 
 pub const back_edge = 0xe7d9;
 pub const cartridge_candidate = 3;
@@ -28,12 +29,30 @@ pub inline fn starts(rom: []const u8, pc: u32) bool {
         std.mem.readInt(u64, code[0..8], .little);
 }
 
+// Charge the actual branch refills. A short forward branch can retain the
+// in-flight prefetch even after the ROR clock has been consumed.
+fn prefetchIteration(fifo: *timing.CartridgePrefetch, pc: u32, taken: u64, first: u8, sequential: u8) u64 {
+    var fetch: u64 = 0;
+    var index: usize = 0;
+    while (index < words.len) {
+        const address = pc + @as(u32, @intCast(index * 2));
+        fetch += fifo.consume(u16, address + 4, first);
+        if (words[index] == 0x41e3) fifo.advance(1);
+        if (taken & (@as(u64, 1) << @as(u6, @intCast(index))) != 0) {
+            index = if (words[index] == back_edge) 0 else index + 2 + (words[index] & 0xff);
+            fetch += fifo.refill(u16, pc + @as(u32, @intCast(index * 2)), first, sequential);
+            if (index == 0) break;
+        } else index += 1;
+    }
+    return fetch;
+}
+
 pub noinline fn run(
     cpu: *Cpu,
     rom: []const u8,
     limit: usize,
     budget: u64,
-    waits: struct { first: u8, sequential: u8, prefetch: bool },
+    waits: struct { first: u8, sequential: u8, prefetch: ?*timing.CartridgePrefetch },
 ) struct { steps: usize = 0, cycles: u64 = 0, fetch: u64 = 0 } {
     const pc = cpu.instruction_address;
     const offset = pc & 0x01ff_ffff;
@@ -53,19 +72,22 @@ pub noinline fn run(
         var iteration_steps: usize = 3;
         // The final branch either returns to the loop or jumps to the correction.
         var branches: u64 = 1;
+        var taken: u64 = 0;
         var internal: u64 = 0;
         if (remainder < divisor) {
             branches += 1;
+            taken |= 1 << 2;
         } else {
             remainder -= divisor;
             iteration_steps += 1;
         }
 
-        inline for ([_]u5{ 1, 2, 3 }) |shift| {
+        inline for ([_]u5{ 1, 2, 3 }, [_]u6{ 6, 15, 24 }) |shift, branch_index| {
             scratch = divisor >> shift;
             iteration_steps += 3;
             if (remainder < scratch) {
                 branches += 1;
+                taken |= @as(u64, 1) << branch_index;
             } else {
                 remainder -= scratch;
                 scratch = shift;
@@ -78,16 +100,17 @@ pub noinline fn run(
         const next_mask = if (remainder == 0) mask else mask >> 4;
         const again = remainder != 0 and next_mask != 0;
         const next_divisor = if (again) divisor >> 4 else divisor;
+        taken |= if (remainder == 0) @as(u64, 1) << 33 else if (again) @as(u64, 1) << 37 else @as(u64, 1) << 35;
         iteration_steps += 3 + 2 * @as(usize, @intFromBool(remainder != 0)) +
             2 * @as(usize, @intFromBool(again));
-        // ROR gives the FIFO a clock or forces a nonsequential fetch when prefetch is off.
-        const opcode_fetch = if (waits.prefetch)
-            iteration_steps * @as(u64, waits.sequential) - internal
+        var fifo = if (waits.prefetch) |active| active.* else timing.CartridgePrefetch{};
+        const iteration_fetch = if (waits.prefetch != null)
+            prefetchIteration(&fifo, pc, taken, waits.first, waits.sequential)
         else
-            (iteration_steps - internal) * @as(u64, waits.sequential) + internal * waits.first;
-        const iteration_fetch = opcode_fetch + branches * (@as(u64, waits.first) + waits.sequential);
+            (iteration_steps - internal) * @as(u64, waits.sequential) + internal * waits.first + branches * (@as(u64, waits.first) + waits.sequential);
         const iteration_cycles = iteration_fetch + internal;
         if (iteration_steps > limit - steps or iteration_cycles > budget - cycles) break;
+        if (waits.prefetch) |active| active.* = fifo;
 
         cpu.registers[0..5].* = .{ remainder, next_divisor, correction, next_mask, scratch };
         cpu.writeGeneralRegister(12, mask);

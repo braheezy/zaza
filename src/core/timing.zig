@@ -50,21 +50,37 @@ pub fn gamePakAccessCycles(comptime T: type, access: Access, waitcnt: u16, windo
     return cycles[window][@intFromEnum(access)][settings];
 }
 
-// ROM is immutable, so the FIFO only needs its address and the number of
-// sequential bus cycles already spent fetching up to eight halfwords.
+// ROM is immutable, so the FIFO tracks its head and progress in halfword
+// access clocks. It pauses at capacity and cannot fetch past a cartridge page.
 pub const CartridgePrefetch = struct {
     next_address: ?u32 = null,
     halfword_cycles: u8 = 0,
     progress: u8 = 0,
+    paused: bool = false,
+    started: bool = false,
 
     pub fn advance(self: *CartridgePrefetch, cycles: u64) void {
-        const capacity = self.halfword_cycles * 8;
-        self.progress += @intCast(@min(cycles, capacity - self.progress));
+        const address = self.next_address orelse return;
+        if (cycles == 0 or self.paused) return;
+        self.started = true;
+        const page_offset = address & 0x1_FFFF;
+        const halfwords = if (page_offset == 0) 0 else @min(8, (0x20000 - page_offset) / 2);
+        const capacity = self.halfword_cycles * @as(u8, @intCast(halfwords));
+        const room = capacity -| self.progress;
+        if (halfwords < 8 and cycles >= room) {
+            // Attempts at the boundary keep cycling without adding a halfword.
+            // A subsequent bus takeover can still wait out their final clock.
+            const phase = self.progress -| capacity;
+            self.progress = capacity + @as(u8, @intCast(((cycles - room) % self.halfword_cycles + phase) % self.halfword_cycles));
+        } else {
+            self.progress += @intCast(@min(cycles, room));
+            self.paused = self.progress >= capacity;
+        }
     }
 
     // A cartridge transfer in its final clock completes before the bus changes owner.
     pub fn stop(self: *CartridgePrefetch) u8 {
-        const finishing = self.next_address != null and
+        const finishing = self.next_address != null and !self.paused and
             self.progress % self.halfword_cycles == self.halfword_cycles - 1;
         self.* = .{};
         return @intFromBool(finishing);
@@ -74,12 +90,25 @@ pub const CartridgePrefetch = struct {
         return access == .sequential and self.next_address == address and address & 0x1_FFFF != 0;
     }
 
-    pub fn consume(self: *CartridgePrefetch, comptime T: type, address: u32) u8 {
+    pub fn consume(self: *CartridgePrefetch, comptime T: type, address: u32, first: u8) u8 {
         const needed = self.halfword_cycles * (@sizeOf(T) / 2);
         self.next_address = address + @sizeOf(T);
+        if (self.paused) {
+            // The full FIFO drains on CPU requests.
+            // Even when empty, it waits for the next fetch to restart.
+            if (self.progress >= needed) {
+                self.progress -= needed;
+                return 1;
+            }
+            const clocks = first - self.progress;
+            self.progress = 0;
+            self.paused = false;
+            self.started = false;
+            return clocks;
+        }
         if (self.progress >= needed) {
-            // Consuming a buffered fetch leaves room for one cycle of prefetch.
-            self.progress = self.progress - needed + 1;
+            self.progress -= needed;
+            self.advance(1);
             return 1;
         }
         const remaining = needed - self.progress;
@@ -87,12 +116,13 @@ pub const CartridgePrefetch = struct {
         return remaining;
     }
 
-    pub fn fetch(self: *CartridgePrefetch, comptime T: type, address: u32, access: Access, miss_cycles: u8, sequential_halfword_cycles: u8) u8 {
-        if (self.continues(address, access)) return self.consume(T, address);
-        // A branch to the active prefetch head can keep a completed or
-        // in-flight access. With no progress the branch starts a new sequence.
+    pub fn fetch(self: *CartridgePrefetch, comptime T: type, address: u32, access: Access, miss_cycles: u8, sequential_halfword_cycles: u8, first: u8) u8 {
+        if (self.continues(address, access)) return self.consume(T, address, first);
+        // When a branch reaches the head, retain a started stream even if
+        // the last opcode consumed all in-flight clocks. A new or drained
+        // paused stream requires a nonsequential request.
         if (self.next_address == address and address & 0x1_FFFF != 0 and
-            self.progress != 0) return self.consume(T, address);
+            (self.progress != 0 or (self.started and !self.paused))) return self.consume(T, address, first);
         const cycles = miss_cycles + self.stop();
         self.next_address = address + @sizeOf(T);
         self.halfword_cycles = sequential_halfword_cycles;
@@ -102,8 +132,8 @@ pub const CartridgePrefetch = struct {
     /// Refill both pipeline entries, allowing each opcode to consume the FIFO.
     pub fn refill(self: *CartridgePrefetch, comptime T: type, address: u32, first: u8, sequential: u8) u8 {
         const halfword = sequential / (@sizeOf(T) / 2);
-        const head = self.fetch(T, address, .nonsequential, first, halfword);
-        return head + self.fetch(T, address + @sizeOf(T), .sequential, sequential, halfword);
+        const head = self.fetch(T, address, .nonsequential, first, halfword, first);
+        return head + self.fetch(T, address + @sizeOf(T), .sequential, sequential, halfword, first);
     }
 };
 
@@ -126,7 +156,7 @@ pub fn armCartridgeBackedgeFetchCycles(
     var cycles: u64 = 0;
     for (stalls, 0..) |stall, i| {
         const fetch = pc + @as(u32, @intCast((i + 2) * width));
-        cycles += if (prefetch) fifo.fetch(u32, fetch, .sequential, miss, halfword) else miss;
+        cycles += if (prefetch) fifo.fetch(u32, fetch, .sequential, miss, halfword, first) else miss;
         fifo.advance(stall);
         miss = if (stall == 0) sequential else first;
     }
@@ -177,12 +207,50 @@ test "WAITCNT independently selects first and subsequent wait states" {
 test "Game Pak prefetch caps at eight halfwords and discards a redirected stream" {
     var fifo: CartridgePrefetch = .{};
     const base: u32 = 0x0800_0100;
-    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3));
+    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8));
     fifo.advance(100);
     try std.testing.expectEqual(@as(u8, 24), fifo.progress);
-    try std.testing.expectEqual(@as(u8, 1), fifo.fetch(u32, base + 4, .sequential, 8, 3));
-    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3));
+    try std.testing.expectEqual(@as(u8, 1), fifo.fetch(u32, base + 4, .sequential, 8, 3, 8));
+    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8));
     fifo.advance(2);
     try std.testing.expectEqual(@as(u8, 1), fifo.stop());
     try std.testing.expectEqual(@as(u8, 0), fifo.stop());
+}
+
+// A CPU can continue working in RAM while a filled FIFO remains stopped.
+test "a filled prefetch buffer drains before restarting on demand" {
+    const base: u32 = 0x0800_0100;
+    var fifo: CartridgePrefetch = .{};
+    try std.testing.expectEqual(@as(u8, 4), fifo.fetch(u16, base, .nonsequential, 4, 2, 4));
+    fifo.advance(16);
+    try std.testing.expect(fifo.paused);
+    for (0..8) |index| {
+        const address = base + 2 + 2 * @as(u32, @intCast(index));
+        try std.testing.expectEqual(@as(u8, 1), fifo.consume(u16, address, 4));
+        fifo.advance(15);
+        try std.testing.expect(fifo.paused);
+    }
+    try std.testing.expectEqual(@as(u8, 0), fifo.progress);
+    try std.testing.expectEqual(@as(u8, 4), fifo.consume(u16, base + 18, 4));
+    try std.testing.expect(!fifo.paused);
+    try std.testing.expect(!fifo.started);
+    try std.testing.expectEqual(@as(u8, 2), fifo.consume(u16, base + 20, 4));
+}
+
+test "prefetch cannot fill past the cartridge page boundary" {
+    const base: u32 = 0x0801_FFF8;
+    var fifo: CartridgePrefetch = .{};
+    _ = fifo.fetch(u16, base, .nonsequential, 4, 2, 4);
+    fifo.advance(16);
+    try std.testing.expectEqual(@as(u8, 6), fifo.progress);
+    try std.testing.expect(!fifo.paused);
+    for (0..3) |index| {
+        const address = base + 2 + 2 * @as(u32, @intCast(index));
+        try std.testing.expectEqual(@as(u8, 1), fifo.consume(u16, address, 4));
+        fifo.advance(15);
+    }
+    try std.testing.expectEqual(@as(u8, 0), fifo.progress);
+    fifo.advance(1);
+    try std.testing.expectEqual(@as(u8, 5), fifo.fetch(u16, 0x0802_0000, .sequential, 4, 2, 4));
+    try std.testing.expect(!fifo.paused);
 }

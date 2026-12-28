@@ -1108,7 +1108,7 @@ pub fn romFetchSpan(self: *const Bus, code: CodeMapping(.rom), comptime T: type,
     const within_page = first & 0x1_FFFF;
     if (offset >= code.bytes.len or within_page == 0) return .{};
     if (self.prefetchEnabled()) {
-        if (!self.cartridge_prefetch.continues(first, .sequential) or self.cartridge_prefetch.progress != 0) return .{};
+        if (!self.cartridge_prefetch.continues(first, .sequential) or self.cartridge_prefetch.progress != 0 or self.cartridge_prefetch.paused) return .{};
     } else if (self.next_fetch_nonsequential) return .{};
     const size = @min(0x20000 - within_page, code.bytes.len - offset);
     return .{ .bytes = code.bytes[offset..][0..size], .cycles_per_fetch = timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window) };
@@ -1216,7 +1216,9 @@ pub inline fn fetch16(self: *Bus, address: u32, access: timing.Access) u16 {
         const offset = address & 0x01FF_FFFF;
         if (offset + 2 <= self.rom.len) {
             const value = std.mem.readInt(u16, self.rom[offset..][0..2], .little);
-            const cycles = self.cartridge_prefetch.consume(u16, address);
+            const window: u2 = @truncate(address >> 25);
+            const first = timing.gamePakAccessCycles(u16, .nonsequential, self.waitcnt, window);
+            const cycles = self.cartridge_prefetch.consume(u16, address, first);
             return self.finishRomFetch(u16, value, cycles);
         }
     }
@@ -1290,7 +1292,8 @@ fn romFetchCycles(self: *Bus, comptime T: type, address: u32, access: timing.Acc
     var cycles = timing.gamePakAccessCycles(T, effective_access, self.waitcnt, window);
     if (self.prefetchEnabled()) {
         const sequential = timing.gamePakAccessCycles(u16, .sequential, self.waitcnt, window);
-        cycles = self.cartridge_prefetch.fetch(T, address, access, cycles, sequential);
+        const first = timing.gamePakAccessCycles(T, .nonsequential, self.waitcnt, window);
+        cycles = self.cartridge_prefetch.fetch(T, address, access, cycles, sequential, first);
     }
     return cycles;
 }

@@ -177,28 +177,30 @@ The original DMA mode 3 and both FIFO probe images remain pixel-identical, as do
 
 The [Alyosha prefetcher ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/prefetcher) measure timer values after nearby branches, register loads, full-buffer sequences and cartridge page boundaries. All 18 ROMs and their available assembly sources are staged in `zig-out/hw-community/prefetch-ppu/prefetcher/`. Eight original ROMs passed on the preceding core. Ten failed. The comparison harness observes each guest CMP operand before suppressing the diagnostic's failure branch, so it can report all 77 comparison outcomes across the 13 short branch, full-buffer and DMA ROMs. The longer boundary probes are checked by their original result screens.
 
-A nearby branch can keep a completed or partially fetched opcode when its target equals the active prefetch head. A branch with zero progress still starts a new nonsequential transfer. The previous core always discarded prefetch on a branch, including branches to the head. Both the timed and optimized paths now share a two-opcode refill that consumes the FIFO separately for each instruction. Cartridge fetches across a 128 KiB boundary continue to force a nonsequential access.
+A nearby branch can keep a completed or partially fetched opcode when its target equals the active prefetch head. The initial active-head fix starts a new nonsequential transfer when progress is zero. The previous core always discarded prefetch on a branch, including branches to the head. Both the timed and optimized paths now share a two-opcode refill that consumes the FIFO separately for each instruction. Cartridge fetches across a 128 KiB boundary continue to force a nonsequential access.
 
-| Probe | Before | Active-head refill | Experiment with full-buffer pause |
-| --- | ---: | ---: | ---: |
-| Branch Thumb | 6/9 | 9/9 | 9/9 |
-| Branch Thumb 2 | 9/21 | 21/21 | 21/21 |
-| Branch Thumb 3 | 8/11 | 9/11 | 9/11 |
-| Branch Thumb 4 | 0/7 | 0/7 | 1/7 |
-| Branch Thumb 5 | 0/3 | 3/3 | 3/3 |
-| Branch Thumb 6 | 1/1 | 1/1 | 1/1 |
-| Branch Thumb/ARM | 0/2 | 2/2 | 2/2 |
-| Branch Thumb/ARM 3 | 0/2 | 0/2 | 0/2 |
-| Branch Thumb/ARM 4 | 1/1 | 1/1 | 1/1 |
-| DMA | 2/2 | 2/2 | 2/2 |
-| Full ARM | 5/10 | 6/10 | 9/10 |
-| Full ARM 2 | 0/1 | 0/1 | 0/1 |
-| Full Thumb | 6/7 | 7/7 | 7/7 |
-| Total | 38/77 | 61/77 | 65/77 |
+| Probe | Before | Active-head refill | Initial pause experiment | Demand restart |
+| --- | ---: | ---: | ---: | ---: |
+| Branch Thumb | 6/9 | 9/9 | 9/9 | 9/9 |
+| Branch Thumb 2 | 9/21 | 21/21 | 21/21 | 21/21 |
+| Branch Thumb 3 | 8/11 | 9/11 | 9/11 | 11/11 |
+| Branch Thumb 4 | 0/7 | 0/7 | 1/7 | 7/7 |
+| Branch Thumb 5 | 0/3 | 3/3 | 3/3 | 3/3 |
+| Branch Thumb 6 | 1/1 | 1/1 | 1/1 | 1/1 |
+| Branch Thumb/ARM | 0/2 | 2/2 | 2/2 | 2/2 |
+| Branch Thumb/ARM 3 | 0/2 | 0/2 | 0/2 | 1/2 |
+| Branch Thumb/ARM 4 | 1/1 | 1/1 | 1/1 | 1/1 |
+| DMA | 2/2 | 2/2 | 2/2 | 2/2 |
+| Full ARM | 5/10 | 6/10 | 9/10 | 10/10 |
+| Full ARM 2 | 0/1 | 0/1 | 0/1 | 1/1 |
+| Full Thumb | 6/7 | 7/7 | 7/7 | 7/7 |
+| Total | 38/77 | 61/77 | 65/77 | 76/77 |
 
 The original ROMs report 13/18 passes with the active-head refill fix, including all five boundary ROMs and the DMA/prefetch ROM. Cold boot reproduces all 18 result screens. The test author's [prefetch notes](https://github.com/alyosha-tas/gba-tests/blob/master/prefetcher/readme.txt) describe a full buffer pausing until empty, followed by a nonsequential restart. A temporary implementation with this behavior improves four additional timer comparisons, including the last Thumb branch 4 case (60 before, 65 expected, 65 in the full-buffer trial). Full ARM 2 still measures 105 clocks against 110. The experimental model needs more work to account for ROM data accesses, the empty-buffer restart and the exact 128 KiB boundary behavior. Its patch and comparison logs are stored alongside the diagnostics. The retained branch fix does not require any new portable-state fields. The full unit suite passes 561 tests with two skipped, followed by five linked-block checks. All 27 earlier probe screens, including the staged IRQ/DMA probe, are pixel-identical. The mGBA suite retains 6,990/6,998 passes. GBI conversion, session replay and link checkpoint tests pass. The 40,800-frame hardware-verified SMA4 replay retains its expected digest. Isolated ReleaseFast runs on the same host measure 2,134 FPS before and 2,086 FPS after.
 
-The six [Alyosha bus ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/Bus) produce three passes and three failures. The failing tests are DMA_IWRAM_Bus, DMA_OAM_Bus and LDRSH_misaligned. They measure the data driven by different CPU access widths and memory regions before DMA samples unused I/O. Their expected high bytes are AE, 07 and 24 respectively. The CPU fetch latch alone cannot represent every case. Use the existing ROMs and their [bus notes](https://github.com/alyosha-tas/gba-tests/blob/master/Bus/ReadMe.txt) to distinguish the remaining data bus behavior before considering a console test.
+The subsequent model keeps a full FIFO paused as the CPU consumes its contents. A drained FIFO resumes on the next CPU fetch, using nonsequential timing. The active-stream flag distinguishes a newly initialized stream from a stream whose buffered clocks have just been consumed. Both flags survive portable state restoration (v20). The timer sweep matches 76/77 readings, including all full-buffer checks. Branch Thumb/ARM 3 has one outstanding ARM-to-Thumb transition at 102 clocks against 106 expected. At the cartridge page boundary the FIFO cannot queue more halfwords, but the timing phase continues. The original boundary probes distinguish successive phases by one clock, so abandoning a pending boundary transfer still charges its final clock when applicable. The boundary trace verifies the five expected values (0x29, 0x52, 0x52, 0x54, 0x54). The optimized remainder loop now charges its path-specific branch refills and the Advance Wars polling shortcut checks the full FIFO state. The original ROMs pass 17/18, with identical cold-boot and direct-start screens for all 18. The full unit suite passes 564 tests with two skipped and the linked-block suite passes five checks. All 27 earlier probe screens are pixel-identical. The mGBA suite retains 6,990/6,998, and GBI conversion, session replay and link checkpoint checks pass. The 40,800-frame hardware-verified SMA4 replay reaches the expected digest. Consecutive isolated ReleaseFast runs measure 2,855 FPS with the preceding active-head fix and 2,697 FPS with demand restart (5.5% lower).
+
+The six [Alyosha bus ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/Bus) produce three passes and three failures. The failing tests are DMA_IWRAM_Bus, DMA_OAM_Bus and LDRSH_misaligned. They measure the data driven by different CPU access widths and memory regions before DMA samples unused I/O. Their expected high bytes are AE, 07 and 24 respectively. Timed traces identify the DMA grant during the internal cycle of the preceding CPU load. In each case Zaza supplies the duplicated Thumb opcode 0x1C001C00. The IWRAM load needs a persistent upper halfword from a prior 32-bit DMA write, the OAM load observes the aligned 32-bit word, and the odd-address LDRSH observes the aligned ROM halfword before CPU sign extension. The CPU fetch latch alone cannot represent these cases. An isolated timed-path prototype yields 0x51AE0605, 0x08070605 and 0xFF24FF24 in DMA destination memory, satisfying all three guest comparisons. Its patch and traces are staged in `zig-out/hw-community/prefetch-ppu/` as `open-bus-experiment.diff` and `open-bus-experiment.log`. The prototype is investigational. The retained implementation needs to carry the CPU data bus and IWRAM lane latch through optimized RAM access, instruction fetch, DMA spans and portable state, then verify all six ROMs. The existing ROMs and their [bus notes](https://github.com/alyosha-tas/gba-tests/blob/master/Bus/ReadMe.txt) provide the measurements for that work.
 
 ### PPU memory contention and display-control latching
 
@@ -354,7 +356,7 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 | Question | Evidence and next action |
 | --- | --- |
 | IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | `irqdma.gba` is staged and distinguishes two timing models across 44 result cells. Hold it for the consolidated console batch. |
-| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The active-head refill fix passes 13/18 prefetch ROMs. Five prefetch and three bus ROMs remain, with hardware-derived operand values available. Continue the full-buffer and distinct bus-latch investigations before considering a console probe. |
+| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The demand-restart model matches 76/77 prefetch timer readings and the five boundary measurements. One mixed-width branch and three bus ROMs remain, with hardware-derived operand values available. Continue the distinct bus-latch investigation before considering a console probe. |
 | HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The existing VBlank polling capture and community status tests constrain event ordering. Investigate BIOS-independent CPU resume and HALT wake timing before adding another console measurement. |
 | PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. Seek exact hardware stall patterns and prepare a compact probe if needed for the consolidated batch. |
 | Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. Investigate preceding trial state and timing. Reuse both captures. |

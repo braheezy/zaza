@@ -78,7 +78,7 @@ pub noinline fn repeat(
         for (0..count) |index| {
             const miss = if (index == 1) first else sequential;
             const fetch_address = pc + 8 + @as(u32, @intCast(index * 4));
-            fetch += fifo.fetch(u32, fetch_address, .sequential, miss, sequential / 2);
+            fetch += fifo.fetch(u32, fetch_address, .sequential, miss, sequential / 2, first);
             if (index == 0) fifo.advance(data_cycles + 1);
         }
         fetch += fifo.refill(u32, pc, first, sequential);

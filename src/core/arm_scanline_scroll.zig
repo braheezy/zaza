@@ -60,7 +60,7 @@ pub noinline fn run(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instruc
         for (internal_and_data, 0..) |cycles, index| {
             const miss = if (nonsequential) first else sequential;
             const address = pc + 8 + @as(u32, @intCast(index * 4));
-            fetch += fifo.fetch(u32, address, .sequential, miss, sequential / 2);
+            fetch += fifo.fetch(u32, address, .sequential, miss, sequential / 2, first);
             if (index == 1) literal_cycles += fifo.stop();
             fifo.advance(cycles);
             nonsequential = cycles != 0 or index == 1;

@@ -61,7 +61,7 @@ pub noinline fn repeatCartridge(
         fetch = 0;
         for (data) |cycles| {
             const miss = if (nonsequential) clock.first else clock.sequential;
-            fetch += fifo.fetch(u16, address, .sequential, miss, clock.sequential);
+            fetch += fifo.fetch(u16, address, .sequential, miss, clock.sequential, clock.first);
             fifo.advance(cycles);
             nonsequential = cycles != 0;
             address += 2;

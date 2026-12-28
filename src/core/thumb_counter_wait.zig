@@ -52,7 +52,7 @@ pub noinline fn repeatCartridge(cpu: *Cpu, bus: anytype, pc: u32, limit: usize, 
         fetch = 0;
         const costs = [steps]u8{ counter_bus + 1, 0, counter_bus, flag_bus + 1, 0, 0, 0, 0 };
         for (costs, 0..) |cost, index| {
-            fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)));
+            fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)), first);
             fifo.advance(cost);
         }
         fetch += fifo.refill(u16, pc, first, sequential);

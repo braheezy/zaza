@@ -4563,7 +4563,7 @@ test "AW2 poll periods match timed Thumb steps up to an instruction or display b
     initial.bus.pressed_buttons = 1;
     initial.bus.waitcnt = 0x45B7;
     initial.bus.prefetch_word = 0x1C10_1C10;
-    initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2 };
+    initial.bus.cartridge_prefetch = .{ .next_address = 0x0803_6E22, .halfword_cycles = 2, .progress = 2, .started = true };
 
     // Enter through the keypad load. The normal Thumb runner must expose the
     // profile entry even when the load can complete inside a device interval.
@@ -4709,6 +4709,7 @@ fn checkAdvanceWarsPoll(callback: u32) !void {
         .next_address = 0x0803_8802,
         .halfword_cycles = 2,
         .progress = 2,
+        .started = true,
     };
 
     var reference = initial;

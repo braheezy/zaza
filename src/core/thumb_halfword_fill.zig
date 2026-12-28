@@ -67,9 +67,9 @@ pub noinline fn repeatCartridge(
     var fetch: u64 = 2 * @as(u64, first) + words.len * @as(u64, sequential);
     if (bus.prefetchEnabled()) {
         var fifo = bus.cartridge_prefetch;
-        fetch = fifo.consume(u16, pc + 4);
+        fetch = fifo.consume(u16, pc + 4, first);
         fifo.advance(store);
-        for (1..words.len) |index| fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)));
+        for (1..words.len) |index| fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)), first);
         fetch += fifo.refill(u16, pc, first, sequential);
         std.debug.assert(std.meta.eql(fifo, bus.cartridge_prefetch));
     }

@@ -107,7 +107,7 @@ pub noinline fn repeatCartridge(
         for (0..steps) |index| {
             const miss = if (index == load_index + 1) first else sequential;
             const address = pc + 8 + @as(u32, @intCast(4 * index));
-            fetches += fifo.fetch(u32, address, .sequential, miss, sequential / 2);
+            fetches += fifo.fetch(u32, address, .sequential, miss, sequential / 2, first);
             if (index == load_index) fifo.advance(data_and_internal);
         }
         fetches += fifo.refill(u32, pc, first, sequential);

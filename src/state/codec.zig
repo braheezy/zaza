@@ -82,7 +82,8 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
     }
     const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
-    const version: u8 = if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const prefetch_flags = prefetchFlags(bus);
+    const version: u8 = if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -122,6 +123,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     if (version >= 17) try writer.writeByte(bus.irq_assert_delay);
     if (version >= 18) try writer.writeByte(bus.display_dma_requests);
     if (version >= 19) try writer.writeByte(bus.irq_release_mask);
+    if (version >= 20) try writer.writeByte(prefetch_flags);
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -145,7 +147,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 19) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 20) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -267,8 +269,21 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     }
     if (version >= 19) {
         const mask = try reader.takeByte();
-        if (mask == 0 or mask > 7) return error.InvalidState;
+        if (mask > 7 or (version == 19 and mask == 0)) return error.InvalidState;
         bus.irq_release_mask = @intCast(mask);
+    }
+    const prefetch = &bus.cartridge_prefetch;
+    if (version >= 20) {
+        const flags = try reader.takeByte();
+        if (flags == 0 or flags > 3 or prefetch.next_address == null or prefetch.halfword_cycles == 0) return error.InvalidState;
+        prefetch.paused = flags & 1 != 0;
+        prefetch.started = flags & 2 != 0;
+        if (prefetch.paused and prefetch.progress % prefetch.halfword_cycles != 0) return error.InvalidState;
+    } else if (prefetch.next_address != null and prefetch.halfword_cycles != 0) {
+        // Older versions record occupancy but cannot distinguish an empty
+        // paused FIFO from an empty active one.
+        prefetch.paused = prefetch.progress == @as(u16, prefetch.halfword_cycles) * 8;
+        prefetch.started = prefetch.progress != 0;
     }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
@@ -296,6 +311,7 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
         try writer.writeByte(bus.display_dma_requests);
         try writer.writeByte(bus.irq_assert_delay);
         try writer.writeByte(bus.irq_release_mask);
+        try writer.writeByte(prefetchFlags(bus));
         try transfer(writer, &bus.display_registers.affine_bias);
         inline for (.{ "rtc", "solar", "tilt", "rumble", "gyro", "e_reader" }) |name| {
             try transfer(writer, &@field(bus, name));
@@ -304,6 +320,11 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
     return digest;
+}
+
+fn prefetchFlags(bus: *const Bus) u8 {
+    const prefetch = &bus.cartridge_prefetch;
+    return @as(u8, @intFromBool(prefetch.paused)) | @as(u8, @intFromBool(prefetch.started)) << 1;
 }
 
 fn transferMachine(stream: anytype, machine: *Machine) !void {
@@ -352,6 +373,11 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_release_mask")) {
                 // Version 19 appends the remaining CPU IRQ line pulse.
                 if (reading) value.irq_release_mask = 0;
+            } else if (comptime T == @FieldType(Bus, "cartridge_prefetch") and
+                (std.mem.eql(u8, f.name, "paused") or std.mem.eql(u8, f.name, "started")))
+            {
+                // Version 20 appends both prefetch flags.
+                if (reading) @field(value.*, f.name) = false;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "video_dma_armed")) {
                 // Version 16 implies an armed capture. Version 17 uses the wiring bit.
                 if (reading) value.video_dma_armed = false;
@@ -539,6 +565,39 @@ test "in-flight IRQ deassertion survives portable states including a pending dis
         try std.testing.expect(bus.irqLine());
         bus.advanceWithinDisplayInterval(2);
         try std.testing.expect(!bus.irqLine());
+    }
+}
+
+test "prefetch pause and active stream survive portable states" {
+    const allocator = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&([_]u8{0} ** 32), .{});
+    const bus = &machine.machine.bus;
+    const codec = StateCodec.init(&machine);
+    const old = try codec.saveAlloc(allocator);
+    defer allocator.free(old);
+    const address = Bus.rom_base + 4;
+    for ([_]bool{ false, true }) |paused| {
+        try codec.load(allocator, old);
+        bus.writeData(u16, Bus.waitcnt_address, 0x4014);
+        bus.cartridge_prefetch = .{
+            .next_address = address,
+            .halfword_cycles = 2,
+            .paused = paused,
+            .started = true,
+        };
+        const active = try codec.saveAlloc(allocator);
+        defer allocator.free(active);
+        try std.testing.expectEqual(20, active[magic.len]);
+        try codec.load(allocator, old);
+        try std.testing.expect(!bus.cartridge_prefetch.paused);
+        try std.testing.expect(!bus.cartridge_prefetch.started);
+        try codec.load(allocator, active);
+        try std.testing.expectEqual(paused, bus.cartridge_prefetch.paused);
+        try std.testing.expect(bus.cartridge_prefetch.started);
+        const before = bus.bus_cycles;
+        _ = bus.fetch16(address, .nonsequential);
+        try std.testing.expectEqual(@as(u64, if (paused) 4 else 2), bus.bus_cycles - before);
     }
 }
 
