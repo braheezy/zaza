@@ -113,6 +113,9 @@ cpu_internal_cycles: u64 = 0,
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
 dma_sequential: bool = false,
+// Display edges serviced during an in-flight DMA, relative to the instruction origin.
+display_dma_elapsed: u64 = 0,
+dma_display_sync: ?*const fn (*Bus, u64) void = null,
 // Start of the timed instruction, used to sample peripherals on their MMIO bus beat.
 instruction_bus_origin: ?u64 = null,
 timer_elapsed: u64 = 0,
@@ -159,7 +162,7 @@ fn recordBackgroundWrite(self: *Bus, value: u16) void {
     const elapsed = if (self.instruction_bus_origin) |origin| self.bus_cycles - origin else 0;
     const phase = (self.display_phase + elapsed) % timing.cycles_per_line;
     // Once the line is rendered, HBlank writes feed the next line.
-    if (phase >= timing.hblank_start and self.display_phase % timing.cycles_per_line >= timing.hblank_start) return;
+    if (phase >= timing.hblank_start and (self.display_phase + self.display_dma_elapsed) % timing.cycles_per_line >= timing.hblank_start) return;
     if (phase > timing.bg_enable_latch and self.bg_at_latch == null) self.bg_at_latch = before;
     // The compositor samples the live enable bits once per four clocks.
     const drawn_cycles = phase -| timing.first_pixel_merge;
@@ -455,6 +458,12 @@ pub fn advanceDevices(self: *Bus, old_phase: u64, cycles: u64) void {
     const status = self.displayStatusAt(phase);
     self.dispstat = @truncate(status);
     self.vcount = @truncate(status >> 16);
+    const processed = self.display_dma_elapsed;
+    self.display_dma_elapsed = 0;
+    self.queueDisplayEdges((old_phase + processed) % timing.cycles_per_frame, cycles - processed);
+}
+
+fn queueDisplayEdges(self: *Bus, old_phase: u64, cycles: u64) void {
     // Detect crossed DMA boundaries even if the batch ends after the flag fell.
     const until_vblank = timing.cyclesUntil(old_phase, timing.vblank_start, timing.cycles_per_frame);
     if (cycles >= until_vblank) {
@@ -552,25 +561,53 @@ pub fn irqLine(self: *const Bus) bool {
 pub fn arbitrateDma(self: *Bus) void {
     if (self.dma_active) return;
     self.syncDmaBoundary();
-    const ready = self.immediate_dma_at orelse return;
-    const now = self.bus_cycles + self.cpu_internal_cycles;
-    if (now < ready) return;
-    self.immediate_dma_at = null;
-    var granted: u2 = 0;
-    if (self.sound_dma_requests != 0) {
-        var pending: u2 = 0;
-        for (self.dma.channels[1..3]) |channel| {
-            const request = self.sound_dma_requests & fifoRequest(channel);
-            if (request == 0 or channel.ready_at <= now) continue;
-            pending |= request;
-            self.scheduleDma(channel.ready_at);
+    // Requests that mature on the release clock can immediately take the bus
+    // again. Bound the sequence so pathological repeated requests still yield
+    // to the instruction scheduler.
+    for (0..self.dma.channels.len) |_| {
+        const ready = self.immediate_dma_at orelse return;
+        const now = self.bus_cycles + self.cpu_internal_cycles;
+        if (now < ready) return;
+        self.immediate_dma_at = null;
+        var granted: u2 = 0;
+        if (self.sound_dma_requests != 0) {
+            var pending: u2 = 0;
+            for (self.dma.channels[1..3]) |channel| {
+                const request = self.sound_dma_requests & fifoRequest(channel);
+                if (request == 0 or channel.ready_at <= now) continue;
+                pending |= request;
+                self.scheduleDma(channel.ready_at);
+            }
+            // FIFO writes advance timers during a CPU instruction. A request
+            // raised by those writes belongs to the next arbitration boundary.
+            granted = self.sound_dma_requests & ~pending;
+            self.sound_dma_requests = pending;
         }
-        // FIFO writes advance timers during a CPU instruction. A request
-        // raised by those writes belongs to the next arbitration boundary.
-        granted = self.sound_dma_requests & ~pending;
-        self.sound_dma_requests = pending;
+        self.runDmaRequests(null, granted);
+        const release_request = self.refreshDmaDeadline();
+        if (self.bus_cycles + self.cpu_internal_cycles == now or !release_request) return;
     }
-    self.runDmaRequests(null, granted);
+}
+
+// Rebuild the aggregate deadline after a grant. A request on the current
+// clock can start a new takeover even if another channel is already waiting.
+fn refreshDmaDeadline(self: *Bus) bool {
+    self.immediate_dma_at = null;
+    const now = self.bus_cycles + self.cpu_internal_cycles;
+    var release_request = false;
+    var valid_sound: u2 = 0;
+    for (self.dma.channels, 0..) |channel, index| {
+        if (channel.control & DMA.enable == 0) continue;
+        const display = self.display_dma_requests & (@as(u4, 1) << @intCast(index)) != 0;
+        const fifo = if (index == 1 or index == 2) fifoRequest(channel) else 0;
+        valid_sound |= fifo;
+        if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifo != 0) {
+            self.scheduleDma(channel.ready_at);
+            release_request = release_request or channel.ready_at == now;
+        }
+    }
+    self.sound_dma_requests &= valid_sound;
+    return release_request;
 }
 
 fn scheduleDma(self: *Bus, ready: u64) void {
@@ -628,63 +665,126 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     self.runDmaRequests(trigger, self.sound_dma_requests);
 }
 
+const DmaGrant = struct {
+    next_display_at: u64 = std.math.maxInt(u64),
+};
+
+fn displayDmaDeadline(self: *const Bus) u64 {
+    const origin = self.instruction_bus_origin orelse return std.math.maxInt(u64);
+    if (self.dma_display_sync == null) return std.math.maxInt(u64);
+    for (self.dma.channels) |channel| {
+        if (channel.control & DMA.enable != 0 and channel.trigger() != .immediate and
+            (channel.trigger() != .special or self.videoDmaEnabled())) break;
+    } else return std.math.maxInt(u64);
+    const phase = (self.display_phase + self.deferred_cycles + self.display_dma_elapsed) % timing.cycles_per_line;
+    const until = @min(timing.cycles_per_line - phase, timing.cyclesUntil(phase, timing.hblank_start, timing.cycles_per_line));
+    return origin + self.display_dma_elapsed + until;
+}
+
+fn syncDmaGrant(self: *Bus, grant: *DmaGrant) void {
+    if (self.bus_cycles >= grant.next_display_at) {
+        const origin = self.instruction_bus_origin.?;
+        const elapsed = self.bus_cycles - origin;
+        self.flushDeferred();
+        self.batch_deadline = 0;
+        self.dma_display_sync.?(self, elapsed);
+        const previous = self.display_dma_elapsed;
+        self.queueDisplayEdges((self.display_phase + previous) % timing.cycles_per_frame, elapsed - previous);
+        self.display_dma_elapsed = elapsed;
+        grant.next_display_at = self.displayDmaDeadline();
+    }
+    self.syncDmaBoundary();
+}
+
+fn requestedDmaChannel(self: *Bus, index: usize, forced_trigger: ?DMA.Trigger, requests: u2) ?DMA.Channel {
+    var channel = self.dma.channels[index];
+    const trigger = channel.trigger();
+    const bit = @as(u4, 1) << @intCast(index);
+    if (channel.control & DMA.enable == 0) return null;
+    if (forced_trigger) |forced| {
+        if (trigger != forced) return null;
+    } else if (trigger != .immediate and self.display_dma_requests & bit == 0 and
+        (index != 1 and index != 2 or requests & fifoRequest(channel) == 0)) return null;
+    const display = self.display_dma_requests & bit != 0;
+    if (trigger == .special) {
+        if (index == 3) {
+            if (forced_trigger != null or !display or !self.videoDmaEnabled()) return null;
+        } else {
+            if (index != 1 and index != 2) return null;
+            if (requests & fifoRequest(channel) == 0) return null;
+            // Sound DMA forces four words to a fixed destination.
+            channel.latched_count = 4;
+            channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
+        }
+    }
+    if ((trigger == .immediate or display) and channel.ready_at > self.bus_cycles + self.cpu_internal_cycles) {
+        self.scheduleDma(channel.ready_at);
+        return null;
+    }
+    return channel;
+}
+
 fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
     self.dma_active = true;
     defer self.dma_active = false;
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
+    var grant: DmaGrant = .{ .next_display_at = self.displayDmaDeadline() };
     var owns_bus = false;
     for (0..self.dma.channels.len) |index| {
-        var channel = self.dma.channels[index];
-        const trigger = channel.trigger();
-        const bit = @as(u4, 1) << @intCast(index);
-        if (channel.control & DMA.enable == 0) continue;
-        if (forced_trigger) |forced| {
-            if (trigger != forced) continue;
-        } else if (trigger != .immediate and self.display_dma_requests & bit == 0 and
-            (index != 1 and index != 2 or requests & fifoRequest(channel) == 0)) continue;
-        const display = self.display_dma_requests & bit != 0;
-        if (trigger == .special) {
-            if (index == 3) {
-                if (forced_trigger != null or !display or !self.videoDmaEnabled()) continue;
-            } else {
-                if (index != 1 and index != 2) continue;
-                if (requests & fifoRequest(channel) == 0) continue;
-                // Sound DMA forces four words to a fixed destination.
-                channel.latched_count = 4;
-                channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
-            }
-        }
-        if ((trigger == .immediate or display) and channel.ready_at > self.bus_cycles + self.cpu_internal_cycles) {
-            self.scheduleDma(channel.ready_at);
-            continue;
-        }
-        self.display_dma_requests &= ~bit;
+        const channel = self.requestedDmaChannel(index, forced_trigger, requests) orelse continue;
         // Pending channels share one bus takeover before the CPU resumes.
         if (!owns_bus) {
             self.bus_cycles += 1;
             self.cartridge_prefetch.advance(1);
             owns_bus = true;
         }
-        if (trigger == .immediate or channel.control & (1 << 9) == 0) {
-            self.dma.channels[index].control &= ~DMA.enable;
-            if (index == 3) self.video_dma_armed = false;
-        }
-        if (channel.control & (1 << 10) == 0) {
-            self.transferDma(u16, index, channel, true, origin);
-        } else {
-            self.transferDma(u32, index, channel, true, origin);
-        }
-        if (channel.control & (1 << 14) != 0) {
-            self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
-        }
+        self.runDmaChannel(index, channel, origin, &grant);
     }
     if (owns_bus) {
         self.bus_cycles += 1;
         self.cartridge_prefetch.advance(1);
+        self.syncDmaGrant(&grant);
     }
 }
 
-fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64) void {
+fn runDmaChannel(self: *Bus, index: usize, channel: DMA.Channel, origin: u64, grant: *DmaGrant) void {
+    self.display_dma_requests &= ~(@as(u4, 1) << @intCast(index));
+    if (channel.trigger() == .immediate or channel.control & (1 << 9) == 0) {
+        self.dma.channels[index].control &= ~DMA.enable;
+        if (index == 3) self.video_dma_armed = false;
+    }
+    if (channel.control & (1 << 10) == 0) {
+        self.transferDma(u16, index, channel, true, origin, grant);
+    } else {
+        self.transferDma(u32, index, channel, true, origin, grant);
+    }
+    if (channel.control & (1 << 14) != 0) {
+        self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
+    }
+    _ = self.preemptDma(index, origin, grant);
+}
+
+// A transfer can be interrupted only by a higher-priority channel.
+// Nested grants strictly decrease the channel index, bounding depth at four.
+fn preemptDma(self: *Bus, active: usize, origin: u64, grant: *DmaGrant) bool {
+    self.syncDmaGrant(grant);
+    const ready = self.immediate_dma_at orelse return false;
+    const now = self.bus_cycles + self.cpu_internal_cycles;
+    if (ready > now) return false;
+    var interrupted = false;
+    for (0..active) |index| {
+        const channel = self.dma.channels[index];
+        const sound = if (channel.ready_at <= self.bus_cycles + self.cpu_internal_cycles) self.sound_dma_requests & fifoRequest(channel) else 0;
+        const pending = self.requestedDmaChannel(index, null, sound) orelse continue;
+        self.sound_dma_requests &= ~sound;
+        self.runDmaChannel(index, pending, origin, grant);
+        interrupted = true;
+    }
+    if (interrupted) _ = self.refreshDmaDeadline();
+    return interrupted;
+}
+
+fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64, grant: *DmaGrant) void {
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
@@ -700,8 +800,9 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     };
     var source = alignDataAddress(T, channel.next_source);
     var destination = alignDataAddress(T, channel.next_destination);
+    _ = self.preemptDma(index, origin, grant);
     if (copy_spans and count >= 8 and destination_step == @sizeOf(T)) {
-        if (self.copyDmaSpan(T, source, destination, count, source_step)) |latch| {
+        if (self.copyDmaSpan(T, source, destination, count, source_step, grant)) |latch| {
             const bytes = count * @sizeOf(T);
             self.dma.channels[index].data_latch = latch;
             self.finishDma(index, channel, (source + bytes) & DMA.sourceMask(index), (destination + bytes) & DMA.destinationMask(index));
@@ -713,6 +814,8 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     if (eeprom_input) self.save.beginEepromCommand();
     var gamepak_next: ?u32 = null;
     for (0..count) |beat| {
+        // The resumed ROM access begins a new bus sequence after a channel switch.
+        if (beat != 0 and self.preemptDma(index, origin, grant)) gamepak_next = null;
         self.dma_sequential = beat != 0;
         const read_address = self.dmaGamePakAddress(T, source, &gamepak_next);
         const value: T = if (source < ewram_base) blk: {
@@ -725,6 +828,7 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         if (source >= ewram_base) {
             self.dma.channels[index].data_latch = if (T == u16) @as(u32, value) * 0x10001 else value;
         }
+        if (self.bus_cycles >= grant.next_display_at) self.syncDmaGrant(grant);
         self.dma_sequential = beat != 0 or romWindow(source) != null;
         const write_address = self.dmaGamePakAddress(T, destination, &gamepak_next);
         if (eeprom_input) {
@@ -773,7 +877,7 @@ fn finishDma(self: *Bus, index: usize, channel: DMA.Channel, source: u32, destin
 }
 
 /// Copy a contiguous DMA span between storage banks with no peripheral accesses.
-noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: u32, count: u32, source_step: u32) ?u32 {
+noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: u32, count: u32, source_step: u32, grant: *const DmaGrant) ?u32 {
     const size = count * @sizeOf(T);
     const source_region: u8 = @truncate(source >> 24);
     const destination_region: u8 = @truncate(destination >> 24);
@@ -799,12 +903,17 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
         const first = 1 + ((source & 0x1_ffff) + size - 1) / 0x2_0000;
         const read_cycles = @as(u64, first) * timing.gamePakAccessCycles(T, .nonsequential, self.waitcnt, window) +
             @as(u64, count - first) * timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window);
-        self.bus_cycles += self.cartridge_prefetch.stop() + read_cycles + write_cycles;
+        var prefetch = self.cartridge_prefetch;
+        const cycles = prefetch.stop() + read_cycles + write_cycles;
+        if (!self.canCopyDmaCycles(cycles, grant)) return null;
+        self.cartridge_prefetch = prefetch;
+        self.bus_cycles += cycles;
         if (destination_region == 3) self.iwram_data_cycles += write_cycles;
         break :blk self.rom[offset..][0..size];
     } else blk: {
         const span = self.ramTransferSpan(T, source, count) orelse return null;
         const read_cycles = @as(u64, count) * timing.ramAccessCycles(T, source_region);
+        if (!self.canCopyDmaCycles(read_cycles + write_cycles, grant)) return null;
         self.bus_cycles += read_cycles + write_cycles;
         self.cartridge_prefetch.advance(read_cycles + write_cycles);
         if (source_region == 3) self.iwram_data_cycles += read_cycles;
@@ -820,6 +929,20 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     self.dma_sequential = true;
     const value = std.mem.readInt(T, input[size - @sizeOf(T) ..][0..@sizeOf(T)], .little);
     return if (T == u16) @as(u32, value) * 0x10001 else value;
+}
+
+fn canCopyDmaCycles(self: *const Bus, cycles: u64, grant: *const DmaGrant) bool {
+    if (self.bus_cycles + cycles >= grant.next_display_at) return false;
+    if (self.immediate_dma_at) |ready| {
+        if (self.bus_cycles + self.cpu_internal_cycles + cycles >= ready) return false;
+    }
+    if (self.audio.master_enabled) {
+        if (self.instruction_bus_origin) |origin| {
+            const pending = self.deferred_cycles + self.bus_cycles - origin - self.timer_elapsed;
+            if (pending + cycles >= self.timers.cyclesUntilOverflow()) return false;
+        }
+    }
+    return true;
 }
 
 pub fn prefetchEnabled(self: *const Bus) bool {
@@ -1535,8 +1658,9 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         if (DisplayRegisters.contains(aligned_address)) {
             if (aligned_address >= 0x0400_0020 and aligned_address < 0x0400_0040) {
                 // Once a row has been drawn, HBlank writes feed the following row.
-                const next_line = self.display_phase / timing.cycles_per_line +
-                    @intFromBool(self.display_phase % timing.cycles_per_line >= timing.hblank_start);
+                const phase = (self.display_phase + self.display_dma_elapsed) % timing.cycles_per_frame;
+                const next_line = phase / timing.cycles_per_line +
+                    @intFromBool(phase % timing.cycles_per_line >= timing.hblank_start);
                 const line: i32 = if (next_line < video.height) @intCast(next_line) else 0;
                 self.display_registers.writeAtLine(aligned_address, value, line);
             } else self.display_registers.write(aligned_address, value);
@@ -2251,7 +2375,8 @@ test "contiguous DMA copies match individual bus beats and open bus" {
             reference.dma_active = true;
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
-            reference.transferDma(T, index, channel, false, reference.bus_cycles);
+            var grant: DmaGrant = .{};
+            reference.transferDma(T, index, channel, false, reference.bus_cycles, &grant);
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
             reference.dma_active = false;
@@ -2661,6 +2786,21 @@ test "timed display reads sample both HBlank edges on the data beat" {
     // The comparison flag still belongs to the preceding line on the VCOUNT edge.
     try std.testing.expectEqual((@as(u32, 1) << 16) | vcount_match_status, bus.readData(u32, dispstat_address));
     try std.testing.expectEqual(@as(u32, 1 << 16), bus.readData(u32, dispstat_address));
+}
+
+test "DMA release detects a new request alongside an older pending FIFO" {
+    var bus: Bus = .{ .rom = &.{}, .bus_cycles = 10 };
+    bus.dma.channels[0] = .{ .control = 0x9000, .ready_at = 10 };
+    bus.dma.channels[1] = .{
+        .control = 0xb600,
+        .next_destination = Audio.base + 0x40,
+        .ready_at = 9,
+    };
+    bus.display_dma_requests = 1;
+    bus.sound_dma_requests = 3;
+    try std.testing.expect(bus.refreshDmaDeadline());
+    try std.testing.expectEqual(@as(?u64, 9), bus.immediate_dma_at);
+    try std.testing.expectEqual(@as(u2, 1), bus.sound_dma_requests);
 }
 
 test "FIFO DMA preserves a second timer request during a bus grant" {

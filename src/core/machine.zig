@@ -159,7 +159,9 @@ pub fn stepTimed(self: *Machine) !void {
             }
             const before = self.bus.bus_cycles;
             self.bus.instruction_bus_origin = before;
+            self.bus.dma_display_sync = renderDmaDisplay;
             self.bus.arbitrateDma();
+            self.bus.dma_display_sync = null;
             self.bus.instruction_bus_origin = null;
             if (self.bus.bus_cycles != before) {
                 self.advanceClock(self.bus.bus_cycles - before);
@@ -193,6 +195,8 @@ const InstructionMode = enum { sample_irq, arm, thumb };
 fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_bus: anytype) !u64 {
     const bus_cycles_before = self.bus.bus_cycles;
     self.bus.instruction_bus_origin = bus_cycles_before;
+    self.bus.dma_display_sync = renderDmaDisplay;
+    defer self.bus.dma_display_sync = null;
     defer self.bus.instruction_bus_origin = null;
     const internal_cycles = if (mode != .sample_irq) blk: {
         const before = self.cpu.internal_cycles;
@@ -1449,22 +1453,28 @@ pub inline fn retireTimedInstruction(self: *Machine, cycles: u64) bool {
 fn advanceClock(self: *Machine, cycles: u64) void {
     const end = self.elapsed_cycles + cycles;
     const before_dma = self.bus.bus_cycles;
-    if (end < self.next_display_edge) {
+    if (end < self.next_display_edge and self.bus.display_dma_elapsed == 0) {
         self.bus.advanceWithinDisplayInterval(cycles);
     } else {
         const old_phase = self.bus.display_phase;
-        self.next_display_edge = self.renderVisibleLines(end);
+        if (end >= self.next_display_edge) self.next_display_edge = self.renderVisibleLines(end);
         self.bus.advanceDevices(old_phase, cycles);
     }
     self.elapsed_cycles = end;
     self.dma_cycles_pending += self.bus.bus_cycles - before_dma;
 }
 
+pub fn renderDmaDisplay(bus: *Bus, elapsed: u64) void {
+    const self: *Machine = @fieldParentPtr("bus", bus);
+    self.next_display_edge = self.renderVisibleLines(self.elapsed_cycles + elapsed);
+}
+
 fn renderVisibleLines(self: *Machine, end: u64) u64 {
-    const line_phase = self.elapsed_cycles % timing.cycles_per_line;
+    const start = self.elapsed_cycles + self.bus.display_dma_elapsed;
+    const line_phase = start % timing.cycles_per_line;
     const next_hblank = timing.cyclesUntil(line_phase, timing.hblank_start, timing.cycles_per_line);
-    var edge = self.elapsed_cycles + next_hblank;
-    var line_start = self.elapsed_cycles + timing.cycles_per_line - line_phase;
+    var edge = start + next_hblank;
+    var line_start = start + timing.cycles_per_line - line_phase;
     while (@min(line_start, edge) <= end) {
         if (line_start < edge) {
             const line: usize = @intCast((line_start % timing.cycles_per_frame) / timing.cycles_per_line);
@@ -3424,6 +3434,90 @@ test "cartridge Thumb status loads match timed reads across save completion and 
             }
         }
     }
+}
+
+test "HBlank DMA preempts an active timer transfer between read-write pairs" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, @embedFile("emibios"));
+    const bus = &machine.bus;
+    machine.advanceClock(timing.hblank_start - 5);
+    bus.power_mode = .halt;
+    bus.timers.write(u32, Timers.base, 0x0080_0000);
+    bus.writeData(u32, Dma.base, Timers.base);
+    bus.writeData(u32, Dma.base + 4, Bus.iwram_base + 0x40);
+    bus.writeData(u32, Dma.base + 8, 0xA100_0001);
+    bus.writeData(u32, Dma.base + 12, Timers.base);
+    bus.writeData(u32, Dma.base + 16, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 20, 0x8100_0008);
+    bus.cpu_internal_cycles += 2;
+    const before = machine.elapsed_cycles;
+    try machine.stepTimed();
+    try std.testing.expectEqual(before + 20, machine.elapsed_cycles);
+    const first = std.mem.readInt(u16, bus.iwram[0..2], .little);
+    const high = std.mem.readInt(u16, bus.iwram[0x40..0x42], .little);
+    try std.testing.expectEqual(first + 6, high);
+    for (0..8) |index| {
+        const offset = index * 2;
+        const expected = first + @as(u16, @intCast(offset + if (index >= 3) @as(usize, 2) else 0));
+        try std.testing.expectEqual(expected, std.mem.readInt(u16, bus.iwram[offset..][0..2], .little));
+    }
+    try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
+    try std.testing.expectEqual(@as(u64, 0), bus.display_dma_elapsed);
+    try std.testing.expectEqual(timing.cycles_per_line, machine.next_display_edge);
+}
+
+test "DMA request maturing on the release clock grants before the CPU resumes" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, @embedFile("emibios"));
+    const bus = &machine.bus;
+    machine.advanceClock(timing.hblank_start - 4);
+    bus.power_mode = .halt;
+    bus.timers.write(u32, Timers.base, 0x0080_0000);
+    bus.writeData(u32, Dma.base, Timers.base);
+    bus.writeData(u32, Dma.base + 4, Bus.iwram_base + 0x40);
+    bus.writeData(u32, Dma.base + 8, 0xA100_0001);
+    bus.writeData(u32, Dma.base + 12, Timers.base);
+    bus.writeData(u32, Dma.base + 16, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 20, 0x8100_0002);
+    bus.cpu_internal_cycles += 2;
+    const before = machine.elapsed_cycles;
+    try machine.stepTimed();
+    try std.testing.expectEqual(before + 10, machine.elapsed_cycles);
+    const first = std.mem.readInt(u16, bus.iwram[0..2], .little);
+    const high = std.mem.readInt(u16, bus.iwram[0x40..0x42], .little);
+    try std.testing.expectEqual(first + 6, high);
+    try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
+    try std.testing.expectEqual(null, bus.immediate_dma_at);
+}
+
+test "ROM DMA restarts its burst timing across an internal-memory preemption" {
+    const std = @import("std");
+    const rom = comptime blk: {
+        var data: [32]u8 = undefined;
+        for (&data, 0..) |*byte, index| byte.* = @intCast(index);
+        break :blk data;
+    };
+    var machine: Machine = undefined;
+    machine.initBios(&rom, @embedFile("emibios"));
+    const bus = &machine.bus;
+    machine.advanceClock(timing.hblank_start - 5);
+    bus.power_mode = .halt;
+    bus.writeData(u32, Dma.base, Bus.iwram_base + 0x100);
+    bus.writeData(u32, Dma.base + 4, Bus.iwram_base + 0x40);
+    bus.writeData(u32, Dma.base + 8, 0xA000_0001);
+    bus.writeData(u32, Dma.base + 12, Bus.rom_base);
+    bus.writeData(u32, Dma.base + 16, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 20, 0x8000_0010);
+    bus.writeData(u16, Bus.iwram_base + 0x100, 0x7BDE);
+    bus.cpu_internal_cycles += 2;
+    const before = machine.elapsed_cycles;
+    try machine.stepTimed();
+    try std.testing.expectEqual(before + 72, machine.elapsed_cycles);
+    try std.testing.expectEqualSlices(u8, &rom, bus.iwram[0..rom.len]);
+    try std.testing.expectEqual(@as(u16, 0x7BDE), std.mem.readInt(u16, bus.iwram[0x40..0x42], .little));
+    try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
 }
 
 test "VCOUNT halfword reads yield to scheduled HBlank DMA and IRQ" {

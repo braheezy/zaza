@@ -146,7 +146,7 @@ The display DMA menu now matches all three hardware-derived timer readings. HBla
 
 All nine status and IRQ checks still pass. Both FIFO probe images are pixel-identical to the preceding build, including the original phase 22 discrepancy and all 63 follow-up measurements. The immediate DMA, IRQ delay and forced-nonsequential access probes also retain their results. The mGBA suite remains at 6,990/6,998 and the 40,800-frame SMA4 hardware-verified replay still reaches its expected framebuffer digest. Pending display requests survive portable states using v18.
 
-Display edges are still discovered at instruction retirement. A request that matures during a long CPU instruction or another DMA transfer may therefore miss an earlier arbitration point. Exact late enable/disable behavior and DMA preemption remain open. The [Game Pak burst investigation](#game-pak-dma-bursts-and-128-kib-boundaries) below addresses the next independent discrepancy.
+Display edges are discovered at CPU instruction retirement. A request that matures during a long CPU instruction may therefore miss an earlier arbitration point. The active-DMA case is investigated separately below. Exact late enable/disable behavior remains open. The [Game Pak burst investigation](#game-pak-dma-bursts-and-128-kib-boundaries) below addresses the next independent discrepancy.
 
 ### Game Pak DMA bursts and 128 KiB boundaries
 
@@ -171,7 +171,42 @@ The revised model passes all 18 boundary measurements, including the three previ
 
 The implementation retains a shared cartridge address for the duration of each DMA block. Internal transfers leave the burst active. When the requested address reaches the end of a page, the next external beat starts a new nonsequential access. Logical source and destination pointers follow the programmed modes. The consecutive-copy fast path is limited to incrementing source addresses, as fixed and decrementing modes can have different boundary timing and final pointers. Cartridge data after a restarted burst with unusual address modes remains an inference from the bus protocol. The boundary and fixed-source ROMs measure timing, so additional data observations would be needed to independently verify that case.
 
-The original DMA mode 3 and both FIFO probe images remain pixel-identical, as do the immediate DMA, IRQ delay, forced-nonsequential access and all four display test menus. The mGBA suite still passes 6,990/6,998. Kelly Slater's Pro Surfer reaches the same framebuffer on the 3,000-frame Championship replay. The CLI checkpoint and portable replay tests pass, and the 40,800-frame SMA4 hardware-verified replay reaches its expected framebuffer digest. One isolated uncapped run per ReleaseFast build measured 2,973 FPS before and 2,890 FPS after. The next related hardware investigation is DMA preemption using [Alyosha's DMA pause probes](https://github.com/alyosha-tas/gba-tests/tree/master/DMA), which exercise a lower-priority transfer interrupted by a higher-priority request.
+The original DMA mode 3 and both FIFO probe images remain pixel-identical, as do the immediate DMA, IRQ delay, forced-nonsequential access and all four display test menus. The mGBA suite still passes 6,990/6,998. Kelly Slater's Pro Surfer reaches the same framebuffer on the 3,000-frame Championship replay. The CLI checkpoint and portable replay tests pass, and the 40,800-frame SMA4 hardware-verified replay reaches its expected framebuffer digest. One isolated uncapped run per ReleaseFast build measured 2,973 FPS before and 2,890 FPS after. The [DMA preemption investigation](#dma-preemption) below uses Alyosha's hardware pause probes.
+
+### DMA preemption
+
+The seven [DMA pause ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/DMA) use DMA0 HBlank requests to interrupt a DMA1 immediate block, then measure a timer. They vary the trigger phase around the end of a 32-halfword block, or interrupt the block in the middle. The ROM-to-IWRAM variant measures the complete transfer while the high-priority channel transfers between internal addresses. Their initialization does not synchronize to an LCD line. Consequently, the absolute readings depend on the BIOS handoff phase and the timing of the instructions before DMA enable.
+
+Swept all 1,232 cartridge entry phases at line 126 using the timed core and the same bundled BIOS entry register state. The common phase 833 (174 clocks before HBlank) reproduces the seven expected readings with the new arbitration. The physical BIOS handoff phase remains unmeasured. The table compares the committed baseline and the candidate at that same phase, sampling the guest comparison operand in each ROM. The ordinary cartridge entry phase remains 890. At that phase the baseline happens to match the first three tests, while the candidate matches none. Those startup-dependent scores cannot isolate the preemption behavior.
+
+| Probe | Expected | Baseline at 833 | Zaza at 833 |
+| --- | ---: | ---: | ---: |
+| DMA_pause_timing_end_1 | 11 | 11 | 11 |
+| DMA_pause_timing_end_2 | 12 | 12 | 12 |
+| DMA_pause_timing_end_3 | 13 | 13 | 13 |
+| DMA_pause_timing_end_4 | 10 | 14 | 10 |
+| DMA_pause_timing_mid_1 | 9 | 69 | 9 |
+| DMA_pause_timing_mid_2 | 10 | 70 | 10 |
+| DMA_pause_timing_ROM_to_IWRAM | 115 | 117 | 115 |
+
+The mid-block cases demonstrate that a higher-priority transfer can run between completed read/write pairs. The scheduler detects LCD edges during a timed DMA grant and renders crossed lines before granting the resulting display request. A request that becomes eligible on the release clock starts another grant before CPU activity resumes. The ROM case takes two more clocks than a resumed sequential access with WAITCNT 0014, consistent with restarting the Game Pak burst on resumption. The test measures elapsed time, so the effective cartridge address after a resumed fixed-source burst is still inferred. ROM and RAM storage copies use per-beat execution if a device or DMA event could interrupt the span. Portable states retain their format because the in-flight grant exists only inside the instruction step.
+
+The pinned ROMs have the following SHA-256 hashes.
+
+- `end_1` `05a7150c2eb080ce7c351b2cd53465ae29d8d97c2cebb228595ba5100640f94b`
+- `end_2` `5bd45969d700e8dddaf244072c597c8be3c8821365df17401dfbb52c2df6e44f`
+- `end_3` `be8166c363cfa9af9c1da728596a6a1429f2b1458fc94cbe7ff9d278f40d9213`
+- `end_4` `0b527ea4d339eacb72d157274ff57b04734abe9473467171ad525dbb40e72247`
+- `mid_1` `8f3aa2237189b390e28af28a96fcd30e48d63e2a02370dceb31e523a57b9c929`
+- `mid_2` `49f94c9105912e2ce5cddab12e47b632c4f350a1ed7d866d4c2fbb1d0ded63f2`
+- `ROM_to_IWRAM` `4ec821851989b53debf1c91162becf462b88281ec2ccf51b98291c948700e6ca`
+
+These ROMs are staged in `zig-out/hw-community/`. The phase sweep harness is saved as `dma_pause_phase_sweep.zig.inc` alongside them. It uses the normal timed machine stepping path with a controlled initial display phase. A diagnostic CLI cartridge-entry phase override would make this investigation directly reproducible through a headless session.
+
+All 550 unit tests passed, with two skipped. The 40,800-frame hardware-verified SMA4 replay still reaches the expected framebuffer digest. CLI portable replay and link checkpoints pass. Both FIFO probes, the original mode 3 test, the immediate and forced-nonsequential DMA tests, the Game Pak burst and page-boundary tests, the IRQ delay test and all four display test menus remain pixel-identical to the baseline. The mGBA suite remains 6,990/6,998.
+
+Display requests crossing a long CPU instruction before DMA starts, exact late channel enable/disable, and more complex device arbitration remain open. The current release-clock handling bounds successive immediate takeovers within one CPU bus arbitration. Within-beat raster effects and the original stereo FIFO phase 22 context remain separate questions. No new physical console run is needed for the seven pause observations.
+
 
 ### FIFO arbitration reference comparison
 

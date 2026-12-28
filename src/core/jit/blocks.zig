@@ -110,6 +110,7 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
             const before_bus = bus.bus_cycles;
             const before_cpu = m.cpu.internal_cycles;
             bus.instruction_bus_origin = before_bus;
+            bus.dma_display_sync = Machine.renderDmaDisplay;
             bus.executing_bios = m.cpu.instruction_address < Bus.bios_size_bytes;
             if (is_thumb)
                 thumb.stepThumbDecoded(&m.cpu, bus, opcode, @truncate(word))
@@ -117,6 +118,7 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
                 arm.stepArmDecoded(&m.cpu, bus, opcode, word);
             bus.executing_bios = false;
             bus.instruction_bus_origin = null;
+            bus.dma_display_sync = null;
             bus.dma_bus_word = null;
             const internal = m.cpu.internal_cycles - before_cpu;
             m.finishInternalCycles(internal);

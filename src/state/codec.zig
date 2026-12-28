@@ -347,6 +347,10 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_requests")) {
                 // Version 18 appends pending display requests.
                 if (reading) value.display_dma_requests = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_display_sync")) {
+                if (reading) value.dma_display_sync = null;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_elapsed")) {
+                if (reading) value.display_dma_elapsed = 0;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "input_polled")) {
                 if (reading) value.input_polled = false;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "observed_read")) {

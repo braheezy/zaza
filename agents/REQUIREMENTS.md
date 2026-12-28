@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. Cartridge prefetch interactions, DMA preemption, within-instruction display request timing and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. The [DMA pause probes](./hardware-verification.md#dma-preemption) match all seven readings at a common controlled cartridge entry phase. Cartridge prefetch interactions, CPU within-instruction display request timing, atypical nested grants, and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 
