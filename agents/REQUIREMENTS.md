@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests) within one clock of its expected reading. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests) within one clock of its expected reading. The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 
@@ -144,7 +144,7 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-The [keypad retrigger check](./hardware-verification.md) passed. The VCOUNT reading at VBlank IRQ entry still needs a console comparison.
+The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. Display interrupt ordering and the VCOUNT reading at VBlank IRQ entry remain open.
 
 - [x] **REQ-022 — System control**
 

@@ -112,6 +112,22 @@ The DMA menu previously stalled waiting for DMA3 special video transfer. [Zaza's
 
 The video transfer is now within one clock of the expected value. The exact request propagation and late enable/disable behavior need further evidence, as does the BIOS contribution to the timer origin. Keep the remaining timing discrepancy open and use the existing community ROM for further investigation. All 13 mGBA suite menus retained 6,993/6,998 checks. Focused tests cover the capture window, count, width, destination reload, IRQ, one-shot transfer, and isolation from audio DMA. Portable states preserve the arming latch in v16 and older states retain their layout.
 
+### IRQ enable and DMA start timing
+
+Ran two targeted community ROMs from the archived NanoBoyAdvance hardware test repository. [IRQ delay](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay) (`70d36ec5765f21a6a1690a14fe046d377f51283901a6d15958ca0b5a6147b125`) raises a timer IRQ with IME cleared, waits for the request to settle, resets the timer, then enables IME. The handler measures elapsed clocks. [DMA start delay](https://github.com/nba-emu/hw-test/tree/master/dma/start-delay) (`dfd922caac35579b1ea2ef60aa2c12b92f7025ae9f17c75fee053f2c870ed9c8`) measures a DMA0 immediate halfword read from a timer.
+
+| Test | Expected | Baseline | IME and DMA fixes |
+| --- | ---: | ---: | ---: |
+| IRQ IWRAM | 92 | 89 | 92 |
+| IRQ EWRAM | 112 | 104 | 112 |
+| IRQ ROM | 120 | 110 | 120 |
+| Immediate DMA | 20 | 21 | 20 |
+
+The memory-region differences indicate that the previous implementation interrupted execution too soon after a guest IME store. NanoBoyAdvance propagates the CPU IRQ line after the IRQ register update. Zaza now delays activation by two clocks from the timed IME write when IE and IF already identify a pending request. HALT wake remains independent of IME, the scheduler retires ordinary instructions while the line is propagating, and IRQ replay ends its reusable prefix at a write that schedules activation. All three community IRQ measurements match exactly with emibios. IE enable and IRQ line deassertion still require separate verification. Portable states preserve an in-flight activation in v17.
+
+The immediate DMA sample was one clock late because Zaza only overlapped a CPU load's internal clock with sound FIFO DMA. [NanoBoyAdvance permits CPU internal execution during DMA](https://github.com/nba-emu/NanoBoyAdvance/blob/master/Sources/NanoBoyAdvance/Sources/Bus/Timing.cc). Generalizing the existing first-clock overlap to immediate requests fixes the measurement while retaining the two-clock activation delay. The stereo FIFO phase sweep remains pixel-identical, including its known phase 22 mismatch. All 13 mGBA suite menus retain 6,993/6,998 passes. The independent PPU test results were unchanged by the IME fix. Use the relative status and IF transitions in that test to investigate display IRQ propagation and the remaining display DMA and prefetch discrepancies.
+
+
 | Question | Evidence and next action |
 | --- | --- |
 | DMA prefetch and HBlank status timing (REQ-018, REQ-028) | Use mGBA miscellaneous tests and published timing measurements. |

@@ -182,6 +182,8 @@ pub const Recorder = struct {
     pub fn writeData(self: *Recorder, comptime T: type, address: u32, value: T) void {
         self.observe(T, address, value, true, false);
         self.bus.writeData(T, address, value);
+        // A replay must return to timed dispatch before a newly enabled IRQ arrives.
+        if (self.bus.imeIrqPending()) self.eligible = false;
     }
 
     pub fn transferRegisterWords(self: *Recorder, address: u32, words: []u32, load: bool) bool {

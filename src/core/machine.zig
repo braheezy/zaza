@@ -201,7 +201,7 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
         self.bus.dma_bus_word = null;
         break :blk self.cpu.internal_cycles - before;
     } else try self.stepCpu(instruction_bus);
-    const overlap = internal_cycles != 0 and self.bus.overlapSoundDma();
+    const overlap = internal_cycles != 0 and self.bus.overlapDmaStartup();
     self.bus.instruction_bus_origin = null;
     const bus_cycles = self.bus.bus_cycles - bus_cycles_before;
     const idle = internal_cycles - @intFromBool(overlap);
@@ -296,7 +296,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     const next = if (profile != .standard) trace.next else null;
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
-    if (bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
+    if (bus.imeIrqPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
         if (bus.power_mode == .halt) {
@@ -1850,7 +1850,16 @@ test "IWRAM Thumb IRQ accesses stay batched until an enable exposes a pending IR
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, bus.*);
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
-        try std.testing.expectEqual(!acknowledge, bus.irqLine());
+        try std.testing.expect(!bus.irqLine());
+        if (!acknowledge) {
+            try std.testing.expectEqual(@as(u8, 2), bus.imeIrqDelay());
+            try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+            try reference.stepTimed();
+            try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
+            try std.testing.expectEqualDeep(reference.bus, bus.*);
+            try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
+            try std.testing.expect(bus.irqLine());
+        }
     }
 }
 
@@ -2581,6 +2590,7 @@ test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     batched.bus.writeData(u32, Bus.iwram_base, 0xE3A0_0001); // MOV r0, #1
     batched.bus.writeData(u32, Bus.iwram_base + 4, 0xE1C1_00B0); // STRH r0, [r1]
     batched.bus.writeData(u32, Bus.iwram_base + 8, 0xE3A0_202A); // MOV r2, #42
+    batched.bus.writeData(u32, Bus.iwram_base + 12, 0xE3A0_3007); // MOV r3, #7
     batched.cpu.registers[1] = Bus.ime_address;
     batched.cpu.instruction_address = Bus.iwram_base;
     batched.cpu.refillArmPipeline(&batched.bus);
@@ -2588,8 +2598,15 @@ test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     batched.bus.requestInterrupt(1);
     var reference = batched;
     try std.testing.expectEqual(@as(usize, 2), try batched.stepBatch(8));
-    _ = try batched.stepBatch(1);
-    for (0..3) |_| try reference.stepTimed();
+    try std.testing.expectEqual(@as(u8, 2), batched.bus.imeIrqDelay());
+    for (0..2) |_| {
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+    }
+    try std.testing.expect(batched.bus.irqLine());
+    try std.testing.expectEqual(@as(u32, 42), batched.cpu.registers[2]);
+    try std.testing.expectEqual(@as(u32, 7), batched.cpu.registers[3]);
+    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+    for (0..5) |_| try reference.stepTimed();
     try std.testing.expectEqual(@as(u32, 0x18), batched.cpu.instruction_address);
     try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
     try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);

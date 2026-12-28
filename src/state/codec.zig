@@ -82,7 +82,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
     }
     const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
-    const version: u8 = if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.imeIrqPending()) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -103,6 +103,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
             .rumble = bus.rumble != null,
             .gate = version >= 14 and bus.serial.gate != null,
             .scanner = version >= 16 and bus.e_reader != null,
+            .video_capture = version >= 17 and bus.video_dma_armed,
         };
         try writer.writeByte(@bitCast(wiring));
     }
@@ -118,6 +119,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     }
     if (version >= 14) try transfer(writer, &bus.display_registers.affine_bias);
     if (bus.e_reader) |*scanner| try transfer(writer, scanner);
+    if (version >= 17) try writer.writeByte(bus.imeIrqDelay());
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -130,7 +132,7 @@ const Wiring = packed struct(u8) {
     gyro: bool = false,
     gate: bool = false,
     scanner: bool = false,
-    reserved: u1 = 0,
+    video_capture: bool = false,
 };
 
 pub fn decode(gpa: std.mem.Allocator, identity: [32]u8, machine: *Emulator, data: []const u8) !void {
@@ -141,7 +143,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 16) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 17) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -156,7 +158,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         .tilt = version == 6 or version == 7,
         .rumble = version == 8 or version == 9,
     };
-    if (wiring.reserved != 0 or (version < 16 and wiring.scanner) or (version < 14 and wiring.gate) or
+    if ((version < 17 and wiring.video_capture) or (version < 16 and wiring.scanner) or (version < 14 and wiring.gate) or
         (version < 12 and wiring.gyro != (version == 11))) return error.InvalidState;
     const bus = &next.machine.bus;
     if (recorded) {
@@ -239,8 +241,14 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         try transfer(&reader, scanner);
         if (!scanner.valid()) return error.InvalidState;
     } else if (bus.e_reader) |*scanner| scanner.* = .{};
-    bus.video_dma_armed = version == 16;
+    bus.video_dma_armed = version == 16 or wiring.video_capture;
     if (bus.video_dma_armed and !bus.videoDmaEnabled()) return error.InvalidState;
+    if (version >= 17) {
+        const delay = try reader.takeByte();
+        if (delay == 0 or delay > 2 or !bus.ime_enabled) return error.InvalidState;
+        const now = std.math.add(u64, bus.bus_cycles, bus.cpu_internal_cycles) catch return error.InvalidState;
+        bus.ime_irq_ready_at = std.math.add(u64, now, delay) catch return error.InvalidState;
+    }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
@@ -264,6 +272,7 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
         try transferMachine(writer, &player.machine);
         try transfer(writer, &bus.serial.link);
         try transfer(writer, &bus.video_dma_armed);
+        try writer.writeByte(bus.imeIrqDelay());
         try transfer(writer, &bus.display_registers.affine_bias);
         inline for (.{ "rtc", "solar", "tilt", "rumble", "gyro", "e_reader" }) |name| {
             try transfer(writer, &@field(bus, name));
@@ -314,8 +323,11 @@ fn transfer(stream: anytype, value: anytype) !void {
                 // The destination already has the profile for this immutable cartridge.
             } else if (comptime T == @FieldType(Bus, "display_registers") and std.mem.eql(u8, f.name, "affine_bias")) {
                 if (reading) value.affine_bias = @splat(@splat(0)); // Version 14 appends the live origins.
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "ime_irq_ready_at")) {
+                // Version 17 appends the remaining assertion delay.
+                if (reading) value.ime_irq_ready_at = 0;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "video_dma_armed")) {
-                // Version 16 encodes the capture latch in the version byte.
+                // Version 16 implies an armed capture. Version 17 uses the wiring bit.
                 if (reading) value.video_dma_armed = false;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "input_polled")) {
                 if (reading) value.input_polled = false;
@@ -412,6 +424,42 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
     try std.testing.expect(!emulator.machine.bus.input_polled);
     try std.testing.expectEqual(null, emulator.machine.bus.observed_read);
+}
+
+test "IME activation delay survives portable states with optional video capture" {
+    const allocator = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    const bus = &machine.machine.bus;
+    const codec = StateCodec.init(&machine);
+    const old = try codec.saveAlloc(allocator);
+    defer allocator.free(old);
+    for ([_]bool{ false, true }) |video_capture| {
+        try codec.load(allocator, old);
+        if (video_capture) {
+            bus.writeData(u32, 0x0400_00DC, 0xB200_0001);
+            bus.advanceDevices(0, 163 * @import("../core/timing.zig").cycles_per_line);
+        }
+        bus.writeData(u16, Bus.ie_address, 1 << 3);
+        bus.requestInterrupt(1 << 3);
+        bus.instruction_bus_origin = bus.bus_cycles;
+        bus.writeData(u16, Bus.ime_address, 1);
+        bus.instruction_bus_origin = null;
+        bus.cpu_internal_cycles += 1;
+        bus.advanceWithinDisplayInterval(1);
+        const pending = try codec.saveAlloc(allocator);
+        defer allocator.free(pending);
+        try std.testing.expectEqual(17, pending[magic.len]);
+        try codec.load(allocator, old);
+        try std.testing.expect(!bus.imeIrqPending());
+        try codec.load(allocator, pending);
+        try std.testing.expectEqual(video_capture, bus.video_dma_armed);
+        try std.testing.expectEqual(@as(u8, 1), bus.imeIrqDelay());
+        try std.testing.expect(!bus.irqLine());
+        bus.cpu_internal_cycles += 1;
+        bus.advanceWithinDisplayInterval(1);
+        try std.testing.expect(bus.irqLine());
+    }
 }
 
 test "video DMA3 capture arming survives portable states and clears on older loads" {

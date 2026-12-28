@@ -540,7 +540,7 @@ A cartridge with only an RTC writes v3, which appends the battery settings, cale
 
 Mid-frame states with live affine origins that differ from the values projected from line zero use v14. The wiring byte uses bit 5 for Gate presence, and the payload appends four signed 32-bit origin corrections in BG2 X, BG2 Y, BG3 X, BG3 Y order. Earlier states reconstruct the origins from their saved display registers and scanline.
 
-States with an armed DMA3 video capture use v16. The version records the capture latch, and bit 6 of the wiring byte identifies an e-Reader payload when present. States through v15 restore the latch cleared. Ordinary states retain their previous encoding.
+States with an armed DMA3 video capture use v16. The version records the capture latch, and bit 6 of the wiring byte identifies an e-Reader payload when present. States through v15 restore the latch cleared. Ordinary states retain their previous encoding. States with a pending IME assertion use v17. Bit 7 records the video capture latch, and the payload appends the remaining IRQ activation delay (one or two clocks). Earlier states restore with no pending IME assertion.
 
 ## Portable backups
 

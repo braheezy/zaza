@@ -91,6 +91,8 @@ bg_enable_ready: u4 = 0,
 greenswap: u16 = 0,
 display_phase: u64 = 0,
 vblank_irq_delay: u8 = 0,
+// CPU IRQ assertion reaches the core two clocks after an enabling IME write.
+ime_irq_ready_at: u64 = 0,
 // Completed CPU cycles still owed to the devices during a frame run.
 deferred_cycles: u64 = 0,
 // Absolute machine cycle. Zero ends a batch at the current instruction.
@@ -324,6 +326,7 @@ noinline fn advanceCartridge(self: *Bus, cycles: u64) void {
 
 fn advancePeripherals(self: *Bus, cycles: u64) void {
     self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
+    if (!self.imeIrqPending()) self.ime_irq_ready_at = 0;
     // Most device intervals have neither a clock nor a pending cartridge operation.
     if (self.rtc != null or self.e_reader != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
         self.advanceCartridge(cycles);
@@ -375,16 +378,13 @@ fn syncDmaBoundary(self: *Bus) void {
 }
 
 // A load's internal cycle can run during the first clock of DMA takeover.
-pub fn overlapSoundDma(self: *Bus) bool {
+pub fn overlapDmaStartup(self: *Bus) bool {
     self.syncDmaBoundary();
-    if (self.sound_dma_requests == 0) return false;
-    const now = self.bus_cycles + self.cpu_internal_cycles;
-    for (self.dma.channels[1..3]) |channel| {
-        if (self.sound_dma_requests & fifoRequest(channel) == 0 or channel.ready_at > now) continue;
-        self.arbitrateDma();
-        return true;
-    }
-    return false;
+    const ready = self.immediate_dma_at orelse return false;
+    if (ready > self.bus_cycles + self.cpu_internal_cycles) return false;
+    const before = self.bus_cycles;
+    self.arbitrateDma();
+    return self.bus_cycles != before;
 }
 
 // Before the next display edge, VCOUNT and DISPSTAT stay valid.
@@ -488,7 +488,16 @@ pub fn haltWakeLine(self: *const Bus) bool {
     return self.irq_enable & self.irq_flags & ~@as(u16, synchronizing) != 0;
 }
 
+pub fn imeIrqDelay(self: *const Bus) u8 {
+    return @intCast(self.ime_irq_ready_at -| (self.bus_cycles + self.cpu_internal_cycles));
+}
+
+pub fn imeIrqPending(self: *const Bus) bool {
+    return self.imeIrqDelay() != 0;
+}
+
 pub fn irqLine(self: *const Bus) bool {
+    if (self.imeIrqPending()) return false;
     const synchronizing = self.peripheral_irq_new | self.peripheral_irq_sync | @as(u14, @intFromBool(self.vblank_irq_delay != 0));
     return self.ime_enabled and self.irq_enable & self.irq_flags & ~@as(u16, synchronizing) != 0;
 }
@@ -1366,7 +1375,15 @@ fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, valu
             self.next_fetch_nonsequential = true;
         },
         ime_address => if (aligned_address == ime_address) {
-            self.ime_enabled = bits & 1 != 0;
+            const enable_irq = bits & 1 != 0;
+            if (!self.ime_enabled and enable_irq and self.irq_enable & self.irq_flags != 0 and
+                self.instruction_bus_origin != null)
+            {
+                self.ime_irq_ready_at = self.bus_cycles + self.cpu_internal_cycles + 2;
+                self.batch_deadline = 0;
+            }
+            if (!enable_irq) self.ime_irq_ready_at = 0;
+            self.ime_enabled = enable_irq;
         },
         else => unreachable,
     }
@@ -2014,6 +2031,23 @@ test "immediate DMA waits for two clocks and lets an in-flight CPU read finish" 
     try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, ewram_base));
 }
 
+test "immediate DMA startup can overlap a CPU internal clock once ready" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u16, iwram_base, 0x1234);
+    bus.writeData(u32, DMA.base, iwram_base);
+    bus.writeData(u32, DMA.base + 4, ewram_base);
+    bus.writeData(u32, DMA.base + 8, 0x8000_0001);
+
+    _ = bus.readData(u16, iwram_base);
+    try std.testing.expect(!bus.overlapDmaStartup());
+    _ = bus.readData(u16, iwram_base);
+    const before = bus.bus_cycles;
+    try std.testing.expect(bus.overlapDmaStartup());
+    try std.testing.expectEqual(@as(u64, 6), bus.bus_cycles - before);
+    try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, ewram_base));
+    try std.testing.expect(!bus.overlapDmaStartup());
+}
+
 test "contiguous DMA copies match individual bus beats and open bus" {
     const rom = comptime blk: {
         var bytes: [0x20040]u8 = @splat(0);
@@ -2482,6 +2516,27 @@ test "simultaneous FIFO DMA refills share the bus entry and exit clocks" {
     }
     try std.testing.expectEqual(ewram_base + 32, bus.dma.channels[1].next_source);
     try std.testing.expectEqual(ewram_base + 32, bus.dma.channels[2].next_source);
+}
+
+test "IME assertion waits two CPU clocks while pending IF can wake HALT" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u16, ie_address, 1 << 3);
+    bus.requestInterrupt(1 << 3);
+    bus.instruction_bus_origin = bus.bus_cycles;
+    bus.writeData(u16, ime_address, 1);
+    bus.instruction_bus_origin = null;
+
+    try std.testing.expectEqual(@as(u8, 2), bus.imeIrqDelay());
+    try std.testing.expect(!bus.irqLine());
+    try std.testing.expect(bus.haltWakeLine());
+    bus.cpu_internal_cycles += 1;
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u8, 1), bus.imeIrqDelay());
+    try std.testing.expect(!bus.irqLine());
+    bus.cpu_internal_cycles += 1;
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expect(bus.irqLine());
+    try std.testing.expectEqual(@as(u64, 0), bus.ime_irq_ready_at);
 }
 
 test "VBlank latches IF before IRQ delivery without delaying other sources" {
