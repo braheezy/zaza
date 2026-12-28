@@ -1,7 +1,17 @@
-<p><code>libzaza</code> is a Zig module that runs Game Boy Advance games inside your program. It emulates the GBA hardware, runs the game code and produces a 240 × 160 image and stereo sound. It also handles cartridge save memory and lets you save and restore a running game.</p>
+<p><code>libzaza</code> runs Game Boy Advance games inside your program. Use the <a href="#quick-start">Zig module</a> or the <a href="#c-api">C API</a>, which also works with languages such as Python and Rust. It emulates the GBA hardware, runs the game code and produces a 240 × 160 image and stereo sound. It also handles cartridge save memory and lets you save and restore a running game.</p>
 <p>Your program supplies the game, tells <code>libzaza</code> which buttons are down and decides when to run each frame. You can display the result in a window, draw it in a terminal or run a test with no display at all.</p>
 
-<h2 id="quick-start" data-topic="Quick start">Quick start</h2>
+<h2 id="c-api" data-topic="C API">C and other languages</h2>
+<p>On <a href="https://github.com/braheezy/zaza/releases">GitHub Releases</a>, look for <code>libzaza-&lt;tag&gt;-&lt;platform&gt;.tar.gz</code>. Choose <code>macos-aarch64</code> for Apple Silicon, <code>linux-x86_64</code> for Intel or AMD Linux, or <code>linux-aarch64</code> for ARM64 Linux. You can use the compiled libraries without installing Zig.</p>
+<p>Extract the archive and run these commands from the extracted directory. The C example links the static library and tests two consoles with a tiny built-in ROM. It exits silently on success.</p>
+<pre><code class="language-bash">cc -std=c11 -Iinclude examples/c_api.c lib/libzaza.a -o c-test
+./c-test</code></pre>
+<p>To try the shared library, download <a href="sunset.gba" download>sunset.gba</a> into the same directory. The Python example uses <code>ctypes</code> to save the first frame as an image. On macOS, replace <code>libzaza.so</code> with <code>libzaza.dylib</code>.</p>
+<pre><code class="language-bash">python3 examples/embed.py lib/libzaza.so sunset.gba frame.ppm</code></pre>
+<p>For a game loop, create a console with <code>zaza_create</code> and load the ROM once with <code>zaza_load_rom</code>. Call <code>zaza_run_frame</code> with the held buttons each frame. Read the RGBA pixels from <code>zaza_framebuffer</code> and the stereo samples from <code>zaza_audio</code> before advancing again. Call <code>zaza_destroy</code> when you’re done.</p>
+<p>See <a href="https://github.com/braheezy/zaza/blob/main/include/zaza.h"><code>include/zaza.h</code></a> for button masks, buffer lifetimes and save functions. To build from source, run <code>zig build c-lib -Doptimize=ReleaseFast</code> from the repository root. The header and libraries go into <code>zig-out/include</code> and <code>zig-out/lib</code>.</p>
+
+<h2 id="quick-start" data-topic="Zig quick start">Zig quick start</h2>
 <p>Once you’ve <a href="#module">added the module</a>, you need an allocator and the game’s ROM bytes. This is enough to run one frame and read the screen.</p>
 <pre><code class="language-zig">const std = @import("std");
 const gba = @import("libzaza");
