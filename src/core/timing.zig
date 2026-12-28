@@ -57,12 +57,14 @@ pub const CartridgePrefetch = struct {
     halfword_cycles: u8 = 0,
     progress: u8 = 0,
     paused: bool = false,
+    // The stream has progressed beyond its first halfword or supplied clocks
+    // to an opcode fetch. A freshly buffered halfword is tracked by progress.
     started: bool = false,
 
     pub fn advance(self: *CartridgePrefetch, cycles: u64) void {
         const address = self.next_address orelse return;
         if (cycles == 0 or self.paused) return;
-        self.started = true;
+        self.started = self.started or cycles > self.halfword_cycles -| self.progress;
         const page_offset = address & 0x1_FFFF;
         const halfwords = if (page_offset == 0) 0 else @min(8, (0x20000 - page_offset) / 2);
         const capacity = self.halfword_cycles * @as(u8, @intCast(halfwords));
@@ -106,6 +108,7 @@ pub const CartridgePrefetch = struct {
             self.started = false;
             return clocks;
         }
+        if (self.progress != 0) self.started = true;
         if (self.progress >= needed) {
             self.progress -= needed;
             self.advance(1);
@@ -116,7 +119,16 @@ pub const CartridgePrefetch = struct {
         return remaining;
     }
 
-    pub fn fetch(self: *CartridgePrefetch, comptime T: type, address: u32, access: Access, miss_cycles: u8, sequential_halfword_cycles: u8, first: u8) u8 {
+    pub fn fetch(self: *CartridgePrefetch, comptime T: type, address: u32, access: Access, miss_cycles: u8, sequential_halfword_cycles: u8, first: u8, force_nonsequential: bool) u8 {
+        // A nonsequential ARM fetch can discard the first halfword of a
+        // freshly restarted stream. The preceding Thumb-to-ARM redirect
+        // and short timer load in the hardware history probe expose this.
+        if (T == u32 and force_nonsequential and self.continues(address, access) and
+            !self.started and self.progress == self.halfword_cycles and !self.paused)
+        {
+            self.* = .{ .next_address = address + @sizeOf(T), .halfword_cycles = sequential_halfword_cycles };
+            return first;
+        }
         if (self.continues(address, access)) return self.consume(T, address, first);
         // When a branch reaches the head, retain a started stream even if
         // the last opcode consumed all in-flight clocks. A new or drained
@@ -132,8 +144,8 @@ pub const CartridgePrefetch = struct {
     /// Refill both pipeline entries, allowing each opcode to consume the FIFO.
     pub fn refill(self: *CartridgePrefetch, comptime T: type, address: u32, first: u8, sequential: u8) u8 {
         const halfword = sequential / (@sizeOf(T) / 2);
-        const head = self.fetch(T, address, .nonsequential, first, halfword, first);
-        return head + self.fetch(T, address + @sizeOf(T), .sequential, sequential, halfword, first);
+        const head = self.fetch(T, address, .nonsequential, first, halfword, first, false);
+        return head + self.fetch(T, address + @sizeOf(T), .sequential, sequential, halfword, first, false);
     }
 };
 
@@ -152,13 +164,14 @@ pub fn armCartridgeBackedgeFetchCycles(
     if (pc & 0x1ffff > 0x1ffff - (steps + 1) * width) return null;
     const halfword = sequential / (width / 2);
     var fifo = initial;
-    var miss = sequential;
+    var nonsequential = false;
     var cycles: u64 = 0;
     for (stalls, 0..) |stall, i| {
         const fetch = pc + @as(u32, @intCast((i + 2) * width));
-        cycles += if (prefetch) fifo.fetch(u32, fetch, .sequential, miss, halfword, first) else miss;
+        const miss = if (nonsequential) first else sequential;
+        cycles += if (prefetch) fifo.fetch(u32, fetch, .sequential, miss, halfword, first, nonsequential) else miss;
         fifo.advance(stall);
-        miss = if (stall == 0) sequential else first;
+        nonsequential = stall != 0;
     }
     cycles += if (prefetch) fifo.refill(u32, pc, first, sequential) else first + sequential;
     return if (std.meta.eql(initial, fifo)) cycles else null;
@@ -207,11 +220,11 @@ test "WAITCNT independently selects first and subsequent wait states" {
 test "Game Pak prefetch caps at eight halfwords and discards a redirected stream" {
     var fifo: CartridgePrefetch = .{};
     const base: u32 = 0x0800_0100;
-    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8));
+    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8, false));
     fifo.advance(100);
     try std.testing.expectEqual(@as(u8, 24), fifo.progress);
-    try std.testing.expectEqual(@as(u8, 1), fifo.fetch(u32, base + 4, .sequential, 8, 3, 8));
-    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8));
+    try std.testing.expectEqual(@as(u8, 1), fifo.fetch(u32, base + 4, .sequential, 8, 3, 8, true));
+    try std.testing.expectEqual(@as(u8, 8), fifo.fetch(u32, base, .nonsequential, 8, 3, 8, false));
     fifo.advance(2);
     try std.testing.expectEqual(@as(u8, 1), fifo.stop());
     try std.testing.expectEqual(@as(u8, 0), fifo.stop());
@@ -221,7 +234,7 @@ test "Game Pak prefetch caps at eight halfwords and discards a redirected stream
 test "a filled prefetch buffer drains before restarting on demand" {
     const base: u32 = 0x0800_0100;
     var fifo: CartridgePrefetch = .{};
-    try std.testing.expectEqual(@as(u8, 4), fifo.fetch(u16, base, .nonsequential, 4, 2, 4));
+    try std.testing.expectEqual(@as(u8, 4), fifo.fetch(u16, base, .nonsequential, 4, 2, 4, false));
     fifo.advance(16);
     try std.testing.expect(fifo.paused);
     for (0..8) |index| {
@@ -240,7 +253,7 @@ test "a filled prefetch buffer drains before restarting on demand" {
 test "prefetch cannot fill past the cartridge page boundary" {
     const base: u32 = 0x0801_FFF8;
     var fifo: CartridgePrefetch = .{};
-    _ = fifo.fetch(u16, base, .nonsequential, 4, 2, 4);
+    _ = fifo.fetch(u16, base, .nonsequential, 4, 2, 4, false);
     fifo.advance(16);
     try std.testing.expectEqual(@as(u8, 6), fifo.progress);
     try std.testing.expect(!fifo.paused);
@@ -251,6 +264,6 @@ test "prefetch cannot fill past the cartridge page boundary" {
     }
     try std.testing.expectEqual(@as(u8, 0), fifo.progress);
     fifo.advance(1);
-    try std.testing.expectEqual(@as(u8, 5), fifo.fetch(u16, 0x0802_0000, .sequential, 4, 2, 4));
+    try std.testing.expectEqual(@as(u8, 5), fifo.fetch(u16, 0x0802_0000, .sequential, 4, 2, 4, false));
     try std.testing.expect(!fifo.paused);
 }

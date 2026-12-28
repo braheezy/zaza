@@ -1,17 +1,18 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fifostate.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba` is staged for the next console session. Run without input, wait through its progress screens and photograph DONE or ERROR. Retain the `ppubus` save if the flashcart exports it.
+The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba` and new `fifostate.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU shows progress screens during the sweep. Retain the `ppubus` save if the flashcart exports it.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
 | ROM | Action and Zaza comparison |
 | --- | --- |
 | irqdma | [Hardware capture](irqdma.jpg) selected the paused CPU IRQ synchronizer model across all 120 cells. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
-| prefetchmix | [Hardware capture](prefetchmix.jpg) localizes the four-clock difference to the History row. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
+| prefetchmix | [Hardware capture](prefetchmix.jpg) matches all 24 readings after the initial-halfword restart correction. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
 | ppubus | Run the revised PPUBUS2 build without input. Watch the progress screens while each configuration is sampled. Photograph DONE or ERROR. Retain the test save if available. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
 | wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
+| fifostate | Run without input and photograph the complete DONE table. Tests preceding timer and DMA history, reset state and individual channel timing. [Predicted readings](../../agents/hardware-verification.md#fifo-request-history-controls) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
@@ -61,3 +62,10 @@ The revised test writes completed rows to its SRAM save as the measurement progr
 The top table measures BIOS Halt with IME disabled. HALT T is the programmed number of clocks until Timer 0 overflow. FIRST and LAST are the signed Timer 0 values sampled by the first and last reads of a 32-halfword HBlank DMA. Negative values precede overflow. END is the first Timer 0 reading following the return from Halt; EXTRA is END minus BASE (the no-DMA timer-only return measurement). For the DMA row, an IRQ on DMA completion wakes the CPU and a later timer overflow provides a fallback. EXTRA is END minus LAST for this row. Comparing END minus LAST with the timer-only BASE cancels a constant BIOS return overhead when DMA spans the wake event. E counts invalid samples, unexpected control results or inconsistent phase alignment.
 
 The bottom table reports elapsed clocks from the original `fifo.s` LDM trial across eight successive Timer 1 phases. PH gives the constant offset between the requested phase and the timer reading just before the original routine. C21, C22 and C23 use a clean sound setup at timer delays 21, 22 and 23. A22 and L21 use delay 22 after ADD22 and LDM21 respectively. SEQ runs the original sweep's trial sequence through ADD22, then measures LDM22. Each cell repeats three times. D counts cells with differing outcomes and `**` marks such a cell. Photograph all rows and the title, including nonzero diagnostic counts.
+
+
+## Reading fifostate.gba
+
+PRE is the preceding timed trial's elapsed clocks and PF is its interrupt-flag mask after DMA is disabled. A mask value of 1 means Timer 0 overflow, 2 means DMA1 completed and 4 means DMA2 completed. TM0A and TM0B give the signed Timer 0 counter at the original first and last checkpoints with the target DMA disabled. Negative readings precede overflow. BOTH is the normal LDM22 interval with both FIFO DMA channels enabled, TF is the target's IRQ-flag mask from a corresponding IRQ-enabled trial, and A and B are the intervals with just DMA1 or DMA2 enabled respectively. E counts differences between the timed target with and without IRQ generation enabled, and D counts inconsistent repeated rows.
+
+CLEAN starts with a sound master reset. RESET pulses the FIFO reset without a timer, ENABLE enables and disables the FIFO DMA channels without a timer, and A22-T runs the previous ADD22 with DMA disabled. A21, A22, A23, A12 and L21 run their named preceding trials. MASTER power-cycles sound after ADD22, NO RST skips the target FIFO reset, and WAIT inserts a 256-clock IWRAM NOP sequence after ADD22. The target is LDM22 in every row.

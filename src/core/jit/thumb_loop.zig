@@ -108,7 +108,7 @@ fn costs(e: *Entry, pc: u32, waitcnt: u16, first: u8, seq: u8) void {
         for (e.beats[0 .. e.len / 2], 0..) |beat, i| {
             const addr = pc + 4 + @as(u32, @intCast(i * 2));
             var fetch = if (nonseq) first else seq;
-            if (prefetch) fetch = fifo.fetch(u16, addr, .sequential, fetch, seq, first);
+            if (prefetch) fetch = fifo.fetch(u16, addr, .sequential, fetch, seq, first, nonseq);
             if (i + 1 == e.len / 2) fetch += if (prefetch) fifo.refill(u16, pc, first, seq) else first + seq;
             const other: u8 = switch (beat) {
                 .alu => 0,

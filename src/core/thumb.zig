@@ -1008,7 +1008,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
         var fetch = if (!prefetch) miss else if (continues and address & 0x1_FFFF != 0)
             fifo.consume(u16, address, first)
         else
-            fifo.fetch(u16, address, .sequential, miss, sequential, first);
+            fifo.fetch(u16, address, .sequential, miss, sequential, first, nonsequential);
         if (executed.flow == .branch) {
             cursor = self.instruction_address;
             const refill = first + sequential;

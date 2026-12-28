@@ -83,7 +83,11 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     }
     const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
     const prefetch_flags = prefetchFlags(bus);
-    const version: u8 = if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    // Older versions infer an active stream from occupancy, while v20
+    // requires a nonzero flag byte. V21 also represents an unstarted stream
+    // with a partly or fully buffered initial halfword and zero flags.
+    const initial_prefetch = bus.cartridge_prefetch.progress != 0 and !bus.cartridge_prefetch.started;
+    const version: u8 = if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -617,6 +621,28 @@ test "prefetch pause and active stream survive portable states" {
         _ = bus.fetch16(address, .nonsequential);
         try std.testing.expectEqual(@as(u64, if (paused) 4 else 2), bus.bus_cycles - before);
     }
+}
+
+test "the first prefetched halfword survives a portable state without establishing the stream" {
+    const allocator = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&([_]u8{0} ** 32), .{});
+    const bus = &machine.machine.bus;
+    bus.writeData(u16, Bus.waitcnt_address, 0x4014);
+    _ = bus.fetchArmPair(Bus.rom_base);
+    _ = bus.readData(u32, 0x0400_0100);
+    _ = bus.finishCpuInternalCycles(1);
+    const codec = StateCodec.init(&machine);
+    const state = try codec.saveAlloc(allocator);
+    defer allocator.free(state);
+    // Deliberately alter the stream before restoring it.
+    bus.cartridge_prefetch.advance(8);
+    try codec.load(allocator, state);
+    try std.testing.expectEqual(@as(u8, 2), bus.cartridge_prefetch.progress);
+    try std.testing.expect(!bus.cartridge_prefetch.started);
+    const before = bus.bus_cycles;
+    _ = bus.fetch32(Bus.rom_base + 8, .sequential);
+    try std.testing.expectEqual(@as(u64, 6), bus.bus_cycles - before);
 }
 
 test "pending display DMA survives portable states and clears on older loads" {

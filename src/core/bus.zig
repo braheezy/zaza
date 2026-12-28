@@ -1415,9 +1415,29 @@ fn romFetchCycles(self: *Bus, comptime T: type, address: u32, access: timing.Acc
     if (self.prefetchEnabled()) {
         const sequential = timing.gamePakAccessCycles(u16, .sequential, self.waitcnt, window);
         const first = timing.gamePakAccessCycles(T, .nonsequential, self.waitcnt, window);
-        cycles = self.cartridge_prefetch.fetch(T, address, access, cycles, sequential, first);
+        cycles = self.cartridge_prefetch.fetch(T, address, access, cycles, sequential, first, self.next_fetch_nonsequential);
     }
     return cycles;
+}
+
+test "a nonsequential ARM fetch restarts an initial halfword after a short data load" {
+    for ([_]bool{ false, true }) |established| {
+        var bus: Bus = .{ .rom = &([_]u8{0} ** 64), .waitcnt = 0x4014 };
+        _ = bus.fetchArmPair(rom_base);
+        if (established) {
+            // Advance and use the first prefetch clock before the measured load.
+            bus.writeData(u16, Timers.base, 0);
+            _ = bus.fetch32(rom_base + 8, .sequential);
+        }
+        _ = bus.readData(u32, Timers.base);
+        _ = bus.finishCpuInternalCycles(1);
+        try std.testing.expectEqual(@as(u8, 2), bus.cartridge_prefetch.progress);
+        try std.testing.expectEqual(established, bus.cartridge_prefetch.started);
+        const address = bus.cartridge_prefetch.next_address.?;
+        const before = bus.bus_cycles;
+        _ = bus.fetch32(address, .sequential);
+        try std.testing.expectEqual(@as(u64, if (established) 2 else 6), bus.bus_cycles - before);
+    }
 }
 
 fn finishRomFetch(self: *Bus, comptime T: type, value: T, cycles: u8) T {
