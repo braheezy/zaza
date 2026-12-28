@@ -2,16 +2,16 @@
 
 Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The next consolidated console batch consists of `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba` and `wakefifo.gba`. Run each once without input and photograph the entire DONE screen. Retain the `ppubus` save if the flashcart exports it.
+The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba` is staged for the next console session. Run without input, wait through its progress screens and photograph DONE or ERROR. Retain the `ppubus` save if the flashcart exports it.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
 | ROM | Action and Zaza comparison |
 | --- | --- |
-| irqdma | Run once without input and photograph the complete DONE table. Distinguishes IRQ delivery during DMA from IF latching using three instruction paths, ten timer phases and three DMA configurations. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
-| prefetchmix | Run without input and photograph the DONE table. Compares ARM and Thumb branch targets at several distances, with and without cartridge prefetch. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
-| ppubus | Run without input and wait for DONE (about 45–55 seconds; the display changes during measurement). Photograph the table. If the flashcart exports a save for this test, retain it for the exact stall counts. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
-| wakefifo | Run without input and photograph the complete DONE screen. Measures timer IRQ wake with IME disabled and HBlank DMA spanning the wake, plus the FIFO boundary across clock phases and preceding trial histories. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
+| irqdma | [Hardware capture](irqdma.jpg) selected the paused CPU IRQ synchronizer model across all 120 cells. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
+| prefetchmix | [Hardware capture](prefetchmix.jpg) localizes the four-clock difference to the History row. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
+| ppubus | Run the revised PPUBUS2 build without input. Watch the progress screens while each configuration is sampled. Photograph DONE or ERROR. Retain the test save if available. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
+| wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
@@ -54,7 +54,7 @@ The two sweeps in each configuration sample all 1,232 clocks at adjacent scanlin
 
 FIRST and LAST are the first and last stalled phase relative to the observed VCOUNT transition, N is the number of stalled phases, MAX is the largest extra delay and MASK describes the four phases 512–515 (bit 0 corresponds to phase 512). CRC32 covers all 1,232 bytes of extra delay for that configuration. RAM, BLANK and VBL are the IWRAM, forced-blank VRAM and VBlank VRAM controls. M3-L, M3-M and M3-H use VRAM addresses 06000000, 06010000 and 06014000. OBJ measures object VRAM with three enabled 64×64 objects; OAM uses the same scene and reads object attribute memory.
 
-The test writes its result to the SRAM save associated with this ROM. The first eight bytes are ASCII `ZPPUBUS1`, followed by four little-endian u16 values (visible transition delay, VBlank transition delay, errors, inconsistent repeats). At offset 16 are fourteen consecutive 1,232-byte arrays in screen order, with one byte of extra wait per phase. FF indicates an invalid sample. The save can recover exact timings even when the displayed summaries and hashes are insufficient.
+The revised test writes completed rows to its SRAM save as the measurement progresses. The first eight bytes are ASCII `ZPPUBUS2`, followed by five little-endian u16 values (visible transition delay, VBlank transition delay, errors, inconsistent repeats, completed rows). At offset 18 are fourteen consecutive 1,232-byte arrays in screen order, with one byte of extra wait per phase. FF indicates an invalid sample; a VBlank transition value of FFFF indicates unavailable calibration. The original build uses magic `ZPPUBUS1` with four header values and arrays beginning at offset 16. The save can recover exact timings even when the displayed summaries and hashes are insufficient.
 
 ## Reading wakefifo.gba
 

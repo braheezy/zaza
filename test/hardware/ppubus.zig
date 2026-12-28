@@ -2,7 +2,7 @@ const std = @import("std");
 const gba = @import("gba");
 const ui = @import("common.zig");
 
-export var header linksection(".gbaheader") = gba.Header.init("PPUBUS", "ZPPB", "00", 0);
+export var header linksection(".gbaheader") = gba.Header.init("PPUBUS2", "ZPP2", "00", 0);
 
 const clocks = 1232;
 const io = 0x0400_0000;
@@ -40,12 +40,16 @@ const cases = [_]Case{
 
 var readings: [cases.len][clocks]u8 = undefined;
 
-fn scanline(delay: usize, pass: usize, vblank: bool) u32 {
-    // Uniform content on these scanlines, spaced far enough apart to finish
-    // an IRQ even at maximum delay. The second pass shifts the line by one.
-    const base: usize = if (vblank) 164 else 32;
-    const slots: usize = if (vblank) 15 else 16;
-    return @intCast(base + (delay % slots) * 4 + pass);
+fn scanline(pass: usize, vblank: bool) u32 {
+    // Select the next eligible uniform line with time for ROM-side setup.
+    // If a trial ran long, skip a slot instead of waiting for a whole frame.
+    const base: u32 = @as(u32, if (vblank) 164 else 32) + @as(u32, @intCast(pass));
+    const end: u32 = if (vblank) 221 else 93;
+    const current = @as(u32, ui.reg(u16, io + 6).*);
+    const earliest = current + 2;
+    if (earliest <= base or earliest > end) return base;
+    const next = base + (earliest - base + 3) / 4 * 4;
+    return if (next <= end) next else base;
 }
 
 fn sample(address: u32, delay: usize, line: u32) Capture {
@@ -54,12 +58,18 @@ fn sample(address: u32, delay: usize, line: u32) Capture {
     return result;
 }
 
-fn calibrate(pass: usize, vblank: bool, errors: *usize) usize {
+fn calibrate(pass: usize, vblank: bool, errors: *usize) ?usize {
     var edge: ?usize = null;
+    var missed: usize = 0;
     for (0..clocks) |delay| {
-        const line = scanline(delay, pass, vblank);
+        const line = scanline(pass, vblank);
         const observed = sample(io + 6, delay, line);
-        if (observed.cycles == 0xffff) errors.* += 1;
+        if (observed.cycles == 0xffff) {
+            errors.* += 1;
+            missed += 1;
+            if (missed >= 3) return null;
+            continue;
+        }
         if (observed.value == line + 1) {
             if (edge == null) edge = delay;
         } else if (observed.value != line or edge != null) {
@@ -68,9 +78,9 @@ fn calibrate(pass: usize, vblank: bool, errors: *usize) usize {
     }
     if (edge == null or edge == 0) {
         errors.* += 1;
-        return 0;
+        return null;
     }
-    return edge.?;
+    return edge;
 }
 
 fn configure(case: Case) void {
@@ -102,24 +112,48 @@ fn text(y: usize, comptime fmt: []const u8, args: anytype) void {
     });
 }
 
-fn storeReadings(edge: usize, blank_edge: usize, errors: usize, unstable: usize) void {
-    // Byte writes match the save bus width. Keep raw stall counts for a save
-    // file comparison if the summary and its CRC are insufficient.
+// Keep completed measurements recoverable if the probe is stopped before DONE.
+fn storeHeader(edge: usize, blank_edge: usize, errors: usize, unstable: usize, completed: usize) void {
     const save = ui.reg([32 * 1024]u8, 0x0e00_0000);
-    const magic = "ZPPUBUS1";
+    const magic = "ZPPUBUS2";
     for (magic, 0..) |byte, i| save.*[i] = byte;
-    for ([_]usize{ edge, blank_edge, errors, unstable }, 0..) |value, i| {
+    for ([_]usize{ edge, blank_edge, errors, unstable, completed }, 0..) |value, i| {
         save.*[8 + i * 2] = @truncate(value);
         save.*[9 + i * 2] = @truncate(value >> 8);
     }
-    for (&readings, 0..) |*row, index| {
-        for (row, 0..) |byte, phase| save.*[16 + index * clocks + phase] = byte;
-    }
+}
+
+fn storeRow(index: usize) void {
+    const save = ui.reg([32 * 1024]u8, 0x0e00_0000);
+    for (&readings[index], 0..) |byte, phase| save.*[18 + index * clocks + phase] = byte;
+}
+
+fn progress(comptime fmt: []const u8, args: anytype) void {
+    var buf: [64]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, fmt, args) catch unreachable;
+    ui.reg(u16, io).* = 0x80;
+    const draw = gba.display.getMode3Surface().draw();
+    draw.fill(.white);
+    draw.text("PPU BUS 2", .init(.black), .{ .x = 12, .y = 30 });
+    draw.text(msg, .init(.black), .{ .x = 12, .y = 55 });
+    draw.text("Wait for DONE", .init(.black), .{ .x = 12, .y = 80 });
+    gba.display.ctrl.* = .initMode3(.{});
+    for (0..30) |_| gba.display.naiveVSync();
+    ui.reg(u16, io).* = 0x80;
+    // Restore uniform data before selecting the measured video mode.
+    draw.fill(.black);
+}
+
+fn failed(message: []const u8, errors: usize) noreturn {
+    ui.start("PPU BUS ERROR");
+    ui.line(2, "{s}", .{message});
+    ui.line(4, "Errors {d}", .{errors});
+    ui.finish();
 }
 
 pub export fn main() void {
-    ui.start("PPU BUS RUN");
-    ui.line(2, "Automatic phase sweep", .{});
+    ui.reg(u16, io + 0x208).* = 0;
+    progress("Starting automatic sweep", .{});
     ui.reg(u16, io + 0x84).* = 0;
     ui.reg(u32, 0x0300_7ffc).* = @intFromPtr(&videoSampleIrq);
     // Uniform tile data and three 64x64 objects covering every sampled line.
@@ -133,26 +167,40 @@ pub export fn main() void {
 
     var errors: usize = 0;
     var unstable: usize = 0;
+    progress("1/4 Visible IRQ check", .{});
     configure(cases[0]);
-    const edge = calibrate(0, false, &errors);
-    if (calibrate(1, false, &errors) != edge) errors += 1;
-    const blank_edge = calibrate(0, true, &errors);
-    if (calibrate(1, true, &errors) != blank_edge) errors += 1;
-
     // IWRAM and a no-contention halfword access have the same base cost.
-    const baseline = sample(cases[0].address, 0, 32).cycles;
-    if (baseline == 0xffff) errors += 1;
-    // EWRAM has two extra wait clocks. Verify that the timer interval
-    // responds to a known slower access before interpreting zero stalls.
-    const slower = sample(0x0200_0000, 0, 32).cycles;
+    const baseline = sample(cases[0].address, 0, scanline(0, false)).cycles;
+    const slower = sample(0x0200_0000, 0, scanline(0, false)).cycles;
     const positive = slower -| baseline;
-    if (positive != 2) errors += 1;
+    if (baseline == 0xffff or slower == 0xffff or positive != 2) {
+        failed("Timer or IRQ control", errors + 1);
+    }
+    const edge = calibrate(0, false, &errors) orelse failed("Visible calibration", errors);
+    progress("2/4 Visible repeat", .{});
+    configure(cases[0]);
+    if (calibrate(1, false, &errors) != edge) errors += 1;
+    progress("3/4 VBlank calibration", .{});
+    configure(cases[0]);
+    const blank_edge = calibrate(0, true, &errors);
+    progress("4/4 VBlank repeat", .{});
+    configure(cases[0]);
+    if (blank_edge != null and calibrate(1, true, &errors) != blank_edge) errors += 1;
+    storeHeader(edge, blank_edge orelse 0xffff, errors, unstable, 0);
+
     for (cases, 0..) |case, row| {
+        progress("Case {d}/{d} {s}", .{ row + 1, cases.len, case.label });
         configure(case);
-        const origin = if (case.vblank) blank_edge else edge;
+        const origin = if (case.vblank) blank_edge orelse {
+            // Preserve the other measurements if a VBlank IRQ is unavailable.
+            readings[row] = @splat(0xff);
+            storeRow(row);
+            storeHeader(edge, 0xffff, errors, unstable, row + 1);
+            continue;
+        } else edge;
         for (0..2) |pass| {
             for (0..clocks) |delay| {
-                const observed = sample(case.address, delay, scanline(delay, pass, case.vblank)).cycles;
+                const observed = sample(case.address, delay, scanline(pass, case.vblank)).cycles;
                 const phase = (delay + clocks - origin) % clocks;
                 const valid = baseline != 0xffff and observed >= baseline and observed - baseline < 0xff;
                 const stall: u8 = if (valid) @intCast(observed - baseline) else 0xff;
@@ -164,12 +212,13 @@ pub export fn main() void {
                 }
             }
         }
+        storeRow(row);
+        storeHeader(edge, blank_edge orelse 0xffff, errors, unstable, row + 1);
     }
 
-    storeReadings(edge, blank_edge, errors, unstable);
     ui.start("PPU BUS DONE");
     gba.display.getMode3Surface().draw().fillRect(0, 0, 240, 160, .black);
-    text(0, "DONE E{d} D{d} B{d} P{d} Z{d}/{d}", .{ errors, unstable, baseline, positive, edge, blank_edge });
+    text(0, "DONE E{d} D{d} B{d} P{d} Z{d}/{d}", .{ errors, unstable, baseline, positive, edge, blank_edge orelse 0xffff });
     text(10, "CASE  FIRST LAST   N  MAX  MASK CRC32", .{});
     for (cases, &readings, 0..) |case, *row, index| {
         var first: usize = 0;

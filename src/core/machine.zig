@@ -7498,3 +7498,89 @@ test "stereo FIFO DMA timing across Thumb bus boundaries" {
         }
     }
 }
+
+test "hardware IRQ propagation pauses during DMA bus waits and advances on CPU internal clocks" {
+    const std = @import("std");
+    const start = Bus.iwram_base;
+    const destination = start + 0x100;
+    const prefix = [_]u32{
+        0xe5801000, // STR r1,[r0] - start timer 0
+        0xe1c070b0, // STRH r7,[r0] - change reload to zero
+        0xe1a00000,
+        0xe1a00000,
+        0xe5823000, // STR r3,[r2] - enable DMA0
+    };
+    const Case = struct {
+        body: [2]u32,
+        no_dma: [10]u8,
+        with_dma: [10]u8,
+        first_if: [10]u8,
+    };
+    // December 28 hardware capture, rows 5 through 14 of irqdma.gba.
+    const cases = [_]Case{
+        .{
+            .body = .{ 0xe1a00000, 0xe1a00000 }, // NOPs
+            .no_dma = .{ 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
+            .with_dma = @splat(7),
+            .first_if = .{ 0, 0, 0, 1, 1, 2, 2, 3, 3, 4 },
+        },
+        .{
+            .body = .{ 0xe1a00000, 0xe0070696 }, // NOP, MUL r7,r6,r6
+            .no_dma = .{ 5, 5, 5, 6, 7, 8, 9, 10, 11, 12 },
+            .with_dma = .{ 5, 5, 5, 6, 7, 7, 7, 7, 7, 7 },
+            .first_if = .{ 0, 0, 0, 1, 1, 2, 2, 3, 3, 4 },
+        },
+        .{
+            .body = .{ 0xe5987000, 0xe1a00000 }, // LDR r7,[r8], NOP
+            .no_dma = .{ 4, 4, 4, 4, 4, 5, 6, 7, 8, 9 },
+            .with_dma = .{ 4, 4, 4, 4, 4, 5, 6, 6, 6, 6 },
+            .first_if = .{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1 },
+        },
+    };
+    const DmaMode = enum { off, ram, flags };
+    inline for (cases) |case| {
+        const code = prefix ++ case.body ++ ([_]u32{0xe1a00000} ** 32);
+        for (0..10) |phase| {
+            for ([_]DmaMode{ .off, .ram, .flags }) |dma_mode| {
+                var machine: Machine = undefined;
+                machine.initCartridgeWithBios(&.{}, @embedFile("emibios"));
+                const bus = &machine.bus;
+                for (code, 0..) |op, i| bus.writeData(u32, start + @as(u32, @intCast(i * 4)), op);
+                bus.writeData(u16, Bus.ie_address, 8);
+                bus.writeData(u16, Bus.ime_address, 1);
+                const ram_source = start + 0x180;
+                bus.writeData(u16, ram_source, 0x5a5a);
+                bus.writeData(u32, Dma.base, if (dma_mode == .flags) Bus.if_address else ram_source);
+                bus.writeData(u32, Dma.base + 4, destination);
+                machine.cpu.cpsr = 0x1f;
+                machine.cpu.instruction_address = start;
+                machine.cpu.refillArmPipeline(bus);
+                machine.cpu.registers[0] = Timers.base;
+                machine.cpu.registers[1] = 0x00c0_0000 | (0x10000 - @as(u32, @intCast(phase + 5)));
+                machine.cpu.registers[2] = Dma.base + 8;
+                machine.cpu.registers[3] = if (dma_mode == .off) 0 else 0x8100_0010;
+                machine.cpu.registers[6] = 0x5555_5555;
+                machine.cpu.registers[7] = 0;
+                machine.cpu.registers[8] = Bus.ewram_base;
+                for (0..40) |_| {
+                    try machine.stepTimed();
+                    if (machine.cpu.mode() == .irq) break;
+                } else return error.IrqDidNotArrive;
+                const resumed = (machine.cpu.banked.irq[1] - 4 - (start + 8)) / 4;
+                const expected = if (dma_mode == .off) case.no_dma[phase] else case.with_dma[phase];
+                errdefer std.debug.print("IRQ DMA tick {d} mode {s}\n", .{ phase + 5, @tagName(dma_mode) });
+                try std.testing.expectEqual(@as(u32, expected), resumed);
+                if (dma_mode == .flags) {
+                    for (0..16) |i| {
+                        const flags = std.mem.readInt(u16, bus.iwram[0x100 + i * 2 ..][0..2], .little);
+                        try std.testing.expectEqual(i >= case.first_if[phase], flags & 8 != 0);
+                    }
+                } else if (dma_mode == .ram) {
+                    for (0..16) |i| {
+                        try std.testing.expectEqual(@as(u16, 0x5a5a), std.mem.readInt(u16, bus.iwram[0x100 + i * 2 ..][0..2], .little));
+                    }
+                }
+            }
+        }
+    }
+}

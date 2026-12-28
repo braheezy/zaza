@@ -399,6 +399,9 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_requests")) {
                 // Version 18 appends pending display requests.
                 if (reading) value.display_dma_requests = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_cpu_idle_until")) {
+                // The DMA grant and its overlapped internal clocks retire together.
+                if (reading) value.dma_cpu_idle_until = 0;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_display_sync")) {
                 if (reading) value.dma_display_sync = null;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_elapsed")) {

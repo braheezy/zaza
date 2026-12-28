@@ -115,6 +115,8 @@ cpu_internal_cycles: u64 = 0,
 // Earliest CPU boundary for any pending DMA request.
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
+// Internal CPU clocks that can still retire during the current DMA grant.
+dma_cpu_idle_until: u64 = 0,
 dma_sequential: bool = false,
 // Display edges serviced during a timed instruction, relative to its bus origin.
 display_dma_elapsed: u64 = 0,
@@ -313,6 +315,16 @@ pub fn cyclesUntilVcountMatchChange(self: *const Bus) u64 {
 fn advanceTimers(self: *Bus, cycles: u64) void {
     if (cycles == 0) return;
     const phase = self.display_phase + self.timer_elapsed;
+    const active = if (self.dma_active and self.power_mode != .halt and self.instruction_bus_origin != null)
+        @min(cycles, self.dma_cpu_idle_until -| (self.instruction_bus_origin.? + self.timer_elapsed))
+    else
+        cycles;
+    self.advanceTimerInterval(active, phase, true);
+    self.advanceTimerInterval(cycles - active, phase + active, false);
+}
+
+fn advanceTimerInterval(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void {
+    if (cycles == 0) return;
     // Most instructions end before any peripheral event needs dispatch.
     if (cycles < self.cyclesUntilDisplayIrq(phase) and self.pending_timer_write == null and
         self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync == 0 and
@@ -320,20 +332,20 @@ fn advanceTimers(self: *Bus, cycles: u64) void {
         (self.audio.capture == null or cycles < @as(u64, Audio.sample_period) - self.audio.sample_phase))
     {
         self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
-        self.advanceIrqControl(cycles);
+        if (cpu_clock) self.advanceIrqControl(cycles);
         self.timers.advanceBeforeOverflow(cycles);
         if (self.audio.master_enabled) self.audio.psg.advance(cycles);
         self.audio.sample_phase +%= @truncate(cycles);
         return;
     }
-    self.advanceTimerEvents(cycles, phase);
+    self.advanceTimerEvents(cycles, phase, cpu_clock);
 }
 
-fn advanceTimerEvents(self: *Bus, cycles: u64, phase: u64) void {
+fn advanceTimerEvents(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void {
     var remaining = cycles;
     if (remaining != 0) {
         if (self.pending_timer_write) |write| {
-            self.advanceTimersAndSerial(1, phase);
+            self.advanceTimersAndSerial(1, phase, cpu_clock);
             switch (write.size) {
                 1 => self.timers.write(u8, write.address, @truncate(write.value)),
                 2 => self.timers.write(u16, write.address, @truncate(write.value)),
@@ -344,22 +356,27 @@ fn advanceTimerEvents(self: *Bus, cycles: u64, phase: u64) void {
             remaining -= 1;
         }
     }
-    self.advanceTimersAndSerial(remaining, phase + cycles - remaining);
+    self.advanceTimersAndSerial(remaining, phase + cycles - remaining, cpu_clock);
 }
 
-fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64) void {
+fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void {
     var remaining = cycles;
     while (remaining != 0) {
-        const propagating = self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync != 0;
+        const propagating = self.peripheral_irq_pending != 0 or (cpu_clock and self.peripheral_irq_new | self.peripheral_irq_sync != 0);
         const next_display_irq = self.cyclesUntilDisplayIrq(phase + cycles - remaining);
         var batch: u64 = if (propagating) 1 else @min(remaining, self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), next_display_irq);
         if (self.audio.capture != null) batch = @min(batch, @as(u64, Audio.sample_period) - self.audio.sample_phase);
-        self.peripheral_irq_sync = self.peripheral_irq_new;
-        self.peripheral_irq_new = self.peripheral_irq_pending & ~@as(u14, @truncate(self.irq_flags));
+        const fresh = self.peripheral_irq_pending & ~@as(u14, @truncate(self.irq_flags));
+        if (cpu_clock) {
+            self.peripheral_irq_sync = self.peripheral_irq_new;
+            self.peripheral_irq_new = fresh;
+        } else {
+            self.peripheral_irq_new |= fresh;
+        }
         self.requestInterrupt(self.peripheral_irq_pending);
         self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch);
         self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| batch);
-        self.advanceIrqControl(batch);
+        if (cpu_clock) self.advanceIrqControl(batch);
         if (batch == next_display_irq) {
             const requests = self.displayIrqRequestsAt(phase + cycles - remaining + batch);
             if (requests & 1 != 0 and self.irq_flags & 1 == 0) self.vblank_irq_delay = 6;
@@ -460,7 +477,11 @@ pub fn finishCpuInternalCycles(self: *Bus, cycles: u64) u64 {
         self.syncDmaBoundary();
         const before = self.bus_cycles;
         if (self.immediate_dma_at) |ready| {
-            if (ready <= before + self.cpu_internal_cycles) self.arbitrateDma();
+            if (ready <= before + self.cpu_internal_cycles) {
+                self.dma_cpu_idle_until = before + remaining;
+                self.arbitrateDma();
+                self.dma_cpu_idle_until = 0;
+            }
         }
         const overlap = @min(remaining, self.bus_cycles - before);
         remaining -= overlap;
@@ -482,7 +503,6 @@ fn internalDmaPossible(self: *const Bus, cycles: u64) bool {
     if (self.immediate_dma_at) |ready| {
         if (ready < self.bus_cycles + self.cpu_internal_cycles + cycles) return true;
     }
-    if (cycles == 1) return false; // A new request cannot mature before this clock ends.
     if (self.display_edge_at -| self.bus_cycles < cycles and self.hasDisplayDmaEnabled()) return true;
     if (self.audio.master_enabled) {
         if (self.instruction_bus_origin) |origin| {
@@ -811,7 +831,17 @@ fn requestedDmaChannel(self: *Bus, index: usize, forced_trigger: ?DMA.Trigger, r
     return channel;
 }
 
+fn syncDmaClock(self: *Bus) void {
+    const origin = self.instruction_bus_origin orelse return;
+    self.flushDeferred();
+    const elapsed = self.bus_cycles - origin;
+    self.advanceTimers(elapsed - self.timer_elapsed);
+    self.timer_elapsed = elapsed;
+    self.batch_deadline = 0;
+}
+
 fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
+    self.syncDmaClock();
     self.dma_active = true;
     defer self.dma_active = false;
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
@@ -830,6 +860,7 @@ fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
         self.bus_cycles += 1;
         self.cartridge_prefetch.advance(1);
         self.syncDmaGrant();
+        self.syncDmaClock();
     }
 }
 
