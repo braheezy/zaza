@@ -143,7 +143,7 @@ pub fn stepTimed(self: *Machine) !void {
         self.bus.power_mode = .running;
     }
     if (self.dma_cycles_pending != 0) {
-        // A display-triggered DMA owns the bus before the CPU can step again.
+        // A device-triggered DMA owns the bus before the CPU can step again.
         const cycles = self.dma_cycles_pending;
         self.dma_cycles_pending = 0;
         self.advanceClock(cycles);
@@ -158,7 +158,9 @@ pub fn stepTimed(self: *Machine) !void {
                 return;
             }
             const before = self.bus.bus_cycles;
+            self.bus.instruction_bus_origin = before;
             self.bus.arbitrateDma();
+            self.bus.instruction_bus_origin = null;
             if (self.bus.bus_cycles != before) {
                 self.advanceClock(self.bus.bus_cycles - before);
                 return;
@@ -3424,7 +3426,7 @@ test "cartridge Thumb status loads match timed reads across save completion and 
     }
 }
 
-test "VCOUNT halfword reads yield to HBlank DMA and IRQ before the next load" {
+test "VCOUNT halfword reads yield to scheduled HBlank DMA and IRQ" {
     const std = @import("std");
     const rom = [_]u8{ 0x08, 0x88, 0x0A, 0x88, 0xFE, 0xE7 };
     const bios = [_]u8{0} ** Bus.bios_size_bytes;
@@ -3446,8 +3448,9 @@ test "VCOUNT halfword reads yield to HBlank DMA and IRQ before the next load" {
     batched.cpu.cpsr |= 1 << 5;
     batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
     var reference = batched;
-    // The first load crosses HBlank, DMA owns the next step, then the CPU enters IRQ.
-    for (0..3) |_| {
+    // The first load crosses HBlank. The next instruction boundary grants DMA
+    // during IRQ entry rather than retiring a separate display DMA stall.
+    for (0..2) |_| {
         try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(2));
         try reference.stepTimed();
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -6377,15 +6380,18 @@ test "HBlank DMA reloads the affine origin for the following bitmap row" {
     bus.writeData(u16, Dma.base + 8, 1);
     bus.writeData(u16, Dma.base + 10, 0xa660);
 
+    bus.power_mode = .halt;
     machine.advanceClock(timing.hblank_start);
     try std.testing.expectEqual(video.decodeColor(0x001f), machine.rendered_frame[0][0]);
-    machine.advanceClock(timing.cycles_per_line);
+    while (machine.elapsed_cycles < timing.hblank_start + timing.cycles_per_line) try machine.stepTimed();
     try std.testing.expectEqual(video.decodeColor(0x7c00), machine.rendered_frame[1][0]);
+    // Let the second HBlank request update the affine origin before disabling.
+    while (bus.display_dma_requests != 0) try machine.stepTimed();
     bus.writeData(u16, Dma.base + 10, 0);
     bus.writeData(u16, 0x0400_0026, 0x0200);
-    machine.advanceClock(timing.cycles_per_line);
+    while (machine.elapsed_cycles < timing.hblank_start + 2 * timing.cycles_per_line) try machine.stepTimed();
     try std.testing.expectEqual(video.decodeColor(0x03e0), machine.rendered_frame[2][0]);
-    machine.advanceClock(timing.cycles_per_line);
+    while (machine.elapsed_cycles < timing.hblank_start + 3 * timing.cycles_per_line) try machine.stepTimed();
     try std.testing.expectEqual(video.decodeColor(0x001f), machine.rendered_frame[3][0]);
     machine.advanceClock(timing.vblank_start - machine.elapsed_cycles);
     try std.testing.expectEqualDeep(@as([2][2]i32, @splat(@splat(0))), bus.display_registers.affine_bias);

@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests). The updated display IRQ timing exposes remaining display DMA request and source-access delays. The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. Game Pak sequential-address timing, DMA preemption, within-instruction display request timing and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 
@@ -180,7 +180,7 @@ The renderer shall reproduce sprites, background priorities, transparency, alpha
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
-[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. Display DMA latency and mid-scanline effects remain open.
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Within-instruction event ordering and mid-scanline effects remain open.
 
 - [x] **REQ-029 — Reference rendering**
 

@@ -134,6 +134,20 @@ The local mGBA suite score changes from 6,993/6,998 to 6,990/6,998. All misses r
 
 The VBlank polling probe now gives `A002 A004 A002 A002 9F00 9F06 9F00 A006`. NanoBoyAdvance gives `9F00 9F00 9F00 9F00 A004 A004 9F00 9F06` with the same emibios. The original partially cropped console capture left one row unresolved. The [follow-up photograph](#original-gba-console-batch-2026-12-27) establishes the complete sequence. The SMA4 hardware-verified replay still passes its final framebuffer digest after 40,800 frames. The portable movie fixture needed new state hashes because the emulated timing changed, while its inputs and frame count are identical.
 
+### Display DMA request timing
+
+The display DMA menu now matches all three hardware-derived timer readings. HBlank and VBlank requests become eligible for the existing DMA bus arbitration two clocks after their display edge. DMA3 video capture has an additional three-clock request delay, consistent with the [NanoBoyAdvance DMA and PPU scheduling](https://github.com/nba-emu/NanoBoyAdvance/tree/master/Sources/NanoBoyAdvance/Sources/HW). The deadline accounts for cycles already elapsed after the edge. DMA reads sample timers on their bus beat, including transfers while the CPU is halted. Display, immediate and ready FIFO requests share the channel priority order.
+
+| Check | Expected | Previous Zaza | Current Zaza |
+| --- | ---: | ---: | ---: |
+| HBlank DMA | 1137 | 1135 | 1137 |
+| VBlank DMA | 1362 | 1358 | 1362 |
+| Video DMA | 22069 | 22062 | 22069 |
+
+All nine status and IRQ checks still pass. Both FIFO probe images are pixel-identical to the preceding build, including the original phase 22 discrepancy and all 63 follow-up measurements. The immediate DMA, IRQ delay and forced-nonsequential access probes also retain their results. The mGBA suite remains at 6,990/6,998 and the 40,800-frame SMA4 hardware-verified replay still reaches its expected framebuffer digest. Pending display requests survive portable states using v18.
+
+Display edges are still discovered at instruction retirement. A request that matures during a long CPU instruction or another DMA transfer may therefore miss an earlier arbitration point. Exact late enable/disable behavior and DMA preemption remain open. The next independent discrepancy is the Game Pak address sequence in `burst-into-tears.gba`.
+
 ### FIFO arbitration reference comparison
 
 NanoBoyAdvance v1.8.3 with emibios reproduces the physical phase 22 reading of 32 clocks in the original FIFO sweep, but differs from hardware in four other cases: ADD phase 13 (80 instead of 22), LDM phase 12 (90 instead of 89), LDM phase 18 (89 instead of 90) and LDM phase 23 (90 instead of 32). Its follow-up `fifoedge.gba` control rows all remain stalled through phase 23. Zaza drops to baseline at phase 23 across the matched controls. The existing console capture still favors Zaza overall at 53/54 measurements. The alternate implementation does not settle the hardware's arbitration boundary. The follow-up console run now matches Zaza across all 63 readings, while NanoBoyAdvance holds the matched controls through phase 23. The display IRQ changes preserve the original FIFO result pixel-for-pixel.
