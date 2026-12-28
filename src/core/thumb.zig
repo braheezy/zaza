@@ -949,7 +949,13 @@ noinline fn repeatEepromWait(
     return run;
 }
 
+// A cartridge Thumb instruction can fetch for ten clocks and push nine EWRAM
+// words for another 54. Near a display DMA edge, use the timed bus for every beat.
+const display_dma_thumb_guard = 64;
+
 inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, deadline: u64, comptime probe: bool, comptime save_pending: bool) ThumbRun {
+    const stop_at = if (bus.hasDisplayDmaEnabled()) deadline -| display_dma_thumb_guard else deadline;
+    if (stop_at == 0) return .{};
     const pc = self.instruction_address;
     const offset = @TypeOf(code).offset(pc);
     const mapped = code.bytes.len;
@@ -1026,6 +1032,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
             run.edge_cycles = cycles;
             break;
         }
+        if (run.cycles >= stop_at) break;
         if (probe and executed.flow == .branch and cursor < address - 4 and !prefetch) {
             run.backedge = true;
             break;
@@ -1164,7 +1171,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     {
         const before_edge = (deadline - 1) / entry.cycles;
         // A one-instruction loop with no data reads can retire the crossing branch as well.
-        const crosses = entry.steps == 1 and entry.addresses[0] == 0 and limit > before_edge;
+        const crosses = entry.steps == 1 and entry.addresses[0] == 0 and limit > before_edge and !bus.hasDisplayDmaEnabled();
         if (crosses) std.debug.assert(entry.rom == entry.cycles);
         const n = @min(limit / entry.steps, before_edge + @intFromBool(crosses));
         if (n != 0) {
@@ -1252,7 +1259,8 @@ noinline fn learnThumbPoll(
     var loop_rom = start_rom;
     var loop_iwram = start_iwram;
     var ram_slot: ?PollCache.Slot = null;
-    while (count < limit and cycles < deadline) {
+    const stop_at = if (bus.hasDisplayDmaEnabled()) deadline -| display_dma_thumb_guard else deadline;
+    while (count < limit and cycles < stop_at) {
         const pc = self.instruction_address;
         if (pc < 0x0800_0000 or pc >= 0x0DFF_F7FC) break;
         const queued = self.pipeline orelse break;

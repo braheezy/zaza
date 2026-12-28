@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. The [DMA pause probes](./hardware-verification.md#dma-preemption) match all seven readings at a common controlled cartridge entry phase. Cartridge prefetch interactions, CPU within-instruction display request timing, atypical nested grants, and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. The [DMA pause probes](./hardware-verification.md#dma-preemption) match all seven readings at a common controlled cartridge entry phase. Display DMA can now arbitrate between CPU register transfers and instruction fetches using the measured request latencies. The [within-instruction ordering](./hardware-verification.md#display-dma-during-cpu-instructions) combines the hardware FIFO arbitration and display request evidence. Cartridge prefetch and partial-access interactions, exact channel control timing, atypical nested grants, and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 
@@ -180,7 +180,7 @@ The renderer shall reproduce sprites, background priorities, transparency, alpha
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
-[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Within-instruction event ordering and mid-scanline effects remain open.
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Display DMA requests are processed at CPU bus boundaries. Exact within-beat event ordering and mid-scanline effects remain open.
 
 - [x] **REQ-029 — Reference rendering**
 

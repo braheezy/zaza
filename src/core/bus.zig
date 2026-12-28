@@ -113,8 +113,10 @@ cpu_internal_cycles: u64 = 0,
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
 dma_sequential: bool = false,
-// Display edges serviced during an in-flight DMA, relative to the instruction origin.
+// Display edges serviced during a timed instruction, relative to its bus origin.
 display_dma_elapsed: u64 = 0,
+// Next display edge expressed in bus cycles during a timed instruction.
+display_edge_at: u64 = std.math.maxInt(u64),
 dma_display_sync: ?*const fn (*Bus, u64) void = null,
 // Start of the timed instruction, used to sample peripherals on their MMIO bus beat.
 instruction_bus_origin: ?u64 = null,
@@ -431,6 +433,7 @@ fn syncDmaBoundary(self: *Bus) void {
 
 // A load's internal cycle can run during the first clock of DMA takeover.
 pub fn overlapDmaStartup(self: *Bus) bool {
+    self.syncDisplayDmaBoundary(false);
     self.syncDmaBoundary();
     const ready = self.immediate_dma_at orelse return false;
     if (ready > self.bus_cycles + self.cpu_internal_cycles) return false;
@@ -560,6 +563,7 @@ pub fn irqLine(self: *const Bus) bool {
 
 pub fn arbitrateDma(self: *Bus) void {
     if (self.dma_active) return;
+    self.syncDisplayDmaBoundary(false);
     self.syncDmaBoundary();
     // Requests that mature on the release clock can immediately take the bus
     // again. Bound the sequence so pathological repeated requests still yield
@@ -665,35 +669,41 @@ pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     self.runDmaRequests(trigger, self.sound_dma_requests);
 }
 
-const DmaGrant = struct {
-    next_display_at: u64 = std.math.maxInt(u64),
-};
-
-fn displayDmaDeadline(self: *const Bus) u64 {
-    const origin = self.instruction_bus_origin orelse return std.math.maxInt(u64);
-    if (self.dma_display_sync == null) return std.math.maxInt(u64);
+pub fn hasDisplayDmaEnabled(self: *const Bus) bool {
     for (self.dma.channels) |channel| {
         if (channel.control & DMA.enable != 0 and channel.trigger() != .immediate and
-            (channel.trigger() != .special or self.videoDmaEnabled())) break;
-    } else return std.math.maxInt(u64);
-    const phase = (self.display_phase + self.deferred_cycles + self.display_dma_elapsed) % timing.cycles_per_line;
-    const until = @min(timing.cycles_per_line - phase, timing.cyclesUntil(phase, timing.hblank_start, timing.cycles_per_line));
-    return origin + self.display_dma_elapsed + until;
+            (channel.trigger() != .special or self.videoDmaEnabled())) return true;
+    }
+    return false;
 }
 
-fn syncDmaGrant(self: *Bus, grant: *DmaGrant) void {
-    if (self.bus_cycles >= grant.next_display_at) {
-        const origin = self.instruction_bus_origin.?;
-        const elapsed = self.bus_cycles - origin;
-        self.flushDeferred();
-        self.batch_deadline = 0;
-        self.dma_display_sync.?(self, elapsed);
-        const previous = self.display_dma_elapsed;
-        self.queueDisplayEdges((self.display_phase + previous) % timing.cycles_per_frame, elapsed - previous);
-        self.display_dma_elapsed = elapsed;
-        grant.next_display_at = self.displayDmaDeadline();
-    }
+// Both CPU transfers and DMA grants use the same display event cursor. The
+// renderer consumes each crossed edge before its pending DMA can take the bus.
+fn syncDisplayDmaBoundary(self: *Bus, force: bool) void {
+    if (self.bus_cycles < self.display_edge_at) return;
+    if (!force and !self.hasDisplayDmaEnabled()) return;
+    const origin = self.instruction_bus_origin orelse return;
+    const render = self.dma_display_sync orelse return;
+    const elapsed = self.bus_cycles - origin;
+    self.flushDeferred();
+    self.batch_deadline = 0;
+    render(self, elapsed);
+    const previous = self.display_dma_elapsed;
+    self.queueDisplayEdges((self.display_phase + previous) % timing.cycles_per_frame, elapsed - previous);
+    self.display_dma_elapsed = elapsed;
+    const phase = (self.display_phase + elapsed) % timing.cycles_per_line;
+    const until = @min(timing.cycles_per_line - phase, timing.cyclesUntil(phase, timing.hblank_start, timing.cycles_per_line));
+    self.display_edge_at = self.bus_cycles + until;
+}
+
+fn syncDmaGrant(self: *Bus) void {
+    self.syncDisplayDmaBoundary(false);
     self.syncDmaBoundary();
+}
+
+// Bulk accesses are safe when the display cannot request DMA anywhere in the span.
+inline fn canSpanBeforeDisplay(self: *const Bus, cycles: u64) bool {
+    return cycles < self.display_edge_at -| self.bus_cycles or !self.hasDisplayDmaEnabled();
 }
 
 fn requestedDmaChannel(self: *Bus, index: usize, forced_trigger: ?DMA.Trigger, requests: u2) ?DMA.Channel {
@@ -728,7 +738,6 @@ fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
     self.dma_active = true;
     defer self.dma_active = false;
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
-    var grant: DmaGrant = .{ .next_display_at = self.displayDmaDeadline() };
     var owns_bus = false;
     for (0..self.dma.channels.len) |index| {
         const channel = self.requestedDmaChannel(index, forced_trigger, requests) orelse continue;
@@ -738,36 +747,36 @@ fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
             self.cartridge_prefetch.advance(1);
             owns_bus = true;
         }
-        self.runDmaChannel(index, channel, origin, &grant);
+        self.runDmaChannel(index, channel, origin);
     }
     if (owns_bus) {
         self.bus_cycles += 1;
         self.cartridge_prefetch.advance(1);
-        self.syncDmaGrant(&grant);
+        self.syncDmaGrant();
     }
 }
 
-fn runDmaChannel(self: *Bus, index: usize, channel: DMA.Channel, origin: u64, grant: *DmaGrant) void {
+fn runDmaChannel(self: *Bus, index: usize, channel: DMA.Channel, origin: u64) void {
     self.display_dma_requests &= ~(@as(u4, 1) << @intCast(index));
     if (channel.trigger() == .immediate or channel.control & (1 << 9) == 0) {
         self.dma.channels[index].control &= ~DMA.enable;
         if (index == 3) self.video_dma_armed = false;
     }
     if (channel.control & (1 << 10) == 0) {
-        self.transferDma(u16, index, channel, true, origin, grant);
+        self.transferDma(u16, index, channel, true, origin);
     } else {
-        self.transferDma(u32, index, channel, true, origin, grant);
+        self.transferDma(u32, index, channel, true, origin);
     }
     if (channel.control & (1 << 14) != 0) {
         self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
     }
-    _ = self.preemptDma(index, origin, grant);
+    _ = self.preemptDma(index, origin);
 }
 
 // A transfer can be interrupted only by a higher-priority channel.
 // Nested grants strictly decrease the channel index, bounding depth at four.
-fn preemptDma(self: *Bus, active: usize, origin: u64, grant: *DmaGrant) bool {
-    self.syncDmaGrant(grant);
+fn preemptDma(self: *Bus, active: usize, origin: u64) bool {
+    self.syncDmaGrant();
     const ready = self.immediate_dma_at orelse return false;
     const now = self.bus_cycles + self.cpu_internal_cycles;
     if (ready > now) return false;
@@ -777,14 +786,14 @@ fn preemptDma(self: *Bus, active: usize, origin: u64, grant: *DmaGrant) bool {
         const sound = if (channel.ready_at <= self.bus_cycles + self.cpu_internal_cycles) self.sound_dma_requests & fifoRequest(channel) else 0;
         const pending = self.requestedDmaChannel(index, null, sound) orelse continue;
         self.sound_dma_requests &= ~sound;
-        self.runDmaChannel(index, pending, origin, grant);
+        self.runDmaChannel(index, pending, origin);
         interrupted = true;
     }
     if (interrupted) _ = self.refreshDmaDeadline();
     return interrupted;
 }
 
-fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64, grant: *DmaGrant) void {
+fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64) void {
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
@@ -800,9 +809,9 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     };
     var source = alignDataAddress(T, channel.next_source);
     var destination = alignDataAddress(T, channel.next_destination);
-    _ = self.preemptDma(index, origin, grant);
+    _ = self.preemptDma(index, origin);
     if (copy_spans and count >= 8 and destination_step == @sizeOf(T)) {
-        if (self.copyDmaSpan(T, source, destination, count, source_step, grant)) |latch| {
+        if (self.copyDmaSpan(T, source, destination, count, source_step)) |latch| {
             const bytes = count * @sizeOf(T);
             self.dma.channels[index].data_latch = latch;
             self.finishDma(index, channel, (source + bytes) & DMA.sourceMask(index), (destination + bytes) & DMA.destinationMask(index));
@@ -815,7 +824,7 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     var gamepak_next: ?u32 = null;
     for (0..count) |beat| {
         // The resumed ROM access begins a new bus sequence after a channel switch.
-        if (beat != 0 and self.preemptDma(index, origin, grant)) gamepak_next = null;
+        if (beat != 0 and self.preemptDma(index, origin)) gamepak_next = null;
         self.dma_sequential = beat != 0;
         const read_address = self.dmaGamePakAddress(T, source, &gamepak_next);
         const value: T = if (source < ewram_base) blk: {
@@ -828,7 +837,7 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         if (source >= ewram_base) {
             self.dma.channels[index].data_latch = if (T == u16) @as(u32, value) * 0x10001 else value;
         }
-        if (self.bus_cycles >= grant.next_display_at) self.syncDmaGrant(grant);
+        if (self.bus_cycles >= self.display_edge_at) self.syncDmaGrant();
         self.dma_sequential = beat != 0 or romWindow(source) != null;
         const write_address = self.dmaGamePakAddress(T, destination, &gamepak_next);
         if (eeprom_input) {
@@ -877,7 +886,7 @@ fn finishDma(self: *Bus, index: usize, channel: DMA.Channel, source: u32, destin
 }
 
 /// Copy a contiguous DMA span between storage banks with no peripheral accesses.
-noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: u32, count: u32, source_step: u32, grant: *const DmaGrant) ?u32 {
+noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: u32, count: u32, source_step: u32) ?u32 {
     const size = count * @sizeOf(T);
     const source_region: u8 = @truncate(source >> 24);
     const destination_region: u8 = @truncate(destination >> 24);
@@ -905,7 +914,7 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
             @as(u64, count - first) * timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window);
         var prefetch = self.cartridge_prefetch;
         const cycles = prefetch.stop() + read_cycles + write_cycles;
-        if (!self.canCopyDmaCycles(cycles, grant)) return null;
+        if (!self.canCopyDmaCycles(cycles)) return null;
         self.cartridge_prefetch = prefetch;
         self.bus_cycles += cycles;
         if (destination_region == 3) self.iwram_data_cycles += write_cycles;
@@ -913,7 +922,7 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     } else blk: {
         const span = self.ramTransferSpan(T, source, count) orelse return null;
         const read_cycles = @as(u64, count) * timing.ramAccessCycles(T, source_region);
-        if (!self.canCopyDmaCycles(read_cycles + write_cycles, grant)) return null;
+        if (!self.canCopyDmaCycles(read_cycles + write_cycles)) return null;
         self.bus_cycles += read_cycles + write_cycles;
         self.cartridge_prefetch.advance(read_cycles + write_cycles);
         if (source_region == 3) self.iwram_data_cycles += read_cycles;
@@ -931,8 +940,8 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     return if (T == u16) @as(u32, value) * 0x10001 else value;
 }
 
-fn canCopyDmaCycles(self: *const Bus, cycles: u64, grant: *const DmaGrant) bool {
-    if (self.bus_cycles + cycles >= grant.next_display_at) return false;
+fn canCopyDmaCycles(self: *const Bus, cycles: u64) bool {
+    if (!self.canSpanBeforeDisplay(cycles)) return false;
     if (self.immediate_dma_at) |ready| {
         if (self.bus_cycles + self.cpu_internal_cycles + cycles >= ready) return false;
     }
@@ -1055,7 +1064,7 @@ pub fn finishRamCodeRun(self: *Bus, cycles: u64, internal: u64, word: u32) void 
 pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
     // Cartridge ARM streams keep fetching through loads, pixel stores and branches.
     if (access == .sequential and address >> 25 == rom_base >> 25 and
-        self.immediate_dma_at == null and self.matrix == null)
+        self.immediate_dma_at == null and self.bus_cycles < self.display_edge_at and self.matrix == null)
     {
         const offset = address - rom_base;
         if (offset + 4 <= self.rom.len) {
@@ -1065,7 +1074,7 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
         }
     }
     if (iwramOffset(address)) |offset| {
-        if (self.immediate_dma_at == null) {
+        if (self.immediate_dma_at == null and self.bus_cycles < self.display_edge_at) {
             self.next_rom_data_address = null;
             self.cartridge_prefetch = .{};
             return self.fetchIwram(u32, offset);
@@ -1076,10 +1085,11 @@ pub inline fn fetch32(self: *Bus, address: u32, access: timing.Access) u32 {
 
 /// Refill two consecutive ARM words. A cartridge refill starts a new sequence.
 pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
+    // Two word fetches can take up to 36 clocks, plus a prefetch stop clock.
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
         if (self.matrix == null and self.immediate_dma_at == null and
-            address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len)
+            self.canSpanBeforeDisplay(37) and address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len)
         {
             const words = std.mem.readInt(u64, self.rom[offset..][0..8], .little);
             const first = self.romFetchCycles(u32, address, .nonsequential, window);
@@ -1088,7 +1098,9 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
             const next = self.finishRomFetch(u32, @truncate(words >> 32), first + second);
             return .{ @truncate(words), next };
         }
-    } else if (address <= bios_size_bytes - 8 and address & 3 == 0 and self.immediate_dma_at == null) {
+    } else if (address <= bios_size_bytes - 8 and address & 3 == 0 and
+        self.immediate_dma_at == null and self.canSpanBeforeDisplay(2))
+    {
         const bios = self.bios orelse @panic("BIOS access without a BIOS image");
         const words = std.mem.readInt(u64, bios[address..][0..8], .little);
         self.next_rom_data_address = null;
@@ -1105,10 +1117,11 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
 /// A Thumb branch refills two consecutive halfwords. Both bus beats are charged,
 /// but only the second value remains on the open bus once the refill completes.
 pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
+    // Two halfword fetches can take up to 18 clocks, plus a prefetch stop clock.
     if (romWindow(address)) |window| {
         const offset = address & 0x01FF_FFFF;
         if (self.matrix == null and self.immediate_dma_at == null and
-            address & 0x1_FFFF != 0x1_FFFE and
+            self.canSpanBeforeDisplay(19) and address & 0x1_FFFF != 0x1_FFFE and
             offset + 4 <= self.rom.len)
         {
             const word = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
@@ -1124,7 +1137,7 @@ pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
 pub inline fn fetch16(self: *Bus, address: u32, access: timing.Access) u16 {
     // A continuing prefetch identifies the ROM window and already has its wait state.
     if (self.matrix == null and self.immediate_dma_at == null and
-        self.cartridge_prefetch.continues(address, access))
+        self.bus_cycles < self.display_edge_at and self.cartridge_prefetch.continues(address, access))
     {
         const offset = address & 0x01FF_FFFF;
         if (offset + 2 <= self.rom.len) {
@@ -1267,6 +1280,7 @@ pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
     const offset = (address & ~@as(u32, 3)) % self.iwram.len;
     if (offset + count * 4 > self.iwram.len) return null;
     const cycles = count * timing.ramAccessCycles(u32, 3);
+    if (!self.canSpanBeforeDisplay(cycles)) return null;
     self.next_fetch_nonsequential = true;
     self.next_rom_data_address = null;
     self.bus_cycles += cycles;
@@ -1312,6 +1326,9 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         if (!load or region >= 0x0D or self.matrix != null or offset + size > self.rom.len or
             (aligned & 0x1_FFFF) + size > 0x2_0000) return false;
         if (self.hasCartridgeGpio() and offset < 0xca and offset + size > 0xc4) return false;
+        const max_cycles = @as(u64, timing.gamePakAccessCycles(u32, .nonsequential, self.waitcnt, window)) +
+            (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window) + 1;
+        if (!self.canSpanBeforeDisplay(max_cycles)) return false;
         // The first word can finish a prefetch or continue an existing ROM sequence.
         self.chargeDataAccess(u32, aligned);
         self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
@@ -1321,6 +1338,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
     }
     const bytes = self.mappedWordSpan(aligned, count) orelse return false;
     const cycles = count * timing.ramAccessCycles(u32, region);
+    if (!self.canSpanBeforeDisplay(cycles)) return false;
     if (load) {
         @memcpy(std.mem.sliceAsBytes(words), bytes);
     } else if (region == 6) {
@@ -1678,6 +1696,8 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         return;
     }
     if (DMA.contains(aligned_address)) {
+        // Latch any crossed display request using the control bits before this write.
+        self.syncDisplayDmaBoundary(true);
         const index = (aligned_address - DMA.base) / 12;
         const previous = self.dma.channels[index];
         const enabled = previous.control & DMA.enable != 0;
@@ -2375,8 +2395,7 @@ test "contiguous DMA copies match individual bus beats and open bus" {
             reference.dma_active = true;
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
-            var grant: DmaGrant = .{};
-            reference.transferDma(T, index, channel, false, reference.bus_cycles, &grant);
+            reference.transferDma(T, index, channel, false, reference.bus_cycles);
             reference.bus_cycles += 1;
             reference.cartridge_prefetch.advance(1);
             reference.dma_active = false;

@@ -205,7 +205,15 @@ These ROMs are staged in `zig-out/hw-community/`. The phase sweep harness is sav
 
 All 550 unit tests passed, with two skipped. The 40,800-frame hardware-verified SMA4 replay still reaches the expected framebuffer digest. CLI portable replay and link checkpoints pass. Both FIFO probes, the original mode 3 test, the immediate and forced-nonsequential DMA tests, the Game Pak burst and page-boundary tests, the IRQ delay test and all four display test menus remain pixel-identical to the baseline. The mGBA suite remains 6,990/6,998.
 
-Display requests crossing a long CPU instruction before DMA starts, exact late channel enable/disable, and more complex device arbitration remain open. The current release-clock handling bounds successive immediate takeovers within one CPU bus arbitration. Within-beat raster effects and the original stereo FIFO phase 22 context remain separate questions. No new physical console run is needed for the seven pause observations.
+The release-clock handling bounds successive immediate takeovers within one CPU bus arbitration. The original stereo FIFO phase 22 context remains a separate question. No new physical console run is needed for the seven pause observations.
+
+### Display DMA during CPU instructions
+
+The display edge cursor now covers the entire timed CPU instruction, including periods of DMA bus ownership. CPU memory and instruction fetch arbitration can discover a crossed edge, render the affected row, and request DMA at the established two-clock HBlank/VBlank or five-clock video latency. Register-list transfers and cartridge fetch pairs fall back to individual accesses when an enabled display channel could interrupt the span. Accelerated Thumb polling and the Advance Wars traces hand off before an instruction might cross the edge. The linked block tail also accounts for a load's internal-cycle overlap.
+
+The physical FIFO LDM measurements establish that DMA can interrupt a CPU register transfer, and the community display timer probe establishes the display request latencies. Applying these observations together predicts the ordering of display DMA within LDM/STM. Synthetic tests exercise ARM and Thumb load and store lists for all three display triggers, IWRAM stack loads, enable writes after an edge, and a load that overlaps DMA startup. The existing polling differential tests exercise every cycle of the Advance Wars loops with HBlank DMA. A direct hardware measurement of the combined display and register-list case is still outstanding. Exact same-clock channel control writes, partial cartridge accesses, CPU internal-cycle boundaries, and mid-scanline effects remain open.
+
+The full unit suite passes 553 tests with two skipped, followed by the focused linked block tail check. All 13 probe images remain pixel-identical, and the controlled DMA pause phase 833 still matches all seven readings. The mGBA suite retains 6,990/6,998 passes. Portable replay and link checkpoints pass. The SMA4 hardware-verified replay reaches the expected 40,800-frame digest at 2,894 FPS in one isolated ReleaseFast run.
 
 
 ### FIFO arbitration reference comparison

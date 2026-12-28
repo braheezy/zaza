@@ -109,21 +109,21 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
             const bus = &m.bus;
             const before_bus = bus.bus_cycles;
             const before_cpu = m.cpu.internal_cycles;
-            bus.instruction_bus_origin = before_bus;
-            bus.dma_display_sync = Machine.renderDmaDisplay;
+            m.beginTimedBus();
             bus.executing_bios = m.cpu.instruction_address < Bus.bios_size_bytes;
             if (is_thumb)
                 thumb.stepThumbDecoded(&m.cpu, bus, opcode, @truncate(word))
             else
                 arm.stepArmDecoded(&m.cpu, bus, opcode, word);
             bus.executing_bios = false;
-            bus.instruction_bus_origin = null;
-            bus.dma_display_sync = null;
             bus.dma_bus_word = null;
             const internal = m.cpu.internal_cycles - before_cpu;
-            m.finishInternalCycles(internal);
+            const overlap = internal != 0 and bus.overlapDmaStartup();
+            m.endTimedBus();
+            const idle = internal - @intFromBool(overlap);
+            m.finishInternalCycles(idle);
             ctx.remaining -= 1;
-            if (m.retireTimedInstruction(bus.bus_cycles - before_bus + internal) or ctx.remaining == 0 or
+            if (m.retireTimedInstruction(bus.bus_cycles - before_bus + idle) or ctx.remaining == 0 or
                 (bus.irqLine() and !m.cpu.irqMasked()))
             {
                 ctx.stopped = true;
@@ -361,4 +361,36 @@ test "linked blocks cross from ARM BIOS into Thumb cartridge code and reject a s
     machine.cpu.pipeline.?[1] ^= 1;
     machine.bus.batch_deadline = machine.next_display_edge;
     try std.testing.expectEqual(@as(usize, 0), try execute(&machine, limit, generation));
+}
+
+test "linked block load tail overlaps a ready display DMA startup" {
+    const timing = @import("../timing.zig");
+    const Dma = @import("../../hardware/dma.zig");
+    const instruction: u32 = 0xE5901000; // LDR r1, [r0]
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    machine.cpu.cpsr = 0x1f;
+    machine.cpu.instruction_address = Bus.iwram_base;
+    const bus = &machine.bus;
+    bus.writeData(u32, Bus.iwram_base, instruction);
+    machine.cpu.refillArmPipeline(bus);
+    machine.cpu.registers[0] = Bus.ewram_base;
+    bus.writeData(u32, Bus.ewram_base, 0x12345678);
+    bus.writeData(u32, Bus.iwram_base + 0x100, 0x87654321);
+    bus.writeData(u32, Dma.base, Bus.iwram_base + 0x100);
+    bus.writeData(u32, Dma.base + 4, Bus.ewram_base);
+    bus.writeData(u32, Dma.base + 8, 0xA4000001);
+    machine.elapsed_cycles = timing.hblank_start - 5;
+    bus.display_phase = machine.elapsed_cycles;
+    machine.next_display_edge = timing.hblank_start;
+    var reference = machine;
+    try reference.stepTimed();
+    var ctx: Context = .{ .m = &machine, .remaining = 1, .epoch = 0 };
+    machine.bus.batch_deadline = machine.next_display_edge;
+    stepFn(false, @truncate(instruction >> 20))(&ctx, instruction);
+    try std.testing.expectEqual(@as(u32, 0x12345678), machine.cpu.registers[1]);
+    try std.testing.expectEqual(@as(u64, timing.hblank_start + 11), machine.elapsed_cycles);
+    try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    try std.testing.expectEqualDeep(reference.bus, machine.bus);
+    try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);
 }

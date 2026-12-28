@@ -351,6 +351,8 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) value.dma_display_sync = null;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_elapsed")) {
                 if (reading) value.display_dma_elapsed = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_edge_at")) {
+                if (reading) value.display_edge_at = std.math.maxInt(u64);
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "input_polled")) {
                 if (reading) value.input_polled = false;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "observed_read")) {

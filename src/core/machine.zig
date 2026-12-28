@@ -158,11 +158,9 @@ pub fn stepTimed(self: *Machine) !void {
                 return;
             }
             const before = self.bus.bus_cycles;
-            self.bus.instruction_bus_origin = before;
-            self.bus.dma_display_sync = renderDmaDisplay;
+            self.beginTimedBus();
             self.bus.arbitrateDma();
-            self.bus.dma_display_sync = null;
-            self.bus.instruction_bus_origin = null;
+            self.endTimedBus();
             if (self.bus.bus_cycles != before) {
                 self.advanceClock(self.bus.bus_cycles - before);
                 return;
@@ -194,10 +192,8 @@ const InstructionMode = enum { sample_irq, arm, thumb };
 
 fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_bus: anytype) !u64 {
     const bus_cycles_before = self.bus.bus_cycles;
-    self.bus.instruction_bus_origin = bus_cycles_before;
-    self.bus.dma_display_sync = renderDmaDisplay;
-    defer self.bus.dma_display_sync = null;
-    defer self.bus.instruction_bus_origin = null;
+    self.beginTimedBus();
+    defer self.endTimedBus();
     const internal_cycles = if (mode != .sample_irq) blk: {
         const before = self.cpu.internal_cycles;
         switch (mode) {
@@ -214,6 +210,19 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
     const idle = internal_cycles - @intFromBool(overlap);
     self.finishInternalCycles(idle);
     return bus_cycles + idle;
+}
+
+pub inline fn beginTimedBus(self: *Machine) void {
+    const bus = &self.bus;
+    bus.instruction_bus_origin = bus.bus_cycles;
+    bus.dma_display_sync = renderDmaDisplay;
+    bus.display_edge_at = bus.bus_cycles + (self.next_display_edge -| self.elapsed_cycles);
+}
+
+pub inline fn endTimedBus(self: *Machine) void {
+    self.bus.instruction_bus_origin = null;
+    self.bus.dma_display_sync = null;
+    self.bus.display_edge_at = @import("std").math.maxInt(u64);
 }
 
 pub inline fn finishInternalCycles(self: *Machine, cycles: u64) void {
@@ -3520,6 +3529,113 @@ test "ROM DMA restarts its burst timing across an internal-memory preemption" {
     try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
 }
 
+test "display DMA interrupts ARM and Thumb register transfers at a ready bus boundary" {
+    const std = @import("std");
+    const cases = [_]struct { edge: u64, distance: u64, control: u32 }{
+        .{ .edge = timing.hblank_start, .distance = 5, .control = 0xA400_0000 },
+        .{ .edge = timing.vblank_start, .distance = 5, .control = 0x9400_0000 },
+        .{ .edge = 2 * timing.cycles_per_line, .distance = 2, .control = 0xB400_0000 },
+    };
+    for (cases) |case| {
+        for ([_]bool{ false, true }) |thumb_mode| {
+            for ([_]bool{ false, true }) |load| {
+                var machine: Machine = undefined;
+                machine.initCartridge(&.{});
+                const bus = &machine.bus;
+                const count: u32 = if (thumb_mode) 7 else 8;
+                machine.cpu.cpsr = if (thumb_mode) 0x3f else 0x1f;
+                machine.cpu.instruction_address = Bus.iwram_base;
+                if (thumb_mode) {
+                    bus.writeData(u16, Bus.iwram_base, if (load) 0xC8FE else 0xC0FE);
+                    machine.cpu.refillThumbPipeline(bus);
+                } else {
+                    bus.writeData(u32, Bus.iwram_base, if (load) 0xE8B001FE else 0xE8A001FE);
+                    machine.cpu.refillArmPipeline(bus);
+                }
+                machine.cpu.registers[0] = Bus.ewram_base;
+                for (0..count) |i| {
+                    const offset: u32 = @intCast(i * 4);
+                    machine.cpu.registers[i + 1] = 0x11110000 + offset;
+                    bus.writeData(u32, Bus.ewram_base + offset, 0x11110000 + offset);
+                    bus.writeData(u32, Bus.iwram_base + 0x100 + offset, 0x22220000 + offset);
+                }
+                machine.advanceClock(case.edge - case.distance);
+                const base = Dma.base + 36;
+                bus.writeData(u32, base, Bus.iwram_base + 0x100);
+                bus.writeData(u32, base + 4, Bus.ewram_base);
+                bus.writeData(u32, base + 8, case.control | count);
+                bus.video_dma_armed = case.control == 0xB400_0000;
+                var batched = machine;
+                try machine.stepTimed();
+                try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+                try std.testing.expectEqualDeep(machine.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(machine.bus, batched.bus);
+                try std.testing.expectEqual(machine.elapsed_cycles, batched.elapsed_cycles);
+                const clocks = 1 + @as(u64, count) * (6 + 7) + 2 + @intFromBool(load);
+                try std.testing.expectEqual(case.edge - case.distance + clocks, machine.elapsed_cycles);
+                for (0..count) |i| {
+                    const offset: u32 = @intCast(i * 4);
+                    const expected = if ((i == 0) == load) 0x11110000 + offset else 0x22220000 + offset;
+                    const actual = if (load) machine.cpu.registers[i + 1] else std.mem.readInt(u32, bus.ewram[offset..][0..4], .little);
+                    try std.testing.expectEqual(expected, actual);
+                }
+                try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
+                try std.testing.expectEqual(@as(u64, 0), bus.display_dma_elapsed);
+            }
+        }
+    }
+}
+
+test "display DMA interrupts the IWRAM stack transfer fast path" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    machine.cpu.cpsr = 0x1f;
+    machine.cpu.instruction_address = Bus.iwram_base;
+    bus.writeData(u32, Bus.iwram_base, 0xE8BD400F); // LDMIA sp!, {r0-r3, lr}
+    machine.cpu.refillArmPipeline(bus);
+    machine.cpu.writeGeneralRegister(13, Bus.iwram_base + 0x100);
+    for (0..5) |i| {
+        const offset: u32 = @intCast(i * 4);
+        bus.writeData(u32, Bus.iwram_base + 0x100 + offset, 0x11110000 + offset);
+        bus.writeData(u32, Bus.iwram_base + 0x200 + offset, 0x22220000 + offset);
+    }
+    machine.advanceClock(timing.hblank_start - 1);
+    bus.writeData(u32, Dma.base, Bus.iwram_base + 0x200);
+    bus.writeData(u32, Dma.base + 4, Bus.iwram_base + 0x100);
+    bus.writeData(u32, Dma.base + 8, 0xA400_0005);
+    try machine.stepTimed();
+    try std.testing.expectEqual(@as(u64, timing.hblank_start - 1 + 19), machine.elapsed_cycles);
+    for ([_]u4{ 0, 1, 2, 3, 14 }, 0..) |reg, i| {
+        const offset: u32 = @intCast(i * 4);
+        try std.testing.expectEqual((if (i < 2) @as(u32, 0x11110000) else 0x22220000) + offset, machine.cpu.readRegister(reg));
+    }
+}
+
+test "display DMA enabled after HBlank waits for the next edge" {
+    const std = @import("std");
+    var machine: Machine = undefined;
+    machine.initCartridge(&.{});
+    const bus = &machine.bus;
+    machine.cpu.cpsr = 0x1f;
+    machine.cpu.instruction_address = Bus.iwram_base;
+    bus.writeData(u32, Bus.iwram_base, 0xE5801000); // STR r1, [r0]
+    machine.cpu.refillArmPipeline(bus);
+    machine.cpu.registers[0] = Dma.base + 8;
+    machine.cpu.registers[1] = 0xA400_0001;
+    bus.writeData(u32, Dma.base, Bus.iwram_base + 0x100);
+    bus.writeData(u32, Dma.base + 4, Bus.ewram_base);
+    bus.writeData(u32, Bus.iwram_base + 0x100, 0x12345678);
+    machine.advanceClock(timing.hblank_start - 1);
+    try machine.stepTimed();
+    try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, bus.ewram[0..4], .little));
+    bus.power_mode = .halt;
+    for (0..4) |_| try machine.stepTimed();
+    try std.testing.expectEqual(@as(u32, 0x12345678), std.mem.readInt(u32, bus.ewram[0..4], .little));
+}
+
 test "VCOUNT halfword reads yield to scheduled HBlank DMA and IRQ" {
     const std = @import("std");
     const rom = [_]u8{ 0x08, 0x88, 0x0A, 0x88, 0xFE, 0xE7 };
@@ -3542,8 +3658,8 @@ test "VCOUNT halfword reads yield to scheduled HBlank DMA and IRQ" {
     batched.cpu.cpsr |= 1 << 5;
     batched.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
     var reference = batched;
-    // The first load crosses HBlank. The next instruction boundary grants DMA
-    // during IRQ entry rather than retiring a separate display DMA stall.
+    // The first load crosses HBlank and grants DMA before the load completes.
+    // The following instruction boundary takes the IRQ.
     for (0..2) |_| {
         try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(2));
         try reference.stepTimed();

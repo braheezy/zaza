@@ -271,6 +271,7 @@ pub const AdvanceWarsPollTrace = struct {
 
         const loop = self.loop.?;
         const origin = &self.phases[start];
+        const display_dma = machine.bus.hasDisplayDmaEnabled();
         if (self.check_fetch) {
             const bus = &machine.bus;
             if (bus.dma_bus_word != null or bus.prefetch_word != origin.open_bus or
@@ -280,8 +281,11 @@ pub const AdvanceWarsPollTrace = struct {
             {
                 // Pay the real refill cost until the ordinary fetch stream rejoins
                 // the recorded phase. The scheduler still handles every intervening event.
+                const before = machine.elapsed_cycles;
                 try machine.stepTimed();
-                self.next = if (start + 1 == loop.steps) 0 else start + 1;
+                if (!display_dma or machine.elapsed_cycles - before < interval) {
+                    self.next = if (start + 1 == loop.steps) 0 else start + 1;
+                }
                 return .{ .instructions = 1 };
             }
             self.check_fetch = false;
@@ -291,7 +295,10 @@ pub const AdvanceWarsPollTrace = struct {
         const last_cycle = origin.elapsed() + interval - 1;
         const cycle_in_loop: usize = @intCast(last_cycle % loop.cycles);
         const edge_step = (last_cycle / loop.cycles) * loop.steps + self.boundary[cycle_in_loop];
-        const absolute_step = start + @min(limit, edge_step - start);
+        // A display request can interrupt the crossing instruction before retirement.
+        const stop_step = edge_step - @intFromBool(display_dma);
+        if (stop_step == start) return null;
+        const absolute_step = start + @min(limit, stop_step - start);
         const laps = absolute_step / loop.steps;
         // Each lap ends with the KEYINPUT load at the sampling boundary.
         if (laps != 0) machine.bus.input_polled = true;
