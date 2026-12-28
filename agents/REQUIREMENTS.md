@@ -128,13 +128,13 @@ The emulator shall accurately implement the GBA memory map, memory mirroring, ac
 
 Memory operations shall reproduce access timings, sequential/nonsequential access behavior, cartridge prefetch, and hardware bus contention where observable.
 
-The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040.
+The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements.
 
 - [ ] **REQ-019 — DMA**
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. Game Pak sequential-address timing, DMA preemption, within-instruction display request timing and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. Cartridge prefetch interactions, DMA preemption, within-instruction display request timing and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 

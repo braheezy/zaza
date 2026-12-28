@@ -690,7 +690,7 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     const source_step = switch (source_mode) {
         0 => @sizeOf(T),
         1 => -%@as(u32, @sizeOf(T)),
-        // DMA3 mode 3 repeats IWRAM on hardware. ROM advances independently below.
+        // DMA3 mode 3 repeats IWRAM on hardware.
         2, 3 => 0,
     };
     const destination_step = switch ((channel.control >> 5) & 3) {
@@ -711,21 +711,24 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
     const eeprom_input = T == u16 and index == 3 and self.hasEepromAt(destination);
     const eeprom_output = T == u16 and index == 3 and self.hasEepromAt(source);
     if (eeprom_input) self.save.beginEepromCommand();
+    var gamepak_next: ?u32 = null;
     for (0..count) |beat| {
         self.dma_sequential = beat != 0;
+        const read_address = self.dmaGamePakAddress(T, source, &gamepak_next);
         const value: T = if (source < ewram_base) blk: {
             self.chargeDataAccess(T, source);
             break :blk wordLane(T, self.dma.channels[index].data_latch, destination);
         } else if (eeprom_output) blk: {
-            self.chargeDataAccess(T, source);
+            self.chargeDataAccess(T, read_address);
             break :blk self.save.readEepromBit();
-        } else self.readData(T, source);
+        } else self.readData(T, read_address);
         if (source >= ewram_base) {
             self.dma.channels[index].data_latch = if (T == u16) @as(u32, value) * 0x10001 else value;
         }
         self.dma_sequential = beat != 0 or romWindow(source) != null;
+        const write_address = self.dmaGamePakAddress(T, destination, &gamepak_next);
         if (eeprom_input) {
-            self.chargeDataAccess(T, destination);
+            self.chargeDataAccess(T, write_address);
             self.save.shiftEepromCommand(value);
         } else if (destination >> 24 == vram_base >> 24) {
             // The active DMA already owns the bus. VRAM has no MMIO side effects.
@@ -733,15 +736,32 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
             self.chargeInternalAccess(T, vram_base >> 24);
             self.writeVram(T, destination, value);
         } else {
-            self.writeData(T, destination, value);
+            self.writeData(T, write_address, value);
         }
-        source = (source +% (if (romWindow(source) != null) @sizeOf(T) else source_step)) & DMA.sourceMask(index);
+        source = (source +% source_step) & DMA.sourceMask(index);
         destination = (destination +% destination_step) & DMA.destinationMask(index);
     }
     // Device retirement includes the transfer, but programming begins only
     // when DMA3 clocks the final command bit into the EEPROM.
     if (eeprom_input) self.save.finishEepromCommand(count, self.bus_cycles - origin);
     self.finishDma(index, channel, source, destination);
+}
+
+// Game Pak reads and writes share the cartridge's sequential address latch.
+// A DMA access at the end of a requested 128 KiB page ends the burst, even
+// when the programmed address is decrementing or fixed.
+fn dmaGamePakAddress(self: *Bus, comptime T: type, address: u32, next: *?u32) u32 {
+    if (romWindow(address) == null) {
+        if (SaveMemory.containsParallel(address)) next.* = null;
+        return address;
+    }
+    self.dma_sequential = next.* != null;
+    const effective = if (next.*) |latched|
+        (address & ~@as(u32, 0x01ff_ffff)) | latched
+    else
+        address;
+    next.* = if (address & 0x1_ffff == 0x2_0000 - @sizeOf(T)) null else (effective + @sizeOf(T)) & 0x01ff_ffff;
+    return effective;
 }
 
 fn finishDma(self: *Bus, index: usize, channel: DMA.Channel, source: u32, destination: u32) void {
@@ -758,7 +778,8 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     const source_region: u8 = @truncate(source >> 24);
     const destination_region: u8 = @truncate(destination >> 24);
     const rom = source_region >= 8 and source_region < 13;
-    if (!rom and (destination_region != 7 or source_step != @sizeOf(T) or
+    if (source_step != @sizeOf(T)) return null;
+    if (!rom and (destination_region != 7 or
         (source_region != 2 and source_region != 3))) return null;
 
     const target: []u8 = switch (destination_region) {
@@ -1656,7 +1677,7 @@ fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
     }
     if (romWindow(address)) |window| {
         self.bus_cycles += self.cartridge_prefetch.stop();
-        const sequential = (if (self.dma_active) self.dma_sequential else self.next_rom_data_address == address) and address & 0x1_FFFF != 0;
+        const sequential = if (self.dma_active) self.dma_sequential else self.next_rom_data_address == address and address & 0x1_FFFF != 0;
         const access: timing.Access = if (sequential) .sequential else .nonsequential;
         self.bus_cycles += timing.gamePakAccessCycles(T, access, self.waitcnt, window);
         self.next_rom_data_address = (address & ~@as(u32, 1)) + @max(2, @sizeOf(T));
@@ -2129,6 +2150,68 @@ test "immediate DMA startup can overlap a CPU internal clock once ready" {
     try std.testing.expect(!bus.overlapDmaStartup());
 }
 
+test "DMA shares the Game Pak burst between writes and reads" {
+    // The community burst-into-tears ROM crosses from OAM to ROM while
+    // the destination crosses in the opposite direction. Test both widths.
+    const rom = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc };
+    inline for (.{ u16, u32 }) |T| {
+        var bus: Bus = .{ .rom = &rom };
+        const channel = DMA.end - 12;
+        bus.writeData(u32, channel, rom_base - @sizeOf(T));
+        bus.writeData(u32, channel + 4, rom_base);
+        const control: u32 = if (T == u16) 0x8020_0003 else 0x8420_0003;
+        bus.writeData(u32, channel + 8, control);
+        bus.cpu_internal_cycles += 2;
+        const before = bus.bus_cycles;
+        bus.arbitrateDma();
+        try std.testing.expectEqual(@as(u64, if (T == u16) 16 else 25), bus.bus_cycles - before);
+        try std.testing.expectEqual(std.mem.readInt(T, rom[@sizeOf(T)..][0..@sizeOf(T)], .little), bus.readData(T, rom_base - @sizeOf(T)));
+        try std.testing.expectEqual(std.mem.readInt(T, rom[2 * @sizeOf(T) ..][0..@sizeOf(T)], .little), bus.readData(T, rom_base - 2 * @sizeOf(T)));
+        try std.testing.expectEqual(rom_base + 2 * @sizeOf(T), bus.dma.channels[3].next_source);
+    }
+}
+
+test "decrementing DMA follows the requested region and page during a Game Pak burst" {
+    // The 128kb-boundary hardware probe distinguishes a decrement across
+    // the ROM/OAM boundary from a decrement into the preceding ROM page.
+    const rom = [_]u8{0} ** 32;
+    for ([_]struct { source: u32, cycles: u64 }{
+        .{ .source = rom_base + 8, .cycles = 27 },
+        .{ .source = rom_base + 0x20000, .cycles = 34 },
+        .{ .source = rom_base + 0x20008, .cycles = 32 },
+    }) |case| {
+        var bus: Bus = .{ .rom = &rom };
+        bus.writeData(u32, rom_base - 4, 0x1234_5678);
+        const channel = DMA.end - 12;
+        bus.writeData(u32, channel, case.source);
+        bus.writeData(u32, channel + 4, iwram_base);
+        bus.writeData(u32, channel + 8, 0x8480_0004);
+        bus.cpu_internal_cycles += 2;
+        const before = bus.bus_cycles;
+        bus.arbitrateDma();
+        try std.testing.expectEqual(case.cycles, bus.bus_cycles - before);
+        try std.testing.expectEqual(case.source - 16, bus.dma.channels[3].next_source);
+        if (case.source == rom_base + 8) {
+            try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, iwram_base + 12));
+        }
+    }
+}
+
+test "fixed ROM DMA at the last word of a page restarts each beat" {
+    // DMA_ROM_Fixed measures the repeated nonsequential wait at this address.
+    var bus: Bus = .{ .rom = &.{} };
+    const channel = DMA.base + 12;
+    bus.writeData(u32, channel, rom_base + 0x1fffc);
+    bus.writeData(u32, channel + 4, iwram_base);
+    bus.writeData(u32, channel + 8, 0x8540_0004);
+    bus.cpu_internal_cycles += 2;
+    const before = bus.bus_cycles;
+    bus.arbitrateDma();
+    // Four nonsequential word reads, four IWRAM writes, entry and exit.
+    try std.testing.expectEqual(@as(u64, 38), bus.bus_cycles - before);
+    try std.testing.expectEqual(rom_base + 0x1fffc, bus.dma.channels[1].next_source);
+}
+
 test "contiguous DMA copies match individual bus beats and open bus" {
     const rom = comptime blk: {
         var bytes: [0x20040]u8 = @splat(0);
@@ -2280,7 +2363,7 @@ test "video DMA3 without repeat uses its programmed word count once" {
     try std.testing.expectEqual(ewram_base + 8, bus.dma.channels[3].next_destination);
 }
 
-test "VBlank DMA3 with reserved source mode repeats IWRAM and increments ROM" {
+test "VBlank DMA3 with reserved source mode repeats IWRAM and bursts through ROM" {
     inline for (.{ u16, u32 }) |T| {
         const rom = [_]u8{ 0x34, 0x12, 0x78, 0x56, 0xcd, 0xab, 0x01, 0xef };
         for ([_]u32{ rom_base, iwram_base }) |source| {
@@ -2304,8 +2387,7 @@ test "VBlank DMA3 with reserved source mode repeats IWRAM and increments ROM" {
             serviceDisplayDma(&bus);
             try std.testing.expectEqual(first, bus.readData(T, destination));
             try std.testing.expectEqual(if (source == rom_base) second else first, bus.readData(T, destination + @sizeOf(T)));
-            const next_source = if (source == rom_base) source + 2 * @sizeOf(T) else source;
-            try std.testing.expectEqual(next_source, bus.dma.channels[3].next_source);
+            try std.testing.expectEqual(source, bus.dma.channels[3].next_source);
             try std.testing.expectEqual(destination, bus.dma.channels[3].next_destination);
             try std.testing.expectEqual(control & ~DMA.enable, bus.readData(u16, channel + 10));
             try std.testing.expectEqual(@as(u16, 1 << 11), bus.irq_flags);

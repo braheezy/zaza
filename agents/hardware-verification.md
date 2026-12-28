@@ -146,7 +146,32 @@ The display DMA menu now matches all three hardware-derived timer readings. HBla
 
 All nine status and IRQ checks still pass. Both FIFO probe images are pixel-identical to the preceding build, including the original phase 22 discrepancy and all 63 follow-up measurements. The immediate DMA, IRQ delay and forced-nonsequential access probes also retain their results. The mGBA suite remains at 6,990/6,998 and the 40,800-frame SMA4 hardware-verified replay still reaches its expected framebuffer digest. Pending display requests survive portable states using v18.
 
-Display edges are still discovered at instruction retirement. A request that matures during a long CPU instruction or another DMA transfer may therefore miss an earlier arbitration point. Exact late enable/disable behavior and DMA preemption remain open. The next independent discrepancy is the Game Pak address sequence in `burst-into-tears.gba`.
+Display edges are still discovered at instruction retirement. A request that matures during a long CPU instruction or another DMA transfer may therefore miss an earlier arbitration point. Exact late enable/disable behavior and DMA preemption remain open. The [Game Pak burst investigation](#game-pak-dma-bursts-and-128-kib-boundaries) below addresses the next independent discrepancy.
+
+### Game Pak DMA bursts and 128 KiB boundaries
+
+The [burst-into-tears ROM](https://github.com/nba-emu/hw-test/blob/master/dma/burst-into-tears/source/main.c) programs three halfword transfers from 07FFFFFE (OAM) to 08000000 (ROM), incrementing the source and decrementing the destination. The first write establishes the cartridge burst at 08000000. The next two reads retrieve 08000002 and 08000004 while the destination moves into OAM. Zaza previously read 08000000 and 08000002, and charged an extra nonsequential access. The cartridge bus uses an address latch and advances it between sequential beats, as described in [Game Bub's logic-analyzer investigation](https://eli.lipsitz.net/posts/introducing-gamebub/#cartridge-timing).
+
+| Check | Expected | Previous Zaza | Burst model |
+| --- | ---: | ---: | ---: |
+| First halfword | EA00 | 002E | EA00 |
+| Second halfword | FF24 | EA00 | FF24 |
+| DMA time | 41 | 43 | 41 |
+
+The independent [128kb-boundary ROM](https://github.com/nba-emu/hw-test/blob/master/bus/128kb-boundary/source/main.c) (SHA-256 `e4397b9d87fd8f3f9e77ef02f8bd3ba326897849fd6e832f7e805c1e1b64b8b1`) tests six CPU loads, six incrementing DMAs and six decrementing DMAs. The decrement from 08000008 into OAM establishes that the programmed source address still decrements, although the cartridge supplies sequential bytes while a ROM burst is active. The two pairs of decrement tests around 128 KiB boundaries distinguish a request following the last word of a page from a simple page-change check. Accessing the last word of the requested page ends the burst. The [DMA_ROM_Fixed ROM](https://github.com/alyosha-tas/gba-tests/blob/master/DMA/DMA_ROM_Fixed.asm) (SHA-256 `3ed7a17ced8ccecd886ef524e11ce645a87e2e93f80cdaa047b7906dc6aaac41`) checks the same rule when the programmed source never advances.
+
+The revised model passes all 18 boundary measurements, including the three previous decrement failures. The fixed-source ROM reports all tests passed.
+
+| Check | Expected | Previous Zaza | Current Zaza |
+| --- | ---: | ---: | ---: |
+| DMA DEC 07FFFFF8 | 63 | 68 | 63 |
+| DMA DEC 0801FFF0 | 70 | 68 | 70 |
+| DMA DEC 0803FFF0 | 70 | 68 | 70 |
+| DMA_ROM_Fixed (timer low byte) | 48 | 244 | 48 |
+
+The implementation retains a shared cartridge address for the duration of each DMA block. Internal transfers leave the burst active. When the requested address reaches the end of a page, the next external beat starts a new nonsequential access. Logical source and destination pointers follow the programmed modes. The consecutive-copy fast path is limited to incrementing source addresses, as fixed and decrementing modes can have different boundary timing and final pointers. Cartridge data after a restarted burst with unusual address modes remains an inference from the bus protocol. The boundary and fixed-source ROMs measure timing, so additional data observations would be needed to independently verify that case.
+
+The original DMA mode 3 and both FIFO probe images remain pixel-identical, as do the immediate DMA, IRQ delay, forced-nonsequential access and all four display test menus. The mGBA suite still passes 6,990/6,998. Kelly Slater's Pro Surfer reaches the same framebuffer on the 3,000-frame Championship replay. The CLI checkpoint and portable replay tests pass, and the 40,800-frame SMA4 hardware-verified replay reaches its expected framebuffer digest. One isolated uncapped run per ReleaseFast build measured 2,973 FPS before and 2,890 FPS after. The next related hardware investigation is DMA preemption using [Alyosha's DMA pause probes](https://github.com/alyosha-tas/gba-tests/tree/master/DMA), which exercise a lower-priority transfer interrupted by a higher-priority request.
 
 ### FIFO arbitration reference comparison
 
