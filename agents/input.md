@@ -540,6 +540,8 @@ A cartridge with only an RTC writes v3, which appends the battery settings, cale
 
 Mid-frame states with live affine origins that differ from the values projected from line zero use v14. The wiring byte uses bit 5 for Gate presence, and the payload appends four signed 32-bit origin corrections in BG2 X, BG2 Y, BG3 X, BG3 Y order. Earlier states reconstruct the origins from their saved display registers and scanline.
 
+States with an armed DMA3 video capture use v16. The version records the capture latch, and bit 6 of the wiring byte identifies an e-Reader payload when present. States through v15 restore the latch cleared. Ordinary states retain their previous encoding.
+
 ## Portable backups
 
 On Linux, close other Zaza windows and return to the library. Open **Settings → Library** and choose **Export Backup…** or **Restore Backup…**. Use a filename that ends in `.zip`. You can also open these controls with `zaza --settings`. Export uses the settings you last saved. Restore replaces matching files and settings after you confirm.

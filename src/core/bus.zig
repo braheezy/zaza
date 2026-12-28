@@ -20,6 +20,7 @@ pub const dispstat_address: u32 = 0x0400_0004;
 pub const vcount_address: u32 = dispstat_address + 2;
 const vblank_status: u16 = 1 << 0;
 const hblank_status: u16 = 1 << 1;
+const video_dma_request: u3 = 1 << 2;
 const vcount_match_status: u16 = 1 << 2;
 const display_status_mask: u16 = 7;
 const display_write_mask: u16 = 0xFF38;
@@ -59,6 +60,7 @@ dma: DMA = .{},
 timers: Timers = .{},
 audio: Audio = .{},
 sound_dma_requests: u2 = 0,
+video_dma_armed: bool = false,
 pressed_buttons: u10 = 0,
 // Host observation for the current input sample, independent of keypad IRQs.
 input_polled: bool = false,
@@ -419,6 +421,7 @@ pub fn advanceDevices(self: *Bus, old_phase: u64, cycles: u64) void {
         const edge = (old_phase + until_hblank) % timing.cycles_per_frame;
         if (edge < timing.vblank_start) self.runDma(.hblank);
     }
+    if (self.videoDmaEnabled()) self.advanceVideoDma(old_phase, cycles);
     if (compare < timing.lines_per_frame) {
         const edge = @as(u64, compare) * timing.cycles_per_line;
         if (cycles >= timing.cyclesUntil(old_phase, edge, timing.cycles_per_frame)) events |= 4;
@@ -518,11 +521,36 @@ fn scheduleDma(self: *Bus, ready: u64) void {
     self.immediate_dma_at = @min(self.immediate_dma_at orelse ready, ready);
 }
 
+pub fn videoDmaEnabled(self: *const Bus) bool {
+    const channel = self.dma.channels[3];
+    return channel.control & DMA.enable != 0 and channel.trigger() == .special and
+        channel.control & (1 << 11) == 0;
+}
+
+fn advanceVideoDma(self: *Bus, old_phase: u64, cycles: u64) void {
+    // Capture is armed during the preceding VBlank, then runs on lines 2–161.
+    // Like blanking DMA, requests retire at the display event boundary.
+    var until_line = timing.cycles_per_line - old_phase % timing.cycles_per_line;
+    while (until_line <= cycles and self.videoDmaEnabled()) : (until_line += timing.cycles_per_line) {
+        const line = ((old_phase + until_line) % timing.cycles_per_frame) / timing.cycles_per_line;
+        if (line == 162 and self.video_dma_armed) {
+            self.dma.channels[3].control &= ~DMA.enable;
+            self.video_dma_armed = false;
+        } else if (line == 163) {
+            // Latch the next capture after the previous capture's stop line.
+            self.video_dma_armed = true;
+        } else if (line >= 2 and line < 162 and self.video_dma_armed) {
+            self.runDmaRequests(.special, video_dma_request);
+            if (!self.videoDmaEnabled()) self.video_dma_armed = false;
+        }
+    }
+}
+
 pub fn runDma(self: *Bus, trigger: DMA.Trigger) void {
     self.runDmaRequests(trigger, self.sound_dma_requests);
 }
 
-fn runDmaRequests(self: *Bus, trigger: DMA.Trigger, requests: u2) void {
+fn runDmaRequests(self: *Bus, trigger: DMA.Trigger, requests: u3) void {
     self.dma_active = true;
     defer self.dma_active = false;
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
@@ -531,11 +559,15 @@ fn runDmaRequests(self: *Bus, trigger: DMA.Trigger, requests: u2) void {
         var channel = self.dma.channels[index];
         if (channel.control & DMA.enable == 0 or channel.trigger() != trigger) continue;
         if (trigger == .special) {
-            if (index != 1 and index != 2) continue;
-            if (requests & fifoRequest(channel) == 0) continue;
-            // Sound DMA forces four words to a fixed destination.
-            channel.latched_count = 4;
-            channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
+            if (index == 3) {
+                if (requests & video_dma_request == 0) continue;
+            } else {
+                if (index != 1 and index != 2) continue;
+                if (requests & fifoRequest(channel) == 0) continue;
+                // Sound DMA forces four words to a fixed destination.
+                channel.latched_count = 4;
+                channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
+            }
         }
         if (trigger == .immediate and channel.ready_at > self.bus_cycles + self.cpu_internal_cycles) {
             self.scheduleDma(channel.ready_at);
@@ -1410,6 +1442,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
         const enabled = self.dma.channels[index].control & DMA.enable != 0;
         self.dma.write(T, aligned_address, value);
         const channel = self.dma.channels[index];
+        if (index == 3 and (!enabled or !self.videoDmaEnabled())) self.video_dma_armed = false;
         if (!enabled and channel.control & DMA.enable != 0 and channel.trigger() == .immediate) {
             // DMA may take ownership at a bus boundary two clocks after enable.
             const ready = self.bus_cycles + self.cpu_internal_cycles + 2;
@@ -2051,6 +2084,60 @@ test "HBlank DMA repeats with a running source and a reloaded destination" {
 
     bus.advanceDevices(timing.vblank_start, timing.hblank_start);
     try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
+}
+
+test "video DMA3 transfers programmed halfwords on lines 2 through 161" {
+    var bus: Bus = .{ .rom = &.{} };
+    const channel = DMA.end - 12;
+    bus.writeData(u32, iwram_base, 0x5678_1234);
+    bus.writeData(u32, channel, iwram_base);
+    bus.writeData(u32, channel + 4, palette_base);
+    // Repeat one halfword, reload the destination, request DMA3 IRQ.
+    bus.writeData(u32, channel + 8, 0xF260_0001);
+
+    const first = 2 * timing.cycles_per_line;
+    // An enable during the active window waits until the following frame.
+    bus.advanceDevices(0, first);
+    try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, palette_base));
+    const arm = 163 * timing.cycles_per_line;
+    bus.advanceDevices(first, arm - first);
+    try std.testing.expect(bus.video_dma_armed);
+    bus.advanceDevices(arm, timing.cycles_per_frame - arm + first - 1);
+    try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, palette_base));
+    bus.advanceDevices(first - 1, 1);
+    try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, palette_base));
+    try std.testing.expectEqual(@as(u16, 1 << 11), bus.irq_flags);
+    bus.runDma(.special); // A sound request must not run video DMA.
+    try std.testing.expectEqual(iwram_base + 2, bus.dma.channels[3].next_source);
+    bus.advanceDevices(first, timing.cycles_per_line);
+    try std.testing.expectEqual(@as(u16, 0x5678), bus.readData(u16, palette_base));
+    try std.testing.expect(bus.videoDmaEnabled());
+    const last = 161 * timing.cycles_per_line;
+    bus.advanceDevices(3 * timing.cycles_per_line, last - 3 * timing.cycles_per_line);
+    try std.testing.expectEqual(iwram_base + 320, bus.dma.channels[3].next_source);
+    try std.testing.expect(bus.videoDmaEnabled());
+    bus.advanceDevices(last, timing.cycles_per_line);
+    try std.testing.expect(!bus.videoDmaEnabled());
+    try std.testing.expect(!bus.video_dma_armed);
+    try std.testing.expectEqual(iwram_base + 320, bus.dma.channels[3].next_source);
+}
+
+test "video DMA3 without repeat uses its programmed word count once" {
+    var bus: Bus = .{ .rom = &.{} };
+    const channel = DMA.end - 12;
+    bus.writeData(u32, iwram_base, 0x1234_5678);
+    bus.writeData(u32, iwram_base + 4, 0x9ABC_DEF0);
+    bus.writeData(u32, channel, iwram_base);
+    bus.writeData(u32, channel + 4, ewram_base);
+    bus.writeData(u32, channel + 8, 0xB400_0002);
+    const arm = 163 * timing.cycles_per_line;
+    bus.advanceDevices(0, arm);
+    bus.advanceDevices(arm, timing.cycles_per_frame - arm + 2 * timing.cycles_per_line);
+    try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, ewram_base));
+    try std.testing.expectEqual(@as(u32, 0x9ABC_DEF0), bus.readData(u32, ewram_base + 4));
+    try std.testing.expect(!bus.videoDmaEnabled());
+    bus.advanceDevices(2 * timing.cycles_per_line, timing.cycles_per_line);
+    try std.testing.expectEqual(ewram_base + 8, bus.dma.channels[3].next_destination);
 }
 
 test "VBlank DMA3 with reserved source mode repeats IWRAM and increments ROM" {

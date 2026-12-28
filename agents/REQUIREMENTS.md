@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. The remaining stereo refill timing discrepancy is described under REQ-040.
+The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests) within one clock of its expected reading. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 

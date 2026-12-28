@@ -14,7 +14,7 @@ For each result, record the console model, exact ROM build, and observed output.
 - [x] **SM64 benchmark frame hits.** The same 1,228-frame tour reported 100.0% on hardware and 99.7% in Zaza. Exact hits and adaptive quality are absent from the results screen.
 - [x] **STOP wake.** The original GBA woke successfully in the SDK stopWake example on 2026-12-22.
 - [x] **Held-key IRQ retrigger.** With A held, keypad IF remained clear immediately after acknowledgement and 30 frames later. The [same run](../test/hardware/keys.jpg) showed IF clear after STOP wake.
-- [ ] **VCOUNT reads at VBlank IRQ entry.** Bad Apple polls line 160 before doing enough video DMA in its IRQ handler to outlast VBlank. Run the [Thumb polling probe](../test/vblank-poll/probe.S) on a GBA and photograph the eight result rows. Each row starts polling on line 159 with a different delay. Read the 16 bits left to right, white for one. The first byte is the last VCOUNT read and the second is the byte offset of the instruction that resumes after IRQ, relative to the polling load. Record the BIOS and boot path alongside the ROM hash. Zaza currently uses mGBA’s seven-cycle delay for VBlank IRQ delivery. Individual probe trials still disagree; exact hardware timing remains open.
+- [ ] **VCOUNT reads at VBlank IRQ entry.** Bad Apple polls line 160 before doing enough video DMA in its IRQ handler to outlast VBlank. If community evidence leaves the exact entry boundary unresolved, run the [Thumb polling probe](../test/vblank-poll/probe.S) on a GBA and photograph the eight result rows. Each row starts polling on line 159 with a different delay. Read the 16 bits left to right, white for one. The first byte is the last VCOUNT read and the second is the byte offset of the instruction that resumes after IRQ, relative to the polling load. Record the BIOS and boot path alongside the ROM hash. Zaza currently uses mGBA’s seven-cycle delay for VBlank IRQ delivery. Individual probe trials still disagree; exact hardware timing remains open.
 
   To build the probe from the repository root, supply a local bootable GBA cartridge for its standard header logo. These commands use Clang with ARM support and Zig.
 
@@ -54,6 +54,74 @@ The [new probe](../test/hardware/fifoedge.zig) reuses the [original assembly](..
 - ADD26 B and LDM4 B have equal baseline durations and aligned branch targets. LDM4 B+2 changes the target's halfword alignment.
 - ADD29 and LDM4 ADD3 replace the three-clock branch with three register operations.
 - LDM3 ADD6 and ADD6 LDM3 move the last memory access six clocks while holding the total duration fixed. Both end with a branch.
+
+## Accuracy investigation and next console batch
+
+Use the existing hardware-backed test suites and published measurements before preparing a new probe. Run the tests in Zaza, identify the specific failing case and compare the expected values and test conditions. Emulator-generated references can help localize a discrepancy. Check their provenance before treating them as hardware evidence.
+
+Relevant community resources:
+
+- [mGBA suite](https://github.com/mgba-emu/suite) and the [author's test results](https://forums.mgba.io/showthread.php?pid=63) cover CPU, memory, timing, DMA and interrupt behavior.
+- [NanoBoyAdvance hardware tests](https://github.com/nba-emu/hw-test) cover IRQ delay, DMA startup and other hardware boundaries. Check the expected values and hardware provenance in the test sources.
+- [GBA test results and ROM index](https://emulation.gametechwiki.com/index.php/GBA_Tests) identify additional suites for timing, audio and display. Consult the linked original tests for their acceptance criteria.
+- [HBlank hardware measurements](https://github.com/mgba-emu/mgba/issues/2310) distinguish interrupt assertion timing from scanline transitions. Compare these with the mGBA miscellaneous tests before choosing any timing change.
+
+On December 27, the existing local CLI ran all 13 scored menus of the sibling mGBA suite build (`8cf68cd31c5468a70aca8a1c5b63dc372fe755c40b446cf6aa6d0fc6e3a1f035`). It reproduced the published score of 6,993/6,998. The failures were DMA Prefetch Break and H-blank bit start Hblank, Flip 1, Flip 2 and Flip 3. The existing test source specifies exact expected values for these cases. Investigate those failures in the emulator first.
+
+### Miscellaneous edge case investigation
+
+The suite's `runMiscEdgeSuite` passes expected and measured values in reverse order to its failure logger. Interpret the first number in each failure message as the expected value. The expected constants were also confirmed in the ROM bytes. The local suite source is pinned at `e6942030d25ffe3ba76c72b73a86da073ec857cc`.
+
+| Case | Expected | Full suite, Zaza | Miscellaneous only, Zaza |
+| --- | ---: | ---: | ---: |
+| DMA Prefetch Break | 10002A94 | 10002650 | 10002BA4 |
+| HBlank interval | 1232 | 1235 | 1235 |
+| Flip 1 | 135 | 136 | 136 |
+| Flip 2 | 1004 | 1005 | 1005 |
+| Flip 3 | 229 | 227 | 227 |
+
+Addresses are hexadecimal and times are decimal clocks. Running only the miscellaneous menu after 400 idle frames and twelve Down presses changed the prefetch break address. Running that route with emibios startup enabled gave identical values. The DMA test measures the number of open-bus reads before the HBlank DMA interrupts a cartridge instruction loop. Control the starting scanline and instruction phase before using this count to infer DMA arbitration behavior.
+
+A temporary ReleaseFast build changing `hblank_start` from 1006 to 1007 retained 6,993/6,998 passes. It changed the full-suite prefetch break to 100025C8 and left the four HBlank mismatches identical. The change was reverted. The [community HBlank timing investigation](https://github.com/mgba-emu/mgba/issues/2310) and [mGBA suite history](https://github.com/mgba-emu/suite/commit/a58437f) show that the exact sample times depend on event ordering and the compiled polling sequence.
+
+### Independent PPU timing tests
+
+Ran the existing [status-irq-dma ROM](https://github.com/nba-emu/hw-test/tree/master/ppu/status-irq-dma) from NanoBoyAdvance (SHA-256 `c441a13a5ffe5eabcfa9b392a53e5ead1e1c7d731c4f0b3a3334ee3650f59ed4`). Select each menu entry from a fresh start after 60 idle frames. Allow 1,800 frames for completion. The local ROM and screenshots are in the ignored `zig-out/hw-community/` directory.
+
+| Test | Expected | Baseline | HBlank 1007 trial |
+| --- | ---: | ---: | ---: |
+| DISPSTAT HBlank clear | 144 | 149 | 148 |
+| DISPSTAT HBlank set | 1151 | 1155 | 1155 |
+| DISPSTAT VCOUNT match set | 145 | 149 | 148 |
+| DISPSTAT VBlank clear | 144 | 149 | 148 |
+| DISPSTAT VBlank set | 144 | 149 | 148 |
+| VCOUNT increment | 144 | 149 | 148 |
+| IF HBlank | 1153 | 1157 | 1157 |
+| IF VBlank | 146 | 149 | 148 |
+| IF VCOUNT match | 147 | 151 | 150 |
+
+These delays are relative to an HBlank IRQ handler running through the BIOS. Since Zaza uses emibios, separate BIOS dispatch overhead from hardware event timing before treating absolute offsets as PPU errors. Relative differences are also informative: VCOUNT match appears simultaneously with VCOUNT and its IF bit follows two clocks later in both builds. The test expects match one clock after VCOUNT and IF VBlank two clocks after VBlank status.
+
+The DMA menu previously stalled waiting for DMA3 special video transfer. [Zaza's DMA dispatch](../src/core/bus.zig) now supports programmed transfer blocks on lines 2–161, armed at line 163 of the preceding frame and stopped at line 162. This follows the start-of-line scheduling and arming model of [NanoBoyAdvance's PPU](https://github.com/nba-emu/NanoBoyAdvance/blob/master/Sources/NanoBoyAdvance/Sources/HW/PPU/PPU.cc), whereas [mGBA](https://github.com/mgba-emu/mgba/blob/master/src/gba/video.c) couples the transfers to HBlank. The [GBATEK description](https://mgba-emu.github.io/gbatek/#gba-dma-transfer-channels) establishes the capture window. The community timer reading distinguishes the two schedules. A first trial without the arming latch transferred early and measured 131 clocks for video DMA. The armed implementation completes the test:
+
+| DMA timer reading | Expected | Zaza |
+| --- | ---: | ---: |
+| HBlank DMA | 1137 | 1138 |
+| VBlank DMA | 1362 | 1364 |
+| Video DMA | 22069 | 22068 |
+
+The video transfer is now within one clock of the expected value. The exact request propagation and late enable/disable behavior need further evidence, as does the BIOS contribution to the timer origin. Keep the remaining timing discrepancy open and use the existing community ROM for further investigation. All 13 mGBA suite menus retained 6,993/6,998 checks. Focused tests cover the capture window, count, width, destination reload, IRQ, one-shot transfer, and isolation from audio DMA. Portable states preserve the arming latch in v16 and older states retain their layout.
+
+| Question | Evidence and next action |
+| --- | --- |
+| DMA prefetch and HBlank status timing (REQ-018, REQ-028) | Use mGBA miscellaneous tests and published timing measurements. |
+| VBlank IRQ entry (REQ-021, REQ-024) | Existing capture has seven unassigned rows. Compare community interrupt tests first. Retake only if the eight exact rows are needed to choose a fix. |
+| Stereo FIFO phase 22 (REQ-019, REQ-040) | Existing 53/54 match and prepared fifoedge probe. Include in the next batch if community results cannot distinguish the arbitration alternatives. |
+| Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
+| SRAM mirroring (REQ-017) | Flashcart mapping may differ from a retail cartridge. Defer until a real compatibility problem requires this check. |
+| APU accuracy (REQ-039) | Use hardware-backed channel and register tests to identify a concrete difference before requesting audio captures. |
+
+Batch all remaining questions into a single flashing session. Prefer a single ROM with independently selectable tests when the instruction layout, boot conditions and timing can be preserved. Otherwise stage the necessary standalone ROMs together with hashes, the exact action for each and the expected Zaza result. Screen results should include row identifiers. Ask for captures only once the emulator-side investigation is complete.
 
 ## Original GBA with EZ-Flash Air, 2026-12-22
 

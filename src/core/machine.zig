@@ -833,7 +833,7 @@ inline fn peripheralInterval(self: *const Machine) u64 {
 inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
     const bus = &self.bus;
     if (frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or
-        bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0) return null;
+        bus.rtcMinuteIrqEnabled() or bus.sound_dma_requests != 0 or bus.videoDmaEnabled()) return null;
     // A masked HBlank still latches IF during advanceClock. This RAM-only loop cannot read it.
     if (bus.dispstat & (1 << 4) != 0 and bus.irq_enable & (1 << 1) != 0) return null;
 
@@ -903,7 +903,7 @@ noinline fn extendRamPoll(
 fn extendIdleBranch(self: *Machine, retired_cycles: u64, period: u64, budget: usize, frame_end: u64) usize {
     const bus = &self.bus;
     if (frame_end <= self.elapsed_cycles or bus.deferred_cycles != 0 or bus.dispstat & 0x38 != 0 or
-        bus.rtc != null or bus.sound_dma_requests != 0) return 0;
+        bus.rtc != null or bus.sound_dma_requests != 0 or bus.videoDmaEnabled()) return 0;
     for (bus.dma.channels) |channel| {
         if (channel.control & Dma.enable != 0 and channel.trigger() != .special) return 0;
     }
