@@ -35,7 +35,7 @@ jobs:
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  bottle:
+  macos:
     needs: verify
     if: github.event_name == 'push'
     runs-on: macos-latest
@@ -61,7 +61,7 @@ jobs:
           bash .github/scripts/package-c-lib.sh "$RUNNER_TEMP/c-lib" "$GITHUB_REF_NAME" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: homebrew
+          name: macos
           path: dist/*.tar.gz
           if-no-files-found: error
 
@@ -106,7 +106,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [bottle, linux]
+    needs: [macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,7 +115,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: homebrew
+          name: macos
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
