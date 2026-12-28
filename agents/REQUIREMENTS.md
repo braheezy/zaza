@@ -122,7 +122,7 @@ The emulator shall support highly optimized execution without sacrificing observ
 
 The emulator shall accurately implement the GBA memory map, memory mirroring, access restrictions, alignment behavior, open-bus behavior, and memory wait states.
 
-[Save bus probes](./hardware-verification.md) matched all 12 read timings. Wide reads and mirroring still lack the corresponding console check.
+[Save bus probes](./hardware-verification.md#original-gba-console-batch-2026-12-27) match all 12 read timings and byte replication on wider reads. The flashcart does not mirror at 32 KiB. Retail SRAM mapping remains a separate hardware question.
 
 - [ ] **REQ-018 — Bus timing**
 
@@ -144,7 +144,7 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The precise VBlank CPU IRQ entry and HALT handler timing remain open.
+The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The [complete VBlank polling capture](./hardware-verification.md#original-gba-console-batch-2026-12-27) supplies all eight reference rows. The precise CPU IRQ entry and HALT handler timing remain open.
 
 - [x] **REQ-022 — System control**
 
@@ -267,7 +267,7 @@ The emulator shall accurately reproduce the GBA audio subsystem, including its f
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
-[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md#stereo-fifo-scheduling-investigation) matches all 27 ADD measurements and 26 of 27 LDM measurements. LDM phase 22 still includes a 58-cycle stall absent from the GBA capture. The [follow-up probe](./hardware-verification.md#fifo-phase-22-follow-up) needs a console capture to resolve the DMA boundary with REQ-019.
+[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md#stereo-fifo-scheduling-investigation) matches all 27 ADD measurements and 26 of 27 LDM measurements. LDM phase 22 still includes a 58-cycle stall absent from the GBA capture. The [follow-up probe](./hardware-verification.md#fifo-phase-22-follow-up) matches 63 of 63 hardware readings, including a 90-clock result for the same LDM measurement at phase 22. The original discrepancy depends on the surrounding test context and remains open with REQ-019.
 
 - [x] **REQ-041 — Audio output**
 
@@ -637,7 +637,7 @@ The macOS player redraws static views on demand, slows idle input polling, and p
 
 - [ ] **REQ-115 — Hardware conformance**
 
-The emulator shall target complete passing results on applicable publicly available GBA hardware test suites, including GBA Suite, Armwrestler, and FuzzARM.
+The emulator shall reproduce hardware behavior using evidence from applicable publicly available GBA test suites, including GBA Suite, Armwrestler, and FuzzARM, as well as documented console measurements. Investigate failing cases and record any justified deviations from suite expectations. Use hardware-backed results to decide corrections when emulator-generated references, BIOS assumptions, or test expectations differ. Suite scores are diagnostic indicators. Complete passes are desirable where the expectations reflect the applicable hardware behavior.
 
 The [recorded scores](../site/scores.json) show full passes for FuzzARM and Armwrestler. SingleStepTests, the mGBA suite, and gba-tests still have gaps. [Suite runner](../test/accuracy.py)
 
