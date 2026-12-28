@@ -2042,9 +2042,7 @@ fn runRomTransferSpan(
         const miss = if (nonsequential or fetch_address & 0x1ffff == 0) first else sequential;
         var fetch = if (prefetch) fifo.fetch(u32, fetch_address, .sequential, miss, half) else miss;
         if (branch) {
-            const refill: u8 = if (prefetch) fifo.fetch(u32, next_pc, .nonsequential, first, half) else first;
-            fetch += refill + sequential;
-            if (prefetch) fifo.next_address = next_pc + 8;
+            fetch += if (prefetch) fifo.refill(u32, next_pc, first, sequential) else first + sequential;
             const target_offset = next_pc & 0x01ff_ffff;
             const pair = std.mem.readInt(u64, bus.rom[target_offset..][0..8], .little);
             queue = .{ @truncate(pair), @truncate(pair >> 32) };

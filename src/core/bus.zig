@@ -1165,10 +1165,10 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
             self.canSpanBeforeDisplay(37) and address & 0x1_FFFF != 0x1_FFFC and offset + 8 <= self.rom.len)
         {
             const words = std.mem.readInt(u64, self.rom[offset..][0..8], .little);
-            const first = self.romFetchCycles(u32, address, .nonsequential, window);
-            const second = timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
-            if (self.prefetchEnabled()) self.cartridge_prefetch.next_address = address + 8;
-            const next = self.finishRomFetch(u32, @truncate(words >> 32), first + second);
+            const first = timing.gamePakAccessCycles(u32, .nonsequential, self.waitcnt, window);
+            const sequential = timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
+            const cycles = if (self.prefetchEnabled()) self.cartridge_prefetch.refill(u32, address, first, sequential) else first + sequential;
+            const next = self.finishRomFetch(u32, @truncate(words >> 32), cycles);
             return .{ @truncate(words), next };
         }
     } else if (address <= bios_size_bytes - 8 and address & 3 == 0 and
@@ -1198,8 +1198,9 @@ pub fn fetchThumbPair(self: *Bus, address: u32) [2]u32 {
             offset + 4 <= self.rom.len)
         {
             const word = std.mem.readInt(u32, self.rom[offset..][0..4], .little);
-            // A word fetch has the same first and sequential halfword timings.
-            const cycles = self.romFetchCycles(u32, address, .nonsequential, window);
+            const first = timing.gamePakAccessCycles(u16, .nonsequential, self.waitcnt, window);
+            const sequential = timing.gamePakAccessCycles(u16, .sequential, self.waitcnt, window);
+            const cycles = if (self.prefetchEnabled()) self.cartridge_prefetch.refill(u16, address, first, sequential) else first + sequential;
             const next = self.finishRomFetch(u16, @truncate(word >> 16), cycles);
             return .{ @as(u16, @truncate(word)), next };
         }
@@ -2228,6 +2229,35 @@ test "Thumb fetch reads two bytes at a halfword offset" {
     try std.testing.expectEqual(@as(u64, 3), bus.rom_fetch_cycles);
     _ = bus.fetch16(rom_base, .sequential);
     try std.testing.expectEqual(@as(u64, 8), bus.rom_fetch_cycles);
+}
+
+test "branch refill reuses the active Game Pak prefetch head for both opcodes" {
+    const rom = [_]u8{ 0x11, 0x22, 0x33, 0x44 } ** 4;
+    const address = rom_base + 4;
+    inline for (.{ u16, u32 }) |T| {
+        for ([_]u8{ 0, 1, 8 }) |progress| {
+            var bus: Bus = .{
+                .rom = &rom,
+                .waitcnt = 0x4014,
+                .cartridge_prefetch = .{ .next_address = address, .halfword_cycles = 2, .progress = progress },
+            };
+            var reference = bus;
+            const expected = if (T == u16)
+                [2]u32{ reference.fetch16(address, .nonsequential), reference.fetch16(address + 2, .sequential) }
+            else
+                [2]u32{ reference.fetch32(address, .nonsequential), reference.fetch32(address + 4, .sequential) };
+            const actual = if (T == u16) bus.fetchThumbPair(address) else bus.fetchArmPair(address);
+            try std.testing.expectEqual(expected, actual);
+            try std.testing.expectEqualDeep(reference, bus);
+            const clocks: u64 = switch (progress) {
+                0 => if (T == u16) 6 else 10,
+                1 => if (T == u16) 3 else 7,
+                8 => 2,
+                else => unreachable,
+            };
+            try std.testing.expectEqual(clocks, bus.bus_cycles);
+        }
+    }
 }
 
 test "Thumb branch refill matches two bus beats across Game Pak boundaries" {

@@ -110,8 +110,7 @@ pub noinline fn repeatCartridge(
             fetches += fifo.fetch(u32, address, .sequential, miss, sequential / 2);
             if (index == load_index) fifo.advance(data_and_internal);
         }
-        fetches += @as(u64, fifo.fetch(u32, pc, .nonsequential, first, sequential / 2)) + sequential;
-        fifo.next_address = pc + 8;
+        fetches += fifo.refill(u32, pc, first, sequential);
         if (!std.meta.eql(fifo, initial)) return .{};
     }
     const cycles = fetches + data_and_internal;

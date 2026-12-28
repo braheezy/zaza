@@ -139,7 +139,7 @@ fn pathCost(bytes: []const u8, pc: u32, first: u8, seq: u8, prefetch: bool, skip
                 i += 1 + (op & 255);
                 break :blk pc + @as(u32, @intCast(2 * i));
             };
-            fetch += if (prefetch) fifo.fetch(u32, target, .nonsequential, first + seq, seq) else first + seq;
+            fetch += if (prefetch) fifo.refill(u16, target, first, seq) else first + seq;
         }
         const other: u8 = switch (op & 0xf800) {
             0x4800 => first + seq + fifo.stop() + 1,

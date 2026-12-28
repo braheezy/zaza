@@ -1000,7 +1000,7 @@ inline fn streamRomThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, 
         if (executed.flow == .branch) {
             cursor = self.instruction_address;
             const refill = first + sequential;
-            fetch += if (prefetch) fifo.fetch(u32, self.instruction_address, .nonsequential, refill, sequential) else refill;
+            fetch += if (prefetch) fifo.refill(u16, self.instruction_address, first, sequential) else refill;
             if (executed.cost != 0) {
                 if (!save_pending and run.cycles + fetch < deadline and run.steps + 1 < limit) {
                     // Retire the taken branch and publish its refill before batching the loop.

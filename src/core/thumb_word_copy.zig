@@ -53,7 +53,6 @@ pub noinline fn repeatCartridge(
 
     // Two IWRAM beats and an internal clock for the load, four VRAM store clocks.
     const data = [_]u8{ 3, 4, 0, 0, 0 };
-    const refill = clock.first + clock.sequential;
     var fetch: u64 = 3 * @as(u64, clock.first) + 4 * @as(u64, clock.sequential);
     if (bus.prefetchEnabled()) {
         var fifo = clock.fifo;
@@ -67,7 +66,7 @@ pub noinline fn repeatCartridge(
             nonsequential = cycles != 0;
             address += 2;
         }
-        fetch += fifo.fetch(u32, pc, .nonsequential, refill, clock.sequential);
+        fetch += fifo.refill(u16, pc, clock.first, clock.sequential);
         std.debug.assert(std.meta.eql(fifo, clock.fifo));
     }
     const cycles = fetch + 7;

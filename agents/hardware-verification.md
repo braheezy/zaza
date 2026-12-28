@@ -173,6 +173,39 @@ The implementation retains a shared cartridge address for the duration of each D
 
 The original DMA mode 3 and both FIFO probe images remain pixel-identical, as do the immediate DMA, IRQ delay, forced-nonsequential access and all four display test menus. The mGBA suite still passes 6,990/6,998. Kelly Slater's Pro Surfer reaches the same framebuffer on the 3,000-frame Championship replay. The CLI checkpoint and portable replay tests pass, and the 40,800-frame SMA4 hardware-verified replay reaches its expected framebuffer digest. One isolated uncapped run per ReleaseFast build measured 2,973 FPS before and 2,890 FPS after. The [DMA preemption investigation](#dma-preemption) below uses Alyosha's hardware pause probes.
 
+### Cartridge prefetch and CPU/DMA open bus
+
+The [Alyosha prefetcher ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/prefetcher) measure timer values after nearby branches, register loads, full-buffer sequences and cartridge page boundaries. All 18 ROMs and their available assembly sources are staged in `zig-out/hw-community/prefetch-ppu/prefetcher/`. Eight original ROMs passed on the preceding core. Ten failed. The comparison harness observes each guest CMP operand before suppressing the diagnostic's failure branch, so it can report all 77 comparison outcomes across the 13 short branch, full-buffer and DMA ROMs. The longer boundary probes are checked by their original result screens.
+
+A nearby branch can keep a completed or partially fetched opcode when its target equals the active prefetch head. A branch with zero progress still starts a new nonsequential transfer. The previous core always discarded prefetch on a branch, including branches to the head. Both the timed and optimized paths now share a two-opcode refill that consumes the FIFO separately for each instruction. Cartridge fetches across a 128 KiB boundary continue to force a nonsequential access.
+
+| Probe | Before | Active-head refill | Experiment with full-buffer pause |
+| --- | ---: | ---: | ---: |
+| Branch Thumb | 6/9 | 9/9 | 9/9 |
+| Branch Thumb 2 | 9/21 | 21/21 | 21/21 |
+| Branch Thumb 3 | 8/11 | 9/11 | 9/11 |
+| Branch Thumb 4 | 0/7 | 0/7 | 1/7 |
+| Branch Thumb 5 | 0/3 | 3/3 | 3/3 |
+| Branch Thumb 6 | 1/1 | 1/1 | 1/1 |
+| Branch Thumb/ARM | 0/2 | 2/2 | 2/2 |
+| Branch Thumb/ARM 3 | 0/2 | 0/2 | 0/2 |
+| Branch Thumb/ARM 4 | 1/1 | 1/1 | 1/1 |
+| DMA | 2/2 | 2/2 | 2/2 |
+| Full ARM | 5/10 | 6/10 | 9/10 |
+| Full ARM 2 | 0/1 | 0/1 | 0/1 |
+| Full Thumb | 6/7 | 7/7 | 7/7 |
+| Total | 38/77 | 61/77 | 65/77 |
+
+The original ROMs report 13/18 passes with the active-head refill fix, including all five boundary ROMs and the DMA/prefetch ROM. Cold boot reproduces all 18 result screens. The test author's [prefetch notes](https://github.com/alyosha-tas/gba-tests/blob/master/prefetcher/readme.txt) describe a full buffer pausing until empty, followed by a nonsequential restart. A temporary implementation with this behavior improves four additional timer comparisons, including the last Thumb branch 4 case (60 before, 65 expected, 65 in the full-buffer trial). Full ARM 2 still measures 105 clocks against 110. The experimental model needs more work to account for ROM data accesses, the empty-buffer restart and the exact 128 KiB boundary behavior. Its patch and comparison logs are stored alongside the diagnostics. The retained branch fix does not require any new portable-state fields. The full unit suite passes 561 tests with two skipped, followed by five linked-block checks. All 27 earlier probe screens, including the staged IRQ/DMA probe, are pixel-identical. The mGBA suite retains 6,990/6,998 passes. GBI conversion, session replay and link checkpoint tests pass. The 40,800-frame hardware-verified SMA4 replay retains its expected digest. Isolated ReleaseFast runs on the same host measure 2,134 FPS before and 2,086 FPS after.
+
+The six [Alyosha bus ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/Bus) produce three passes and three failures. The failing tests are DMA_IWRAM_Bus, DMA_OAM_Bus and LDRSH_misaligned. They measure the data driven by different CPU access widths and memory regions before DMA samples unused I/O. Their expected high bytes are AE, 07 and 24 respectively. The CPU fetch latch alone cannot represent every case. Use the existing ROMs and their [bus notes](https://github.com/alyosha-tas/gba-tests/blob/master/Bus/ReadMe.txt) to distinguish the remaining data bus behavior before considering a console test.
+
+### PPU memory contention and display-control latching
+
+The [NanoBoyAdvance RAM-access timing ROM](https://github.com/nba-emu/hw-test/tree/master/ppu/ram-access-timing) generates 1,231 single-halfword access samples across a scanline and writes the observed stall bits to SRAM. Zaza completed the Mode 3, Mode 4 and Mode 5 sweeps, with all 1,231 bits clear in each. The current fixed RAM costs account for access width, but they do not model the display controller's memory bus occupancy. [GBATEK](https://mgba-emu.github.io/gbatek/#lcd-vram-overview) documents the extra wait on simultaneous video-memory access. The community test exposes the exact per-cycle question that needs resolution. Its result is a raw measurement, with no expected bitmap in the test repository. Seek a published hardware bitmap or use a compact automatic measurement from several representative modes in the consolidated console batch.
+
+The [DISPCNT latch ROM](https://github.com/nba-emu/hw-test/tree/master/ppu/dispcnt-latch) toggles BG0, OBJ, forced blank and window enables on successive lines. Zaza reproduces the visible text, blank and sprite boundaries in the published reference image. The supplied reference has been scaled and its colors differ, and the README does not identify the capture method. The comparison image and source are staged in `zig-out/hw-community/prefetch-ppu/`. No additional latch test is needed unless a specific discrepancy is identified.
+
 ### DMA preemption
 
 The seven [DMA pause ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/DMA) use DMA0 HBlank requests to interrupt a DMA1 immediate block, then measure a timer. They vary the trigger phase around the end of a 32-halfword block, or interrupt the block in the middle. The ROM-to-IWRAM variant measures the complete transfer while the high-priority channel transfers between internal addresses. Their initialization does not synchronize to an LCD line. Consequently, the absolute readings depend on the BIOS handoff phase and the timing of the instructions before DMA enable.
@@ -234,6 +267,29 @@ The multiply-only ROM expects 38 timer clocks. Before the fix no entry phase pro
 The test author's description specifies that IRQ propagation continues during CPU internal cycles and HALT, but stalls when DMA prevents a CPU bus access. A trial implementation that holds the CPU synchronizer during a DMA grant while allowing timers and IF to advance improves phase 833 to eight matching comparisons, but reduces phase 831 from ten to eight. The IWRAM branch and NOP probes both become two bytes late at phase 831. The trial synchronizer change is deferred. The remaining evidence needs a phase-controlled IRQ delivery test that distinguishes timer overflow, IF latching, CPU bus wait states and internal-cycle execution without relying on the BIOS handoff.
 
 The original ROMs and assembly, phase and trace harnesses, measurement logs and experimental IRQ patch are staged in `zig-out/hw-community/irq-dma/`. The cartridge entry phase stays at its existing setting. The final controlled sweep reproduces all 1,232 interaction results and all seven earlier DMA-pause hardware readings at phase 833. The main unit run passes 559 tests with two skipped, followed by seven focused checks including the multiply-phase regression and five linked-block checks. The 26 comparison screenshots (13 interaction ROMs, four IRQ/HALT ROMs, six DMA and IRQ timing probes, and the three local DMA/FIFO probes) are pixel-identical to the previous CLI at the default boot phase. The mGBA suite retains 6,990/6,998 passes. GBI conversion, session replay and link checkpoint tests pass. The 40,800-frame hardware-verified SMA4 run reaches its expected framebuffer digest.
+
+### Phase-controlled DMA and IRQ probe
+
+The [irqdma.gba](../test/hardware/zig-out/pending/irqdma.gba) diagnostic is ready for the next console batch. SHA-256 is `3c21338619644a3722e700a5bd4506314582fe52d119e40c1d0d70d3751af941`. The [IWRAM assembly](../test/hardware/irqdma.s) starts Timer 0, clears the reload latch for a single overflow during the trial, and enables immediate DMA after two NOPs. Its NOP, multiply and EWRAM load paths align DMA readiness with a CPU fetch, four internal clocks or a data access respectively. Each path runs with DMA disabled, with a fixed IWRAM source, and with IF as the fixed source. Sixteen halfword transfers to IWRAM expose when the timer IF flag first becomes readable while the CPU is stalled. The BIOS callback records the saved IRQ return address relative to the first NOP following the reload write, avoiding dependence on handler execution time.
+
+Ten timer reload values and three DMA configurations yield 90 trials. Repeating the sweep from LCD lines 0, 79 and 160 produces 270 trials, with a single result screen. A good capture has D0 E0, indicating repeatable readings and successful transfers and IRQ entries. The table displays decimal resumed instruction indices and the first DMA sample that saw the timer IF bit. See the [probe README](../test/hardware/README.md#reading-irqdmagba) for the column labels and error markers.
+
+Both the current core and the earlier experimental IRQ synchronizer pause model produce D0 E0, independently of cartridge entry or emibios cold boot. They agree on the no-DMA control values and the first IF sample. They differ in 44 displayed resumed-instruction cells, covering 22 instruction/phase combinations with both DMA source types. The expected measurements below combine R (the IWRAM source) and D (the IF source), since both models predict the same IRQ return address for those sources. Each slash pair gives the current core and experimental pause model readings respectively.
+
+| T | N0 | N R/D | NF | M0 | M R/D | MF | L0 | L R/D | LF |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 7 | 6/7 | 0 | 5 | 5/5 | 0 | 4 | 4/4 | 0 |
+| 6 | 8 | 6/7 | 0 | 5 | 5/5 | 0 | 4 | 4/4 | 0 |
+| 7 | 9 | 6/7 | 0 | 5 | 5/5 | 0 | 4 | 4/4 | 0 |
+| 8 | 10 | 6/7 | 1 | 6 | 5/6 | 1 | 4 | 4/4 | 0 |
+| 9 | 11 | 6/7 | 1 | 7 | 5/7 | 1 | 4 | 4/4 | 0 |
+| 10 | 12 | 6/7 | 2 | 8 | 5/7 | 2 | 5 | 4/5 | 0 |
+| 11 | 13 | 6/7 | 2 | 9 | 5/7 | 2 | 6 | 4/6 | 0 |
+| 12 | 14 | 6/7 | 3 | 10 | 5/7 | 3 | 7 | 4/6 | 0 |
+| 13 | 15 | 6/7 | 3 | 11 | 5/7 | 3 | 8 | 4/6 | 1 |
+| 14 | 16 | 6/7 | 4 | 12 | 5/7 | 4 | 9 | 4/6 | 1 |
+
+The hardware measurements will distinguish the propagation models and determine any further core corrections. Emulator screenshots are staged at `zig-out/hw-community/irqdma-probe/zaza-probe.png` and `zig-out/hw-community/irqdma-probe/paused-model-probe.png`. The hardware build regenerated the existing pending probe hashes identically. The emulation core has no changes for this diagnostic.
 
 ### IE and IF register propagation
 
@@ -297,8 +353,10 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 
 | Question | Evidence and next action |
 | --- | --- |
-| DMA prefetch and HBlank status timing (REQ-018, REQ-028) | Use mGBA miscellaneous tests and published timing measurements. |
-| VBlank IRQ entry (REQ-021, REQ-024) | All eight hardware rows transcribed. Isolate the CPU delivery boundary from boot and BIOS effects before adjusting the delay. |
+| IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | `irqdma.gba` is staged and distinguishes two timing models across 44 result cells. Hold it for the consolidated console batch. |
+| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The active-head refill fix passes 13/18 prefetch ROMs. Five prefetch and three bus ROMs remain, with hardware-derived operand values available. Continue the full-buffer and distinct bus-latch investigations before considering a console probe. |
+| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The existing VBlank polling capture and community status tests constrain event ordering. Investigate BIOS-independent CPU resume and HALT wake timing before adding another console measurement. |
+| PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. Seek exact hardware stall patterns and prepare a compact probe if needed for the consolidated batch. |
 | Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. Investigate preceding trial state and timing. Reuse both captures. |
 | Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
 | SRAM mirroring (REQ-017) | The flashcart does not mirror at 32 KiB. Wider loads replicate the byte. Retail cartridge capacity and mapping remain separate. Defer until a real compatibility problem requires this check. |

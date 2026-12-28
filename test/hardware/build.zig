@@ -21,6 +21,12 @@ pub fn build(b: *std.Build) void {
     });
     edge.step.root_module.addAssemblyFile(b.path("fifo.s"));
     edge.step.root_module.addAssemblyFile(b.path("fifoedge.s"));
+    const irq = sdk.addExecutable(.{
+        .name = "irqdma",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("irqdma.zig"),
+    });
+    irq.step.root_module.addAssemblyFile(b.path("irqdma.s"));
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {

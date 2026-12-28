@@ -55,7 +55,7 @@ pub noinline fn repeatCartridge(cpu: *Cpu, bus: anytype, pc: u32, limit: usize, 
             fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)));
             fifo.advance(cost);
         }
-        fetch += fifo.fetch(u32, pc, .nonsequential, first + sequential, sequential);
+        fetch += fifo.refill(u16, pc, first, sequential);
         if (!std.meta.eql(fifo, bus.cartridge_prefetch)) return .{};
     }
     const cycles = fetch + data + internal;

@@ -64,14 +64,13 @@ pub noinline fn repeatCartridge(
 
     // The branch refills the same queue each time. Only STRH occupies the data bus.
     const store = timing.ramAccessCycles(u16, 2);
-    const refill = first + sequential;
     var fetch: u64 = 2 * @as(u64, first) + words.len * @as(u64, sequential);
     if (bus.prefetchEnabled()) {
         var fifo = bus.cartridge_prefetch;
         fetch = fifo.consume(u16, pc + 4);
         fifo.advance(store);
         for (1..words.len) |index| fetch += fifo.consume(u16, pc + 4 + 2 * @as(u32, @intCast(index)));
-        fetch += fifo.fetch(u32, pc, .nonsequential, refill, sequential);
+        fetch += fifo.refill(u16, pc, first, sequential);
         std.debug.assert(std.meta.eql(fifo, bus.cartridge_prefetch));
     }
     const cycles = fetch + store;

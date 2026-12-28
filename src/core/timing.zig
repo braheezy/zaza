@@ -89,10 +89,21 @@ pub const CartridgePrefetch = struct {
 
     pub fn fetch(self: *CartridgePrefetch, comptime T: type, address: u32, access: Access, miss_cycles: u8, sequential_halfword_cycles: u8) u8 {
         if (self.continues(address, access)) return self.consume(T, address);
+        // A branch to the active prefetch head can keep a completed or
+        // in-flight access. With no progress the branch starts a new sequence.
+        if (self.next_address == address and address & 0x1_FFFF != 0 and
+            self.progress != 0) return self.consume(T, address);
         const cycles = miss_cycles + self.stop();
         self.next_address = address + @sizeOf(T);
         self.halfword_cycles = sequential_halfword_cycles;
         return cycles;
+    }
+
+    /// Refill both pipeline entries, allowing each opcode to consume the FIFO.
+    pub fn refill(self: *CartridgePrefetch, comptime T: type, address: u32, first: u8, sequential: u8) u8 {
+        const halfword = sequential / (@sizeOf(T) / 2);
+        const head = self.fetch(T, address, .nonsequential, first, halfword);
+        return head + self.fetch(T, address + @sizeOf(T), .sequential, sequential, halfword);
     }
 };
 
@@ -119,8 +130,7 @@ pub fn armCartridgeBackedgeFetchCycles(
         fifo.advance(stall);
         miss = if (stall == 0) sequential else first;
     }
-    cycles += sequential + if (prefetch) fifo.fetch(u32, pc, .nonsequential, first, halfword) else first;
-    if (prefetch) fifo.next_address = pc + 2 * width;
+    cycles += if (prefetch) fifo.refill(u32, pc, first, sequential) else first + sequential;
     return if (std.meta.eql(initial, fifo)) cycles else null;
 }
 

@@ -128,7 +128,7 @@ The emulator shall accurately implement the GBA memory map, memory mirroring, ac
 
 Memory operations shall reproduce access timings, sequential/nonsequential access behavior, cartridge prefetch, and hardware bus contention where observable.
 
-The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements.
+The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements. [Alyosha's prefetch tests](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass 13 of 18 ROMs after correcting branch refills at the active prefetch head. Full-buffer restart and three CPU/DMA open-bus cases remain open.
 
 - [ ] **REQ-019 — DMA**
 
@@ -180,7 +180,7 @@ The renderer shall reproduce sprites, background priorities, transparency, alpha
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
-[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Display DMA requests are processed at CPU bus boundaries. Exact within-beat event ordering and mid-scanline effects remain open.
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Display DMA requests are processed at CPU bus boundaries. Exact within-beat event ordering and mid-scanline effects remain open. The [community RAM-access sweep](./hardware-verification.md#ppu-memory-contention-and-display-control-latching) exposes missing PPU bus contention in bitmap modes.
 
 - [x] **REQ-029 — Reference rendering**
 
