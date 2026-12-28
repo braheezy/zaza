@@ -160,6 +160,7 @@ const Phase = struct {
     fifo: timing.CartridgePrefetch,
     next_data: ?u32,
     open_bus: u32,
+    iwram_lanes: @import("../core/irq_memory.zig").IwramLanes,
     nonsequential: bool,
     // Cumulative bus, internal, ROM fetch and IWRAM data cycles at this boundary.
     cost: @Vector(4, u8),
@@ -169,7 +170,7 @@ const Phase = struct {
         return .{ bus.bus_cycles, cpu.internal_cycles, bus.rom_fetch_cycles, bus.iwram_data_cycles };
     }
 
-    fn capture(cpu: *const Cpu, bus: *const Bus, stack: usize, base: @Vector(4, u64)) Phase {
+    fn capture(cpu: *const Cpu, bus: *const Bus, stack: usize, base: @Vector(4, u64), lanes: @import("../core/irq_memory.zig").IwramLanes) Phase {
         var registers: [written.len]u32 = undefined;
         inline for (written, 0..) |r, i| registers[i] = cpu.registers[r];
         return .{
@@ -181,6 +182,7 @@ const Phase = struct {
             .fifo = bus.cartridge_prefetch,
             .next_data = bus.next_rom_data_address,
             .open_bus = bus.prefetch_word,
+            .iwram_lanes = lanes,
             .nonsequential = bus.next_fetch_nonsequential,
             .cost = @intCast(counters(cpu, bus) - base),
         };
@@ -240,10 +242,14 @@ pub const AdvanceWarsPollTrace = struct {
         self.loop = loop;
         const stack = loop.sp - Bus.iwram_base - 8;
         const base = Phase.counters(&machine.cpu, &machine.bus);
-        self.phases[0] = Phase.capture(&machine.cpu, &machine.bus, stack, base);
+        const memory = @import("../core/irq_memory.zig");
+        var recorder: memory.Recorder = .{ .bus = &machine.bus };
+        self.phases[0] = Phase.capture(&machine.cpu, &machine.bus, stack, base, .{});
         for (1..@as(usize, loop.steps) + 1) |i| {
-            try machine.stepTimed();
-            self.phases[i] = Phase.capture(&machine.cpu, &machine.bus, stack, base);
+            recorder.step = @intCast(i - 1);
+            try machine.recordIrqInstruction(&recorder);
+            const lanes = memory.IwramLanes.fromLog(recorder.log[0..recorder.len]);
+            self.phases[i] = Phase.capture(&machine.cpu, &machine.bus, stack, base, lanes);
             @memset(self.boundary[self.phases[i - 1].elapsed()..self.phases[i].elapsed()], @intCast(i));
         }
         std.debug.assert(self.phases[loop.steps].elapsed() == loop.cycles);
@@ -314,6 +320,13 @@ pub const AdvanceWarsPollTrace = struct {
             loop.sp - Bus.iwram_base - 8,
             pollLayout(profile).stack_offset,
         );
+        if (laps != 0) {
+            const tail = self.phases[loop.steps].iwram_lanes.since(if (laps == 1) start else 0);
+            tail.apply(&machine.bus);
+            dest.iwram_lanes.apply(&machine.bus);
+        } else {
+            dest.iwram_lanes.since(start).apply(&machine.bus);
+        }
         machine.bus.bus_cycles += total[0];
         machine.cpu.internal_cycles += total[1];
         machine.bus.cpu_internal_cycles += total[1];

@@ -17,6 +17,7 @@ pub const Group = struct {
     loads: u8 = 0,
     last_load: bool = false,
     largest_offset: u16 = 0,
+    last_load_offset: u16 = 0,
     touched: u16 = 0,
     arm_flags: bool = false,
     body: ?*align(4) const anyopaque = null,
@@ -66,6 +67,7 @@ pub const Lowering = struct {
             group.last_load = word >> 11 == 19;
             if (group.last_load) {
                 group.loads += 1;
+                group.last_load_offset = (word & 255) * 4;
                 group.largest_offset = @max(group.largest_offset, (word & 255) * 4);
             }
             group.count += 1;
@@ -150,6 +152,7 @@ pub fn run(m: *Machine, g: *const Group, limit: usize) bool {
     bus.next_rom_data_address = null;
     bus.dma_bus_word = null;
     bus.iwram_data_cycles += g.loads;
+    if (g.loads != 0) bus.iwram_bus_word = std.mem.readInt(u32, bus.iwram[stack + g.last_load_offset ..][0..4], .little);
     cpu.internal_cycles += g.loads;
     bus.cpu_internal_cycles += g.loads;
     bus.bus_cycles += fetch + g.loads;

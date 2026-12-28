@@ -114,7 +114,7 @@ pub noinline fn decode(
     bus.iwram_data_cycles += iwram_beats + (if (region == 3) output_cycles else 0);
     cpu.instruction_address = pc + code_size;
     queue.* = .{ bus.iwramWord(pc + code_size), bus.iwramWord(pc + code_size + 4) };
-    return .{ .steps = instructions.len, .cycles = cycles };
+    return .{ .steps = instructions.len, .cycles = cycles, .last_iwram_bus = output_address + 4 };
 }
 
 const Decoder = struct {

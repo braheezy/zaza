@@ -8,7 +8,7 @@ const field_trace = @import("field_trace.zig");
 const max_words = @import("aarch64.zig").max_trace_words;
 
 pub const Function = *const fn (*[15]u32, [*]const u8, usize, ?[*]u8, ?[*]u8) callconv(.c) u64;
-pub const Run = struct { steps: usize, cycles: u64 };
+pub const Run = struct { steps: usize, cycles: u64, last_iwram_bus: ?u32 = null };
 pub const Trace = struct {
     words: [max_words]u32 = undefined,
     length: u8 = 0,

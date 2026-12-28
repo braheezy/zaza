@@ -98,7 +98,10 @@ pub noinline fn repeat(
     cpu.writeFlags(Cpu.addWithCarry(counter, ~@as(u32, 0), true).flags);
     cpu.internal_cycles += repeats;
     bus.rom_fetch_cycles += repeats * fetch;
-    if (region == 3) bus.iwram_data_cycles += repeats * data_cycles;
+    if (region == 3) {
+        bus.iwram_data_cycles += repeats * data_cycles;
+        bus.noteIwramAccess(u8, address, flag[0]);
+    }
     return .{ .steps = repeats * count, .cycles = repeats * cycles };
 }
 

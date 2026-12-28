@@ -191,10 +191,16 @@ pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limi
     while (limit - r.steps >= e.costs[0].steps and budget - r.cycles > @max(e.costs[0].cycles, e.costs[1].cycles)) {
         const result = body(&cpu.registers, cpu.cpsr, &bus.ewram, rom, @intCast(@min(bus.rom.len, 0x02000000)), &bus.iwram);
         if (result == 0) break;
-        const cost = e.costs[@intCast(result >> 32)];
+        const path: u1 = @truncate(result >> 32);
+        const cost = e.costs[path];
         cpu.cpsr = @truncate(result);
         cpu.internal_cycles += cost.internal;
-        if (e.literal_end != null and result >> 32 == 1) bus.iwram_data_cycles += 1;
+        if (e.literal_end != null and path == 1) {
+            bus.iwram_data_cycles += 1;
+            const lane: u2 = @truncate(result >> 33);
+            const value: u8 = @truncate(result >> 35);
+            bus.noteIwramAccess(u8, lane, value);
+        }
         r.cycles += cost.cycles;
         r.fetch += cost.fetch;
         r.steps += cost.steps;

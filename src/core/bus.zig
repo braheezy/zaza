@@ -135,6 +135,10 @@ next_rom_data_address: ?u32 = null,
 iwram_data_cycles: u64 = 0,
 next_fetch_nonsequential: bool = false,
 prefetch_word: u32 = 0,
+// IWRAM drives independent byte lanes even while the CPU uses another bus.
+iwram_bus_word: u32 = 0,
+// A DMA reading unused memory can observe a CPU access after its opcode fetch.
+cpu_data_latch: ?u32 = null,
 // The first instruction after DMA can sample the final transfer on open bus.
 dma_bus_word: ?u32 = null,
 obj_vram_revision: u64 = 0,
@@ -910,6 +914,8 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         if (source >= ewram_base) {
             self.dma.channels[index].data_latch = if (T == u16) @as(u32, value) * 0x10001 else value;
         }
+        self.cpu_data_latch = null;
+        self.dma_bus_word = if (T == u16) @as(u32, value) * 0x10001 else value;
         if (self.bus_cycles >= self.display_edge_at) self.syncDmaGrant();
         self.dma_sequential = beat != 0 or romWindow(source) != null;
         const write_address = self.dmaGamePakAddress(T, destination, &gamepak_next);
@@ -951,7 +957,7 @@ fn dmaGamePakAddress(self: *Bus, comptime T: type, address: u32, next: *?u32) u3
 }
 
 fn finishDma(self: *Bus, index: usize, channel: DMA.Channel, source: u32, destination: u32) void {
-    self.dma_bus_word = self.dma.channels[index].data_latch;
+    self.cpu_data_latch = null;
     self.dma.channels[index].latched_count = self.dma.channels[index].count;
     self.dma.channels[index].next_source = source;
     self.dma.channels[index].next_destination =
@@ -1010,7 +1016,12 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     self.next_rom_data_address = null;
     self.dma_sequential = true;
     const value = std.mem.readInt(T, input[size - @sizeOf(T) ..][0..@sizeOf(T)], .little);
-    return if (T == u16) @as(u32, value) * 0x10001 else value;
+    // Both lanes have been driven by a contiguous span of at least eight beats.
+    if (source_region == 3) self.noteIwramSpan(T, source, input);
+    if (destination_region == 3) self.noteIwramSpan(T, destination, input);
+    const latch = if (T == u16) @as(u32, value) * 0x10001 else value;
+    self.dma_bus_word = latch;
+    return latch;
 }
 
 fn canCopyDmaCycles(self: *const Bus, cycles: u64) bool {
@@ -1029,6 +1040,79 @@ fn canCopyDmaCycles(self: *const Bus, cycles: u64) bool {
 
 pub fn prefetchEnabled(self: *const Bus) bool {
     return self.waitcnt & waitcnt_prefetch_enable != 0;
+}
+
+/// A channel that can reach the I/O region may sample the CPU data bus.
+/// Such DMA is uncommon; execute its surrounding CPU instructions with actual
+/// bus beats so an event between the fetch and data access sees the right word.
+pub fn observesCpuDataBus(self: *const Bus) bool {
+    for (self.dma.channels, 0..) |channel, index| {
+        if (channel.control & DMA.enable == 0) continue;
+        const source = channel.next_source;
+        // Even DMA3 cannot cross more than 256 KiB in one transfer.
+        if (source < 0x03FC_0000 or source >= 0x0504_0000) continue;
+        if (source >= 0x0400_0000 and source < 0x0500_0000) return true;
+        const step: u32 = if (channel.control & (1 << 10) == 0) 2 else 4;
+        const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
+        const distance = (count - 1) * step;
+        switch (@as(u2, @truncate(channel.control >> 7))) {
+            0 => if (source < 0x0400_0000 and source + distance >= 0x0400_0000) return true,
+            1 => if (source >= 0x0500_0000 and source -| distance < 0x0500_0000) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+pub inline fn noteIwramAccess(self: *Bus, comptime T: type, address: u32, value: T) void {
+    self.iwram_bus_word = mergeBusLane(T, self.iwram_bus_word, address, value);
+}
+
+/// Publish the final lanes driven by a contiguous increasing RAM transfer.
+pub fn noteIwramSpan(self: *Bus, comptime T: type, address: u32, bytes: []const u8) void {
+    const start = bytes.len -| 4;
+    var offset = start;
+    while (offset < bytes.len) : (offset += @sizeOf(T)) {
+        const value = std.mem.readInt(T, bytes[offset..][0..@sizeOf(T)], .little);
+        self.noteIwramAccess(T, address +% @as(u32, @intCast(offset)), value);
+    }
+}
+
+inline fn mergeBusLane(comptime T: type, word: u32, address: u32, value: T) u32 {
+    if (T == u32) return value;
+    const shift: u5 = @intCast((address & 3) * 8);
+    const mask = @as(u32, std.math.maxInt(T)) << shift;
+    return (word & ~mask) | (@as(u32, value) << shift);
+}
+
+inline fn openBusWord(self: *const Bus) u32 {
+    if (self.dma_active) return self.cpu_data_latch orelse self.dma_bus_word orelse self.prefetch_word;
+    return self.dma_bus_word orelse self.prefetch_word;
+}
+
+inline fn drivenRead(self: *Bus, comptime T: type, address: u32, value: T) T {
+    if (address >> 24 == 3) self.noteIwramAccess(T, address, value);
+    if (!self.dma_active and self.observesCpuDataBus()) {
+        self.cpu_data_latch = switch (address >> 24) {
+            0 => self.bios_fetch_word,
+            3 => self.iwram_bus_word,
+            7 => std.mem.readInt(u32, self.oam[(address & 0x3FC)..][0..4], .little),
+            else => @as(u32, value) * (std.math.maxInt(u32) / std.math.maxInt(T)),
+        };
+    }
+    return value;
+}
+
+inline fn noteCpuWrite(self: *Bus, comptime T: type, address: u32, value: T) void {
+    if (self.dma_active) return;
+    self.cpu_data_latch = if (self.observesCpuDataBus())
+        mergeBusLane(T, self.cpu_data_latch orelse self.dma_bus_word orelse self.prefetch_word, address, value)
+    else
+        null;
+}
+
+inline fn noteCpuFetch(self: *Bus, word: u32) void {
+    self.cpu_data_latch = if (self.observesCpuDataBus()) word else null;
 }
 
 pub const CodeRegion = enum(u8) { bios = 0, ewram = 2, iwram = 3, vram = 6, rom = 8 };
@@ -1120,6 +1204,7 @@ pub fn finishRomFetchSpan(self: *Bus, comptime T: type, cycles: u64, next: u32, 
     self.next_fetch_nonsequential = false;
     self.next_rom_data_address = null;
     self.dma_bus_word = null;
+    self.cpu_data_latch = null;
     self.rom_fetch_cycles += cycles;
     if (self.prefetchEnabled()) self.cartridge_prefetch.next_address = next;
 }
@@ -1131,6 +1216,7 @@ pub fn finishRamCodeRun(self: *Bus, cycles: u64, internal: u64, word: u32) void 
     self.next_fetch_nonsequential = true;
     self.next_rom_data_address = null;
     self.dma_bus_word = null;
+    self.cpu_data_latch = null;
     self.cartridge_prefetch = .{};
 }
 
@@ -1182,6 +1268,7 @@ pub fn fetchArmPair(self: *Bus, address: u32) [2]u32 {
         self.bus_cycles += 2;
         self.bios_fetch_word = @truncate(words >> 32);
         self.prefetch_word = self.bios_fetch_word;
+        self.noteCpuFetch(self.prefetch_word);
         return .{ @truncate(words), self.bios_fetch_word };
     }
     return .{ self.fetch32(address, .nonsequential), self.fetch32(address +% 4, .sequential) };
@@ -1249,6 +1336,7 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
         self.bus_cycles += 1;
         self.bios_fetch_word = self.readBios(u32, address & ~@as(u32, 3));
         self.prefetch_word = self.bios_fetch_word;
+        self.noteCpuFetch(self.prefetch_word);
         return wordLane(T, self.bios_fetch_word, address);
     }
     // A guest branch can land outside the usual code regions. Use the
@@ -1262,6 +1350,7 @@ inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value
     self.next_fetch_nonsequential = true;
     self.bus_cycles += timing.ramAccessCycles(T, region);
     self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
+    self.noteCpuFetch(self.prefetch_word);
     return value;
 }
 
@@ -1273,6 +1362,7 @@ inline fn fetchIwram(self: *Bus, comptime T: type, offset: u32) T {
     self.next_fetch_nonsequential = true;
     self.bus_cycles += 1;
     const value = std.mem.readInt(T, self.iwram[offset..][0..@sizeOf(T)], .little);
+    self.noteIwramAccess(T, offset, value);
     if (T == u32) {
         self.prefetch_word = value;
     } else {
@@ -1280,6 +1370,7 @@ inline fn fetchIwram(self: *Bus, comptime T: type, offset: u32) T {
         const mask = @as(u32, 0xFFFF) << shift;
         self.prefetch_word = (self.prefetch_word & ~mask) | (@as(u32, value) << shift);
     }
+    self.noteCpuFetch(self.iwram_bus_word);
     return value;
 }
 
@@ -1304,6 +1395,7 @@ fn finishRomFetch(self: *Bus, comptime T: type, value: T, cycles: u8) T {
     self.rom_fetch_cycles += cycles;
     self.bus_cycles += cycles;
     self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
+    self.noteCpuFetch(self.prefetch_word);
     return value;
 }
 
@@ -1353,7 +1445,7 @@ pub fn ramTransferSpan(self: *Bus, comptime T: type, address: u32, count: u32) ?
 
 /// Charge a stack transfer and expose its words only within one physical IWRAM bank.
 pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
-    if (address >> 24 != 3 or self.immediate_dma_at != null or self.dma_active) return null;
+    if (address >> 24 != 3 or self.immediate_dma_at != null or self.dma_active or self.observesCpuDataBus()) return null;
     const offset = (address & ~@as(u32, 3)) % self.iwram.len;
     if (offset + count * 4 > self.iwram.len) return null;
     const cycles = count * timing.ramAccessCycles(u32, 3);
@@ -1411,6 +1503,7 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
         self.bus_cycles += (count - 1) * timing.gamePakAccessCycles(u32, .sequential, self.waitcnt, window);
         self.next_rom_data_address = aligned + size;
         @memcpy(std.mem.sliceAsBytes(words), self.rom[offset..][0..size]);
+        _ = self.drivenRead(u32, aligned + size - 4, words[words.len - 1]);
         return true;
     }
     const bytes = self.mappedWordSpan(aligned, count) orelse return false;
@@ -1429,6 +1522,14 @@ pub fn transferRegisterWords(self: *Bus, address: u32, words: []u32, load: bool)
     self.bus_cycles += cycles;
     self.cartridge_prefetch.advance(cycles);
     if (region == 3) self.iwram_data_cycles += cycles;
+    const last = aligned + size - 4;
+    const value = words[words.len - 1];
+    if (load) {
+        _ = self.drivenRead(u32, last, value);
+    } else {
+        if (region == 3) self.noteIwramAccess(u32, last, value);
+        self.noteCpuWrite(u32, last, value);
+    }
     return true;
 }
 
@@ -1463,7 +1564,7 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
     // The CPU uses the original address to rotate or sign-extend the aligned value.
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
-    if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.readInt(T, bytes, .little);
+    if (self.workRamAccess(T, aligned_address)) |bytes| return self.drivenRead(T, aligned_address, std.mem.readInt(T, bytes, .little));
     if (isIrqOrWaitcnt(aligned_address)) {
         self.chargeControlAccess(T, aligned_address);
         const word: u32 = switch (aligned_address & ~@as(u32, 3)) {
@@ -1472,94 +1573,95 @@ pub fn readData(self: *Bus, comptime T: type, address: u32) T {
             ime_address => @intFromBool(self.ime_enabled),
             else => unreachable,
         };
-        return wordLane(T, word, aligned_address);
+        return self.drivenRead(T, aligned_address, wordLane(T, word, aligned_address));
     }
     self.chargeDataAccess(T, aligned_address);
     if (self.readPassiveIo(T, aligned_address)) |value| {
         if (self.readEndsBatch(aligned_address)) self.syncPeripheralAccess(aligned_address, false);
-        return value;
+        return self.drivenRead(T, aligned_address, value);
     }
     self.syncPeripheralAccess(aligned_address, T == u16);
-    if (self.debug_port.read(T, aligned_address)) |value| return value;
+    if (self.debug_port.read(T, aligned_address)) |value| return self.drivenRead(T, aligned_address, value);
     // The no$gba identification probe sees open bus on a GBA without that extension.
     if (aligned_address >= 0x04FF_FA00 and aligned_address < 0x04FF_FA08) {
-        return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
+        return wordLane(T, self.openBusWord(), aligned_address);
     }
     if (SaveMemory.containsParallel(address)) {
         const repeats = std.math.maxInt(T) / 0xFF;
-        if (self.e_reader) |*scanner| if (self.save.flash.bank == 1 and address & 0xffff >= 0xff80) return @as(T, scanner.read(address)) * repeats;
-        if (self.tilt) |tilt| if (tilt.read(address)) |byte| return @as(T, byte) * repeats;
-        return @as(T, self.save.readParallel(address)) * repeats;
+        if (self.e_reader) |*scanner| if (self.save.flash.bank == 1 and address & 0xffff >= 0xff80) return self.drivenRead(T, aligned_address, @as(T, scanner.read(address)) * repeats);
+        if (self.tilt) |tilt| if (tilt.read(address)) |byte| return self.drivenRead(T, aligned_address, @as(T, byte) * repeats);
+        return self.drivenRead(T, aligned_address, @as(T, self.save.readParallel(address)) * repeats);
     }
     if (self.e_reader) |*scanner| {
         if (aligned_address >= 0xdf80000 and aligned_address < 0xdfe0000) {
             const low = scanner.port(aligned_address);
-            if (T == u8) return @truncate(low >> @intCast((address & 1) * 8));
-            if (T == u16) return low;
-            return @as(T, scanner.port(aligned_address + 2)) << 16 | low;
+            if (T == u8) return self.drivenRead(T, aligned_address, @truncate(low >> @intCast((address & 1) * 8)));
+            if (T == u16) return self.drivenRead(T, aligned_address, low);
+            return self.drivenRead(T, aligned_address, @as(T, scanner.port(aligned_address + 2)) << 16 | low);
         }
     }
-    if (T == u16 and self.hasEepromAt(address)) return self.save.eepromReady();
+    if (T == u16 and self.hasEepromAt(address)) return self.drivenRead(T, aligned_address, self.save.eepromReady());
     if (aligned_address < bios_size_bytes) {
-        if (self.executing_bios) return self.readBios(T, aligned_address);
-        return wordLane(T, self.bios_fetch_word, aligned_address);
+        if (self.executing_bios) {
+            if (!self.dma_active and self.observesCpuDataBus()) self.cpu_data_latch = self.readBios(u32, aligned_address & ~@as(u32, 3));
+            return self.readBios(T, aligned_address);
+        }
+        return self.drivenRead(T, aligned_address, wordLane(T, self.bios_fetch_word, aligned_address));
     }
     if (aligned_address < ewram_base or aligned_address >= unused_high_base) {
-        return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
+        return wordLane(T, self.openBusWord(), aligned_address);
     }
-    if (aligned_address == postflg_address) return @intFromBool(self.post_boot);
+    if (aligned_address == postflg_address) return self.drivenRead(T, aligned_address, @intFromBool(self.post_boot));
     switch (aligned_address) {
-        0x0400_0058...0x0400_005F, 0x0400_008C...0x0400_008F, 0x0400_00A0...0x0400_00AF, DMA.end...0x0400_00FF, 0x0400_1000...0x0400_1FFF => return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address),
-        0x0400_0302...0x0400_0303 => return 0,
+        0x0400_0058...0x0400_005F, 0x0400_008C...0x0400_008F, 0x0400_00A0...0x0400_00AF, DMA.end...0x0400_00FF, 0x0400_1000...0x0400_1FFF => return wordLane(T, self.openBusWord(), aligned_address),
+        0x0400_0302...0x0400_0303 => return self.drivenRead(T, aligned_address, 0),
         else => {},
     }
-    if (Audio.contains(aligned_address)) return self.audio.read(T, aligned_address);
-    if (Timers.contains(aligned_address)) return self.timers.read(T, aligned_address);
+    if (Audio.contains(aligned_address)) return self.drivenRead(T, aligned_address, self.audio.read(T, aligned_address));
+    if (Timers.contains(aligned_address)) return self.drivenRead(T, aligned_address, self.timers.read(T, aligned_address));
     if (DMA.contains(aligned_address)) {
         if ((aligned_address - DMA.base) % 12 < 8) {
-            return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
+            return wordLane(T, self.openBusWord(), aligned_address);
         }
-        return self.dma.read(T, aligned_address);
+        return self.drivenRead(T, aligned_address, self.dma.read(T, aligned_address));
     }
-    if (Serial.contains(aligned_address)) return self.serial.read(T, aligned_address);
+    if (Serial.contains(aligned_address)) return self.drivenRead(T, aligned_address, self.serial.read(T, aligned_address));
     if (paletteOffset(aligned_address)) |offset| {
-        return std.mem.readInt(T, self.palette[offset..][0..@sizeOf(T)], .little);
+        return self.drivenRead(T, aligned_address, std.mem.readInt(T, self.palette[offset..][0..@sizeOf(T)], .little));
     }
-    if (aligned_address >> 24 == vram_base >> 24) return self.readVram(T, aligned_address);
+    if (aligned_address >> 24 == vram_base >> 24) return self.drivenRead(T, aligned_address, self.readVram(T, aligned_address));
     if (oamOffset(aligned_address)) |offset| {
-        return std.mem.readInt(T, self.oam[offset..][0..@sizeOf(T)], .little);
+        return self.drivenRead(T, aligned_address, std.mem.readInt(T, self.oam[offset..][0..@sizeOf(T)], .little));
     }
     if (aligned_address & ~@as(u32, 3) == dispstat_address) {
         const word = if (self.instruction_bus_origin) |origin|
             self.displayStatusAt((self.display_phase + (self.bus_cycles - origin)) % timing.cycles_per_frame)
         else
             @as(u32, self.dispstat) | (@as(u32, self.vcount) << 16);
-        return wordLane(T, word, aligned_address);
+        return self.drivenRead(T, aligned_address, wordLane(T, word, aligned_address));
     }
     if (DisplayRegisters.contains(aligned_address)) {
         const word_address = aligned_address & ~@as(u32, 3);
         const low = self.display_registers.readable(word_address);
         const high = self.display_registers.readable(word_address + 2);
-        const word = if (low == null and high == null)
-            self.dma_bus_word orelse self.prefetch_word
-        else
-            @as(u32, low orelse 0) | (@as(u32, high orelse 0) << 16);
-        return wordLane(T, word, aligned_address);
+        if (low == null and high == null) return wordLane(T, self.openBusWord(), aligned_address);
+        const word = @as(u32, low orelse 0) | (@as(u32, high orelse 0) << 16);
+        return self.drivenRead(T, aligned_address, wordLane(T, word, aligned_address));
     }
     // Unused I/O addresses do not drive the data bus.
-    if (romWindow(aligned_address) == null) return wordLane(T, self.dma_bus_word orelse self.prefetch_word, aligned_address);
+    if (romWindow(aligned_address) == null) return wordLane(T, self.openBusWord(), aligned_address);
     if (self.gpioRegister(aligned_address)) {
         const readable = if (self.solar) |s| s.readable else if (self.rumble) |r| r.readable else if (self.gyro) |g| g.readable else self.rtc.?.readable;
         if (readable) {
             const offset = aligned_address & 0x01ff_fffe;
             const low = self.gpioValue(offset);
-            if (T == u8) return @truncate(low >> @intCast((address & 1) * 8));
-            if (T == u16) return low;
+            if (T == u8) return self.drivenRead(T, aligned_address, @truncate(low >> @intCast((address & 1) * 8)));
+            if (T == u16) return self.drivenRead(T, aligned_address, low);
             const high = if (offset == 0xc8) self.readRom(u16, aligned_address + 2) else self.gpioValue(offset + 2);
-            return @as(T, high) << 16 | low;
+            return self.drivenRead(T, aligned_address, @as(T, high) << 16 | low);
         }
     }
-    return self.readRom(T, aligned_address);
+    return self.drivenRead(T, aligned_address, self.readRom(T, aligned_address));
 }
 
 /// A disabled channel latches its source and destination only on the enable write.
@@ -1574,7 +1676,11 @@ pub inline fn writeDisabledDmaAddress(self: *Bus, comptime T: type, address: u32
 pub fn writeData(self: *Bus, comptime T: type, address: u32, value: T) void {
     const aligned_address = alignDataAddress(T, address);
     self.arbitrateDma();
-    if (self.workRamAccess(T, aligned_address)) |bytes| return std.mem.writeInt(T, bytes, value, .little);
+    defer self.noteCpuWrite(T, aligned_address, value);
+    if (self.workRamAccess(T, aligned_address)) |bytes| {
+        if (aligned_address >> 24 == 3) self.noteIwramAccess(T, aligned_address, value);
+        return std.mem.writeInt(T, bytes, value, .little);
+    }
     if (isIrqOrWaitcnt(aligned_address)) {
         self.chargeControlAccess(T, aligned_address);
         self.writeControlRegister(T, aligned_address, value);

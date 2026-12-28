@@ -16,6 +16,7 @@ const BusState = struct {
     fetch: u32,
     bios_fetch: u32,
     dma_word: ?u32,
+    cpu_data_latch: ?u32,
     ie: u16,
     flags: u16,
     ime: bool,
@@ -29,6 +30,7 @@ const BusState = struct {
             .fetch = bus.prefetch_word,
             .bios_fetch = bus.bios_fetch_word,
             .dma_word = bus.dma_bus_word,
+            .cpu_data_latch = bus.cpu_data_latch,
             .ie = bus.irq_enable,
             .flags = bus.irq_flags,
             .ime = bus.ime_enabled,
@@ -43,6 +45,7 @@ const BusState = struct {
         bus.prefetch_word = self.fetch;
         bus.bios_fetch_word = self.bios_fetch;
         bus.dma_bus_word = self.dma_word;
+        bus.cpu_data_latch = self.cpu_data_latch;
         bus.irq_enable = self.ie;
         bus.irq_flags = self.flags;
         bus.ime_enabled = self.ime;
@@ -111,6 +114,7 @@ const DisplayPoll = struct {
         cycles: u64,
         costs: Counters,
         ram: memory.Effects,
+        iwram_lanes: memory.IwramLanes,
     };
 
     // Visible, HBlank and VBlank intervals can each leave a different value in the guest.
@@ -147,6 +151,7 @@ const DisplayPoll = struct {
             if (std.meta.eql(loop.bus_state, BusState.get(b)) and loop.ram.mismatch(b) == null) {
                 const cycles = count * loop.cycles;
                 loop.ram.apply(b);
+                loop.iwram_lanes.apply(b);
                 loop.costs.repeat(b, count);
                 m.cpu.internal_cycles += loop.costs.internal * count;
                 m.elapsed_cycles += cycles;
@@ -207,6 +212,7 @@ const DisplayPoll = struct {
                         .cycles = cycles,
                         .costs = Counters.get(b).since(counters),
                         .ram = effects,
+                        .iwram_lanes = memory.IwramLanes.fromLog(recorder.log[0..recorder.len]),
                     };
                     self.valid[slot] = true;
                     self.attempts[slot] = 0;
@@ -228,6 +234,7 @@ const Entry = struct {
     cycles: u64,
     costs: Counters,
     ram: memory.Effects,
+    iwram_lanes: memory.IwramLanes,
     update: ?word_update.Update,
 };
 
@@ -288,6 +295,7 @@ pub const Cache = struct {
                 }
             }
             e.ram.apply(b);
+            e.iwram_lanes.apply(b);
             const internal = m.cpu.internal_cycles;
             m.cpu = e.after;
             m.cpu.internal_cycles = internal + e.costs.internal;
@@ -368,6 +376,7 @@ fn learn(e: *Entry, m: anytype, cap: usize, interval: u64) !usize {
     e.update = null;
     if (e.steps >= minimum) {
         const log = rec.log[0..valid_log];
+        e.iwram_lanes = memory.IwramLanes.fromLog(log);
         if (e.ram.compile(log)) {
             e.update = word_update.extract(instructions[0..e.steps], log, &e.ram);
         } else e.steps = 0;
@@ -386,6 +395,7 @@ const Template = struct {
             !std.meta.eql(e.before.pipeline, m.cpu.pipeline) or e.ram.mismatch(&m.bus) != null) return false;
         e.ram.apply(&m.bus);
         self.parameters.apply(&m.cpu, &m.bus, &e.after);
+        e.iwram_lanes.apply(&m.bus);
         m.cpu.internal_cycles += e.costs.internal;
         e.costs.apply(&m.bus);
         m.elapsed_cycles += e.cycles;
@@ -428,6 +438,7 @@ const Template = struct {
         }
         if (retired == 0) b.batch_deadline = deadline;
         if (e.steps >= minimum) {
+            e.iwram_lanes = memory.IwramLanes.fromLog(rec.log[0..valid]);
             if (e.ram.compile(rec.log[0..valid])) self.parameters.pruneSavedWords(&e.ram) else e.steps = 0;
         }
         return retired;

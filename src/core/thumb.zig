@@ -100,6 +100,12 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
         var next_queue = [2]u32{ queue[1], next };
         const shift: u5 = @intCast((fetch & 2) * 8);
         var next_latch = if (region != .iwram) @as(u32, next) * 0x0001_0001 else (latch & ~(@as(u32, 0xFFFF) << shift)) | (@as(u32, next) << shift);
+        const prior_latch = bus.iwram_bus_word;
+        const steps_before = run.steps;
+        if (region == .iwram) bus.noteIwramAccess(u16, fetch, next);
+        defer if (region == .iwram and run.steps == steps_before) {
+            bus.iwram_bus_word = prior_latch;
+        };
         var extra: u8 = 0;
         var cartridge_end: ?u32 = null;
         const available = budget - run.cycles - fetch_cycles;
@@ -131,6 +137,7 @@ pub fn runMappedThumb(self: *Cpu, bus: anytype, code: anytype, limit: usize, bud
                 next_queue = .{ code.read(u16, next_pc), code.read(u16, next_pc + 2) };
                 const pair = next_queue[0] | (next_queue[1] << 16);
                 next_latch = if (region != .iwram) next_queue[1] * 0x0001_0001 else if (next_pc & 2 == 0) pair else std.math.rotl(u32, pair, 16);
+                if (region == .iwram) bus.iwram_bus_word = next_latch;
                 extra = 2 * fetch_cycles;
                 if (region == .bios) {
                     const steps = limit - run.steps - 1;
@@ -518,7 +525,10 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
     if (link) std.mem.writeInt(u32, bytes[offset..][0..4], self.readRegister(link_register), .little);
     if (oam) bus.noteWordWrites(start);
     if (update_base) self.writeGeneralRegister(base_reg, writeback);
-    if (region == 3) bus.iwram_data_cycles += data_cycles;
+    if (region == 3) {
+        bus.iwram_data_cycles += data_cycles;
+        bus.noteIwramAccess(u32, start + count * 4 - 4, std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little));
+    }
     self.internal_cycles += @intFromBool(load);
     return @intCast(cycles);
 }
@@ -742,7 +752,7 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
         self.cpsr == entry.cpsr and self.readRegister(link_register) == entry.link and
         std.mem.eql(u32, self.registers[0..3], &entry.registers))
     {
-        return applyRngWait(self, bus, seed, stack, state_before, increment, @min(limit / steps, (deadline - 1) / entry.cycles), entry);
+        return applyRngWait(self, bus, seed, stack, seed_addr, flag_addr, state_before, increment, @min(limit / steps, (deadline - 1) / entry.cycles), entry);
     }
     if (limit < 2 * steps or deadline < 256) return .{};
     const next_seed = state_before *% rng_multiplier +% increment;
@@ -784,14 +794,14 @@ noinline fn repeatRngWait(self: *Cpu, bus: anytype, code: anytype, limit: usize,
         entry.* = measured;
     }
     const capacity = @min((limit - steps) / steps, (deadline - 1 - run.cycles) / run.cycles);
-    const extra = applyRngWait(self, bus, seed, stack, next_seed, increment, capacity, &measured);
+    const extra = applyRngWait(self, bus, seed, stack, seed_addr, flag_addr, next_seed, increment, capacity, &measured);
     run.steps += extra.steps;
     run.cycles += extra.cycles;
     return run;
 }
 
 /// Each table lookup uses the same wait-state window. A GPIO access stays timed.
-fn applyRngWait(self: *Cpu, bus: anytype, seed: *[2]u8, stack: *[4]u8, initial: u16, increment: u16, capacity: usize, measured: *const RngWaitCache.Entry) ThumbRun {
+fn applyRngWait(self: *Cpu, bus: anytype, seed: *[2]u8, stack: *[4]u8, seed_addr: u32, flag_addr: u32, initial: u16, increment: u16, capacity: usize, measured: *const RngWaitCache.Entry) ThumbRun {
     const steps = 2 + rng_wait_tail.len + rng_advance.len;
     const rom_base = @TypeOf(bus.*).rom_base;
     var state = initial;
@@ -807,6 +817,9 @@ fn applyRngWait(self: *Cpu, bus: anytype, seed: *[2]u8, stack: *[4]u8, initial: 
     const word_offset = 4 * @as(u32, state);
     std.mem.writeInt(u16, seed, state, .little);
     stack.* = bus.rom[word_offset..][0..4].*;
+    if (seed_addr >> 24 == 3) bus.noteIwramAccess(u16, seed_addr, state);
+    if (measured.stack_region == 3) bus.iwram_bus_word = std.mem.readInt(u32, stack, .little);
+    if (flag_addr >> 24 == 3) bus.noteIwramAccess(u16, flag_addr, 0);
     const internal = measured.internal * count;
     self.internal_cycles += internal;
     bus.cpu_internal_cycles += internal;
@@ -1122,6 +1135,7 @@ pub const PollCache = struct {
         internal: u64,
         rom: u64,
         iwram: u64,
+        iwram_bus_word: u32,
 
         /// A complete cached iteration restores the CPU and fetch state and only advances counters.
         pub inline fn repeat(entry: *const Entry, cpu: *Cpu, bus: anytype, n: u64) void {
@@ -1158,7 +1172,7 @@ pub fn runReadOnlyThumbUntil(self: *Cpu, bus: anytype, code: anytype, limit: usi
     const entry = &cache.entries[slot];
     if (cache.pcs[slot] == start_pc and self.cpsr == entry.flags and bus.waitcnt == entry.waitcnt and
         bus.next_fetch_nonsequential == entry.nonsequential and bus.prefetch_word == entry.latch and
-        bus.next_rom_data_address == entry.next_rom_data_address and
+        bus.next_rom_data_address == entry.next_rom_data_address and (entry.iwram == 0 or bus.iwram_bus_word == entry.iwram_bus_word) and
         std.meta.eql(self.pipeline, entry.pipeline) and std.meta.eql(bus.cartridge_prefetch, entry.fifo) and
         std.mem.eql(u32, self.registers[0..8], &entry.registers) and
         (if (entry.high_operand) |operand|
@@ -1324,6 +1338,7 @@ noinline fn learnThumbPoll(
                     .internal = self.internal_cycles - loop_internal,
                     .rom = bus.rom_fetch_cycles - loop_rom,
                     .iwram = bus.iwram_data_cycles - loop_iwram,
+                    .iwram_bus_word = bus.iwram_bus_word,
                 };
                 if (cache.frame_end != 0 and entry.watchesOnlyRam()) ram_slot = @intCast(slot);
             }

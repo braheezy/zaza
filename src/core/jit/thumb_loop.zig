@@ -154,7 +154,10 @@ pub noinline fn run(cpu: anytype, bus: anytype, pc: u32, bytes: []const u8, limi
         const mul = timing.multiplyCycles(@truncate(result >> 32), true);
         const cost = row[mul - 1];
         cpu.internal_cycles += 2 + mul;
-        if (region == 3) bus.iwram_data_cycles += 2;
+        if (region == 3) {
+            bus.iwram_data_cycles += 2;
+            bus.iwram_bus_word = std.mem.readInt(u32, ptr, .little);
+        }
         r.steps += n;
         r.cycles += cost.total;
         r.fetch += cost.fetch;

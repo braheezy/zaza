@@ -109,6 +109,8 @@ pub noinline fn mix(
             remaining = left;
         }
         phase = next_phase;
+        // The packed arithmetic path ends at an ordinary instruction fetch.
+        run.last_iwram_bus = null;
         product = (interpolated *% cpu.registers[10]) & ~@as(u32, 0x00ff_0000);
         mixed = product +% std.math.rotr(u32, mixed, 8);
         if (dual) {
@@ -142,6 +144,7 @@ pub noinline fn mix(
                 output_phase = left.flags;
                 mixed = std.mem.readInt(u32, output[4..8], .little);
                 right = std.mem.readInt(u32, output[0x634..0x638], .little);
+                run.last_iwram_bus = right;
                 run.steps += 6;
                 run.cycles += 14;
                 internal += 2;

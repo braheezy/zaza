@@ -52,5 +52,6 @@ pub fn repeat(cpu: *Cpu, bus: anytype, pc: u32, pair: [2]u32, limit: usize, budg
     cpu.internal_cycles += words;
     if (sr == 3) bus.iwram_data_cycles += words;
     if (dr == 3) bus.iwram_data_cycles += words;
+    if (sr == 3 or dr == 3) bus.iwram_bus_word = cpu.registers[tmp];
     return .{ .steps = words * 4, .cycles = cycles * words, .fetch = fetch * words };
 }

@@ -91,6 +91,8 @@ pub noinline fn run(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instruc
     bus.cpu_internal_cycles += internal;
     bus.rom_fetch_cycles += fetch;
     bus.iwram_data_cycles += 2 + @as(u64, @intFromBool(table_region == 3));
+    if (table_region == 3) bus.noteIwramAccess(u16, table_address, scroll);
+    bus.noteIwramAccess(u16, Bus.iwram_base + 0x7ff8, updated_flags);
     bus.cartridge_prefetch = fifo;
     bus.next_fetch_nonsequential = true;
     bus.next_rom_data_address = null;

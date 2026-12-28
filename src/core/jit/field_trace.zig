@@ -24,6 +24,7 @@ pub const Fields = struct {
             const part = fields.iteration(trace, cpu, bus, limit - total.steps, budget - total.cycles) orelse break;
             total.steps += part.steps;
             total.cycles += part.cycles;
+            total.last_iwram_bus = part.last_iwram_bus;
             if (fields.cursor == null or part.steps != trace.length or cpu.instruction_address != start) break;
             // The first two words can be stale on entry. A taken branch refetches them.
             if (total.steps == trace.length and
@@ -97,10 +98,22 @@ pub const Fields = struct {
         const wrote = conditional != 0 and arm.nativeCondition(cpu, fields.conditional_store);
         const data: u32 = ram + @as(u32, if (wrote) conditional else 0);
         const taken = fields.branch != 0 and arm.nativeCondition(cpu, fields.branch);
+        const final_opcode = trace.words[trace.length - 1];
+        var last_iwram_bus: ?u32 = null;
+        if (region == 3 and (final_opcode >> 28 == 14 or wrote)) {
+            if (Store.decode(final_opcode, fields.load)) |store| {
+                if (store.half) {
+                    const shift: u5 = @intCast(((address + store.offset) & 2) * 8);
+                    const mask = @as(u32, 0xffff) << shift;
+                    const value = std.mem.readInt(u16, record[store.offset..][0..2], .little);
+                    last_iwram_bus = (bus.iwramWord(end + 4) & ~mask) | (@as(u32, value) << shift);
+                } else last_iwram_bus = std.mem.readInt(u32, record[store.offset..][0..4], .little);
+            }
+        }
         cpu.internal_cycles += loads + @as(u32, fields.accumulates) + mul;
         if (region == 3) bus.iwram_data_cycles += data;
         cpu.instruction_address = if (taken) target else end;
-        return .{ .steps = trace.length, .cycles = fixed + mul + data + @as(u32, if (taken) 2 else 0) };
+        return .{ .steps = trace.length, .cycles = fixed + mul + data + @as(u32, if (taken) 2 else 0), .last_iwram_bus = last_iwram_bus };
     }
 };
 

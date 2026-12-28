@@ -81,6 +81,7 @@ pub noinline fn repeat(
         if (cycles > budget - run.cycles) break;
 
         byte = input[0];
+        if (region == 3) bus.noteIwramAccess(u8, address, @truncate(byte));
         if (output) |bytes| {
             packed_halfword |= byte << 8;
             const value: u16 = @truncate(packed_halfword);
@@ -89,7 +90,10 @@ pub noinline fn repeat(
             } else {
                 std.mem.writeInt(u16, bytes, value, .little);
             }
-            if (dest_region == 3) bus.iwram_data_cycles += write_cycles;
+            if (dest_region == 3) {
+                bus.iwram_data_cycles += write_cycles;
+                bus.noteIwramAccess(u16, destination, value);
+            }
             destination +%= 2;
         } else {
             packed_halfword = byte;

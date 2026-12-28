@@ -122,13 +122,13 @@ The emulator shall support highly optimized execution without sacrificing observ
 
 The emulator shall accurately implement the GBA memory map, memory mirroring, access restrictions, alignment behavior, open-bus behavior, and memory wait states.
 
-[Save bus probes](./hardware-verification.md#original-gba-console-batch-2026-12-27) match all 12 read timings and byte replication on wider reads. The flashcart does not mirror at 32 KiB. Retail SRAM mapping remains a separate hardware question.
+[Save bus probes](./hardware-verification.md#original-gba-console-batch-2026-12-27) match all 12 read timings and byte replication on wider reads. The flashcart does not mirror at 32 KiB. All six [CPU/DMA open-bus ROMs](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass, including IWRAM byte-lane retention, aligned OAM reads and odd-address signed halfword loads. Retail SRAM mapping remains a separate hardware question.
 
 - [ ] **REQ-018 — Bus timing**
 
 Memory operations shall reproduce access timings, sequential/nonsequential access behavior, cartridge prefetch, and hardware bus contention where observable.
 
-The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements. [Alyosha's prefetch tests](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass 17 of 18 ROMs, matching 76 of 77 short timer comparisons and all five cartridge boundary measurements after correcting active-head refills and full-buffer demand restart. One mixed-width branch timing and three CPU/DMA open-bus cases remain open.
+The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements. [Alyosha's prefetch tests](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass 17 of 18 ROMs, matching 76 of 77 short timer comparisons and all five cartridge boundary measurements after correcting active-head refills and full-buffer demand restart. One mixed-width branch timing and video-memory contention remain open.
 
 - [ ] **REQ-019 — DMA**
 

@@ -508,7 +508,7 @@ fn mixPhaseQuad(
     cpu.internal_cycles += internal;
     bus.iwram_data_cycles += data_cycles;
     finishMixerLoop(cpu, queue, steps, code);
-    return .{ .steps = steps, .cycles = cycles };
+    return .{ .steps = steps, .cycles = cycles, .last_iwram_bus = output[3] };
 }
 
 test "four mixed words match timed ARM sampling through fractional carry" {
@@ -940,7 +940,11 @@ fn mixStereoVoice(
         std.mem.readInt(u32, code[size..][0..4], .little),
         std.mem.readInt(u32, code[size + 4 ..][0..4], .little),
     };
-    return .{ .steps = words.len, .cycles = cycles };
+    return .{
+        .steps = words.len,
+        .cycles = cycles,
+        .last_iwram_bus = if (region == 3 and (looping or !ended)) next else null,
+    };
 }
 
 const quiet_words = [_]u32{

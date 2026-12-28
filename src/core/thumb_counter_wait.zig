@@ -66,7 +66,13 @@ pub noinline fn repeatCartridge(cpu: *Cpu, bus: anytype, pc: u32, limit: usize, 
     cpu.registers[1] = bits;
     cpu.writeFlags(Cpu.addWithCarry(0, ~@as(u32, 0), true).flags);
     cpu.internal_cycles += count * internal;
-    if (counter_region == 3) bus.iwram_data_cycles += count * 2;
-    if (flag_region == 3) bus.iwram_data_cycles += count;
+    if (counter_region == 3) {
+        bus.iwram_data_cycles += count * 2;
+        bus.noteIwramAccess(u16, counter_address, std.mem.readInt(u16, counter, .little));
+    }
+    if (flag_region == 3) {
+        bus.iwram_data_cycles += count;
+        bus.noteIwramAccess(u16, flag_address, bits);
+    }
     return .{ .steps = count * steps, .cycles = count * cycles, .fetch = count * fetch };
 }

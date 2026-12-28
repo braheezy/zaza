@@ -37,6 +37,7 @@ pub fn compile(pc: u32, bytes: []const u8, cache: *Native.Cache) ?Plan {
                 e.finish();
                 e.len -= 1;
                 e.emit(0xaa108000); // Return the work RAM bank alongside CPSR.
+                e.emit(0xaa118400); // ORR x0,x0,x17,LSL #33 (byte lane and data).
                 e.emit(0xd65f03c0);
                 for (guards[0..n_guards]) |site| e.code[site] |= @as(u32, @intCast(e.len - site)) << 5;
                 e.emit(0x52800000);
@@ -69,7 +70,10 @@ pub fn compile(pc: u32, bytes: []const u8, cache: *Native.Cache) ?Plan {
             e.emit(0x1200456b);
             e.emit(0x1a8b018b); // CSEL offset by bank
             e.emit(0x9a8201ec); // CSEL base by bank
-            e.emit(0x386b4980 | e.reg(op & 7, false)); // LDRB from the selected bank
+            const destination = e.reg(op & 7, false);
+            e.emit(0x386b4980 | destination); // LDRB from the selected bank
+            e.emit(0x12000571); // AND w17,w11,#3 (byte lane).
+            e.emit(0x2a000a31 | (destination << 16)); // ORR w17,w17,dst,LSL #2.
         } else {
             if (op >= 0x4400 or @import("thumb_aarch64.zig").flags(op) == null) return null;
             compared = op & 0xf800 == 0x2800 or op & 0xffc0 == 0x4280;

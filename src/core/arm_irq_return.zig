@@ -108,6 +108,9 @@ pub noinline fn run(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instruc
     cpu.instruction_address = target;
     cpu.internal_cycles += internal;
     bus.ime_enabled = readWord(irq_stack, 1) & 1 != 0;
+    // The callback's last BX fetch precedes the BIOS LDM.
+    bus.iwram_bus_word = bus.iwramWord(pc + @as(u32, epilogue.len + 1) * 4);
+    if (irq_region == 3) bus.iwram_bus_word = saved_lr;
     // The final BIOS refill supplies the visible pipeline and fetch latches.
     bus.finishRamCodeRun(cycles - internal - 2, internal, 0);
     cpu.refillArmPipeline(bus);
@@ -161,6 +164,7 @@ fn restoreEnable(
     cpu.registers[3] = Bus.ie_address;
     bus.irq_enable = enabled;
     bus.ime_enabled = ime;
+    bus.iwram_bus_word = bus.iwramWord(cpu.instruction_address + @as(u32, count + 1) * 4);
     cpu.instruction_address = link;
     cpu.internal_cycles += internal;
     bus.finishRamCodeRun(cycles - internal - 2, internal, 0);

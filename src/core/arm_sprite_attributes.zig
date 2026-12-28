@@ -189,7 +189,7 @@ pub noinline fn promote(cpu: *Cpu, bus: *Bus, queue: *[2]u32, limit: usize, budg
     bus.iwram_data_cycles += iwram_beats;
     cpu.instruction_address += promote_code.len;
     queue.* = .{ bus.iwramWord(cpu.instruction_address), bus.iwramWord(cpu.instruction_address + 4) };
-    return .{ .cycles = cycles, .steps = promote_words.len };
+    return .{ .cycles = cycles, .steps = promote_words.len, .last_iwram_bus = r[8] };
 }
 
 test "ARM sprite list promotion preserves links when the first record is reused" {

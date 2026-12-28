@@ -130,6 +130,9 @@ pub fn repeatBios(cpu: *Cpu, bus: anytype, bios: anytype, pc: u32, pair: [2]u32,
     }
     cpu.registers[index] = offset + 2 * count;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[index], ~last, true).flags);
-    if (region == 3) bus.iwram_data_cycles += @as(u64, count) * write;
+    if (region == 3) {
+        bus.iwram_data_cycles += @as(u64, count) * write;
+        bus.noteIwramSpan(u16, to, target);
+    }
     return .{ .steps = count * steps, .cycles = count * cycles };
 }

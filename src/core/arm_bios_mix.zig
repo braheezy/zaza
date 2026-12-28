@@ -110,6 +110,11 @@ pub noinline fn repeatFixedPhase(
     cpu.internal_cycles += samples * internal;
     if (left_region == 3) bus.iwram_data_cycles += @as(u64, samples) * left_cycles;
     if (right_region == 3) bus.iwram_data_cycles += @as(u64, samples) * right_cycles;
+    for (samples -| 4..samples) |index| {
+        const lane_offset: u32 = @intCast(index);
+        if (left_region == 3) bus.noteIwramAccess(u8, left_address + lane_offset, left[index]);
+        if (right_region == 3) bus.noteIwramAccess(u8, right_address + lane_offset, right[index]);
+    }
     return .{ .steps = samples * count, .cycles = samples * period };
 }
 

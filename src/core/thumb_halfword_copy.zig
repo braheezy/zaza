@@ -43,6 +43,9 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, pair: [2]u32, lim
     cpu.registers[index] = offset + count * 2;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[index], ~last, true).flags);
     cpu.internal_cycles += count;
-    if (region == 3) bus.iwram_data_cycles += count * @as(u64, read);
+    if (region == 3) {
+        bus.iwram_data_cycles += count * @as(u64, read);
+        bus.noteIwramSpan(u16, from, source);
+    }
     return .{ .steps = count * 6, .cycles = count * cycles };
 }

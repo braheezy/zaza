@@ -86,6 +86,7 @@ pub noinline fn repeatCartridge(
     cpu.writeFlags(Cpu.addWithCarry(remaining - copies, ~@as(u32, 0), true).flags);
     cpu.internal_cycles += copies;
     bus.iwram_data_cycles += 2 * @as(u64, copies);
+    bus.iwram_bus_word = cpu.registers[high];
     return .{ .steps = copies * steps, .cycles = copies * cycles, .fetch = copies * fetch };
 }
 
@@ -154,6 +155,7 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, queue: [2]u32, br
     cpu.registers[dst] += count * 4;
     cpu.writeFlags(Cpu.addWithCarry(cpu.registers[dst] - 4, ~last, true).flags);
     if (dst_region == 3) bus.iwram_data_cycles += @as(u64, count) * write_cycles;
+    if (from >> 24 == 3 or dst_region == 3) bus.iwram_bus_word = cpu.registers[tmp];
     bus.noteWordWrites(to);
     return .{ .steps = count * step_count, .cycles = count * cycles };
 }

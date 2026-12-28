@@ -279,7 +279,7 @@ pub noinline fn mix(
     queue.* = .{ bus.iwramWord(pc + code_bytes), bus.iwramWord(pc + code_bytes + 4) };
     cpu.internal_cycles += internal;
     bus.iwram_data_cycles += data_cycles;
-    return .{ .steps = word_count, .cycles = cycles };
+    return .{ .steps = word_count, .cycles = cycles, .last_iwram_bus = mixed_words[3] };
 }
 
 test "ARM packed PCM preserves flags and timing across the patched stride variants" {

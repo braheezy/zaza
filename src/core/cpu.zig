@@ -101,7 +101,12 @@ pub fn blockTransferRange(word: u32, base: u32, count: u32) struct { address: u3
     return .{ .address = start +% @as(u32, if (before == increment) 4 else 0), .updated_base = updated_base };
 }
 
-pub const InstructionRun = struct { steps: usize = 0, cycles: u64 = 0 };
+pub const InstructionRun = struct {
+    steps: usize = 0,
+    cycles: u64 = 0,
+    // IWRAM groups normally finish with the final queue fetch on the bus.
+    last_iwram_bus: ?u32 = null,
+};
 
 // Check the mapping and budget before committing either a register or a memory write.
 pub inline fn accessRam(
@@ -147,9 +152,12 @@ pub inline fn accessRam(
     const cycles = data_cycles + internal;
     if (cycles > budget) return null;
     if (load) {
-        self.writeGeneralRegister(register, op.loadValue(std.mem.readInt(T, bytes, .little), address));
+        const value = std.mem.readInt(T, bytes, .little);
+        if (region == 3) bus.noteIwramAccess(T, aligned, value);
+        self.writeGeneralRegister(register, op.loadValue(value, address));
     } else {
         const value: T = @truncate(self.readRegister(register));
+        if (region == 3) bus.noteIwramAccess(T, aligned, value);
         if (memory != .work and region == 6) {
             bus.storeMappedVram(T, aligned, bytes, value);
         } else {

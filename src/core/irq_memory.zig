@@ -23,6 +23,42 @@ pub const AccessLog = struct {
     step: u8,
 };
 
+/// A recorded prefix's final IWRAM lane values come from the last address that
+/// drove each lane. Read them after applying live parameter and memory effects.
+pub const IwramLanes = struct {
+    pub const Lane = struct { offset: u32, step: u8 };
+    lanes: [4]?Lane = @splat(null),
+
+    pub fn fromLog(log: []const AccessLog) IwramLanes {
+        var lanes: IwramLanes = .{};
+        const base = @offsetOf(Bus, "iwram");
+        for (log) |op| {
+            if (op.offset < base or op.offset >= base + @sizeOf(@FieldType(Bus, "iwram"))) continue;
+            for (&lanes.lanes, 0..) |*lane, i| {
+                if (op.mask & (@as(u32, 0xff) << @as(u5, @intCast(8 * i))) != 0) lane.* = .{ .offset = op.offset, .step = op.step };
+            }
+        }
+        return lanes;
+    }
+
+    pub fn apply(self: IwramLanes, bus: *Bus) void {
+        for (self.lanes, 0..) |lane, i| {
+            if (lane) |source| bus.noteIwramAccess(u8, @intCast(i), wordBytes(bus, source.offset)[i]);
+        }
+    }
+
+    /// Drop accesses before the recorded interval and preserve the other lanes.
+    pub fn since(self: IwramLanes, start: u8) IwramLanes {
+        var result = self;
+        for (&result.lanes) |*lane| {
+            if (lane.*) |source| if (source.step < start) {
+                lane.* = null;
+            };
+        }
+        return result;
+    }
+};
+
 pub const Effects = struct {
     inputs: [96]Word = undefined,
     outputs: [64]Word = undefined,

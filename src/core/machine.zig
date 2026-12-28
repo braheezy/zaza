@@ -219,6 +219,46 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
     return bus_cycles + idle;
 }
 
+test "DMA reads sample the data driven during the preceding CPU load" {
+    const std = @import("std");
+    const cases = [_]struct { address: u32, opcode: u16, expected: u32 }{
+        .{ .address = Bus.iwram_base + 4, .opcode = 0x8828, .expected = 0x51AE_0605 },
+        .{ .address = Bus.oam_base + 4, .opcode = 0x8828, .expected = 0x0807_0605 },
+        .{ .address = Bus.rom_base + 0x21, .opcode = 0x5E28, .expected = 0xFF24_FF24 },
+    };
+    for (cases) |case| {
+        var rom: [64]u8 = @splat(0);
+        const instructions = [_]u16{ 0x601A, case.opcode, 0x1C00, 0x1C00, 0x1C00 }; // STR CNT, load, NOPs.
+        for (instructions, 0..) |word, i| std.mem.writeInt(u16, rom[2 * i ..][0..2], word, .little);
+        std.mem.writeInt(u16, rom[0x20..][0..2], 0xFF24, .little);
+        var machine: Machine = undefined;
+        machine.initCartridge(&rom);
+        const bus = &machine.bus;
+        bus.writeData(u32, Bus.iwram_base, 0x51AE_FF24);
+        std.mem.writeInt(u32, bus.iwram[4..8], 0x0807_0605, .little);
+        bus.writeData(u32, Bus.oam_base + 4, 0x0807_0605);
+        bus.writeData(u32, 0x0400_00BC, 0x0400_1000);
+        bus.writeData(u32, 0x0400_00C0, Bus.ewram_base);
+        bus.writeData(u16, Bus.waitcnt_address, 0x45B7);
+        machine.cpu.cpsr = 0x3F;
+        machine.cpu.registers[2] = 0x8500_0001;
+        machine.cpu.registers[3] = 0x0400_00C4;
+        machine.cpu.registers[5] = case.address;
+        machine.cpu.refillThumbPipeline(bus);
+        bus.cartridge_prefetch.advance(2);
+
+        var reference = machine;
+        var cache: BatchCache(.standard) = .{};
+        for (0..2) |_| {
+            try reference.stepTimed();
+            try std.testing.expectEqual(1, try machine.stepBatchCached(1, .standard, &cache));
+        }
+        try std.testing.expectEqual(case.expected, std.mem.readInt(u32, bus.ewram[0..4], .little));
+        try std.testing.expectEqualDeep(reference.bus, bus.*);
+        try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
+    }
+}
+
 pub inline fn beginTimedBus(self: *Machine) void {
     const bus = &self.bus;
     bus.instruction_bus_origin = bus.bus_cycles;
@@ -312,7 +352,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     const next = if (profile != .standard) trace.next else null;
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
-    if (bus.irqControlPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
+    if (bus.irqControlPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or bus.observesCpuDataBus() or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
         if (bus.power_mode == .halt) {

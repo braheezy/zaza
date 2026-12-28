@@ -111,6 +111,8 @@ fn dispatch(
     cpu.instruction_address = target;
     cpu.internal_cycles += internal;
     bus.iwram_data_cycles += @as(u64, supervisor.iwram_cycles) + system.iwram_cycles;
+    if (supervisor.iwram_cycles != 0) bus.iwram_bus_word = saved_status;
+    if (system.iwram_cycles != 0) bus.iwram_bus_word = word(system.bytes, 1);
     bus.finishRamCodeRun(cycles - internal - 2, internal, 0);
     if (thumb) cpu.refillThumbPipeline(bus) else cpu.refillArmPipeline(bus);
     return .{ .steps = steps, .cycles = cycles };
@@ -153,6 +155,8 @@ fn restore(
     cpu.instruction_address = target;
     cpu.internal_cycles += internal;
     bus.iwram_data_cycles += @as(u64, supervisor.iwram_cycles) + system.iwram_cycles;
+    if (system.iwram_cycles != 0) bus.iwram_bus_word = word(system.bytes, 1);
+    if (supervisor.iwram_cycles != 0) bus.iwram_bus_word = link;
     bus.finishRamCodeRun(cycles - internal - refill, internal, 0);
     // The exception return fetches one last BIOS word before refilling from ROM.
     bus.bios_fetch_word = word(bios, (exit + epilogue.len + 4) / 4);

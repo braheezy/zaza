@@ -284,6 +284,7 @@ fn executeArmBlockTransfer(
                     std.mem.writeInt(u32, word, self.readRegister(reg), .little);
                 }
             }
+            bus.noteIwramAccess(u32, address + count * 4 - 4, std.mem.readInt(u32, bytes[offset - 4 ..][0..4], .little));
             if (load) self.internal_cycles += 1;
             if (writeback) self.writeGeneralRegister(base_register, updated_base);
             return;
@@ -634,7 +635,12 @@ noinline fn runArmSequential(self: *Cpu, bus: anytype, code: anytype, queue: *[2
         const handler = ArmSequential(@TypeOf(bus)).table[key] orelse break;
         // Latch before the data beat in case this instruction overwrites its own lookahead.
         const next = std.mem.readInt(u32, lookahead[4 * run.steps ..][0..4], .little);
-        const data = handler(self, bus, word) orelse break;
+        const prior_latch = bus.iwram_bus_word;
+        if (@TypeOf(code).region == .iwram) bus.iwram_bus_word = next;
+        const data = handler(self, bus, word) orelse {
+            if (@TypeOf(code).region == .iwram) bus.iwram_bus_word = prior_latch;
+            break;
+        };
         pair = .{ pair[1], next };
         run.steps += 1;
         self.instruction_address = start + @as(u32, @intCast(run.steps * 4));
@@ -775,7 +781,15 @@ noinline fn runMappedArmLoop(
     } else if (region == .ewram and packed_audio.starts(queue)) {
         run = packed_audio.mix(.ewram, self, bus, &queue, limit, budget);
     }
+    if (region == .iwram and run.steps != 0) bus.iwram_bus_word = run.last_iwram_bus orelse queue[1];
     while (run.steps < limit and budget - run.cycles >= fetch_cycles) {
+        // Collapsed IWRAM groups retire at a queue refill or a final fetch.
+        // Ordinary instructions publish their last access individually.
+        var exact_steps = run.steps;
+        var group_latch: ?u32 = null;
+        defer if (region == .iwram and run.steps != exact_steps) {
+            bus.iwram_bus_word = group_latch orelse queue[1];
+        };
         const byte_ops = @import("arm_indexed_byte_ops.zig");
         if (indexed_jumps and region == .iwram and unbanked and byte_ops.starts(queue)) {
             const group = byte_ops.run(self, bus, &queue, limit - run.steps, budget - run.cycles);
@@ -826,6 +840,7 @@ noinline fn runMappedArmLoop(
             const sprite = @import("arm_sprite_attributes.zig");
             if (unbanked and checks.sprite_attributes and queue[0] == sprite.promote_entry) {
                 const promoted = sprite.promote(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                group_latch = promoted.last_iwram_bus;
                 run.steps += promoted.steps;
                 run.cycles += promoted.cycles;
                 if (promoted.steps != 0) continue;
@@ -844,6 +859,7 @@ noinline fn runMappedArmLoop(
             }
             if (unbanked and checks.packed_audio and packed_audio.starts(queue)) {
                 const mixed = packed_audio.mix(.iwram, self, bus, &queue, limit - run.steps, budget - run.cycles);
+                group_latch = mixed.last_iwram_bus;
                 run.steps += mixed.steps;
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
@@ -886,6 +902,7 @@ noinline fn runMappedArmLoop(
                 const adpcm = @import("arm_adpcm_pair.zig");
                 if (adpcm.starts(queue)) {
                     const decoded = adpcm.decode(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                    group_latch = decoded.last_iwram_bus;
                     run.steps += decoded.steps;
                     run.cycles += decoded.cycles;
                     if (decoded.steps != 0) continue;
@@ -993,6 +1010,7 @@ noinline fn runMappedArmLoop(
         }
         if (cache) |native| {
             if (jit.execute(native, self, bus, &queue, limit - run.steps, budget - run.cycles)) |part| {
+                group_latch = part.last_iwram_bus;
                 run.steps += part.steps;
                 run.cycles += part.cycles;
                 continue;
@@ -1006,6 +1024,7 @@ noinline fn runMappedArmLoop(
                 hint.?.record(straight.steps);
             run.steps += straight.steps;
             run.cycles += straight.cycles;
+            exact_steps = run.steps;
             if (run.steps == limit or budget - run.cycles < fetch_cycles) break;
         }
         const pc = self.instruction_address;
@@ -1017,6 +1036,12 @@ noinline fn runMappedArmLoop(
         const execute = condition == 0xE or conditionPassed(condition, self.readFlags());
         // A store may replace the word being fetched. The pipeline sees its old contents.
         const next = code.read(u32, fetch);
+        const prior_latch = bus.iwram_bus_word;
+        const steps_before = run.steps;
+        if (region == .iwram) bus.iwram_bus_word = next;
+        defer if (region == .iwram and run.steps == steps_before) {
+            bus.iwram_bus_word = prior_latch;
+        };
         const immediate_branch = word & 0x0E00_0000 == 0x0A00_0000;
         if (immediate_branch or word & 0x0FFF_FFF0 == 0x012F_FF10) {
             if (execute) {
@@ -1248,12 +1273,14 @@ noinline fn runMappedArmLoop(
                     limit - run.steps,
                     budget - run.cycles,
                 );
+                group_latch = mixed.last_iwram_bus;
                 run.steps += mixed.steps;
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
             }
             if (region == .iwram and channel_mix.isChannelLoad(word) and (unbanked or self.mode() == .irq)) {
                 const mixed = channel_mix.mix(self, bus, &queue, limit - run.steps, budget - run.cycles);
+                group_latch = mixed.last_iwram_bus;
                 run.steps += mixed.steps;
                 run.cycles += mixed.cycles;
                 if (mixed.steps != 0) continue;
@@ -1376,6 +1403,7 @@ noinline fn runMappedArmLoop(
         self.instruction_address = pc + 4;
         run.cycles += fetch_cycles;
         run.steps += 1;
+        exact_steps = run.steps;
     }
     if (run.steps != 0) {
         self.pipeline = queue;
@@ -1640,6 +1668,7 @@ pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, 
     if (word & 0xf000 != 0xf000 or !source.contains(self.instruction_address +% 8)) return null;
     const condition: u4 = @truncate(word >> 28);
     if (condition != 14 and !conditionPassed(condition, self.readFlags())) return null;
+    const source_pc = self.instruction_address;
     const source_fetch = @TypeOf(source).fetchCycles(u32);
     var data_cycles: u8 = 0;
     var iwram_data: u8 = 0;
@@ -1683,6 +1712,12 @@ pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, 
                 self.instruction_address = target;
                 self.internal_cycles += internal;
                 bus.iwram_data_cycles += iwram_data;
+                if (@TypeOf(source).region == .iwram) {
+                    // The source pipeline fetched one word before the redirect.
+                    bus.iwram_bus_word = source.read(u32, source_pc +% 8);
+                }
+                if (iwram_data != 0) bus.iwram_bus_word = raw;
+                if (region == .iwram) bus.iwram_bus_word = self.pipeline.?[1];
                 bus.finishRamCodeRun(cost - internal, internal, self.pipeline.?[1]);
                 return cost;
             }
@@ -1746,7 +1781,10 @@ noinline fn runArmRamBlock(self: *Cpu, bus: anytype, word: u32, budget: u64) ?u6
         }
     }
     if (word & (1 << 21) != 0) self.writeGeneralRegister(base, range.updated_base);
-    if (region == 3) bus.iwram_data_cycles += data_cycles;
+    if (region == 3) {
+        bus.iwram_data_cycles += data_cycles;
+        bus.noteIwramAccess(u32, range.address + count * 4 - 4, std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little));
+    }
     self.internal_cycles += @intFromBool(load);
     return cycles;
 }
@@ -2174,6 +2212,7 @@ noinline fn repeatSpilledRamPoll(cpu: *Cpu, bus: anytype, queue: [2]u32, limit: 
     cpu.writeFlags(.{ .negative = false, .zero = true, .carry = true, .overflow = false });
     cpu.internal_cycles += 2 * @as(u64, count);
     bus.iwram_data_cycles += (@as(u64, @intFromBool(sr == 3)) + 2 * @as(u64, @intFromBool(dr == 3))) * count;
+    if (sr == 3 or dr == 3) bus.iwram_bus_word = value;
     return .{ .steps = count * steps, .cycles = count * cycles, .fetch = count * fetch };
 }
 

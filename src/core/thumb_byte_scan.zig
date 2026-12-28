@@ -52,6 +52,15 @@ pub fn repeat(cpu: *Cpu, bus: anytype, code: anytype, pc: u32, queue: [2]u32, br
     cpu.registers[value] = last;
     cpu.writeFlags(Cpu.addWithCarry(last, ~@as(u32, needle), true).flags);
     cpu.internal_cycles += n;
-    if (region == 3) bus.iwram_data_cycles += n * @as(u64, read_cycles);
+    if (region == 3) {
+        bus.iwram_data_cycles += n * @as(u64, read_cycles);
+        if (@TypeOf(code).region != .iwram) {
+            for (n -| 4..n) |i| {
+                const offset: u32 = @intCast(i);
+                const current = if (reverse) address - 1 - offset else address + 1 + offset;
+                bus.noteIwramAccess(u8, current, bytes[if (reverse) count - 1 - offset else offset]);
+            }
+        }
+    }
     return .{ .steps = n * 6, .cycles = n * cycles };
 }

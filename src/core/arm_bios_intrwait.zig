@@ -57,6 +57,7 @@ pub noinline fn retry(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.Instr
     bus.finishRamCodeRun(cycles - 1, 1, words[2]);
     bus.bios_fetch_word = words[2];
     bus.iwram_data_cycles += 1;
+    bus.noteIwramAccess(u16, Bus.iwram_base + 0x7ff8, flags);
     return .{ .steps = steps, .cycles = cycles };
 }
 
