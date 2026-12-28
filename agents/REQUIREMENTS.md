@@ -134,7 +134,7 @@ The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests) within one clock of its expected reading. The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
+The reserved DMA source mode matches the console capture. DMA3 video capture completes the [community timing probe](./hardware-verification.md#independent-ppu-timing-tests). The updated display IRQ timing exposes remaining display DMA request and source-access delays. The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. DMA prefetch timing, display DMA timing and the stereo refill boundary under REQ-040 remain open.
 
 - [x] **REQ-020 — Timers**
 
@@ -144,7 +144,7 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. Display interrupt ordering and the VCOUNT reading at VBlank IRQ entry remain open.
+The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The precise VBlank CPU IRQ entry and HALT handler timing remain open.
 
 - [x] **REQ-022 — System control**
 
@@ -180,7 +180,7 @@ The renderer shall reproduce sprites, background priorities, transparency, alpha
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
-[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. Mid-scanline effects still need comparison with hardware.
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. Display DMA latency and mid-scanline effects remain open.
 
 - [x] **REQ-029 — Reference rendering**
 

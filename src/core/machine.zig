@@ -174,7 +174,8 @@ pub fn stepTimed(self: *Machine) !void {
         // Timer and display events can wake the CPU. Line boundaries also
         // let runToVBlank stop exactly at its target while the CPU sleeps.
         const timer_cycles = if (self.bus.peripheral_irq_pending != 0) 1 else self.bus.timers.cyclesUntilOverflow();
-        self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion()));
+        self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion(),
+            self.bus.cyclesUntilDisplayIrq(self.bus.display_phase)));
         return;
     }
     self.advanceClock(try self.stepInstruction(.sample_irq, &self.bus));
@@ -821,7 +822,8 @@ fn advanceWideTimerPoll(self: *Machine, timer: u2, limit: usize, regs: WideTimer
 
 inline fn peripheralInterval(self: *const Machine) u64 {
     const bus = &self.bus;
-    var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion());
+    var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion(),
+        bus.cyclesUntilDisplayIrq(bus.display_phase), bus.cyclesUntilVcountMatchChange());
     if (bus.e_reader) |*scanner| if (scanner.active()) {
         interval = @min(interval, scanner.remaining);
     };
@@ -851,7 +853,7 @@ inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
     if (bus.dispstat & (1 << 5) != 0 and compare < timing.lines_per_frame) {
         until_event = @min(until_event, timing.cyclesUntil(
             bus.display_phase,
-            compare * timing.cycles_per_line,
+            compare * timing.cycles_per_line + 2,
             timing.cycles_per_frame,
         ));
     }
@@ -2343,7 +2345,7 @@ test "BIOS Thumb display polls match single steps across scanlines and branch ex
     machine.cpu.instruction_address = 0x102;
     machine.cpu.refillThumbPipeline(&machine.bus);
     var reference = machine;
-    for ([_]usize{ 6, 19, 1000, 1000, 17 }) |limit| {
+    for ([_]usize{ 6, 19, 1000, 1000, 17, 17 }) |limit| {
         const count = try machine.stepBatch(limit);
         for (0..count) |_| try reference.stepTimed();
         try std.testing.expectEqual(reference.elapsed_cycles, machine.elapsed_cycles);

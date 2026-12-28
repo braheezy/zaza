@@ -196,7 +196,7 @@ fn restoreDisplay(m: *Machine, s: []const u8, io: []const u8) !void {
     const dot = (end - edge) % 1232;
     bus.display_phase = @as(u64, line) * 1232 + dot;
     m.elapsed_cycles = @as(u64, get(u32, s, 0x1fc)) * gba.cycles_per_frame + bus.display_phase;
-    m.next_display_edge = m.elapsed_cycles + (if (dot < 1006) @as(u64, 1006) else 1232) - dot;
+    m.next_display_edge = m.elapsed_cycles + (if (dot < 1007) @as(u64, 1007) else 1232) - dot;
     bus.bg_enable_previous = @truncate(bus.dispcnt >> 8);
     bus.bg_enable_ready = bus.bg_enable_previous;
     m.line_oam = bus.oam;

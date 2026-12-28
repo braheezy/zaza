@@ -100,6 +100,9 @@ test "timed cartridge branch loop raises VBlank IF even with IRQ delivery masked
     try machine.stepTimed();
     try std.testing.expectEqual(@as(u64, vblank_start), machine.elapsed_cycles);
     try std.testing.expectEqual(@as(u16, 9), machine.bus.dispstat);
+    // VBlank becomes visible two clocks before its IF bit.
+    try std.testing.expectEqual(@as(u16, 0), machine.bus.irq_flags);
+    try machine.stepTimed();
     try std.testing.expectEqual(@as(u16, 1), machine.bus.irq_flags);
     try std.testing.expect(!machine.bus.irqLine());
 

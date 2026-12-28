@@ -112,6 +112,32 @@ The DMA menu previously stalled waiting for DMA3 special video transfer. [Zaza's
 
 The video transfer is now within one clock of the expected value. The exact request propagation and late enable/disable behavior need further evidence, as does the BIOS contribution to the timer origin. Keep the remaining timing discrepancy open and use the existing community ROM for further investigation. All 13 mGBA suite menus retained 6,993/6,998 checks. Focused tests cover the capture window, count, width, destination reload, IRQ, one-shot transfer, and isolation from audio DMA. Portable states preserve the arming latch in v16 and older states retain their layout.
 
+### Display IRQ event ordering
+
+The independent PPU ROM above now passes all nine DISPSTAT, VCOUNT and IF checks. A trial delaying only the HBlank IRQ improved four checks. Adding the one-clock VCOUNT comparison delay, the later IF assertions and the HBlank status edge at cycle 1007 completed the set. Display IRQ requests now enter the existing peripheral IRQ synchronizer. HBlank and VBlank IF appear two clocks after their status flags, while the VCOUNT match flag follows VCOUNT by one clock and its IF appears two clocks later. Retain the seven-clock VBlank CPU delivery boundary until the exact IRQ entry timing is settled.
+
+| Check | Expected | Previous Zaza | Current Zaza |
+| --- | ---: | ---: | ---: |
+| HBlank clear | 144 | 149 | 144 |
+| HBlank set | 1151 | 1155 | 1151 |
+| VCOUNT match | 145 | 149 | 145 |
+| VBlank clear | 144 | 149 | 144 |
+| VBlank set | 144 | 149 | 144 |
+| VCOUNT increment | 144 | 149 | 144 |
+| IF HBlank | 1153 | 1157 | 1153 |
+| IF VBlank | 146 | 149 | 146 |
+| IF VCOUNT match | 147 | 151 | 147 |
+
+The same ROM's DMA checks now report 1135, 1358 and 22062 against 1137, 1362 and 22069. Correcting IRQ entry shifts the handler-relative timer origin, exposing the display DMA request propagation and source access timing gaps. Display-triggered transfers still execute at the retired display boundary. A DMA timer read without an instruction origin does not synchronize to its source bus beat.
+
+The local mGBA suite score changes from 6,993/6,998 to 6,990/6,998. All misses remain in the miscellaneous menu. NanoBoyAdvance v1.8.3, using the same emibios, ROM and standalone menu inputs, also gives the six HBlank timing mismatches at exactly the same values as current Zaza (3 more clocks for the HBlank interval and the same five Flip values on both). Both pass the status start check when the menu runs alone. The full menu route adds a status start mismatch in Zaza. This supports investigating the HALT and BIOS handler path separately from the directly measured display events. The mGBA prefetch break value varies with menu history in both emulators. NanoBoyAdvance passes it when run alone but reports 10002540 on the full route against 10002A94 expected. Zaza reports 10002BA4 alone and 100025C8 after the other menus. The separate [force-nseq-access ROM](https://github.com/nba-emu/hw-test/tree/master/dma/force-nseq-access) (`e623d15dc8962731f38e5a467689f88cf49a270d367cbbb970203d11f186eb8b`) passes both EWRAM and ROM DMA timing checks at 88 clocks. The [burst-into-tears ROM](https://github.com/nba-emu/hw-test/tree/master/dma/burst-into-tears) (`803ce6e7d444ad4a1397fb12bee1e2144aa5e95731ff31e9c2d68077e45958ce`) exposes a separate Game Pak sequential-address issue when the source crosses into ROM as the destination crosses out. Investigate its three failed checks without conflating this case with the open-bus prefetch test.
+
+The VBlank polling probe now gives `A002 A004 A002 A002 9F00 9F06 9F00 A006`. NanoBoyAdvance gives `9F00 9F00 9F00 9F00 A004 A004 9F00 9F06` with the same emibios. The original partially cropped console capture does not resolve the exact eight-row sequence. The SMA4 hardware-verified replay still passes its final framebuffer digest after 40,800 frames. The portable movie fixture needed new state hashes because the emulated timing changed, while its inputs and frame count are identical.
+
+### FIFO arbitration reference comparison
+
+NanoBoyAdvance v1.8.3 with emibios reproduces the physical phase 22 reading of 32 clocks in the original FIFO sweep, but differs from hardware in four other cases: ADD phase 13 (80 instead of 22), LDM phase 12 (90 instead of 89), LDM phase 18 (89 instead of 90) and LDM phase 23 (90 instead of 32). Its follow-up `fifoedge.gba` control rows all remain stalled through phase 23. Zaza drops to baseline at phase 23 across the matched controls. The existing console capture still favors Zaza overall at 53/54 measurements. The alternate implementation does not settle the hardware's arbitration boundary. The targeted follow-up is therefore worth including in a future console batch alongside the VBlank polling probe. The display IRQ changes preserve the original FIFO result pixel-for-pixel.
+
 ### IRQ enable and DMA start timing
 
 Ran two targeted community ROMs from the archived NanoBoyAdvance hardware test repository. [IRQ delay](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay) (`70d36ec5765f21a6a1690a14fe046d377f51283901a6d15958ca0b5a6147b125`) raises a timer IRQ with IME cleared, waits for the request to settle, resets the timer, then enables IME. The handler measures elapsed clocks. [DMA start delay](https://github.com/nba-emu/hw-test/tree/master/dma/start-delay) (`dfd922caac35579b1ea2ef60aa2c12b92f7025ae9f17c75fee053f2c870ed9c8`) measures a DMA0 immediate halfword read from a timer.

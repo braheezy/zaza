@@ -251,33 +251,75 @@ fn syncPeripheralAccess(self: *Bus, address: u32, comptime halfword_read: bool) 
     }
     self.batch_deadline = 0;
     const origin = self.instruction_bus_origin orelse return;
-    if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and (address < ie_address or address > ime_address + 3)) return;
+    if (!Audio.contains(address) and !Timers.contains(address) and !Serial.contains(address) and
+        address & ~@as(u32, 3) != dispstat_address and (address < ie_address or address > ime_address + 3)) return;
     const elapsed = self.bus_cycles - origin;
     self.advanceTimers(elapsed - self.timer_elapsed);
     self.timer_elapsed = elapsed;
 }
 
+pub fn cyclesUntilDisplayIrq(self: *const Bus, phase: u64) u64 {
+    const enabled = self.dispstat >> 3 & 7;
+    if (enabled == 0) return std.math.maxInt(u64);
+    const frame_phase = phase % timing.cycles_per_frame;
+    var next: u64 = std.math.maxInt(u64);
+    if (enabled & 1 != 0) {
+        next = timing.cyclesUntil(frame_phase, timing.vblank_start + 1, timing.cycles_per_frame);
+    }
+    if (enabled & 2 != 0) {
+        next = @min(next, timing.cyclesUntil(frame_phase % timing.cycles_per_line, timing.hblank_start + 1, timing.cycles_per_line));
+    }
+    const compare = self.dispstat >> 8;
+    if (enabled & 4 != 0 and compare < timing.lines_per_frame) {
+        next = @min(next, timing.cyclesUntil(frame_phase, @as(u64, compare) * timing.cycles_per_line + 2, timing.cycles_per_frame));
+    }
+    return next;
+}
+
+fn displayIrqRequestsAt(self: *const Bus, phase: u64) u14 {
+    const frame_phase = phase % timing.cycles_per_frame;
+    const enabled: u14 = @truncate(self.dispstat >> 3 & 7);
+    var requests: u14 = 0;
+    if (frame_phase == timing.vblank_start + 1) requests |= 1;
+    if (frame_phase % timing.cycles_per_line == timing.hblank_start + 1) requests |= 2;
+    if (frame_phase == @as(u64, self.dispstat >> 8) * timing.cycles_per_line + 2) requests |= 4;
+    return requests & enabled;
+}
+
+pub fn cyclesUntilVcountMatchChange(self: *const Bus) u64 {
+    // The normal display deadline already stops at each line boundary.
+    // Only split the following interval if the comparison actually changes.
+    if (self.display_phase % timing.cycles_per_line == 0 and
+        (self.dispstat & vcount_match_status != 0) != (self.vcount == self.dispstat >> 8))
+    {
+        return 1;
+    }
+    return std.math.maxInt(u64);
+}
+
 fn advanceTimers(self: *Bus, cycles: u64) void {
     if (cycles == 0) return;
+    const phase = self.display_phase + self.timer_elapsed;
     // Most instructions end before any peripheral event needs dispatch.
-    if (self.pending_timer_write == null and
+    if (cycles < self.cyclesUntilDisplayIrq(phase) and self.pending_timer_write == null and
         self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync == 0 and
         self.serial.remaining == 0 and cycles < self.timers.cyclesUntilOverflow() and
         (self.audio.capture == null or cycles < @as(u64, Audio.sample_period) - self.audio.sample_phase))
     {
+        self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
         self.timers.advanceBeforeOverflow(cycles);
         if (self.audio.master_enabled) self.audio.psg.advance(cycles);
         self.audio.sample_phase +%= @truncate(cycles);
         return;
     }
-    self.advanceTimerEvents(cycles);
+    self.advanceTimerEvents(cycles, phase);
 }
 
-fn advanceTimerEvents(self: *Bus, cycles: u64) void {
+fn advanceTimerEvents(self: *Bus, cycles: u64, phase: u64) void {
     var remaining = cycles;
     if (remaining != 0) {
         if (self.pending_timer_write) |write| {
-            self.advanceTimersAndSerial(1);
+            self.advanceTimersAndSerial(1, phase);
             switch (write.size) {
                 1 => self.timers.write(u8, write.address, @truncate(write.value)),
                 2 => self.timers.write(u16, write.address, @truncate(write.value)),
@@ -288,19 +330,26 @@ fn advanceTimerEvents(self: *Bus, cycles: u64) void {
             remaining -= 1;
         }
     }
-    self.advanceTimersAndSerial(remaining);
+    self.advanceTimersAndSerial(remaining, phase + cycles - remaining);
 }
 
-fn advanceTimersAndSerial(self: *Bus, cycles: u64) void {
+fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64) void {
     var remaining = cycles;
     while (remaining != 0) {
         const propagating = self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync != 0;
-        var batch: u64 = if (propagating) 1 else @min(remaining, self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion());
+        const next_display_irq = self.cyclesUntilDisplayIrq(phase + cycles - remaining);
+        var batch: u64 = if (propagating) 1 else @min(remaining, self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), next_display_irq);
         if (self.audio.capture != null) batch = @min(batch, @as(u64, Audio.sample_period) - self.audio.sample_phase);
         self.peripheral_irq_sync = self.peripheral_irq_new;
         self.peripheral_irq_new = self.peripheral_irq_pending & ~@as(u14, @truncate(self.irq_flags));
         self.requestInterrupt(self.peripheral_irq_pending);
         self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch);
+        self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| batch);
+        if (batch == next_display_irq) {
+            const requests = self.displayIrqRequestsAt(phase + cycles - remaining + batch);
+            if (requests & 1 != 0 and self.irq_flags & 1 == 0) self.vblank_irq_delay = 6;
+            self.peripheral_irq_pending |= requests;
+        }
         if (self.audio.master_enabled) self.audio.psg.advance(batch);
         if (self.timers.overflowed != 0) {
             const requests = self.audio.clockFifos(self.timers.overflowed);
@@ -325,7 +374,6 @@ noinline fn advanceCartridge(self: *Bus, cycles: u64) void {
 }
 
 fn advancePeripherals(self: *Bus, cycles: u64) void {
-    self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
     if (!self.imeIrqPending()) self.ime_irq_ready_at = 0;
     // Most device intervals have neither a clock nor a pending cartridge operation.
     if (self.rtc != null or self.e_reader != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
@@ -387,46 +435,38 @@ pub fn overlapDmaStartup(self: *Bus) bool {
     return self.bus_cycles != before;
 }
 
-// Before the next display edge, VCOUNT and DISPSTAT stay valid.
+// Between display edges, only the comparison flag can change.
 pub fn advanceWithinDisplayInterval(self: *Bus, cycles: u64) void {
     self.advancePeripherals(cycles);
+    const at_line_start = self.display_phase % timing.cycles_per_line == 0;
     self.display_phase += cycles;
+    if (at_line_start and cycles != 0) {
+        self.dispstat &= ~vcount_match_status;
+        if (self.vcount == self.dispstat >> 8) self.dispstat |= vcount_match_status;
+    }
 }
 
 pub fn advanceDevices(self: *Bus, old_phase: u64, cycles: u64) void {
+    self.display_phase = old_phase;
     self.advancePeripherals(cycles);
     const phase = (old_phase + cycles) % timing.cycles_per_frame;
     self.display_phase = phase;
     const status = self.displayStatusAt(phase);
     self.dispstat = @truncate(status);
     self.vcount = @truncate(status >> 16);
-    const compare = self.dispstat >> 8;
-
-    // Detect crossed event boundaries even if the batch ends after the flag fell.
-    var events: u14 = 0;
+    // Detect crossed DMA boundaries even if the batch ends after the flag fell.
     const until_vblank = timing.cyclesUntil(old_phase, timing.vblank_start, timing.cycles_per_frame);
     if (cycles >= until_vblank) {
         self.display_registers.affine_bias = @splat(@splat(0));
-        if (self.dispstat & 8 != 0 and self.irq_flags & 1 == 0) {
-            // IF latches at line 160. IRQ entry follows later, as in mGBA.
-            self.vblank_irq_delay = @intCast(7 -| (cycles - until_vblank));
-        }
-        events |= 1;
         self.runDma(.vblank);
     }
     const old_line_phase = old_phase % timing.cycles_per_line;
     const until_hblank = timing.cyclesUntil(old_line_phase, timing.hblank_start, timing.cycles_per_line);
     if (cycles >= until_hblank) {
-        events |= 2;
         const edge = (old_phase + until_hblank) % timing.cycles_per_frame;
         if (edge < timing.vblank_start) self.runDma(.hblank);
     }
     if (self.videoDmaEnabled()) self.advanceVideoDma(old_phase, cycles);
-    if (compare < timing.lines_per_frame) {
-        const edge = @as(u64, compare) * timing.cycles_per_line;
-        if (cycles >= timing.cyclesUntil(old_phase, edge, timing.cycles_per_frame)) events |= 4;
-    }
-    self.requestInterrupt(events & @as(u14, @truncate(self.dispstat >> 3)));
 }
 
 // DISPSTAT and VCOUNT share a word and must describe the same bus beat.
@@ -441,13 +481,15 @@ pub fn canReadStableDisplay(address: u32, cycles_left: u64) bool {
 pub fn readStableDisplay(self: *Bus, comptime T: type, address: u32) T {
     std.debug.assert(address == dispstat_address or address == vcount_address);
     self.chargeDataAccess(T, address);
-    return wordLane(T, self.displayStatusAt(self.display_phase), address);
+    const phase = self.display_phase + @intFromBool(self.display_phase % timing.cycles_per_line == 0);
+    return wordLane(T, self.displayStatusAt(phase), address);
 }
 
 /// Sample a previously verified polling operand without charging a second bus access.
 pub inline fn peekPollOperand(self: *Bus, address: u32) u32 {
     if (address == vcount_address or address == dispstat_address) {
-        return wordLane(u16, self.displayStatusAt(self.display_phase), address);
+        const phase = self.display_phase + @intFromBool(self.display_phase % timing.cycles_per_line == 0);
+        return wordLane(u16, self.displayStatusAt(phase), address);
     }
     std.debug.assert(address & 3 == 0);
     return std.mem.readInt(u32, self.workRamBytes(u32, address).?, .little);
@@ -458,7 +500,11 @@ fn displayStatusAt(self: *const Bus, phase: u64) u32 {
     var status = self.dispstat & ~display_status_mask;
     if (phase >= timing.vblank_start and phase < timing.vblank_end) status |= vblank_status;
     if (phase % timing.cycles_per_line >= timing.hblank_start) status |= hblank_status;
-    if (line == status >> 8) status |= vcount_match_status;
+    const compare_line = if (phase % timing.cycles_per_line == 0)
+        (line + timing.lines_per_frame - 1) % timing.lines_per_frame
+    else
+        line;
+    if (compare_line == status >> 8) status |= vcount_match_status;
     return (@as(u32, @intCast(line)) << 16) | status;
 }
 
@@ -2469,6 +2515,8 @@ test "timed display reads sample both HBlank edges on the data beat" {
     bus.instruction_bus_origin = null;
     bus.advanceDevices(timing.hblank_start - 2, timing.cycles_per_line - timing.hblank_start + 1);
     bus.instruction_bus_origin = bus.bus_cycles;
+    // The comparison flag still belongs to the preceding line on the VCOUNT edge.
+    try std.testing.expectEqual((@as(u32, 1) << 16) | vcount_match_status, bus.readData(u32, dispstat_address));
     try std.testing.expectEqual(@as(u32, 1 << 16), bus.readData(u32, dispstat_address));
 }
 
@@ -2564,7 +2612,7 @@ test "VBlank latches IF before IRQ delivery without delaying other sources" {
     try std.testing.expect(bus.irqLine());
 }
 
-test "display timing updates scanline status and latches each enabled IRQ" {
+test "display timing orders VCOUNT, comparison and interrupt requests" {
     var bus: Bus = .{ .rom = &.{} };
     bus.writeData(u16, dispstat_address, 0xA0FF);
     try std.testing.expectEqual(@as(u16, 0xA038), bus.readData(u16, dispstat_address));
@@ -2572,17 +2620,47 @@ test "display timing updates scanline status and latches each enabled IRQ" {
     try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
     bus.advanceDevices(timing.hblank_start - 1, 1);
     try std.testing.expectEqual(@as(u16, 0xA03A), bus.readData(u16, dispstat_address));
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
     try std.testing.expectEqual(@as(u16, 2), bus.irq_flags);
     bus.writeData(u16, if_address, 2);
     bus.advanceDevices(timing.vblank_start - 1, 1);
+    try std.testing.expectEqual(@as(u32, 0x00A0_A039), bus.readData(u32, dispstat_address));
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
     try std.testing.expectEqual(@as(u32, 0x00A0_A03D), bus.readData(u32, dispstat_address));
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u16, 1), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
     try std.testing.expectEqual(@as(u16, 5), bus.irq_flags);
     bus.writeData(u32, dispstat_address, 0xFFFF_A038);
     try std.testing.expectEqual(@as(u8, 160), bus.readData(u8, vcount_address));
-    bus.advanceDevices(timing.vblank_start, timing.vblank_end - timing.vblank_start);
+    bus.advanceDevices(bus.display_phase, timing.vblank_end - bus.display_phase);
     try std.testing.expectEqual(@as(u32, 0x00E3_A038), bus.readData(u32, dispstat_address));
     bus.advanceDevices(timing.vblank_end, timing.cycles_per_line);
     try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, vcount_address));
+}
+
+test "timed IF reads observe HBlank IRQ propagation at the data beat" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.writeData(u16, dispstat_address, 1 << 4);
+    bus.writeData(u16, ie_address, 2);
+    bus.writeData(u16, ime_address, 1);
+    bus.advanceDevices(0, timing.hblank_start);
+    bus.instruction_bus_origin = bus.bus_cycles;
+    try std.testing.expectEqual(@as(u16, 0), bus.readData(u16, if_address));
+    try std.testing.expectEqual(@as(u16, 2), bus.readData(u16, if_address));
+    bus.instruction_bus_origin = null;
+    bus.advanceWithinDisplayInterval(2);
+    try std.testing.expect(!bus.irqLine());
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expect(bus.haltWakeLine());
+    try std.testing.expect(!bus.irqLine());
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expect(bus.irqLine());
 }
 
 test "Game Pak mirrors use their own wait states and restart at a page boundary" {
