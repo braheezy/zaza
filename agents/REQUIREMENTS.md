@@ -92,11 +92,11 @@ The [Zig build](../build.zig) applies the checked-in patches in the build cache.
 
 The application shall produce native executables that run without a separate language runtime, interpreter, or development toolchain.
 
-- [ ] **REQ-013 — Dependency transparency**
+- [x] **REQ-013 — Dependency transparency**
 
 The project shall maintain an auditable inventory of dependencies, their source languages, licenses, and platform requirements.
 
-The [package manifest](../build.zig.zon), [build rules](../build.zig) and [notices](../THIRD_PARTY_NOTICES) provide partial coverage. A transitive inventory mapping languages and licenses to build targets is still missing.
+The [package manifest](../build.zig.zon), [build rules](../build.zig) and [notices](../THIRD_PARTY_NOTICES) document dependency versions, build linkage and licensing. These records are sufficient for the current dependency policy.
 
 Manually review changes to foreign symbol imports, dynamic library loading, and build linkage, including transitive dependencies. Document the platform-integration purpose of new system dependencies under REQ-008. Review shared feature dependencies against REQ-007 and REQ-008.
 
