@@ -27,6 +27,14 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("irqdma.zig"),
     });
     irq.step.root_module.addAssemblyFile(b.path("irqdma.s"));
+    for ([_][]const u8{ "prefetchmix", "ppubus" }) |name| {
+        const probe = sdk.addExecutable(.{
+            .name = name,
+            .build_options = .{ .text_charsets = .{ .latin = true } },
+            .root_source_file = b.path(b.fmt("{s}.zig", .{name})),
+        });
+        probe.step.root_module.addAssemblyFile(b.path(b.fmt("{s}.s", .{name})));
+    }
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {

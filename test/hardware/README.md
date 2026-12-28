@@ -1,12 +1,14 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `irqdma.gba`, `savebus.gba` and `sweep.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba` and `sweep.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
 | ROM | Action and Zaza comparison |
 | --- | --- |
 | irqdma | Run once without input and photograph the complete DONE table. Distinguishes IRQ delivery during DMA from IF latching using three instruction paths, ten timer phases and three DMA configurations. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
+| prefetchmix | Run without input and photograph the DONE table. Compares ARM and Thumb branch targets at several distances, with and without cartridge prefetch. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
+| ppubus | Run without input and wait for DONE (about 45–55 seconds; the display changes during measurement). Photograph the table. If the flashcart exports a save for this test, retain it for the exact stall counts. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
@@ -37,3 +39,16 @@ The RUN line shows the opcode, byte offset within a word and NZCV digit. The 32 
 T is the number of timer ticks programmed until overflow. N, M and L are the IWRAM NOP, multiply and EWRAM load paths. The suffix 0 disables DMA, R uses an IWRAM source and D uses the IF register as the DMA source. These three columns for each path show the decimal index of the resumed ARM instruction, starting at the first NOP after the timer reload write. F gives the zero-based index of the first of 16 DMA reads that sees the timer IF bit set.
 
 The title shows D for inconsistent repeats at LCD lines 0, 79 and 160, and E for invalid captures or transfers. A successful diagnostic can show D0 E0 with any measured timing values. A cell with `--` means no DMA sample observed the flag, and `??` means the trial could not obtain a valid result. Photograph the entire screen, including any nonzero counts or RUN title.
+
+
+## Reading prefetchmix.gba
+
+The table gives timer intervals in CPU clocks. OFF uses WAITCNT 0014 and ON uses 4014. ARM and THB identify the target instruction set. Before samples the interval immediately before the branch. Head reaches the address after the old ARM pipeline fetch; Ahead4 and Ahead20 skip that head by four and twenty bytes. Each target executes one NOP before reading the timer. Ahead4 0 removes that NOP. History repeats the Ahead4 case after an ARM-to-Thumb transition, two EWRAM loads and a Thumb-to-ARM transition. Inconsistent repeats should be zero.
+
+## Reading ppubus.gba
+
+The two sweeps in each configuration sample all 1,232 clocks at adjacent scanlines with uniform display content. A HBlank IRQ interrupts a NOP stream in IWRAM, then an IWRAM callback waits the selected number of clocks and measures a halfword load. A separate VCOUNT sweep identifies the scanline transition for both visible drawing and VBlank. The E field counts calibration or sampling errors; D counts inconsistent repeats. B gives the IWRAM baseline in clocks, P gives the extra delay for a known EWRAM access and Z shows the calibrated visible/VBlank transition delays measured from callback entry. E0 D0 B6 P2 is the expected control result.
+
+FIRST and LAST are the first and last stalled phase relative to the observed VCOUNT transition, N is the number of stalled phases, MAX is the largest extra delay and MASK describes the four phases 512–515 (bit 0 corresponds to phase 512). CRC32 covers all 1,232 bytes of extra delay for that configuration. RAM, BLANK and VBL are the IWRAM, forced-blank VRAM and VBlank VRAM controls. M3-L, M3-M and M3-H use VRAM addresses 06000000, 06010000 and 06014000. OBJ measures object VRAM with three enabled 64×64 objects; OAM uses the same scene and reads object attribute memory.
+
+The test writes its result to the SRAM save associated with this ROM. The first eight bytes are ASCII `ZPPUBUS1`, followed by four little-endian u16 values (visible transition delay, VBlank transition delay, errors, inconsistent repeats). At offset 16 are fourteen consecutive 1,232-byte arrays in screen order, with one byte of extra wait per phase. FF indicates an invalid sample. The save can recover exact timings even when the displayed summaries and hashes are insufficient.

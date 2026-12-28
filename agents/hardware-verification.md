@@ -295,6 +295,31 @@ Both the current core and the earlier experimental IRQ synchronizer pause model 
 
 The hardware measurements will distinguish the propagation models and determine any further core corrections. Emulator screenshots are staged at `zig-out/hw-community/irqdma-probe/zaza-probe.png` and `zig-out/hw-community/irqdma-probe/paused-model-probe.png`. The hardware build regenerated the existing pending probe hashes identically. The emulation core has no changes for this diagnostic.
 
+### Mixed-width prefetch probe
+
+The last unmatched [prefetcher branch test](https://github.com/alyosha-tas/gba-tests/blob/master/prefetcher/prefetcher_branch_thumb_arm_3.asm) expects timer checkpoints 76 and 106. The current timed-core trace gives 76 and 102. Between reads, the ARM timer load leaves two clocks of prefetched data, the AND consumes it, CMP and the failed BNE each cost four clocks, and BX redirects to a Thumb target four bytes beyond the FIFO head. The old ARM fetch and Thumb refill cost ten clocks together. The precise source of the missing four clocks is still unresolved.
+
+The new [prefetchmix.gba source](../test/hardware/prefetchmix.s) isolates the 26-clock interval, while retaining a control before the branch and varying the redirect distance, target width and prior mode-switch history. It runs three repeats with prefetch off and on. The build staged in `test/hardware/zig-out/pending/prefetchmix.gba` has SHA-256 `4552e232ec4472225a06b29cfc6e29d161500bfb819c8db45b3b56dc08166913`. The final ReleaseFast CLI produces the same screenshot with cartridge entry and emibios startup, including zero inconsistent repeats.
+
+| Case | OFF ARM | OFF Thumb | ON ARM | ON Thumb |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 20 | 20 | 16 | 16 |
+| Head | 38 | 30 | 32 | 24 |
+| Ahead4 | 38 | 30 | 34 | 26 |
+| Ahead20 | 38 | 30 | 34 | 26 |
+| Ahead4 0 | 34 | 28 | 30 | 24 |
+| History | 38 | 30 | 34 | 26 |
+
+The original hardware-derived comparison requires an interval of 30 clocks. The Ahead4 and History rows reproduce Zaza's interval of 26. The console table can locate whether the missing clocks occur before the branch, only during a width-changing redirect, or only after the preliminary mode switches. If both reduced cases agree with Zaza, revisit the original diagnostic's other setup details. Keep the current prefetch model pending this measurement.
+
+### Video memory contention probe
+
+The [RAM access timing research](https://github.com/nba-emu/hw-test/tree/master/ppu/ram-access-timing) uses HBlank IRQ callbacks and NOP delays to measure individual memory accesses across a scanline. The new [ppubus.gba source](../test/hardware/ppubus.zig) uses this measurement approach across fourteen configurations automatically. It first calibrates the VCOUNT transition in visible lines and VBlank, then checks a known slower EWRAM access and repeats every phase on adjacent lines to detect instability. The rows cover forced blank, VBlank, tiled and affine backgrounds, all bitmap modes, palette memory, the three VRAM address ranges and sprite memory. The three objects span the measured lines, and tile and bitmap data are uniform.
+
+The staged build `test/hardware/zig-out/pending/ppubus.gba` has SHA-256 `9e1b830e70c4e8234987a322092a90fd017ffc54522605266ae6688b96788e00`. Zaza's fixed-width access timings predict zero extra wait clocks for all 17,248 individual phases. The expected CRC32 is `71BCA8C6` for every row. The positive EWRAM control should show two additional clocks. The observed VCOUNT transition anchors each set of results to a scanline even when the BIOS IRQ callback overhead differs. The exact extra cycles are also stored in the ROM's SRAM save. See the [screen and save format](../test/hardware/README.md#reading-ppubusgba).
+
+The probe runs automatically in approximately 45–55 seconds on a 60 Hz console. It changes display modes while measuring and restores a Mode 3 summary when finished. The final ReleaseFast CLI with emibios startup produces `DONE E0 D0 B6 P2 Z193/193`, with zero extra waits and CRC `71BCA8C6` in every row. The automatically detected 32 KiB SRAM file contains the expected header and all 17,248 zero samples. The screenshot and save are staged at `zig-out/hw-community/prefetch-ppu/ppubus-final.png` and `ppubus-final.sav` in that directory. The hardware capture will establish the actual per-phase contention patterns and bank boundaries before changing the bus scheduler.
+
 ### IE and IF register propagation
 
 The [Alyosha IRQ tests](https://github.com/alyosha-tas/gba-tests/tree/master/irq) vary the timing of a Thumb I/O access by one clock per trial around Timer 0 overflow. The original ROMs and assembly are staged in `zig-out/hw-community/irq-halt/`. The unchanged ROM hashes are IE `89c5034ec30693fdc188ddaaffcb3fae64ccacc84f82cbbdbaf484469dffaea9`, IF `97470b11be500b2b1d8be32d1e24780225f371286c43dec309d8258487bfb0a1` and IF_Timer `f58a113ff0763de4d2054eacd1d92e89aa66475054cf89909c3f3e0f9a040779`.
@@ -358,9 +383,9 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 | Question | Evidence and next action |
 | --- | --- |
 | IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | `irqdma.gba` is staged and distinguishes two timing models across 44 result cells. Hold it for the consolidated console batch. |
-| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The demand-restart model matches 76/77 prefetch timer readings and the five boundary measurements. All six open-bus ROMs now pass. One mixed-width branch remains, with hardware-derived timer values available. Investigate that case before considering a console probe. |
+| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The demand-restart model matches 76/77 prefetch timer readings and the five boundary measurements. All six open-bus ROMs now pass. One mixed-width branch remains. `prefetchmix.gba` reproduces the four-clock discrepancy and includes matched controls. Hold it for the consolidated console batch. |
 | HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The existing VBlank polling capture and community status tests constrain event ordering. Investigate BIOS-independent CPU resume and HALT wake timing before adding another console measurement. |
-| PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. Seek exact hardware stall patterns and prepare a compact probe if needed for the consolidated batch. |
+| PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. `ppubus.gba` is staged to measure the exact per-phase patterns across 14 configurations. Hold it for the consolidated console batch. |
 | Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. Investigate preceding trial state and timing. Reuse both captures. |
 | Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
 | SRAM mirroring (REQ-017) | The flashcart does not mirror at 32 KiB. Wider loads replicate the byte. Retail cartridge capacity and mapping remain separate. Defer until a real compatibility problem requires this check. |
