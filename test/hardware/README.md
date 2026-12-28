@@ -1,8 +1,8 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fifostate.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba` and new `fifostate.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU shows progress screens during the sweep. Retain the `ppubus` save if the flashcart exports it.
+The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba`, new `fifostate.gba` and `haltphase.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU and HALT phase show progress screens during their sweeps. Retain the `ppubus` save if the flashcart exports it.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
@@ -12,6 +12,7 @@ For reproduction, `sh test/hardware/build.sh --archive` builds the full collecti
 | prefetchmix | [Hardware capture](prefetchmix.jpg) matches all 24 readings after the initial-halfword restart correction. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
 | ppubus | Run the revised PPUBUS2 build without input. Watch the progress screens while each configuration is sampled. Photograph DONE or ERROR. Retain the test save if available. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
 | wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
+| haltphase | Run without input and photograph DONE, including the DMA IF rows. Sweeps the HALT restart boundary for two transfer lengths and measures DMA completion IF visibility during a chained grant. [Predicted readings](../../agents/hardware-verification.md#halt-restart-and-dma-completion-irq-timing) |
 | fifostate | Run without input and photograph the complete DONE table. Tests preceding timer and DMA history, reset state and individual channel timing. [Predicted readings](../../agents/hardware-verification.md#fifo-request-history-controls) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
@@ -63,6 +64,12 @@ The top table measures BIOS Halt with IME disabled. HALT T is the programmed num
 
 The bottom table reports elapsed clocks from the original `fifo.s` LDM trial across eight successive Timer 1 phases. PH gives the constant offset between the requested phase and the timer reading just before the original routine. C21, C22 and C23 use a clean sound setup at timer delays 21, 22 and 23. A22 and L21 use delay 22 after ADD22 and LDM21 respectively. SEQ runs the original sweep's trial sequence through ADD22, then measures LDM22. Each cell repeats three times. D counts cells with differing outcomes and `**` marks such a cell. Photograph all rows and the title, including nonzero diagnostic counts.
 
+
+## Reading haltphase.gba
+
+BASE gives the minimum and maximum timer-only HALT return readings for each sweep. LST is the last Timer 0 sample during HBlank DMA, measured relative to overflow. The 32L/32H and 8L/8H rows give the minimum and maximum additional clocks beyond the corresponding timer-only control for 32- and 8-halfword transfers. A dot indicates a phase that was never sampled. Each phase is collected from three countdown sweeps and grouped by actual Timer 0 readings.
+
+DMA TAIL gives the difference between the last DMA sample and the first timer access following a DMA-completion IRQ wake, for both transfer lengths. The DMA IF rows use simultaneous HBlank requests. DMA0 transfers 1, 8 or 32 halfwords and DMA1 samples IF six times. OFF and ON show the DMA0 completion bit with IRQ generation disabled and enabled respectively. GAP is the distance from the last DMA0 timer sample to the first DMA1 timer sample in a separate timing control. E counts invalid timer, transfer or interrupt samples.
 
 ## Reading fifostate.gba
 
