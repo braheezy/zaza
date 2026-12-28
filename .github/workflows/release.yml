@@ -55,6 +55,10 @@ jobs:
         run: |
           zig build cli -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/zaza"
           python3 .github/scripts/package-web.py "$RUNNER_TEMP/zaza" dist macos-aarch64
+      - name: Package and test the static and shared C libraries
+        run: |
+          zig build c-lib -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/c-lib"
+          bash .github/scripts/package-c-lib.sh "$RUNNER_TEMP/c-lib" "$GITHUB_REF_NAME" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew
@@ -91,6 +95,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends rpm cpio desktop-file-utils
           bash .github/scripts/package-linux.sh "$RUNNER_TEMP/zaza" "$GITHUB_REF_NAME" dist
+      - name: Package and test the static and shared C libraries
+        run: |
+          zig build c-lib -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/c-lib"
+          bash .github/scripts/package-c-lib.sh "$RUNNER_TEMP/c-lib" "$GITHUB_REF_NAME" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}

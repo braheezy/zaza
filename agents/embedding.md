@@ -4,7 +4,19 @@ For static sites, see [Embedding Zaza on a static site](./web.md).
 
 ## C and other languages
 
-Build with the Zig version in the project manifest. The installed [header](../include/zaza.h)
+Look for `libzaza-<tag>-<platform>.tar.gz` on the
+[GitHub releases page](https://github.com/braheezy/zaza/releases). Choose
+`macos-aarch64`, `linux-x86_64` or `linux-aarch64`. Each archive includes both
+libraries, the C header, license notices and two examples. From the extracted
+directory, run the C test without installing Zig or supplying a game.
+
+```sh
+cc -std=c11 -Iinclude examples/c_api.c lib/libzaza.a -o c-test
+./c-test
+```
+
+To build from source, use the Zig version in the project manifest.
+The installed [header](../include/zaza.h)
 defines ABI v1, including button masks, buffer lifetimes and return values. The library
 includes the bundled BIOS and needs no desktop frontend. Each handle represents one console.
 
