@@ -11,10 +11,36 @@ pub const max_words = 20;
 // counts internal MUL cycles. The high word carries NZCV after a flag write.
 const Function = *const fn (*[15]u32) callconv(.c) u64;
 const platform = @import("platform.zig");
-extern fn zaza_jit_thread_cache(usize, *const fn (*Cache) callconv(.c) void) ?*Cache;
+// Darwin's 64-bit pthread_once_t and PTHREAD_ONCE_INIT from the SDK.
+const PthreadOnce = extern struct {
+    signature: c_long = 0x30B1BCBA,
+    opaque_bytes: [8]u8 = @splat(0),
+};
+extern "c" fn pthread_once(*PthreadOnce, *const fn () callconv(.c) void) c_int;
 
-fn release(cache: *Cache) callconv(.c) void {
+var cache_once: PthreadOnce = .{};
+var cache_key: std.c.pthread_key_t = undefined;
+var cache_key_error: std.c.E = .SUCCESS;
+
+fn releaseMacosCache(ptr: *anyopaque) callconv(.c) void {
+    const cache: *Cache = @ptrCast(@alignCast(ptr));
     cache.deinit();
+    std.c.free(ptr);
+}
+
+fn createCacheKey() callconv(.c) void {
+    cache_key_error = std.c.pthread_key_create(&cache_key, releaseMacosCache);
+}
+
+fn allocMacosCache() ?*Cache {
+    if (pthread_once(&cache_once, createCacheKey) != 0) return null;
+    if (cache_key_error != .SUCCESS) return null;
+    const ptr = std.c.calloc(1, @sizeOf(Cache)) orelse return null;
+    if (std.c.pthread_setspecific(cache_key, ptr) != 0) {
+        std.c.free(ptr);
+        return null;
+    }
+    return @ptrCast(@alignCast(ptr));
 }
 
 // A thread shares its arena across machines. Entries contain no guest pointers and
@@ -28,7 +54,7 @@ pub fn current() ?*Cache {
         // Both calloc and anonymous mappings provide zeroed cache tables
         // without putting a multi-megabyte Cache temporary on the stack.
         const storage: ?*Cache = if (@import("builtin").os.tag == .macos)
-            zaza_jit_thread_cache(@sizeOf(Cache), release)
+            allocMacosCache()
         else
             @ptrCast(@alignCast(platform.alloc(@sizeOf(Cache))));
         const cache = storage orelse {

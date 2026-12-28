@@ -425,14 +425,5 @@ fn addNativeBackend(b: *Build, module: *Module, target: Build.ResolvedTarget, bl
     module.addOptions("jit_options", options);
     if (target.result.os.tag == .macos and @import("src/core/jit/target.zig").supports(target.result)) {
         module.link_libc = true;
-        // Clang's coverage tables are incompatible with Zig's fuzzer.
-        // Compile the macOS JIT host services outside the instrumented test.
-        const host = b.createModule(.{
-            .target = target,
-            .optimize = module.optimize,
-            .link_libc = true,
-        });
-        host.addCSourceFile(.{ .file = b.path("src/core/jit/macos.c") });
-        module.addObject(b.addObject(.{ .name = "jit-macos", .root_module = host }));
     }
 }

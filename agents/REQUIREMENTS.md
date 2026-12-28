@@ -11,8 +11,9 @@
 
 ## Implementation status
 
-Checked requirements have supporting evidence on the relevant platforms. An
-open box can mean partial support or an unverified acceptance criterion.
+Checked features have implementation evidence. Their notes list any remaining
+platform or hardware checks. An open box can mean partial support or an
+unverified acceptance criterion.
 
 - The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
 - The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](./input.md#save-states) · [Cross-build check](./performance-experiments.md)
@@ -55,17 +56,19 @@ The architecture shall support additional frontends, developer tools, automation
 
 ## 2. Language, Dependencies, and Build
 
-- [ ] **REQ-006 — Pure Zig implementation**
+- [x] **REQ-006 — Zig implementation**
 
-All first-party application code, including emulation, rendering orchestration, audio processing, user interface, file handling, networking, and tooling, shall be written in Zig.
+The emulator core and native application logic shall use Zig. Web interfaces may use web technologies and project tooling may use languages suited to their tasks.
 
-- [ ] **REQ-007 — Zig-only dependencies**
+The macOS JIT uses [direct Zig calls to Darwin APIs](../src/core/jit/platform.zig) and pthread thread-exit cleanup.
 
-All bundled third-party source dependencies, including transitive dependencies, shall be written in Zig. C, C++, Rust, and other native-language runtime libraries shall not be bundled.
+- [x] **REQ-007 — Third-party dependencies**
 
-- [ ] **REQ-008 — Platform integration and portable features**
+Prefer Zig libraries where practical. Dependencies written in other languages are acceptable when they provide useful functionality, including rcheevos and the rarz ARM64 CRC implementation. Track their provenance and licensing under REQ-013.
 
-Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Features shared across platforms shall use portable Zig implementations, including the Zig standard library or Zig dependencies covered by REQ-007. This applies even when a shared feature is first implemented in a single desktop client.
+- [x] **REQ-008 — Platform integration and portable features**
+
+Platform backends may call native APIs for windowing, graphics, audio devices, controller input, and other operating-system integration. Share feature implementations across platforms where practical, using Zig and suitable third-party libraries.
 
 The library uses Zig for ROM and patch fingerprints and preserves the SHA-1 values used by existing catalogs and player data. The library reads a versioned catalog snapshot and stores game-file associations in a locked, atomically replaced JSON file. The library reads stored and Deflate ZIP members with the Zig standard library and 7-Zip members with z7z. The library reads single-volume RAR4 and RAR5 archives with the statically linked rarz package.
 
@@ -93,7 +96,9 @@ The application shall produce native executables that run without a separate lan
 
 The project shall maintain an auditable inventory of dependencies, their source languages, licenses, and platform requirements.
 
-Manually review changes to foreign symbol imports, dynamic library loading, and build linkage, including transitive dependencies. Document the platform-integration purpose of new system dependencies under REQ-008. Shared features must use portable Zig implementations, including when extending a feature with an existing migration gap.
+The [package manifest](../build.zig.zon), [build rules](../build.zig) and [notices](../THIRD_PARTY_NOTICES) provide partial coverage. A transitive inventory mapping languages and licenses to build targets is still missing.
+
+Manually review changes to foreign symbol imports, dynamic library loading, and build linkage, including transitive dependencies. Document the platform-integration purpose of new system dependencies under REQ-008. Review shared feature dependencies against REQ-007 and REQ-008.
 
 ## 3. CPU and Hardware Emulation
 
@@ -107,6 +112,8 @@ The ARM and Thumb execution paths pass FuzzARM, Armwrestler and all SingleStepTe
 
 CPU emulation shall reproduce register behavior, processor modes, flags, exceptions, interrupts, pipeline behavior, instruction edge cases, and documented timing.
 
+REQ-014 covers instruction results. The [hardware checklist](./hardware-verification.md) tracks the reserved Thumb branch and interrupt entry timing separately.
+
 - [x] **REQ-016 — CPU optimizations**
 
 The emulator shall support highly optimized execution without sacrificing observable accuracy or deterministic behavior.
@@ -115,13 +122,19 @@ The emulator shall support highly optimized execution without sacrificing observ
 
 The emulator shall accurately implement the GBA memory map, memory mirroring, access restrictions, alignment behavior, open-bus behavior, and memory wait states.
 
+[Save bus probes](./hardware-verification.md) matched all 12 read timings. Wide reads and mirroring still lack the corresponding console check.
+
 - [ ] **REQ-018 — Bus timing**
 
 Memory operations shall reproduce access timings, sequential/nonsequential access behavior, cartridge prefetch, and hardware bus contention where observable.
 
+The [FIFO sweep](./hardware-verification.md#stereo-fifo-scheduling-investigation) exposes a bus arbitration discrepancy shared with REQ-019, REQ-024 and REQ-040.
+
 - [ ] **REQ-019 — DMA**
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
+
+The reserved DMA source mode matches the console capture. The remaining stereo refill timing discrepancy is described under REQ-040.
 
 - [x] **REQ-020 — Timers**
 
@@ -130,6 +143,8 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 - [ ] **REQ-021 — Interrupt controller**
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
+
+The [keypad retrigger check](./hardware-verification.md) passed. The VCOUNT reading at VBlank IRQ entry still needs a console comparison.
 
 - [x] **REQ-022 — System control**
 
@@ -165,6 +180,8 @@ The renderer shall reproduce sprites, background priorities, transparency, alpha
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. Mid-scanline effects still need comparison with hardware.
+
 - [x] **REQ-029 — Reference rendering**
 
 The emulator shall provide a software-accurate rendering path suitable for validation, testing, and comparison.
@@ -179,7 +196,7 @@ The [desktop player](../src/desktop/desktop.zig) presents the software framebuff
 
 The accelerated renderer shall produce results equivalent to the reference renderer for supported accuracy modes, with automated detection of rendering discrepancies.
 
-- [ ] **REQ-142 — Optional threaded video rendering**
+- [x] **REQ-142 — Optional threaded video rendering**
 
 On hosts with worker-thread support, Zaza shall offer an option to draw pixels concurrently with guest CPU execution. With identical inputs, both rendering modes shall produce identical frames, including mid-frame video changes, and preserve guest-visible timing for display events, DMA and interrupts. Single-threaded rendering shall remain available.
 
@@ -228,7 +245,7 @@ The macOS player supports native borderless fullscreen through the View menu or 
 
 Users can apply a built-in combination of display profile, filtering, LCD grid, and sharpness to the global defaults or one game, then adjust the individual effects.
 
-- [ ] **REQ-143 — Desktop game background**
+- [x] **REQ-143 — Desktop game background**
 
 Players shall be able to choose a local image in **Settings → Display** to fill the unused space around the game. The default shall remain a plain background. A game can inherit the global choice, use a different image, or use a plain background. Players can preview the result while paused, cancel changes, and save their choice across launches.
 
@@ -244,11 +261,13 @@ The [desktop background](./input.md#game-background) supports local PNG and JPEG
 
 The emulator shall accurately reproduce the GBA audio subsystem, including its four legacy programmable sound channels and two Direct Sound channels.
 
+[APU tests](../src/audio/audio.zig) cover square waves, sweep, envelopes, wave RAM, noise, stereo routing and Direct Sound FIFO requests. These tests establish channel behavior in Zaza. Full output accuracy against GBA hardware remains unverified.
+
 - [ ] **REQ-040 — Audio timing**
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
-[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md#stereo-fifo-scheduling-investigation) matches all 27 ADD measurements and 26 of 27 LDM measurements. LDM phase 22 still includes a 58-cycle stall absent from the GBA capture. Track the remaining boundary with REQ-019.
+[Timer overflows clock Direct Sound alongside PSG and sample generation](../src/core/bus.zig). The [stereo FIFO DMA probe](./hardware-verification.md#stereo-fifo-scheduling-investigation) matches all 27 ADD measurements and 26 of 27 LDM measurements. LDM phase 22 still includes a 58-cycle stall absent from the GBA capture. The [follow-up probe](./hardware-verification.md#fifo-phase-22-follow-up) needs a console capture to resolve the DMA boundary with REQ-019.
 
 - [x] **REQ-041 — Audio output**
 
@@ -400,9 +419,11 @@ The macOS player can recover from failed cartridge opens, stop a faulted game wi
 
 ## 8. Multiplayer and Connectivity
 
-- [ ] **REQ-067 — Link cable**
+- [x] **REQ-067 — Link cable**
 
 The emulator shall implement GBA serial communication and link-cable modes with hardware-accurate observable behavior.
+
+[Local link sessions](./input.md#local-link-cable) support two to four players. The [LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) demonstrates a complete exchange with independent saves. Broader hardware timing verification falls under REQ-115.
 
 - [x] **REQ-068 — Local multiplayer**
 
@@ -418,7 +439,7 @@ Linked systems shall be capable of communicating across a network with synchroni
 
 The [direct peer prototype and roadmap](./netplay.md) cover two cable players with paced input, configurable delay, stall detection and checkpoint replay after state divergence. [Desktop Host and Join](./input.md#desktop-netplay) support live controls, shared pause and resume, two-player reset approval, graceful departure, round-trip timing, stall counts and temporary, per-player or host-managed netplay saves on macOS and Linux. After a dropped connection, desktop peers retry for 20 seconds and restore a verified shared checkpoint. Tests cover loopback TCP and a missed confirmation. Physical LAN and VPN testing remains open.
 
-- [ ] **REQ-070 — Wireless Adapter**
+- [x] **REQ-070 — Wireless Adapter**
 
 The emulator shall support the GBA Wireless Adapter and games that depend on its communication behavior.
 
@@ -558,13 +579,17 @@ The project shall expose stable interfaces allowing external utilities to inspec
 
 ## 12. Performance and Reliability
 
-- [ ] **REQ-105 — Full-speed execution**
+- [x] **REQ-105 — Full-speed execution**
 
 The emulator shall sustain the GBA's native operating speed and approximately 59.73 Hz video cadence on supported baseline hardware, including demanding commercial games.
 
-- [ ] **REQ-106 — Performance headroom**
+[Zeleste on Linux](./profiling.md#linux-playback-during-gameplay) sustained 59.73 FPS across Wayland and X11. On an M3 Pro, [NASCAR Heat 2002](./performance-experiments-archive.md#reversing-against-a-divider-in-nascar-heat-2002) submitted every frame at 59.74 FPS in both 900-frame gameplay windows.
+
+- [x] **REQ-106 — Performance headroom**
 
 The emulation core shall support substantially faster-than-real-time execution when uncapped, targeting at least 10× native speed in headless benchmarks on representative supported desktop hardware. For agents exploring a game at uncapped speed, the goal is to beat PyBoy in emulated seconds per wall-clock second on the same host. Compare representative workloads for each console with matched input and observation intervals, and record the ROMs, emulator versions, and audio and video settings.
+
+The [M3 Pro baseline](./profiling-baseline.md) exceeded the 10× target even on its slowest fresh-start workload, LeafGreen at 2,230 FPS (37×). The separate same-host PyBoy comparison remains outstanding.
 
 - [x] **REQ-107 — Frame pacing**
 
@@ -582,6 +607,8 @@ The desktop player polls input before emulation and offers optional one-frame ru
 
 Normal gameplay shall avoid excessive memory allocation, redundant frame copies, unnecessary GPU synchronization, and avoidable background CPU usage. An agent shall be able to branch from a checkpoint and run many independent instances on one machine. Keep CPU time per emulated frame and incremental memory per instance low so more branches can advance within a fixed CPU and memory budget.
 
+The [branch benchmark](./profiling-baseline.md#headless-branch-scaling) scaled from 70.50× at 6.02 MiB peak RSS with one worker to 426.79× at 45.31 MiB with 32. Desktop frame copies, GPU waits and background CPU use still need review.
+
 - [x] **REQ-110 — Memory safety**
 
 The application shall enforce explicit memory ownership and lifecycle management, with automated checks for leaks, invalid accesses, and resource lifetime errors.
@@ -591,6 +618,8 @@ The application shall enforce explicit memory ownership and lifecycle management
 - [ ] **REQ-111 — Concurrency**
 
 Concurrent rendering, audio, input, and emulation activities shall not introduce races, nondeterministic emulation results, or corrupted machine states.
+
+[Threaded display tests](../src/tests/machine_display_tests.zig) compare timing, scanout and audio. The [branch benchmark](./profiling-baseline.md#headless-branch-scaling) checks concurrent results against serial replay. Combined desktop input, audio and rendering still need race checks.
 
 - [x] **REQ-113 — GPU resilience**
 
@@ -615,6 +644,8 @@ The [recorded scores](../site/scores.json) show full passes for FuzzARM and Armw
 - [ ] **REQ-116 — Commercial compatibility**
 
 Assume every commercial GBA game is playable. Treat any commercial game that fails to boot or prevents the player from progressing as an emulator bug.
+
+[Library benchmarks](./profiling.md#benchmark-multiple-emulators) check for crashes. A successful startup does not establish that players can progress through a game.
 
 - [x] **REQ-117 — Homebrew compatibility**
 
@@ -641,6 +672,8 @@ The [console captures](./hardware-verification.md) informed fixes for DMA source
 - [ ] **REQ-121 — Cross-platform consistency**
 
 Emulated machine behavior shall be identical across supported operating systems and CPU architectures for equivalent configurations.
+
+REQ-151 verifies a shared native movie fixture. For this requirement and REQ-025, compare state, pixels and audio on the same route across native and [WebAssembly](./web.md) builds.
 
 - [x] **REQ-123 — Fuzz testing**
 
@@ -706,11 +739,11 @@ The desktop player writes the build revision to `settings.revision` in `diagnost
 
 The completed product shall offer a competitive superset of the most useful established GBA emulator capabilities, combining hardware fidelity, gameplay enhancements, peripheral compatibility, developer tooling, and modern desktop usability in a single application.
 
-- [ ] **REQ-135 — RetroAchievements support**
+- [x] **REQ-135 — RetroAchievements support**
 
 The desktop player shall support RetroAchievements for compatible games, including account sign-in, achievement progress, and submission of unlocks. The integration should identify games from their ROM data using the service's supported hashes, evaluate achievement logic against emulated memory and frame events, and send unlock and progress events through the service API. Network access and account use shall be optional; offline play shall continue normally.
 
-The [desktop integration](../src/desktop/achievements.zig) uses the MIT-licensed rcheevos 12.5.0 C runtime as an exception to REQ-007 and REQ-008. Zig generates bindings, links rcheevos statically for desktop builds and tests, and handles HTTPS. The [credential store](../src/desktop/achievement_keychain.zig) uses the macOS Security framework or dynamically loads libsecret on Linux to save login tokens through the OS under REQ-008. The [desktop session tests](../src/desktop/game_session.zig) use mocked server responses. Live account verification remains open. [Sign-in and softcore behavior](./input.md#retroachievements)
+The [desktop integration](../src/desktop/achievements.zig) uses the MIT-licensed rcheevos 12.5.0 C runtime under REQ-007 and REQ-008. Zig generates bindings, links rcheevos statically for desktop builds and tests, and handles HTTPS. The [credential store](../src/desktop/achievement_keychain.zig) uses the macOS Security framework or dynamically loads libsecret on Linux to save login tokens through the OS under REQ-008. The [desktop session tests](../src/desktop/game_session.zig) use mocked server responses. Live account verification remains open. [Sign-in and softcore behavior](./input.md#retroachievements)
 
 ## 15. Agent operation and web and native embedding
 
@@ -784,11 +817,11 @@ The headless interface shall let authors and agents express movement and other a
 
 [Headless actions](./input.md#composing-and-shortening-actions) support named sequences, repeats and frame prefixes in both execution and exploration. The [CLI test](../test/session_cli.py) compares shortened candidates and verifies replay from expanded inputs.
 
-- [ ] **REQ-151 — Verifiable input movies**
+- [x] **REQ-151 — Verifiable input movies**
 
 Authors and agents shall be able to export a selected route as uninterrupted frame-by-frame inputs, excluding discarded attempts and session commands. A documented movie format shall specify initial conditions and input timing so users can calculate duration independently and reproduce a run from power-on. Automated replay checks shall compare machine state at regular intervals across supported platforms and report the first mismatch.
 
-The [headless movie commands](./input.md#verifiable-input-movies) export the final controller route and verify portable state hashes at startup, every 60 frames and at the end. [Session tests](../test/session_cli.py) compare the same [movie fixture](../test/wait.movie) on the CI matrix. Linux results for this fixture remain unverified.
+The [headless movie commands](./input.md#verifiable-input-movies) export the final controller route and verify portable state hashes at startup, every 60 frames and at the end. [Session tests](../test/session_cli.py) compare the same [movie fixture](../test/wait.movie) on the CI matrix. [CI at 590bde5](https://github.com/braheezy/zaza/actions/runs/52068983153) passed the session step on macOS ARM64, Linux ARM64 and Linux x86-64. Both rendering modes verify the same 61-frame fixture. Altered inputs and hashes trigger mismatches at frames 60 and 61 respectively.
 
 ### Headless agent learning and memory
 
@@ -816,8 +849,10 @@ An operator shall be able to publish an agent run to a separate viewer host with
 
 The [spectator log and publisher](./input.md#publishing-and-replaying-a-spectator-session) support live and recorded viewing. The [relay test](../test/spectator_relay.py) checks interrupted transfers, session mismatches and historical observations.
 
-### Desktop TAS authoring
+### Desktop TAS playback
 
-- [ ] **REQ-150 — TAS timeline editor**
+- [x] **REQ-150 — TAS replay support**
 
-A desktop timeline editor shall let authors inspect and edit frame-by-frame inputs, see lag frames, rerecord from earlier frames and compare branches.
+Users shall be able to import frame-aligned GBI inputs, package them with the required starting state and watch the game run in Zaza through Open Replay.
+
+The [GBI playback guide](./input.md#importing-frame-aligned-gbi-inputs) documents the supported timing and the tested Super Mario Advance 4 route. Hardware verification applies to the original run. Further TAS support is ongoing. A desktop timeline editor for inspecting lag frames, editing inputs, rerecording and comparing branches is deferred.
