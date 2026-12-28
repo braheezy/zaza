@@ -19,6 +19,7 @@ const BusState = struct {
     ie: u16,
     flags: u16,
     ime: bool,
+    irq_release_mask: u3,
 
     fn get(bus: *const Bus) BusState {
         return .{
@@ -31,10 +32,11 @@ const BusState = struct {
             .ie = bus.irq_enable,
             .flags = bus.irq_flags,
             .ime = bus.ime_enabled,
+            .irq_release_mask = bus.irq_release_mask,
         };
     }
 
-    fn apply(self: BusState, bus: *Bus) void {
+    fn apply(self: BusState, bus: *Bus, cycles: u64) void {
         bus.cartridge_prefetch = self.prefetch;
         bus.next_rom_data_address = self.next_data;
         bus.next_fetch_nonsequential = self.nonsequential;
@@ -44,6 +46,13 @@ const BusState = struct {
         bus.irq_enable = self.ie;
         bus.irq_flags = self.flags;
         bus.ime_enabled = self.ime;
+        bus.deferred_cycles = cycles;
+        // The pulse is the state at the end of the replay, so materialize the
+        // replay's device clocks before restoring it.
+        if (self.irq_release_mask != 0) {
+            bus.flushDeferred();
+            bus.irq_release_mask = self.irq_release_mask;
+        }
     }
 };
 
@@ -121,7 +130,7 @@ const DisplayPoll = struct {
         const b = &m.bus;
         if (limit < minimum or interval < 128 or b.matrix != null or b.rtc != null or
             b.dma_active or b.observed_read != null or b.sound_dma_requests != 0 or
-            b.timer_elapsed != 0) return 0;
+            b.timer_elapsed != 0 or b.irqControlPending()) return 0;
         const pc = m.cpu.instruction_address;
         const offset = pc & 0x01ff_ffff;
         if (pc >= 0x0d00_0000 or offset + 10 > b.rom.len or
@@ -250,7 +259,7 @@ pub const Cache = struct {
         // deadline does not include clock minute IRQs.
         if (m.cpu.mode() != .irq or !m.cpu.inArmState() or !m.cpu.irqMasked() or b.bios == null or
             b.matrix != null or b.rtcMinuteIrqEnabled() or b.dma_active or b.sound_dma_requests != 0 or
-            b.timer_elapsed != 0 or b.observed_read != null) return 0;
+            b.timer_elapsed != 0 or b.observed_read != null or b.irqControlPending()) return 0;
         const initial = BusState.get(b);
         if (different) {
             if (!seen) return 0;
@@ -282,10 +291,9 @@ pub const Cache = struct {
             const internal = m.cpu.internal_cycles;
             m.cpu = e.after;
             m.cpu.internal_cycles = internal + e.costs.internal;
-            e.final.apply(b);
             e.costs.apply(b);
             m.elapsed_cycles += e.cycles;
-            b.deferred_cycles = e.cycles;
+            e.final.apply(b, e.cycles);
             // Successful exact replays offset misses so an active cache keeps its recordings.
             if (self.len == self.entries.len and self.attempts % 32 != 0) self.attempts -= 1;
             return e.steps;
@@ -379,10 +387,9 @@ const Template = struct {
         e.ram.apply(&m.bus);
         self.parameters.apply(&m.cpu, &m.bus, &e.after);
         m.cpu.internal_cycles += e.costs.internal;
-        e.final.apply(&m.bus);
         e.costs.apply(&m.bus);
         m.elapsed_cycles += e.cycles;
-        m.bus.deferred_cycles = e.cycles;
+        e.final.apply(&m.bus, e.cycles);
         return true;
     }
 

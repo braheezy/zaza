@@ -92,8 +92,11 @@ bg_enable_ready: u4 = 0,
 greenswap: u16 = 0,
 display_phase: u64 = 0,
 vblank_irq_delay: u8 = 0,
-// CPU IRQ assertion reaches the core two clocks after an enabling IME write.
-ime_irq_ready_at: u64 = 0,
+// IRQ register changes propagate through the CPU-facing line.
+irq_assert_delay: u2 = 0,
+// Each bit preserves an already asserted or in-flight IRQ for the corresponding
+// clock after a register write deasserts the source.
+irq_release_mask: u3 = 0,
 // Completed CPU cycles still owed to the devices during a frame run.
 deferred_cycles: u64 = 0,
 // Absolute machine cycle. Zero ends a batch at the current instruction.
@@ -313,6 +316,7 @@ fn advanceTimers(self: *Bus, cycles: u64) void {
         (self.audio.capture == null or cycles < @as(u64, Audio.sample_period) - self.audio.sample_phase))
     {
         self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| cycles);
+        self.advanceIrqControl(cycles);
         self.timers.advanceBeforeOverflow(cycles);
         if (self.audio.master_enabled) self.audio.psg.advance(cycles);
         self.audio.sample_phase +%= @truncate(cycles);
@@ -351,6 +355,7 @@ fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64) void {
         self.requestInterrupt(self.peripheral_irq_pending);
         self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch);
         self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| batch);
+        self.advanceIrqControl(batch);
         if (batch == next_display_irq) {
             const requests = self.displayIrqRequestsAt(phase + cycles - remaining + batch);
             if (requests & 1 != 0 and self.irq_flags & 1 == 0) self.vblank_irq_delay = 6;
@@ -380,7 +385,6 @@ noinline fn advanceCartridge(self: *Bus, cycles: u64) void {
 }
 
 fn advancePeripherals(self: *Bus, cycles: u64) void {
-    if (!self.imeIrqPending()) self.ime_irq_ready_at = 0;
     // Most device intervals have neither a clock nor a pending cartridge operation.
     if (self.rtc != null or self.e_reader != null or self.save.eeprom.busy_cycles != 0 or self.save.flash.pending_erase != null)
         self.advanceCartridge(cycles);
@@ -547,16 +551,42 @@ pub fn haltWakeLine(self: *const Bus) bool {
     return self.irq_enable & self.irq_flags & ~@as(u16, synchronizing) != 0;
 }
 
-pub fn imeIrqDelay(self: *const Bus) u8 {
-    return @intCast(self.ime_irq_ready_at -| (self.bus_cycles + self.cpu_internal_cycles));
+pub fn irqControlPending(self: *const Bus) bool {
+    return self.irq_assert_delay != 0 or self.irq_release_mask != 0;
 }
 
-pub fn imeIrqPending(self: *const Bus) bool {
-    return self.imeIrqDelay() != 0;
+inline fn advanceIrqControl(self: *Bus, cycles: u64) void {
+    if (self.irq_assert_delay != 0) self.irq_assert_delay = @intCast(self.irq_assert_delay -| cycles);
+    if (self.irq_release_mask != 0) {
+        self.irq_release_mask = if (cycles >= 3) 0 else self.irq_release_mask >> @as(u2, @intCast(cycles));
+    }
+}
+
+fn activeIrqSources(self: *const Bus) u16 {
+    return if (self.ime_enabled) self.irq_enable & self.irq_flags else 0;
+}
+
+// A register write can remove the source while the IRQ is still propagating.
+// Preserve the old signal through the three clocks before its deassertion
+// reaches the CPU, including a request that has just latched into IF.
+fn preserveIrqRelease(self: *Bus, removed: u16) void {
+    if (removed == 0) return;
+    for (0..3) |offset| {
+        if (offset < self.irq_assert_delay) continue;
+        var synchronizing: u16 = if (offset == 0)
+            self.peripheral_irq_new | self.peripheral_irq_sync
+        else if (offset == 1)
+            self.peripheral_irq_new
+        else
+            0;
+        if (offset < self.vblank_irq_delay) synchronizing |= 1;
+        if (removed & ~synchronizing != 0) self.irq_release_mask |= @as(u3, 1) << @as(u2, @intCast(offset));
+    }
 }
 
 pub fn irqLine(self: *const Bus) bool {
-    if (self.imeIrqPending()) return false;
+    if (self.irq_release_mask & 1 != 0) return true;
+    if (self.irq_assert_delay != 0) return false;
     const synchronizing = self.peripheral_irq_new | self.peripheral_irq_sync | @as(u14, @intFromBool(self.vblank_irq_delay != 0));
     return self.ime_enabled and self.irq_enable & self.irq_flags & ~@as(u16, synchronizing) != 0;
 }
@@ -1584,12 +1614,13 @@ pub fn readQuietIrqHalfword(self: *const Bus, address: u32) ?u16 {
 
 /// Store a halfword within a known device interval if the next instruction can still run.
 pub fn writeQuietIrqHalfword(self: *Bus, address: u32, value: u16) bool {
-    if (self.irq_access_deadline == 0 or self.immediate_dma_at != null) return false;
+    if (self.irq_access_deadline == 0 or self.immediate_dma_at != null or self.irqControlPending()) return false;
     const aligned = address & ~@as(u32, 1);
     const pending = self.irq_enable & self.irq_flags;
+    if (self.ime_enabled and pending != 0) return false;
     switch (aligned) {
         ie_address => if (self.ime_enabled and value & self.irq_flags & irq_source_mask != 0) return false,
-        if_address => if (self.ime_enabled and pending & ~value != 0) return false,
+        if_address => {},
         ime_address => if (value & 1 != 0 and pending != 0) return false,
         else => return false,
     }
@@ -1603,11 +1634,11 @@ fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, valu
     const mask = @as(u32, std.math.maxInt(T)) << shift;
     switch (aligned_address & ~@as(u32, 3)) {
         ie_address => {
-            if (aligned_address < if_address) {
-                self.irq_enable = @truncate((self.irq_enable & ~mask | bits) & irq_source_mask);
-            }
-            // IF acknowledges only the set bits in the written lanes.
-            self.irq_flags &= ~@as(u16, @truncate(bits >> 16));
+            const enable: u16 = if (aligned_address < if_address)
+                @truncate((self.irq_enable & ~mask | bits) & irq_source_mask)
+            else
+                self.irq_enable;
+            self.writeIrqRegisters(aligned_address, enable, @truncate(bits >> 16), self.ime_enabled);
         },
         waitcnt_address => if (aligned_address < waitcnt_address + 2) {
             self.waitcnt = @truncate((self.waitcnt & ~mask | bits) & waitcnt_write_mask);
@@ -1615,21 +1646,41 @@ fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, valu
             self.next_fetch_nonsequential = true;
         },
         ime_address => if (aligned_address == ime_address) {
-            const enable_irq = bits & 1 != 0;
-            if (!self.ime_enabled and enable_irq and self.irq_enable & self.irq_flags != 0 and
-                self.instruction_bus_origin != null)
-            {
-                self.ime_irq_ready_at = self.bus_cycles + self.cpu_internal_cycles + 2;
-                self.batch_deadline = 0;
-            }
-            if (!enable_irq) self.ime_irq_ready_at = 0;
-            self.ime_enabled = enable_irq;
+            self.writeIrqRegisters(aligned_address, self.irq_enable, 0, bits & 1 != 0);
         },
         else => unreachable,
     }
     if (self.irq_access_deadline != 0 and self.batch_deadline != 0 and self.irqLine()) {
         // Sample the newly visible IRQ before dispatching another instruction.
         self.batch_deadline = 0;
+    }
+}
+
+fn writeIrqRegisters(self: *Bus, address: u32, enable: u16, acknowledged: u14, ime: bool) void {
+    const timed = self.instruction_bus_origin != null;
+    const requested = if (ime) enable & self.irq_flags & ~@as(u16, acknowledged) else 0;
+    // A stable-interval write can skip device synchronization unless it changes
+    // the IRQ line. Anchor propagation to the actual data beat in that case.
+    if (timed and self.activeIrqSources() != requested) self.syncPeripheralAccess(address, false);
+    const before = self.activeIrqSources();
+    self.irq_enable = enable;
+    self.ime_enabled = ime;
+    // IF acknowledges only the written bits. A request raised on this bus
+    // clock has not latched yet, and the acknowledgement wins.
+    self.irq_flags &= ~@as(u16, acknowledged);
+    if (timed) self.peripheral_irq_pending &= ~acknowledged;
+
+    const after = self.activeIrqSources();
+    if (timed and before != after) {
+        self.preserveIrqRelease(before & ~after);
+        if (after == 0) {
+            self.irq_assert_delay = 0;
+        } else if (before == 0) {
+            self.irq_assert_delay = 2;
+        }
+        self.batch_deadline = 0;
+    } else if (!timed and !ime) {
+        self.irq_assert_delay = 0;
     }
 }
 
@@ -2876,25 +2927,32 @@ test "simultaneous FIFO DMA refills share the bus entry and exit clocks" {
     try std.testing.expectEqual(ewram_base + 32, bus.dma.channels[2].next_source);
 }
 
-test "IME assertion waits two CPU clocks while pending IF can wake HALT" {
-    var bus: Bus = .{ .rom = &.{} };
-    bus.writeData(u16, ie_address, 1 << 3);
-    bus.requestInterrupt(1 << 3);
-    bus.instruction_bus_origin = bus.bus_cycles;
-    bus.writeData(u16, ime_address, 1);
-    bus.instruction_bus_origin = null;
+test "IE and IME assertion wait two CPU clocks after enabling a latched request" {
+    for ([_]bool{ false, true }) |enable_ime| {
+        var bus: Bus = .{ .rom = &.{} };
+        if (enable_ime) {
+            bus.writeData(u16, ie_address, 1 << 3);
+        } else {
+            bus.writeData(u16, ime_address, 1);
+        }
+        bus.requestInterrupt(1 << 3);
+        bus.instruction_bus_origin = bus.bus_cycles;
+        bus.writeData(u16, if (enable_ime) ime_address else ie_address, if (enable_ime) 1 else 1 << 3);
+        bus.instruction_bus_origin = null;
+        bus.advanceWithinDisplayInterval(1); // Retire the already sampled write beat.
 
-    try std.testing.expectEqual(@as(u8, 2), bus.imeIrqDelay());
-    try std.testing.expect(!bus.irqLine());
-    try std.testing.expect(bus.haltWakeLine());
-    bus.cpu_internal_cycles += 1;
-    bus.advanceWithinDisplayInterval(1);
-    try std.testing.expectEqual(@as(u8, 1), bus.imeIrqDelay());
-    try std.testing.expect(!bus.irqLine());
-    bus.cpu_internal_cycles += 1;
-    bus.advanceWithinDisplayInterval(1);
-    try std.testing.expect(bus.irqLine());
-    try std.testing.expectEqual(@as(u64, 0), bus.ime_irq_ready_at);
+        try std.testing.expectEqual(@as(u2, 2), bus.irq_assert_delay);
+        try std.testing.expect(!bus.irqLine());
+        if (enable_ime) try std.testing.expect(bus.haltWakeLine());
+        bus.cpu_internal_cycles += 1;
+        bus.advanceWithinDisplayInterval(1);
+        try std.testing.expectEqual(@as(u2, 1), bus.irq_assert_delay);
+        try std.testing.expect(!bus.irqLine());
+        bus.cpu_internal_cycles += 1;
+        bus.advanceWithinDisplayInterval(1);
+        try std.testing.expect(bus.irqLine());
+        try std.testing.expectEqual(@as(u2, 0), bus.irq_assert_delay);
+    }
 }
 
 test "VBlank latches IF before IRQ delivery without delaying other sources" {

@@ -216,6 +216,23 @@ The physical FIFO LDM measurements establish that DMA can interrupt a CPU regist
 The full unit suite passes 553 tests with two skipped, followed by the focused linked block tail check. All 13 probe images remain pixel-identical, and the controlled DMA pause phase 833 still matches all seven readings. The mGBA suite retains 6,990/6,998 passes. Portable replay and link checkpoints pass. The SMA4 hardware-verified replay reaches the expected 40,800-frame digest at 2,894 FPS in one isolated ReleaseFast run.
 
 
+### IE and IF register propagation
+
+The [Alyosha IRQ tests](https://github.com/alyosha-tas/gba-tests/tree/master/irq) vary the timing of a Thumb I/O access by one clock per trial around Timer 0 overflow. The original ROMs and assembly are staged in `zig-out/hw-community/irq-halt/`. The unchanged ROM hashes are IE `89c5034ec30693fdc188ddaaffcb3fae64ccacc84f82cbbdbaf484469dffaea9`, IF `97470b11be500b2b1d8be32d1e24780225f371286c43dec309d8258487bfb0a1` and IF_Timer `f58a113ff0763de4d2054eacd1d92e89aa66475054cf89909c3f3e0f9a040779`.
+
+The timed trace continues each diagnostic trial by preventing its failure branch from being taken after observing the comparison. The unmodified ReleaseFast ROM runs independently report all tests passed for IE, IF and IF_Timer. The phase trace harness and logs are staged alongside the ROMs. Values in each row correspond to accesses one clock before overflow, on the overflow clock, one clock after and two clocks after. IF values are hexadecimal. IRQ delivery is recorded as 0 or 1.
+
+| Observation | Hardware | Previous Zaza | Candidate |
+| --- | --- | --- | --- |
+| Read IF | 0 0 8 8 | 0 0 8 8 | 0 0 8 8 |
+| Acknowledge IF, then read IF | 8 0 0 0 | 8 8 0 0 | 8 0 0 0 |
+| Acknowledge IF with IRQ enabled | 1 0 1 1 | 1 1 0 0 | 1 0 1 1 |
+| Disable IE with IRQ enabled | 0 0 1 1 | 0 0 0 0 | 0 0 1 1 |
+
+An IF write on the overflow clock suppresses the pending request before the flag latches. Once the flag has latched, acknowledgment or IE disable clears the register-level source, but the previously asserted signal continues through the CPU synchronizer. The observed pulse during the following clocks is represented as a three-bit release mask. The common two-clock assertion delay covers IE as well as IME enabling a latched IF, and both delays advance on device clocks, including HALT intervals. The exact timing of simultaneous unrelated IRQ sources, IME deassertion and IE-induced HALT wake still needs direct measurement. The original VBlank delivery delay stays in place.
+
+Timed dispatch samples the transient line at instruction boundaries. Optimized IRQ register writes hand off if they would change the line. IRQ replay preserves the final pulse at the end of the replay's device interval, and portable states store it in v19. V17 retains the existing assertion-delay byte. Synthetic tests exercise the four phases through both timed and batched dispatch. All 13 prior probe images remain pixel-identical. HALTCNT retains five of six checks with the 4153-clock DMA result, the mGBA suite retains 6,990/6,998 passes, and the 40,800-frame SMA4 hardware-verified replay retains its expected digest. In separate ReleaseFast runs, the preceding build ran at 2,927 FPS and the candidate at 2,839 FPS. Portable replay and link checkpoint checks pass. The full unit run passed 557 tests with two skipped and two synthetic IME fixtures that needed to retire the sampled bus write before advancing further clocks. Both corrected fixtures pass their focused reruns, including the IE assertion case.
+
 ### HALT entry and BIOS control writes
 
 The [HALTCNT hardware test](https://github.com/nba-emu/hw-test/tree/master/haltcnt) exercises direct, CpuSet and DMA writes to the shared POSTFLG/HALTCNT address, then measures entry with an already pending interrupt. The ROM (SHA-256 `819b7968c4dc781b868eb2b97c12c17773d7cadd2e54fdd2a934112b1f191374`) is staged at `zig-out/hw-community/irq-halt/haltcnt.gba`.

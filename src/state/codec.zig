@@ -82,7 +82,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         if ((@field(bus, @tagName(p)) != null) != p.detected(bus.rom)) custom = true;
     }
     const raster_origin = !std.meta.eql(bus.display_registers.affine_bias, @as([2][2]i32, @splat(@splat(0))));
-    const version: u8 = if (bus.display_dma_requests != 0) 18 else if (bus.imeIrqPending()) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -119,8 +119,9 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     }
     if (version >= 14) try transfer(writer, &bus.display_registers.affine_bias);
     if (bus.e_reader) |*scanner| try transfer(writer, scanner);
-    if (version >= 17) try writer.writeByte(bus.imeIrqDelay());
+    if (version >= 17) try writer.writeByte(bus.irq_assert_delay);
     if (version >= 18) try writer.writeByte(bus.display_dma_requests);
+    if (version >= 19) try writer.writeByte(bus.irq_release_mask);
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -144,7 +145,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 18) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 19) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -249,19 +250,25 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         if (delay > 2 or (version == 17 and delay == 0)) return error.InvalidState;
         if (delay != 0) {
             if (!bus.ime_enabled) return error.InvalidState;
-            const now = std.math.add(u64, bus.bus_cycles, bus.cpu_internal_cycles) catch return error.InvalidState;
-            bus.ime_irq_ready_at = std.math.add(u64, now, delay) catch return error.InvalidState;
+            bus.irq_assert_delay = @intCast(delay);
         }
     }
     if (version >= 18) {
         const mask = try reader.takeByte();
-        if (mask == 0 or mask > 15) return error.InvalidState;
-        const deadline = bus.immediate_dma_at orelse return error.InvalidState;
-        for (bus.dma.channels, 0..) |channel, index| {
-            if (mask & (@as(u8, 1) << @intCast(index)) == 0) continue;
-            if (!bus.displayDmaChannel(index) or channel.ready_at < deadline) return error.InvalidState;
+        if (mask > 15 or (version == 18 and mask == 0)) return error.InvalidState;
+        if (mask != 0) {
+            const deadline = bus.immediate_dma_at orelse return error.InvalidState;
+            for (bus.dma.channels, 0..) |channel, index| {
+                if (mask & (@as(u8, 1) << @intCast(index)) == 0) continue;
+                if (!bus.displayDmaChannel(index) or channel.ready_at < deadline) return error.InvalidState;
+            }
         }
         bus.display_dma_requests = @intCast(mask);
+    }
+    if (version >= 19) {
+        const mask = try reader.takeByte();
+        if (mask == 0 or mask > 7) return error.InvalidState;
+        bus.irq_release_mask = @intCast(mask);
     }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
@@ -287,7 +294,8 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
         try transfer(writer, &bus.serial.link);
         try transfer(writer, &bus.video_dma_armed);
         try writer.writeByte(bus.display_dma_requests);
-        try writer.writeByte(bus.imeIrqDelay());
+        try writer.writeByte(bus.irq_assert_delay);
+        try writer.writeByte(bus.irq_release_mask);
         try transfer(writer, &bus.display_registers.affine_bias);
         inline for (.{ "rtc", "solar", "tilt", "rumble", "gyro", "e_reader" }) |name| {
             try transfer(writer, &@field(bus, name));
@@ -338,9 +346,12 @@ fn transfer(stream: anytype, value: anytype) !void {
                 // The destination already has the profile for this immutable cartridge.
             } else if (comptime T == @FieldType(Bus, "display_registers") and std.mem.eql(u8, f.name, "affine_bias")) {
                 if (reading) value.affine_bias = @splat(@splat(0)); // Version 14 appends the live origins.
-            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "ime_irq_ready_at")) {
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_assert_delay")) {
                 // Version 17 appends the remaining assertion delay.
-                if (reading) value.ime_irq_ready_at = 0;
+                if (reading) value.irq_assert_delay = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_release_mask")) {
+                // Version 19 appends the remaining CPU IRQ line pulse.
+                if (reading) value.irq_release_mask = 0;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "video_dma_armed")) {
                 // Version 16 implies an armed capture. Version 17 uses the wiring bit.
                 if (reading) value.video_dma_armed = false;
@@ -469,20 +480,65 @@ test "IME activation delay survives portable states with optional video capture"
         bus.instruction_bus_origin = bus.bus_cycles;
         bus.writeData(u16, Bus.ime_address, 1);
         bus.instruction_bus_origin = null;
+        bus.advanceWithinDisplayInterval(1); // Retire the already sampled write beat.
         bus.cpu_internal_cycles += 1;
         bus.advanceWithinDisplayInterval(1);
         const pending = try codec.saveAlloc(allocator);
         defer allocator.free(pending);
         try std.testing.expectEqual(17, pending[magic.len]);
         try codec.load(allocator, old);
-        try std.testing.expect(!bus.imeIrqPending());
+        try std.testing.expect(!bus.irqControlPending());
         try codec.load(allocator, pending);
         try std.testing.expectEqual(video_capture, bus.video_dma_armed);
-        try std.testing.expectEqual(@as(u8, 1), bus.imeIrqDelay());
+        try std.testing.expectEqual(@as(u2, 1), bus.irq_assert_delay);
         try std.testing.expect(!bus.irqLine());
         bus.cpu_internal_cycles += 1;
         bus.advanceWithinDisplayInterval(1);
         try std.testing.expect(bus.irqLine());
+    }
+}
+
+test "in-flight IRQ deassertion survives portable states including a pending display DMA" {
+    const allocator = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    const bus = &machine.machine.bus;
+    const codec = StateCodec.init(&machine);
+    const old = try codec.saveAlloc(allocator);
+    defer allocator.free(old);
+    for ([_]bool{ false, true }) |pending_dma| {
+        try codec.load(allocator, old);
+        if (pending_dma) {
+            bus.writeData(u32, 0x0400_00D4, Bus.iwram_base);
+            bus.writeData(u32, 0x0400_00D8, Bus.ewram_base);
+            bus.writeData(u32, 0x0400_00DC, 0x9400_0001);
+            bus.advanceDevices(0, @import("../core/timing.zig").vblank_start);
+        }
+        bus.irq_enable = 8;
+        bus.irq_flags = 8;
+        bus.ime_enabled = true;
+        bus.peripheral_irq_new = 8;
+        // Acknowledge after the flag latched, before the CPU sees the line.
+        bus.instruction_bus_origin = bus.bus_cycles;
+        bus.writeData(u16, Bus.if_address, 8);
+        bus.instruction_bus_origin = null;
+        bus.advanceWithinDisplayInterval(1);
+        const pulse = bus.irq_release_mask;
+        try std.testing.expect(pulse != 0);
+        const pending = try codec.saveAlloc(allocator);
+        defer allocator.free(pending);
+        try std.testing.expectEqual(19, pending[magic.len]);
+        try codec.load(allocator, old);
+        try std.testing.expectEqual(@as(u3, 0), bus.irq_release_mask);
+        try codec.load(allocator, pending);
+        try std.testing.expectEqual(pulse, bus.irq_release_mask);
+        try std.testing.expectEqual(@as(u4, if (pending_dma) 8 else 0), bus.display_dma_requests);
+        try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+        try std.testing.expect(!bus.irqLine());
+        bus.advanceWithinDisplayInterval(1);
+        try std.testing.expect(bus.irqLine());
+        bus.advanceWithinDisplayInterval(2);
+        try std.testing.expect(!bus.irqLine());
     }
 }
 

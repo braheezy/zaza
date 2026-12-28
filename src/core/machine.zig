@@ -184,7 +184,7 @@ pub fn stepTimed(self: *Machine) !void {
         const display_cycles = self.next_display_edge - self.elapsed_cycles;
         // Timer and display events can wake the CPU. Line boundaries also
         // let runToVBlank stop exactly at its target while the CPU sleeps.
-        const timer_cycles = if (self.bus.peripheral_irq_pending != 0) 1 else self.bus.timers.cyclesUntilOverflow();
+        const timer_cycles = if (self.bus.peripheral_irq_pending != 0 or self.bus.irqControlPending()) 1 else self.bus.timers.cyclesUntilOverflow();
         self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion(),
             self.bus.cyclesUntilDisplayIrq(self.bus.display_phase)));
         return;
@@ -321,7 +321,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     const next = if (profile != .standard) trace.next else null;
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
-    if (bus.imeIrqPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
+    if (bus.irqControlPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
     {
         if (bus.power_mode == .halt) {
@@ -404,7 +404,7 @@ fn wakeBiosIntoIrq(self: *Machine) bool {
     const bus = &self.bus;
     const cpu = &self.cpu;
     if (cpu.instruction_address > Bus.bios_size_bytes - 12 or !cpu.inArmState() or cpu.irqMasked() or
-        bus.bios == null or !bus.irqLine() or bus.vblank_irq_delay != 0 or
+        bus.bios == null or !bus.irqLine() or bus.vblank_irq_delay != 0 or bus.irqControlPending() or
         self.dma_cycles_pending != 0 or bus.immediate_dma_at != null or bus.dma_active or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0 or
         bus.rtc != null or bus.sound_dma_requests != 0) return false;
@@ -888,7 +888,7 @@ inline fn quietScanlineInterval(self: *const Machine, frame_end: u64) ?u64 {
 noinline fn advanceQuietHalt(self: *Machine, frame_end: u64) bool {
     const bus = &self.bus;
     const hblank_requests = bus.dispstat & (1 << 4) != 0;
-    if (bus.hasEnabledInterrupt() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or
+    if (bus.hasEnabledInterrupt() or bus.vblank_irq_delay != 0 or bus.irqControlPending() or self.dma_cycles_pending != 0 or
         bus.immediate_dma_at != null or bus.dma_active or
         bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0) return false;
     if (hblank_requests) {
@@ -1850,6 +1850,51 @@ test "Thumb timer waits match timed reads at a prescaler tick and a counter wrap
     }
 }
 
+test "IRQ register writes around a timer overflow preserve the hardware delivery boundary" {
+    const std = @import("std");
+    const bios = [_]u8{0} ** Bus.bios_size_bytes;
+    for ([_]bool{ false, true }) |acknowledge| {
+        // The write takes two IWRAM/IO clocks. Place the overflow one clock
+        // after, on, or one/two clocks before its data beat.
+        for (0..4) |phase| {
+            var machine: Machine = undefined;
+            machine.initBios(&.{}, &bios);
+            const bus = &machine.bus;
+            const code = [_]u16{
+                if (acknowledge) 0x8008 else 0x6008, // STRH or STR r0,[r1]
+                0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0,
+                0x46C0, 0x46C0, 0x46C0, 0x46C0,
+            };
+            @memcpy(bus.iwram[0..@sizeOf(@TypeOf(code))], std.mem.asBytes(&code));
+            machine.cpu.cpsr = 0x3f;
+            machine.cpu.instruction_address = Bus.iwram_base;
+            machine.cpu.refillThumbPipeline(bus);
+            machine.cpu.registers[0] = if (acknowledge) 8 else 0;
+            machine.cpu.registers[1] = if (acknowledge) Bus.if_address else Bus.ie_address;
+            bus.writeData(u16, Bus.ie_address, 8);
+            bus.writeData(u16, Bus.ime_address, 1);
+            bus.timers.write(u32, Timers.base, if (phase == 0) 0x00C0_FFFE else 0x00C0_FFFF);
+            bus.timers.write(u16, Timers.base, 0); // Avoid another overflow in the test.
+            machine.advanceClock(phase -| 1);
+            var batched = machine;
+            const expected_irq = phase >= 2 or (acknowledge and phase == 0);
+            const expected_if: u16 = if (!acknowledge or phase == 0) 8 else 0;
+
+            // Compare the real decoder and accelerated entry over the short pulse.
+            for (0..8) |_| {
+                const count = try batched.stepBatch(3);
+                for (0..count) |_| try machine.stepTimed();
+                try std.testing.expectEqualDeep(machine.cpu, batched.cpu);
+                try std.testing.expectEqualDeep(machine.bus, batched.bus);
+                try std.testing.expectEqual(machine.elapsed_cycles, batched.elapsed_cycles);
+                if (machine.cpu.mode() == .irq or machine.cpu.instruction_address >= Bus.iwram_base + 14) break;
+            }
+            try std.testing.expectEqual(expected_irq, machine.cpu.mode() == .irq);
+            try std.testing.expectEqual(expected_if, bus.irq_flags);
+        }
+    }
+}
+
 test "IWRAM Thumb IRQ accesses stay batched until an enable exposes a pending IRQ" {
     const std = @import("std");
     for ([_]bool{ true, false }) |acknowledge| {
@@ -1884,7 +1929,7 @@ test "IWRAM Thumb IRQ accesses stay batched until an enable exposes a pending IR
         try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         try std.testing.expect(!bus.irqLine());
         if (!acknowledge) {
-            try std.testing.expectEqual(@as(u8, 2), bus.imeIrqDelay());
+            try std.testing.expectEqual(@as(u2, 2), bus.irq_assert_delay);
             try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
             try reference.stepTimed();
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
@@ -2630,7 +2675,7 @@ test "IWRAM ARM batch observes an IRQ enabled by a guest store" {
     batched.bus.requestInterrupt(1);
     var reference = batched;
     try std.testing.expectEqual(@as(usize, 2), try batched.stepBatch(8));
-    try std.testing.expectEqual(@as(u8, 2), batched.bus.imeIrqDelay());
+    try std.testing.expectEqual(@as(u2, 2), batched.bus.irq_assert_delay);
     for (0..2) |_| {
         try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
     }
@@ -5676,13 +5721,20 @@ test "masked ARM batches preserve BIOS read protection and sample IRQ on unmask"
             batched.bus.requestInterrupt(2);
 
             var reference = batched;
-            try std.testing.expectEqual(@as(usize, 3), try batched.stepBatch(if (acknowledge) 3 else 6));
-            for (0..3) |_| try reference.stepTimed();
+            var remaining: usize = 3;
+            while (remaining != 0) {
+                const count = try batched.stepBatch(remaining);
+                for (0..count) |_| try reference.stepTimed();
+                try std.testing.expectEqualDeep(reference.bus, batched.bus);
+                remaining -= count;
+            }
             try std.testing.expectEqual(@as(u32, if (entry == 0x100) 0x12345678 else 0xe129_f000), batched.cpu.registers[6]);
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
             try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
             try reference.stepTimed();
-            try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge)), batched.cpu.registers[4]);
+            // An already asserted IRQ can outlive the acknowledgement through
+            // a single-clock BIOS/IWRAM unmask. A ROM fetch gives it time to fall.
+            try std.testing.expectEqual(@as(u32, @intFromBool(acknowledge and entry == Bus.rom_base)), batched.cpu.registers[4]);
             try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
             try std.testing.expectEqualDeep(reference.bus, batched.bus);
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
