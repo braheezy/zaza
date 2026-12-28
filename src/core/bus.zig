@@ -435,15 +435,58 @@ fn syncDmaBoundary(self: *Bus) void {
     self.batch_deadline = 0;
 }
 
-// A load's internal cycle can run during the first clock of DMA takeover.
-pub fn overlapDmaStartup(self: *Bus) bool {
+// Internal CPU execution can continue while DMA owns the memory bus.
+// Keep the timed instruction cursor moving until the last internal clock;
+// overlapping clocks are charged only to the DMA transfer.
+pub fn finishCpuInternalCycles(self: *Bus, cycles: u64) u64 {
+    if (cycles == 0) return 0;
     self.syncDisplayDmaBoundary(false);
     self.syncDmaBoundary();
-    const ready = self.immediate_dma_at orelse return false;
-    if (ready > self.bus_cycles + self.cpu_internal_cycles) return false;
-    const before = self.bus_cycles;
-    self.arbitrateDma();
-    return self.bus_cycles != before;
+    if (!self.internalDmaPossible(cycles)) {
+        self.cpu_internal_cycles += cycles;
+        self.cartridge_prefetch.advance(cycles);
+        self.next_fetch_nonsequential = true;
+        return cycles;
+    }
+
+    var remaining = cycles;
+    var idle: u64 = 0;
+    while (remaining != 0) {
+        self.syncDisplayDmaBoundary(false);
+        self.syncDmaBoundary();
+        const before = self.bus_cycles;
+        if (self.immediate_dma_at) |ready| {
+            if (ready <= before + self.cpu_internal_cycles) self.arbitrateDma();
+        }
+        const overlap = @min(remaining, self.bus_cycles - before);
+        remaining -= overlap;
+        if (overlap != 0) continue;
+
+        // Advance the same cursor used by display and timer synchronization.
+        self.bus_cycles += 1;
+        self.cartridge_prefetch.advance(1);
+        idle += 1;
+        remaining -= 1;
+    }
+    self.bus_cycles -= idle;
+    self.cpu_internal_cycles += idle;
+    if (idle != 0) self.next_fetch_nonsequential = true;
+    return idle;
+}
+
+fn internalDmaPossible(self: *const Bus, cycles: u64) bool {
+    if (self.immediate_dma_at) |ready| {
+        if (ready < self.bus_cycles + self.cpu_internal_cycles + cycles) return true;
+    }
+    if (cycles == 1) return false; // A new request cannot mature before this clock ends.
+    if (self.display_edge_at -| self.bus_cycles < cycles and self.hasDisplayDmaEnabled()) return true;
+    if (self.audio.master_enabled) {
+        if (self.instruction_bus_origin) |origin| {
+            const pending = self.deferred_cycles + self.bus_cycles - origin - self.timer_elapsed;
+            if (pending + cycles > self.timers.cyclesUntilOverflow()) return true;
+        }
+    }
+    return false;
 }
 
 // Between display edges, only the comparison flag can change.
@@ -2336,7 +2379,7 @@ test "immediate DMA waits for two clocks and lets an in-flight CPU read finish" 
     try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, ewram_base));
 }
 
-test "immediate DMA startup can overlap a CPU internal clock once ready" {
+test "immediate DMA overlaps CPU internal clocks after its request becomes ready" {
     var bus: Bus = .{ .rom = &.{} };
     bus.writeData(u16, iwram_base, 0x1234);
     bus.writeData(u32, DMA.base, iwram_base);
@@ -2344,13 +2387,12 @@ test "immediate DMA startup can overlap a CPU internal clock once ready" {
     bus.writeData(u32, DMA.base + 8, 0x8000_0001);
 
     _ = bus.readData(u16, iwram_base);
-    try std.testing.expect(!bus.overlapDmaStartup());
-    _ = bus.readData(u16, iwram_base);
     const before = bus.bus_cycles;
-    try std.testing.expect(bus.overlapDmaStartup());
+    try std.testing.expectEqual(@as(u64, 1), bus.finishCpuInternalCycles(4));
     try std.testing.expectEqual(@as(u64, 6), bus.bus_cycles - before);
+    try std.testing.expectEqual(@as(u64, 1), bus.cpu_internal_cycles);
     try std.testing.expectEqual(@as(u16, 0x1234), bus.readData(u16, ewram_base));
-    try std.testing.expect(!bus.overlapDmaStartup());
+    try std.testing.expectEqual(@as(u64, 1), bus.finishCpuInternalCycles(1));
 }
 
 test "DMA shares the Game Pak burst between writes and reads" {

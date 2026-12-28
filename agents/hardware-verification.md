@@ -216,6 +216,25 @@ The physical FIFO LDM measurements establish that DMA can interrupt a CPU regist
 The full unit suite passes 553 tests with two skipped, followed by the focused linked block tail check. All 13 probe images remain pixel-identical, and the controlled DMA pause phase 833 still matches all seven readings. The mGBA suite retains 6,990/6,998 passes. Portable replay and link checkpoints pass. The SMA4 hardware-verified replay reaches the expected 40,800-frame digest at 2,894 FPS in one isolated ReleaseFast run.
 
 
+### DMA overlap with CPU internal cycles
+
+The 13 [Alyosha interaction ROMs](https://github.com/alyosha-tas/gba-tests/tree/master/Interactions) beginning with `Internal_Cycle_DMA_` measure timer values and saved IRQ return addresses around HBlank DMA. Their setup does not synchronize to an LCD line. Sweep cartridge entry across all 1,232 clocks of line 126 with emibios register state, then read the operands at each ROM's comparison instruction. This also distinguishes a passing comparison from a failure that happens to display zero. Five of the 13 comparisons pass at the default entry phase of 890. The best common phase before the fix is 831 with ten matches.
+
+The multiply-only ROM expects 38 timer clocks. Before the fix no entry phase produces 38. At phase 833, the four-clock ARM multiply begins its internal execution at line clock 1008, and the DMA request matures at 1009. Three internal clocks can occur during the four-clock transfer. The measured value falls from 41 to 38, matching the hardware observation. At phase 831, one clock overlaps and the timer falls from 41 to 40. The timed CPU and linked block paths now use the same internal-cycle retirement function, including DMA requests that mature partway through a multiply. A synthetic IWRAM test covers four phases around HBlank through single stepping and batched dispatch.
+
+| Probe | Hardware | Baseline at 833 | Overlap fix at 833 |
+| --- | ---: | ---: | ---: |
+| Mul, timer | 38 | 41 | 38 |
+| IRQ, link offset | 10 | 6 | 6 |
+| IRQ_7, link offset | 8 | 6 | 6 |
+| MUL_IRQ, timer (hex) | BC | C1 | BE |
+| MUL_IRQ, link offset (hex) | 16 | 16 | 16 |
+| All comparisons | 13 | 5 | 6 |
+
+The test author's description specifies that IRQ propagation continues during CPU internal cycles and HALT, but stalls when DMA prevents a CPU bus access. A trial implementation that holds the CPU synchronizer during a DMA grant while allowing timers and IF to advance improves phase 833 to eight matching comparisons, but reduces phase 831 from ten to eight. The IWRAM branch and NOP probes both become two bytes late at phase 831. The trial synchronizer change is deferred. The remaining evidence needs a phase-controlled IRQ delivery test that distinguishes timer overflow, IF latching, CPU bus wait states and internal-cycle execution without relying on the BIOS handoff.
+
+The original ROMs and assembly, phase and trace harnesses, measurement logs and experimental IRQ patch are staged in `zig-out/hw-community/irq-dma/`. The cartridge entry phase stays at its existing setting. The final controlled sweep reproduces all 1,232 interaction results and all seven earlier DMA-pause hardware readings at phase 833. The main unit run passes 559 tests with two skipped, followed by seven focused checks including the multiply-phase regression and five linked-block checks. The 26 comparison screenshots (13 interaction ROMs, four IRQ/HALT ROMs, six DMA and IRQ timing probes, and the three local DMA/FIFO probes) are pixel-identical to the previous CLI at the default boot phase. The mGBA suite retains 6,990/6,998 passes. GBI conversion, session replay and link checkpoint tests pass. The 40,800-frame hardware-verified SMA4 run reaches its expected framebuffer digest.
+
 ### IE and IF register propagation
 
 The [Alyosha IRQ tests](https://github.com/alyosha-tas/gba-tests/tree/master/irq) vary the timing of a Thumb I/O access by one clock per trial around Timer 0 overflow. The original ROMs and assembly are staged in `zig-out/hw-community/irq-halt/`. The unchanged ROM hashes are IE `89c5034ec30693fdc188ddaaffcb3fae64ccacc84f82cbbdbaf484469dffaea9`, IF `97470b11be500b2b1d8be32d1e24780225f371286c43dec309d8258487bfb0a1` and IF_Timer `f58a113ff0763de4d2054eacd1d92e89aa66475054cf89909c3f3e0f9a040779`.

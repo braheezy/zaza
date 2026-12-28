@@ -118,10 +118,8 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
             bus.executing_bios = false;
             bus.dma_bus_word = null;
             const internal = m.cpu.internal_cycles - before_cpu;
-            const overlap = internal != 0 and bus.overlapDmaStartup();
+            const idle = bus.finishCpuInternalCycles(internal);
             m.endTimedBus();
-            const idle = internal - @intFromBool(overlap);
-            m.finishInternalCycles(idle);
             ctx.remaining -= 1;
             if (m.retireTimedInstruction(bus.bus_cycles - before_bus + idle) or ctx.remaining == 0 or
                 (bus.irqLine() and !m.cpu.irqMasked()))

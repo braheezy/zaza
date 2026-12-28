@@ -213,11 +213,9 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
         self.bus.dma_bus_word = null;
         break :blk self.cpu.internal_cycles - before;
     } else try self.stepCpu(instruction_bus);
-    const overlap = internal_cycles != 0 and self.bus.overlapDmaStartup();
+    const idle = self.bus.finishCpuInternalCycles(internal_cycles);
     self.bus.instruction_bus_origin = null;
     const bus_cycles = self.bus.bus_cycles - bus_cycles_before;
-    const idle = internal_cycles - @intFromBool(overlap);
-    self.finishInternalCycles(idle);
     return bus_cycles + idle;
 }
 
@@ -232,13 +230,6 @@ pub inline fn endTimedBus(self: *Machine) void {
     self.bus.instruction_bus_origin = null;
     self.bus.dma_display_sync = null;
     self.bus.display_edge_at = @import("std").math.maxInt(u64);
-}
-
-pub inline fn finishInternalCycles(self: *Machine, cycles: u64) void {
-    if (cycles == 0) return;
-    self.bus.cpu_internal_cycles += cycles;
-    self.bus.next_fetch_nonsequential = true;
-    self.bus.cartridge_prefetch.advance(cycles);
 }
 
 /// Apply a full keypad snapshot and run to the next VBlank for frontends and replay.
@@ -3496,6 +3487,42 @@ test "cartridge Thumb status loads match timed reads across save completion and 
                 }
             }
         }
+    }
+}
+
+test "HBlank DMA overlaps the remaining multiply clocks in timed and batched dispatch" {
+    const std = @import("std");
+    const code = [_]u32{ 0xe000_0291, 0xe1a0_0000, 0xe1a0_0000 }; // MUL r0,r1,r2; NOP; NOP.
+    for ([_]u64{ 1, 2, 3, 4 }) |distance| {
+        var initial: Machine = undefined;
+        initial.initCartridge(&.{});
+        const bus = &initial.bus;
+        @memcpy(bus.iwram[0..@sizeOf(@TypeOf(code))], std.mem.asBytes(&code));
+        initial.cpu.instruction_address = Bus.iwram_base;
+        initial.cpu.refillArmPipeline(bus);
+        initial.cpu.registers[1] = 0x5555_5555;
+        initial.cpu.registers[2] = 0x3333_3333;
+        bus.writeData(u16, Bus.iwram_base + 0x40, 0x1234);
+        bus.writeData(u32, Dma.base, Bus.iwram_base + 0x40);
+        bus.writeData(u32, Dma.base + 4, Bus.iwram_base + 0x42);
+        bus.writeData(u32, Dma.base + 8, 0xA000_0001);
+        initial.advanceClock(timing.hblank_start - distance);
+        var timed = initial;
+        var batched = initial;
+        try timed.stepTimed();
+        try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+        try std.testing.expectEqualDeep(timed.cpu, batched.cpu);
+        try std.testing.expectEqualDeep(timed.bus, batched.bus);
+        try std.testing.expectEqual(timed.elapsed_cycles, batched.elapsed_cycles);
+
+        // One fetch clock and four internal clocks. The request matures two
+        // clocks after HBlank; the four-clock DMA then overlaps what remains.
+        const overlap = 5 -| (distance + 2);
+        const expected = if (overlap != 0) 5 + 4 - overlap else 5;
+        try std.testing.expectEqual(initial.elapsed_cycles + expected, timed.elapsed_cycles);
+        try std.testing.expectEqual(@as(u64, 4), timed.cpu.internal_cycles - initial.cpu.internal_cycles);
+        try std.testing.expectEqual(4 - overlap, timed.bus.cpu_internal_cycles - initial.bus.cpu_internal_cycles);
+        try std.testing.expectEqual(@as(u16, if (overlap != 0) 0x1234 else 0), std.mem.readInt(u16, timed.bus.iwram[0x42..0x44], .little));
     }
 }
 
