@@ -189,6 +189,63 @@ test "BIOS HALT wakes on a cascaded timer interrupt with IME disabled" {
     try std.testing.expectEqual(@as(u16, 0x11), machine.bus.irq_flags);
 }
 
+test "BIOS wide POSTFLG writes preserve the boot flag and enter HALT or STOP" {
+    const cases = [_]struct { instruction: u32, value: u32, mode: @FieldType(Bus, "power_mode") }{
+        .{ .instruction = 0xE1C100B0, .value = 0, .mode = .halt }, // STRH r0,[r1]
+        .{ .instruction = 0xE5810000, .value = 0, .mode = .halt }, // STR r0,[r1]
+        .{ .instruction = 0xE1C100B0, .value = 0x8000, .mode = .stop },
+        .{ .instruction = 0xE5810000, .value = 0x8000, .mode = .stop },
+    };
+    for (cases) |case| {
+        var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+        const words = [_]u32{ 0xE5C12000, case.instruction, 0xE1A00000, 0xE1A00000 };
+        for (words, 0..) |word, i| std.mem.writeInt(u32, bios[i * 4 ..][0..4], word, .little);
+        var machine: Machine = undefined;
+        machine.initBios(std.mem.asBytes(&words), &bios);
+        machine.cpu.registers[0] = case.value;
+        machine.cpu.registers[1] = 0x0400_0300;
+        machine.cpu.registers[2] = 1;
+        try machine.stepTimed();
+        try std.testing.expect(machine.bus.post_boot);
+        try machine.stepTimed();
+        try std.testing.expectEqual(case.mode, machine.bus.power_mode);
+        try std.testing.expect(machine.bus.post_boot);
+
+        machine.initCartridgeWithBios(std.mem.asBytes(&words), &bios);
+        machine.cpu.registers[0] = case.value;
+        machine.cpu.registers[1] = 0x0400_0300;
+        try machine.stepTimed();
+        try machine.stepTimed();
+        try std.testing.expectEqual(.running, machine.bus.power_mode);
+        try std.testing.expect(machine.bus.post_boot);
+    }
+}
+
+test "HALT entry and wake both consume a clock with an already enabled interrupt" {
+    const words = [_]u32{
+        0xE5C10000, // STRB r0,[r1]
+        0xE3A0202A, // MOV r2,#42
+        0xE1A00000,
+        0xE1A00000,
+    };
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    @memcpy(bios[0..@sizeOf(@TypeOf(words))], std.mem.asBytes(&words));
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    machine.cpu.registers[1] = Bus.haltcnt_address;
+    machine.bus.irq_enable = 1;
+    machine.bus.requestInterrupt(1);
+    try machine.stepTimed();
+    try std.testing.expectEqual(.halt, machine.bus.power_mode);
+    try std.testing.expectEqual(@as(u64, 3), machine.elapsed_cycles);
+    try machine.stepTimed();
+    try std.testing.expectEqual(.running, machine.bus.power_mode);
+    try std.testing.expectEqual(@as(u64, 4), machine.elapsed_cycles);
+    try machine.stepTimed();
+    try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
+    try std.testing.expectEqual(@as(u64, 5), machine.elapsed_cycles);
+}
+
 test "Machine takes a pending IRQ at a Thumb instruction boundary" {
     const rom = [_]u8{
         0x10, 0xFF, 0x2F, 0xE1, // BX r0

@@ -144,7 +144,7 @@ All four hardware timers shall be implemented with accurate prescalers, cascadin
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The [complete VBlank polling capture](./hardware-verification.md#original-gba-console-batch-2026-12-27) supplies all eight reference rows. The precise CPU IRQ entry and HALT handler timing remain open.
+The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The [complete VBlank polling capture](./hardware-verification.md#original-gba-console-batch-2026-12-27) supplies all eight reference rows. A phase-controlled [VBlank investigation](./hardware-verification.md#vblank-irq-delivery-phase) constrains the observed behavior but leaves several possible CPU delivery delays. Precise IRQ entry, HALT handler timing, and IE/IF propagation remain open.
 
 - [x] **REQ-022 — System control**
 
@@ -152,7 +152,7 @@ The emulator shall support BIOS calls, software interrupts, HALT, STOP, reset be
 
 Tests exercise [BIOS reset and HALT wake](../src/tests/machine_timing_tests.zig), [software interrupts](../src/core/machine.zig), and [STOP across a save and restore](../src/state/state_file.zig). The [console run](./hardware-verification.md) confirmed keypad wake from STOP.
 
-HALT and keypad-wake STOP are implemented. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
+HALT and keypad-wake STOP are implemented. The [HALTCNT timing probe](./hardware-verification.md#halt-entry-and-bios-control-writes) now verifies BIOS wide stores, sticky POSTFLG and the HALT entry clock. DMA-induced HALT timing has a remaining one-clock discrepancy. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
 
 - [x] **REQ-023 — BIOS compatibility**
 

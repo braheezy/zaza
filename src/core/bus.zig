@@ -1635,13 +1635,21 @@ fn writeControlRegister(self: *Bus, comptime T: type, aligned_address: u32, valu
 
 fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) void {
     if (aligned_address >= 0x0400_1000 and aligned_address < 0x0400_2000 or aligned_address >= 0x0400_0302 and aligned_address < 0x0400_0304) return;
-    if (T == u8 and aligned_address == postflg_address) {
-        if (self.executing_bios) self.post_boot = value & 1 != 0;
+    if (aligned_address == postflg_address) {
+        if (!self.executing_bios) return;
+        // POSTFLG is sticky. A wide write also supplies the HALTCNT byte.
+        self.post_boot = self.post_boot or value & 1 != 0;
+        if (T != u8) self.writeAligned(u8, haltcnt_address, @truncate(value >> 8));
         return;
     }
     if (T == u8 and aligned_address == haltcnt_address) {
         if (!self.executing_bios) return;
         self.power_mode = if (value & haltcnt_stop != 0) .stop else .halt;
+        if (self.power_mode == .halt) {
+            // HALT takes one idle clock to enter, even with an enabled IF bit.
+            self.bus_cycles += 1;
+            self.cartridge_prefetch.advance(1);
+        }
         return;
     }
     if (T == u8 and aligned_address >= dispcnt_address and

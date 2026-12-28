@@ -127,10 +127,19 @@ fn stepCpu(self: *Machine, instruction_bus: anytype) !u64 {
     }
     // BIOS data visibility depends on the executing instruction, not lookahead fetches.
     self.bus.executing_bios = self.cpu.instruction_address < Bus.bios_size_bytes;
+    defer self.bus.executing_bios = false;
+    // HALTCNT is writable during BIOS execution. A DMA already eligible at the
+    // instruction boundary can halt the CPU before its first fetch.
+    if (self.bus.executing_bios) {
+        if (self.bus.immediate_dma_at) |ready| {
+            if (ready <= self.bus.bus_cycles + self.bus.cpu_internal_cycles) {
+                self.bus.arbitrateDma();
+                if (self.bus.power_mode != .running) return 0;
+            }
+        }
+    }
     const internal_before = self.cpu.internal_cycles;
-    const result = self.cpu.step(instruction_bus);
-    self.bus.executing_bios = false;
-    try result;
+    try self.cpu.step(instruction_bus);
     self.bus.dma_bus_word = null;
     return self.cpu.internal_cycles - internal_before;
 }
@@ -6770,6 +6779,39 @@ test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
     }
+}
+
+test "DMA to HALTCNT before a BIOS fetch leaves the instruction queued until wake" {
+    const std = @import("std");
+    const words = [_]u32{ 0xE1A00000, 0xE1A00000, 0xE3A0202A, 0xE1A00000, 0xE1A00000 };
+    var bios: [Bus.bios_size_bytes]u8 = @splat(0);
+    @memcpy(bios[0..@sizeOf(@TypeOf(words))], std.mem.asBytes(&words));
+    var machine: Machine = undefined;
+    machine.initBios(&.{}, &bios);
+    const bus = &machine.bus;
+    bus.post_boot = true;
+    bus.irq_enable = 1;
+    bus.requestInterrupt(1);
+    bus.writeData(u16, Bus.iwram_base, 0);
+    bus.writeData(u32, Dma.base, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 4, 0x0400_0300);
+    bus.writeData(u32, Dma.base + 8, 0x8000_0001);
+    try machine.stepTimed();
+    try machine.stepTimed();
+    const queued = machine.cpu;
+    var batched = machine;
+    try machine.stepTimed();
+    try std.testing.expectEqual(@as(usize, 1), try batched.stepBatch(1));
+    try std.testing.expectEqualDeep(machine.cpu, batched.cpu);
+    try std.testing.expectEqualDeep(machine.bus, batched.bus);
+    try std.testing.expectEqualDeep(queued, machine.cpu);
+    try std.testing.expectEqual(.halt, bus.power_mode);
+    try std.testing.expectEqual(@as(u64, 7), machine.elapsed_cycles);
+    try std.testing.expect(bus.post_boot);
+    try machine.stepTimed();
+    try std.testing.expectEqual(.running, bus.power_mode);
+    try machine.stepTimed();
+    try std.testing.expectEqual(@as(u32, 42), machine.cpu.registers[2]);
 }
 
 test "BIOS HALT wake and IRQ entry match timed execution before the next device edge" {

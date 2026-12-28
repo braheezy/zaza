@@ -387,7 +387,7 @@ test "linked block load tail overlaps a ready display DMA startup" {
     try reference.stepTimed();
     var ctx: Context = .{ .m = &machine, .remaining = 1, .epoch = 0 };
     machine.bus.batch_deadline = machine.next_display_edge;
-    stepFn(false, @truncate(instruction >> 20))(&ctx, instruction);
+    stepFn(false, @as(u8, @truncate(instruction >> 20)))(&ctx, instruction);
     try std.testing.expectEqual(@as(u32, 0x12345678), machine.cpu.registers[1]);
     try std.testing.expectEqual(@as(u64, timing.hblank_start + 11), machine.elapsed_cycles);
     try std.testing.expectEqualDeep(reference.cpu, machine.cpu);

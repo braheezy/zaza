@@ -30,8 +30,8 @@ const encoded = blk: {
 };
 const steps = 11;
 // Eleven BIOS fetches, three two-word refills, three I/O beats, one
-// IWRAM flag read and its load completion.
-const cycles = 22;
+// IWRAM flag read, its load completion and HALT entry.
+const cycles = 23;
 
 pub noinline fn retry(cpu: *Cpu, bus: *Bus, limit: usize, budget: u64) Cpu.InstructionRun {
     if (limit < steps or budget < cycles or cpu.instruction_address != resume_pc or !cpu.inArmState() or

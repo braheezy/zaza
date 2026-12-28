@@ -216,6 +216,29 @@ The physical FIFO LDM measurements establish that DMA can interrupt a CPU regist
 The full unit suite passes 553 tests with two skipped, followed by the focused linked block tail check. All 13 probe images remain pixel-identical, and the controlled DMA pause phase 833 still matches all seven readings. The mGBA suite retains 6,990/6,998 passes. Portable replay and link checkpoints pass. The SMA4 hardware-verified replay reaches the expected 40,800-frame digest at 2,894 FPS in one isolated ReleaseFast run.
 
 
+### HALT entry and BIOS control writes
+
+The [HALTCNT hardware test](https://github.com/nba-emu/hw-test/tree/master/haltcnt) exercises direct, CpuSet and DMA writes to the shared POSTFLG/HALTCNT address, then measures entry with an already pending interrupt. The ROM (SHA-256 `819b7968c4dc781b868eb2b97c12c17773d7cadd2e54fdd2a934112b1f191374`) is staged at `zig-out/hw-community/irq-halt/haltcnt.gba`.
+
+| Check | Hardware | Previous Zaza | Wide writes and entry clock | Current Zaza |
+| --- | ---: | ---: | ---: | ---: |
+| Direct cartridge write | 12 | 12 | 12 | 12 |
+| CpuSet | 4155 | 150 | 4155 | 4155 |
+| POSTFLG | 1 | 1 | 1 | 1 |
+| CpuSet DMA | 4154 | 173 | 4150 | 4153 |
+| HALT with IF already pending (IWRAM) | 125 | 123 | 125 | 125 |
+| HALT with IF already pending (ROM) | 249 | 247 | 249 | 249 |
+
+BIOS halfword and word stores to 04000300 now also supply the HALTCNT byte. POSTFLG cannot be cleared once set. The HALT entry clock accounts for the one-clock deficit in both pending-IF measurements after the wide-write fix. The published [NanoBoyAdvance HALTCNT implementation](https://github.com/nba-emu/NanoBoyAdvance/blob/master/Sources/NanoBoyAdvance/Sources/Bus/IO.cc) also charges an entry clock. The fast emibios IntrWait retry uses the same cost.
+
+Timed tracing shows that CpuSet enables DMA0, which becomes ready before the Thumb branch at emibios address 0362. Previously Zaza executed all three branch fetch clocks after DMA wrote HALTCNT and before the CPU slept. Granting an already-ready DMA before BIOS instruction dispatch leaves the branch queued until wake. The timer then reads 4153, one clock short of hardware. Differences in the original BIOS implementation or HALT during a DMA grant could account for the remaining clock. HALT taking effect partway through an instruction or IRQ entry still needs direct measurement. The final ReleaseFast CLI reproduces the five passing rows and the 4153-clock DMA result. The full unit suite passes 557 tests with two skipped. All 13 previously checked hardware-derived probe images remain pixel-identical, the mGBA suite retains 6,990/6,998 passes, and the SMA4 hardware-verified replay reaches the expected 40,800-frame digest. Portable replay and link checkpoint checks pass.
+
+### VBlank IRQ delivery phase
+
+The [console capture](#original-gba-console-batch-2026-12-27) contains four distinct VCOUNT/resume-offset pairs: 9F00, 9F06, A002 and A004. In a temporary timed-core harness, begin at the existing probe's Thumb load at 08000122 with R4=159 and R5=VCOUNT. Sweep 64 starting phases before the VBlank edge for delivery delays of 4–12 clocks. With WAITCNT=0000, each delay from four through eight clocks can produce all four observed pairs at some phase. At nine or more clocks the 9F06 pair is absent. With WAITCNT=4014 or 4317, 9F06 is absent throughout the tested range. These outcomes are individual possible observations. Matching the eight successive rows also requires matching the preceding BIOS handler, cartridge timing and instruction phase. The seven-clock delivery boundary stays unchanged. The timed sweep and HALT operand harness are saved as `zig-out/hw-community/irq-halt/irq_phase_sweep.zig.inc`. A diagnostic CLI phase override and register trace at IRQ entry would make this experiment reproducible through the regular headless runner.
+
+The [Alyosha HALT IRQ probes](https://github.com/alyosha-tas/gba-tests/tree/master/Interactions) supply additional timing readings, but their original BIOS return-link values differ from emibios. With the baseline cartridge entry phase, Halt_IRQ and Halt_DMA_IRQ respectively measure timer values 53 and 83 hexadecimal against 55 and 87 on hardware. Both expect a saved IRQ link ending in 74; emibios interrupts at 000001B4 with saved link ending B8. The [timer HALT probes](https://github.com/alyosha-tas/gba-tests/tree/master/irq) likewise show BIOS-dependent return addresses. A phase-controlled probe that measures IRQ entry with minimal IWRAM work and separately measures HALT wake with IME disabled would distinguish the remaining CPU and BIOS timing questions. The [VBlank/timer synchronization report](https://github.com/mgba-emu/mgba/issues/2413) also documents a hardware-specific phase relation between these IRQ sources.
+
 ### FIFO arbitration reference comparison
 
 NanoBoyAdvance v1.8.3 with emibios reproduces the physical phase 22 reading of 32 clocks in the original FIFO sweep, but differs from hardware in four other cases: ADD phase 13 (80 instead of 22), LDM phase 12 (90 instead of 89), LDM phase 18 (89 instead of 90) and LDM phase 23 (90 instead of 32). Its follow-up `fifoedge.gba` control rows all remain stalled through phase 23. Zaza drops to baseline at phase 23 across the matched controls. The existing console capture still favors Zaza overall at 53/54 measurements. The alternate implementation does not settle the hardware's arbitration boundary. The follow-up console run now matches Zaza across all 63 readings, while NanoBoyAdvance holds the matched controls through phase 23. The display IRQ changes preserve the original FIFO result pixel-for-pixel.
