@@ -53,6 +53,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "include",
         "examples",
         "test/cputest.zig",
         "test/bench_branches.zig",

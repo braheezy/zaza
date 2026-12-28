@@ -2,7 +2,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const gba = @import("libzaza");
-const State = @import("state/state_file.zig");
+const Session = @import("native_session.zig");
 
 // The frontend handles storage. Avoid pulling in the threaded I/O backend
 // just for guest debug-port messages and panic output in stripped cores.
@@ -40,7 +40,6 @@ fn panicStderr(message: []const u8, _: ?usize) noreturn {
     std.process.abort();
 }
 
-const allocator = std.heap.page_allocator;
 const Game = extern struct { path: ?[*:0]const u8, data: ?[*]const u8, size: usize, meta: ?[*:0]const u8 };
 const System = extern struct { name: [*:0]const u8, version: [*:0]const u8, extensions: [*:0]const u8, fullpath: bool, block_extract: bool };
 const Geometry = extern struct { width: c_uint, height: c_uint, max_width: c_uint, max_height: c_uint, aspect: f32 };
@@ -79,10 +78,7 @@ var batch: ?Batch = null;
 var poll: ?Poll = null;
 var input: ?Input = null;
 var joypad = true;
-var cartridge: ?[]u8 = null;
-var emu: gba.Emulator = undefined;
-var identity: [32]u8 = undefined;
-var frame: gba.video.Frame = undefined;
+var session: Session = .{};
 var pixels: [gba.video.height][gba.video.width]u32 = undefined;
 
 export fn retro_api_version() c_uint {
@@ -139,34 +135,21 @@ export fn retro_load_game(game: ?*const Game) bool {
     const env = environment orelse return false;
     if (!env(10, &xrgb8888)) return loadError("Frontend rejected XRGB8888", .{});
     log(.info, "XRGB8888 accepted, copying ROM", .{});
-    const owned = allocator.dupe(u8, bytes) catch |err| return loadError("ROM allocation: {s}", .{@errorName(err)});
-    retro_unload_game();
-    log(.info, "Initializing emulator", .{});
-    emu.init(owned, .{}) catch |err| {
-        allocator.free(owned);
-        return loadError("Emulator init: {s}", .{@errorName(err)});
-    };
+    session.load(bytes) catch |err| return loadError("Emulator load: {s}", .{@errorName(err)});
     frame_number = 0;
     snapshot_error_logged = false;
-    cartridge = owned;
-    identity = State.cartridgeIdentity(&emu, emu.saveMemory().kind);
     log(.info, "Game ready", .{});
     return true;
 }
 export fn retro_unload_game() void {
-    if (cartridge) |rom| allocator.free(rom);
-    cartridge = null;
+    session.unload();
 }
 export fn retro_reset() void {
-    const rom = cartridge orelse return;
-    const save = emu.saveMemory().*;
-    emu.init(rom, .{}) catch unreachable;
-    emu.saveMemory().kind = save.kind;
-    emu.saveMemory().storage = save.storage;
+    session.reset();
 }
 
 export fn retro_run() void {
-    if (cartridge == null) return;
+    if (session.rom == null) return;
     frame_number +|= 1;
     if (frame_number == 1) log(.info, "First retro_run", .{});
     if (poll) |cb| cb();
@@ -178,33 +161,25 @@ export fn retro_run() void {
             buttons |= @as(gba.input.Buttons, 1) << bit;
         };
     };
-    var pcm: [2048]i16 = undefined;
-    var writer = std.Io.Writer.fixed(std.mem.asBytes(&pcm));
-    var capture: gba.AudioCapture = .{ .writer = &writer };
-    emu.setAudioCapture(&capture);
-    defer emu.setAudioCapture(null);
-    emu.runFrame(buttons) catch |err| {
+    const pcm = session.run(buttons) catch |err| {
         log(.err, "Frame {d} failed: {s}", .{ frame_number, @errorName(err) });
         if (environment) |env| _ = env(7, null); // SHUTDOWN
         return;
     };
-    const count = capture.bytes / 2;
+    const count = pcm.len;
     if (frame_number == 1) log(.info, "First frame emulated, {d} stereo samples", .{count / 2});
-    if (builtin.cpu.arch.endian() == .big) for (pcm[0..count]) |*v| {
-        v.* = @byteSwap(v.*);
-    };
     if (batch) |cb| {
-        _ = cb(&pcm, count / 2);
+        _ = cb(pcm.ptr, count / 2);
     } else if (audio) |cb| {
         for (0..count / 2) |i| cb(pcm[2 * i], pcm[2 * i + 1]);
     }
     if (video) |cb| {
-        emu.snapshotFrame(&frame) catch |err| {
+        session.emu.snapshotFrame(&session.frame) catch |err| {
             if (!snapshot_error_logged) log(.err, "Snapshot failed: {s}", .{@errorName(err)});
             snapshot_error_logged = true;
             return;
         };
-        for (&frame, &pixels) |*src, *dst| for (src, dst) |p, *out| {
+        for (&session.frame, &pixels) |*src, *dst| for (src, dst) |p, *out| {
             out.* = @as(u32, p.red) << 16 | @as(u32, p.green) << 8 | p.blue;
         };
         const diagnostic = logger.log != null and (frame_number == 1 or frame_number == 60 or frame_number == 120);
@@ -213,7 +188,7 @@ export fn retro_run() void {
             for (&pixels) |*row| {
                 for (row) |pixel| lit += @intFromBool(pixel != 0);
             }
-            log(.info, "Frame {d}: {d}/38400 nonblack pixels, PC={X:0>8}", .{ frame_number, lit, emu.instructionAddress() });
+            log(.info, "Frame {d}: {d}/38400 nonblack pixels, PC={X:0>8}", .{ frame_number, lit, session.emu.instructionAddress() });
         }
         cb(&pixels, 240, 160, @sizeOf(@TypeOf(pixels[0])));
         if (diagnostic) log(.info, "Video callback returned for frame {d}", .{frame_number});
@@ -221,41 +196,32 @@ export fn retro_run() void {
 }
 
 export fn retro_get_memory_size(id: c_uint) usize {
-    if (cartridge == null or id != 0) return 0;
-    return switch (emu.saveMemory().kind) {
-        // The frontend can restore this buffer before the first EEPROM command.
-        .eeprom, .eeprom512, .eeprom8k => 8192,
-        else => |kind| kind.size(),
-    };
+    if (session.rom == null or id != 0) return 0;
+    return session.battery().len;
 }
 export fn retro_get_memory_data(id: c_uint) ?*anyopaque {
-    return if (retro_get_memory_size(id) > 0) &emu.saveMemory().storage else null;
+    return if (retro_get_memory_size(id) > 0) session.battery().ptr else null;
 }
 // The native payload varies with optional hardware fields. Libretro needs a
 // stable size across frames, so store its actual length in a fixed envelope.
-const state_capacity = 2 * 1024 * 1024;
+const state_capacity = gba.StateCodec.max_size;
 export fn retro_serialize_size() usize {
-    return if (cartridge != null) state_capacity else 0;
+    return if (session.rom != null) state_capacity else 0;
 }
 export fn retro_serialize(data: ?[*]u8, size: usize) bool {
     const ptr = data orelse return false;
-    if (cartridge == null or size < state_capacity) return false;
-    var state: std.Io.Writer.Allocating = .init(allocator);
-    defer state.deinit();
-    State.encode(&state, identity, &emu) catch return false;
-    const bytes = state.written();
-    if (bytes.len > state_capacity - 4) return false;
-    std.mem.writeInt(u32, ptr[0..4], @intCast(bytes.len), .little);
-    @memcpy(ptr[4..][0..bytes.len], bytes);
-    @memset(ptr[4 + bytes.len .. state_capacity], 0);
+    if (session.rom == null or size < state_capacity) return false;
+    const len = session.saveState(ptr[4..state_capacity]) catch return false;
+    std.mem.writeInt(u32, ptr[0..4], @intCast(len), .little);
+    @memset(ptr[4 + len .. state_capacity], 0);
     return true;
 }
 export fn retro_unserialize(data: ?[*]const u8, size: usize) bool {
     const ptr = data orelse return false;
-    if (cartridge == null or size < 4) return false;
+    if (session.rom == null or size < 4) return false;
     const n = std.mem.readInt(u32, ptr[0..4], .little);
     if (n > @min(size, state_capacity) - 4) return false;
-    State.decode(allocator, identity, &emu, ptr[4..][0..n]) catch return false;
+    session.loadState(ptr[4..][0..n]) catch return false;
     return true;
 }
 export fn retro_get_region() c_uint {
