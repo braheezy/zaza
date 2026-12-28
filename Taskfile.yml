@@ -1,6 +1,38 @@
 version: "3"
 
 tasks:
+  check:
+    desc: Run native builds, unit tests, CLI integration tests and packaging smoke tests
+    cmds:
+      - bash .github/scripts/check-native.sh
+
+  check:cross:
+    desc: Cross-compile Linux x86-64 and ARM64 frontends and C SDKs
+    cmds:
+      - task: check:linux
+        vars: {ARCH: x86_64}
+      - task: check:linux
+        vars: {ARCH: aarch64}
+
+  check:linux:
+    internal: true
+    vars:
+      TARGET: '{{.ARCH}}-linux-gnu'
+      PREFIX: 'zig-out/check-cross/{{.ARCH}}'
+    cmds:
+      - zig build desktop cli libretro web -Dtarget={{.TARGET}} --prefix {{.PREFIX}}
+      - zig build c-lib -Dtarget={{.TARGET}} -Doptimize=ReleaseFast -Dcpu=baseline --prefix {{.PREFIX}}/c-lib
+      - zig cc -target {{.TARGET}} -fPIE -pie -std=c11 -Wall -Wextra -Werror -I{{.PREFIX}}/c-lib/include test/c_api.c {{.PREFIX}}/c-lib/lib/libzaza.a -o {{.PREFIX}}/c-static
+      - zig cc -target {{.TARGET}} -fPIE -pie -std=c11 -Wall -Wextra -Werror -I{{.PREFIX}}/c-lib/include test/c_api.c {{.PREFIX}}/c-lib/lib/libzaza.so -o {{.PREFIX}}/c-shared
+
+  check:full:
+    desc: Run native and cross-build checks, external accuracy suites and Pages build
+    cmds:
+      - task: check
+      - task: check:cross
+      - bash .github/scripts/accuracy.sh
+      - sh site/build.sh
+
   site:
     desc: Preview GitHub Pages with local copy editing
     vars:

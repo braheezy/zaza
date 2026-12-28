@@ -35,6 +35,8 @@ on:
       - .github/scripts/setup-zig.sh
       - .github/scripts/package-linux.sh
       - .github/scripts/package-c-lib.sh
+      - .github/scripts/check-native.sh
+      - Taskfile.yml
       - .github/linux/zaza.spec
   push:
     branches: [main]
@@ -68,6 +70,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore Zig build caches
+        id: zig-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &zig-cache-paths |
+            ~/.cache/zig
+            .zig-cache
+          key: zig-ci-v1-${{ matrix.runner }}-${{ hashFiles('build.zig.zon', '.github/scripts/setup-zig.sh', 'patches/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zig-ci-v1-${{ matrix.runner }}-${{ hashFiles('build.zig.zon', '.github/scripts/setup-zig.sh', 'patches/**') }}-
+
       - name: Install the project's Mach Zig toolchain
         run: bash .github/scripts/setup-zig.sh
 
@@ -75,35 +88,13 @@ jobs:
         run: zig build desktop cli libretro web
 
       - name: Package and test the static and shared C libraries
-        run: |
-          zig build c-lib -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/c-lib"
-          bash .github/scripts/package-c-lib.sh "$RUNNER_TEMP/c-lib" v0.0.0-ci "$RUNNER_TEMP/dist"
+        run: bash .github/scripts/check-native.sh c-lib "$RUNNER_TEMP"
 
-      - name: Check GBI input conversion and branching
-        run: python3 test/gbi_cli.py zig-out/bin/zaza-cli
-
-      - name: Compare headless session rendering modes
-        run: python3 test/session_cli.py zig-out/bin/zaza-cli
-
-      - name: Check the local session spectator
-        run: python3 test/spectator_cli.py zig-out/bin/zaza-cli
-
-      - name: Check cable checkpoints and linked spectator screens
-        run: python3 test/link_checkpoint.py zig-out/bin/zaza-cli
-
-      - name: Check spectator publishing and archived playback
-        run: python3 test/spectator_relay.py zig-out/bin/zaza-cli
+      - name: Check CLI integration tests
+        run: bash .github/scripts/check-native.sh integrations "$RUNNER_TEMP"
 
       - name: Test standalone CLI and static site downloads
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            macOS-ARM64) platform=macos-aarch64 ;;
-            Linux-ARM64) platform=linux-aarch64 ;;
-            Linux-X64) platform=linux-x86_64 ;;
-            *) exit 1 ;;
-          esac
-          python3 .github/scripts/package-web.py zig-out "$RUNNER_TEMP/downloads" "$platform"
-          python3 test/web_cli.py "$RUNNER_TEMP/downloads" "$platform"
+        run: bash .github/scripts/check-native.sh downloads "$RUNNER_TEMP"
 
       - name: Build and check Linux packages
         if: runner.os == 'Linux'
@@ -129,6 +120,13 @@ jobs:
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: zig-out/pages/web
+
+      - name: Save Zig build caches
+        if: ${{ !cancelled() && steps.zig-cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *zig-cache-paths
+          key: ${{ steps.zig-cache.outputs.cache-primary-key }}
 
   deploy-pages:
     needs: build-and-test
