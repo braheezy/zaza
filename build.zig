@@ -67,6 +67,8 @@ pub fn build(b: *Build) void {
         const module = frontendModule(b, target, optimize, "src/c_api.zig", &.{
             .{ .name = "libzaza", .module = lib },
         });
+        // Static SDK consumers may link into PIE executables or shared libraries.
+        module.pic = true;
         const native = b.addLibrary(.{
             .name = "zaza",
             .linkage = linkage,
