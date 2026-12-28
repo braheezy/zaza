@@ -364,6 +364,36 @@ The [Alyosha HALT IRQ probes](https://github.com/alyosha-tas/gba-tests/tree/mast
 
 NanoBoyAdvance v1.8.3 with emibios reproduces the physical phase 22 reading of 32 clocks in the original FIFO sweep, but differs from hardware in four other cases: ADD phase 13 (80 instead of 22), LDM phase 12 (90 instead of 89), LDM phase 18 (89 instead of 90) and LDM phase 23 (90 instead of 32). Its follow-up `fifoedge.gba` control rows all remain stalled through phase 23. Zaza drops to baseline at phase 23 across the matched controls. The existing console capture still favors Zaza overall at 53/54 measurements. The alternate implementation does not settle the hardware's arbitration boundary. The follow-up console run now matches Zaza across all 63 readings, while NanoBoyAdvance holds the matched controls through phase 23. The display IRQ changes preserve the original FIFO result pixel-for-pixel.
 
+### HALT wake and FIFO history probe
+
+The original stereo FIFO and follow-up ROMs were stepped through their unmodified machine code. At LDM phase 22, both enter `measure` with empty queued and output words, no pending sound request, and both DMA sources reset to 02020000. The two programs execute `measure` at Thumb address 03000209. Timer 0 overflows one clock into the final branch; the next timer load encounters a ready DMA grant and retires in 61 clocks, giving an interval of 90 in both ROMs. Absolute instruction clocks at entry are 648856 and 522997 respectively in the timed run. The preceding trial is ADD22 in the original and LDM21 in the follow-up. The existing core has no observable FIFO or channel-state difference at the measured entry. The alternate absolute timing and preceding histories are the remaining hypotheses. The trace and harness are staged under `zig-out/hw-community/halt-fifo/`.
+
+The community HALTCNT ROM enters HALT from emibios address 035C for the CpuSet control and 0362 during the DMA case. In both cases the new timer request latches IF a clock after overflow, the wake synchronizer takes a further clock and the CPU resumes on the next clock. The one-clock difference from the hardware CpuSet DMA result cannot be localized solely by those measurements because the original BIOS return path is different. In particular, the [Alyosha HALT/DMA interaction probes](https://github.com/alyosha-tas/gba-tests/tree/master/Interactions) also report BIOS-dependent IRQ return links.
+
+The new [wakefifo source](../test/hardware/wakefifo.zig) combines the two questions on one screen. It compares six timer-controlled HALT wake phases against a timer-only baseline, with 32 HBlank DMA reads of Timer 0 and IME disabled throughout. A DMA-completion IRQ wake provides an independent source comparison. The first and last DMA readings establish the actual phase in each trial. Subtracting the common no-DMA return cost from the resume measurement removes constant BIOS return overhead. The FIFO section retains the original measurement instructions at 03000209 and sweeps the pre-call Timer 1 phase modulo eight, after each of the two observed preceding trial histories and the original sweep sequence without intervening screen drawing.
+
+The staged build `test/hardware/zig-out/pending/wakefifo.gba` has SHA-256 `a846b444e0866e635da9160adef45f31fb925b86dca3210fd605023c97f4d240`. The ReleaseFast CLI produces an identical DONE screen with cartridge entry and emibios startup, with E0 D0 and a timer-only baseline of 26. The phase offset is +5. The [screen format](../test/hardware/README.md#reading-wakefifogba) explains the measurements.
+
+| HALT T | First | Last | End | Extra |
+| ---: | ---: | ---: | ---: | ---: |
+| 960 | 42 | 104 | 26 | 0 |
+| 985 | 16 | 78 | 91 | 65 |
+| 1000 | -4 | 58 | 84 | 58 |
+| 1020 | -22 | 40 | 66 | 40 |
+| 1040 | -41 | 21 | 47 | 21 |
+| 1080 | -79 | -17 | 26 | 0 |
+| DMA | -1050 | -988 | -962 | 26 |
+
+The exact first and last samples can vary with the VCOUNT polling phase. In the three central rows where the DMA includes the timer overflow, END minus LAST equals the no-DMA baseline in Zaza. The DMA IRQ row also gives this baseline. The endpoints demonstrate wake before and after the grant. These relations can be compared even if the physical BIOS has different return costs.
+
+All eight FIFO columns give 90 for C21, C22, A22, L21 and SEQ, and 32 for C23. A phase- or history-dependent variation on hardware would distinguish the original capture's context. Hold the core timing model pending the console result.
+
+### Published Direct Sound FIFO evidence
+
+[Gericom's Direct Sound report](https://github.com/mgba-emu/mgba/issues/1847) includes a DS Lite GBA-mode capture, a runnable timing ROM and the loop being measured. The archive and reference images are staged under `zig-out/hw-community/directaudio/`. The ROM SHA-256 is `dcd66e16e75051f84f2ea9cebe89b703dc83bf9486e6027edff90eb53d73ab33`. Zaza's visible output has the same repeated 0x0B-clock intervals and three 0x15-clock markers, at the same positions in the first, third and nineteenth rows as the published capture. This supports the regular FIFO refill timing already covered by the two physical console captures.
+
+The report also identifies narrower FIFO register writes and ring overflow behavior which Zaza does not currently model. Its FIFO stores incoming bytes individually and saturates at 32 queued bytes. The reported word-oriented ring advances on each register write, wraps when its seven-word usable capacity is exceeded, and retains the unaffected bytes in a partially written slot. The current three-word request threshold and separate output stage already cover the regular four-word DMA case illustrated by the ROM. Use the published hardware observations to correct the narrow-write and overflow behavior, including state restoration, as a separate Direct Sound compatibility change. The report also describes DMA with a destination outside FIFO memory, which needs channel-routing investigation. No additional audio output capture is requested for these published findings.
+
 ### IRQ enable and DMA start timing
 
 Ran two targeted community ROMs from the archived NanoBoyAdvance hardware test repository. [IRQ delay](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay) (`70d36ec5765f21a6a1690a14fe046d377f51283901a6d15958ca0b5a6147b125`) raises a timer IRQ with IME cleared, waits for the request to settle, resets the timer, then enables IME. The handler measures elapsed clocks. [DMA start delay](https://github.com/nba-emu/hw-test/tree/master/dma/start-delay) (`dfd922caac35579b1ea2ef60aa2c12b92f7025ae9f17c75fee053f2c870ed9c8`) measures a DMA0 immediate halfword read from a timer.
@@ -384,12 +414,12 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 | --- | --- |
 | IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | `irqdma.gba` is staged and distinguishes two timing models across 44 result cells. Hold it for the consolidated console batch. |
 | DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The demand-restart model matches 76/77 prefetch timer readings and the five boundary measurements. All six open-bus ROMs now pass. One mixed-width branch remains. `prefetchmix.gba` reproduces the four-clock discrepancy and includes matched controls. Hold it for the consolidated console batch. |
-| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The existing VBlank polling capture and community status tests constrain event ordering. Investigate BIOS-independent CPU resume and HALT wake timing before adding another console measurement. |
+| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | `wakefifo.gba` measures HALT wake with IME disabled and captures DMA phase around the actual wake source. The no-DMA control isolates the constant BIOS return cost. Include it in the consolidated batch. |
 | PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. `ppubus.gba` is staged to measure the exact per-phase patterns across 14 configurations. Hold it for the consolidated console batch. |
-| Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. Investigate preceding trial state and timing. Reuse both captures. |
+| Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. Timed traces agree at phase 22; `wakefifo.gba` distinguishes preceding trial history and absolute clock phase. Include it in the batch. |
 | Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
 | SRAM mirroring (REQ-017) | The flashcart does not mirror at 32 KiB. Wider loads replicate the byte. Retail cartridge capacity and mapping remain separate. Defer until a real compatibility problem requires this check. |
-| APU accuracy (REQ-039) | Use hardware-backed channel and register tests to identify a concrete difference before requesting audio captures. |
+| APU accuracy (REQ-039) | The published Direct Sound report documents narrow FIFO writes and overflow behavior. Correct these using that evidence; the accompanying regular FIFO timing ROM agrees visually. No console audio capture needed. |
 
 Batch all remaining questions into a single flashing session. Prefer a single ROM with independently selectable tests when the instruction layout, boot conditions and timing can be preserved. Otherwise stage the necessary standalone ROMs together with hashes, the exact action for each and the expected Zaza result. Screen results should include row identifiers. Ask for captures only once the emulator-side investigation is complete.
 

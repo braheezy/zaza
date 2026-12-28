@@ -35,6 +35,13 @@ pub fn build(b: *std.Build) void {
         });
         probe.step.root_module.addAssemblyFile(b.path(b.fmt("{s}.s", .{name})));
     }
+    const wake_fifo = sdk.addExecutable(.{
+        .name = "wakefifo",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("wakefifo.zig"),
+    });
+    wake_fifo.step.root_module.addAssemblyFile(b.path("fifo.s"));
+    wake_fifo.step.root_module.addAssemblyFile(b.path("wakefifo.s"));
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {
