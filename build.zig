@@ -60,6 +60,46 @@ pub fn build(b: *Build) void {
     retro_step.dependOn(&b.addInstallArtifact(retro, .{}).step);
     const core_info = b.path("assets/libzaza_libretro.info");
     retro_step.dependOn(&b.addInstallFile(core_info, "lib/libzaza_libretro.info").step);
+    const c_lib = b.step("c-lib", "Install the Zaza C header and native libraries");
+    c_lib.dependOn(notices);
+    c_lib.dependOn(&b.addInstallFile(b.path("include/zaza.h"), "include/zaza.h").step);
+    inline for (.{ .static, .dynamic }) |linkage| {
+        const module = frontendModule(b, target, optimize, "src/c_api.zig", &.{
+            .{ .name = "libzaza", .module = lib },
+        });
+        const native = b.addLibrary(.{
+            .name = "zaza",
+            .linkage = linkage,
+            .root_module = module,
+            .use_llvm = emulatorLlvm(module),
+        });
+        if (linkage == .static) {
+            native.bundle_compiler_rt = true;
+            native.bundle_ubsan_rt = optimize == .Debug or optimize == .ReleaseSafe;
+        }
+        if (linkage == .static and target.result.os.tag == .macos and
+            @import("builtin").os.tag == .macos)
+        {
+            // The pinned Zig archiver misaligns 64-bit Mach-O members. Repack
+            // with Apple's archiver so the system linker accepts every object.
+            const pack = b.addSystemCommand(&.{
+                "sh",        "-ec",
+                \\case "$1" in /*) archive=$1 ;; *) archive=$PWD/$1 ;; esac
+                \\cd "$(dirname "$2")"
+                \\ar -x "$archive"
+                \\chmod u+r ./*.o
+                \\libtool -static -o libzaza.a ./*.o
+                ,
+                "pack-zaza",
+            });
+            pack.addFileArg(native.getEmittedBin());
+            const archive = pack.addOutputFileArg("libzaza.a");
+            c_lib.dependOn(&b.addInstallFile(archive, "lib/libzaza.a").step);
+        } else {
+            c_lib.dependOn(&b.addInstallArtifact(native, .{}).step);
+        }
+    }
+
     // Headless usage
     const cli_step = b.step("cli", "Install the headless CLI");
     cli_step.dependOn(notices);

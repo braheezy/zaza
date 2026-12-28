@@ -69,5 +69,5 @@ The player imports only `libzaza`. `StateCodec` handles serialization,
 validation and atomic file writes. The player picks the directory, names
 and overwrite policy. `runFrameWithAudio` returns a borrowed slice to queue
 with SDL. The player decides when to mute or drop a batch to bound latency.
-See the [embedding guide](../../agents/embedding.md) for memory-only states
-and streaming audio.
+See the [state codec](../../src/state/codec.zig) for in-memory saves and
+[setAudioCapture](../../src/lib.zig) for streaming audio.

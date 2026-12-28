@@ -2,6 +2,49 @@
 
 For static sites, see [Embedding Zaza on a static site](./web.md).
 
+## C and other languages
+
+Look for `libzaza-<tag>-<platform>.tar.gz` on the
+[GitHub releases page](https://github.com/braheezy/zaza/releases). Choose
+`macos-aarch64`, `linux-x86_64` or `linux-aarch64`. Each archive includes both
+libraries, the C header, license notices and two examples. From the extracted
+directory, run the C test without installing Zig or supplying a game.
+
+```sh
+cc -std=c11 -Iinclude examples/c_api.c lib/libzaza.a -o c-test
+./c-test
+```
+
+To build from source, use the Zig version in the project manifest.
+The installed [header](../include/zaza.h)
+defines ABI v1, including button masks, buffer lifetimes and return values. The library
+includes the bundled BIOS and needs no desktop frontend. Each handle represents one console.
+
+Compile and run the [C integration test](../test/c_api.c) against the static library
+using a synthetic ROM. Run the [Python example](../examples/embed.py) against the
+shared library with a ROM of your choice. On Linux, substitute `libzaza.so` for
+`libzaza.dylib`.
+
+```sh
+zig build c-lib -Doptimize=ReleaseFast
+cc -std=c11 -Izig-out/include test/c_api.c zig-out/lib/libzaza.a -o zig-out/c-test
+./zig-out/c-test
+python3 examples/embed.py zig-out/lib/libzaza.dylib game.gba first-frame.ppm
+```
+
+The first frame may be blank during startup. For playback, call `zaza_run_frame`
+at about 59.73 Hz. Consume the 240 × 160 RGBA image and 32,768 Hz stereo audio
+before the next call. Pass zero buttons to release all keys. The host handles pacing,
+display, audio playback and file storage.
+
+Persist cartridge memory separately from save states. Copy the bytes returned by
+`zaza_save_data` to disk, then restore them after loading the same ROM and checking
+the buffer length. For a complete checkpoint, save exactly the byte count returned
+by `zaza_save_state`. The C API uses the [portable state format](input.md#save-states).
+Libretro adds a length prefix and padding to meet its fixed-size requirement.
+
+## Zig
+
 For a complete native event loop, see the [standalone SDL3 player](../examples/sdl3/README.md).
 It uses only the public module for emulation, audio and persistent states.
 

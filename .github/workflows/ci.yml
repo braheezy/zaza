@@ -4,6 +4,9 @@ on:
   pull_request:
     paths: &ci-inputs
       - "src/**"
+      - include/zaza.h
+      - test/c_api.c
+      - examples/embed.py
       - build.zig
       - build.zig.zon
       - "patches/**"
@@ -31,6 +34,7 @@ on:
       - THIRD_PARTY_NOTICES
       - .github/scripts/setup-zig.sh
       - .github/scripts/package-linux.sh
+      - .github/scripts/package-c-lib.sh
       - .github/linux/zaza.spec
   push:
     branches: [main]
@@ -69,6 +73,11 @@ jobs:
 
       - name: Build desktop, CLI, libretro and web player
         run: zig build desktop cli libretro web
+
+      - name: Package and test the static and shared C libraries
+        run: |
+          zig build c-lib -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$RUNNER_TEMP/c-lib"
+          bash .github/scripts/package-c-lib.sh "$RUNNER_TEMP/c-lib" v0.0.0-ci "$RUNNER_TEMP/dist"
 
       - name: Check GBI input conversion and branching
         run: python3 test/gbi_cli.py zig-out/bin/zaza-cli
