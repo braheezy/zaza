@@ -177,7 +177,7 @@ Zaza stores input recordings in `recordings/` under the same directory. A record
 
 Choose Open Replay in the library or F1 → Open Replay during play. Select a replay ZIP. You can also run `./zig-out/bin/zaza recording.zip`. Zaza searches the library for the exact ROM revision, including a matching base ROM and patch. If Zaza cannot find a match, choose Locate ROM and select the playable `.gba` with all patches applied. Choose Play Replay to watch in a separate window. If prompted, select the BIOS used for the recording.
 
-To skip the picker, run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback. Press F1 to pause or resume the replay, save screenshots, record video, switch players or close the replay. If you close the replay early, Zaza skips the final frame check.
+To skip the picker, run `./zig-out/bin/zaza --replay recording.zip game.gba` with the exact playable ROM. The viewer checks the final frame digest and exits. It does not open your battery save. Space, F2, F4, F10, Tab and screenshot shortcuts work during playback. Press F1 to pause or resume the replay, mute or unmute audio, save screenshots, record video, switch players or close the replay. If you close the replay early, Zaza skips the final frame check.
 
 ## macOS player
 
@@ -650,7 +650,7 @@ Use **Capture → Record Input** or **backtick** to start and stop an input reco
 
 Choose **File → Open Replay…**, drop the ZIP on a player, or use Finder’s **Open With → Zaza**. Zaza checks the local library for the exact playable revision, including a matching base ROM and patch when available. If prompted, use **Locate ROM…** to select the matching `.gba`. For a recording made with additional stacked patches, the fully patched ROM works even if the original patch recipe is unavailable.
 
-Choose **Play Replay** to watch in a separate player window. Space pauses and resumes. The viewer uses the normal audio and graphics pipeline. Included display settings apply for this viewing only. Playback verifies the final frame and leaves the campaign’s battery save, state slots, and last session available to the game player.
+Choose **Play Replay** to watch in a separate player window. Space pauses and resumes. On macOS, choose **Replay → Mute Audio** to toggle sound for this window. **⌘J** toggles half speed and **⌘F** cycles through 2×, 4× and normal speed. The title shows the selected speed. On Linux use **F1** for mute, **F4** for half speed and **F2** for fast forward. The viewer generates sound from the emulated game at half, normal and double speed. At 4× it skips audio. Replay controls leave saved preferences and recorded inputs unchanged. Included display settings apply for this viewing only. Playback verifies the final frame and leaves the campaign’s battery save, state slots, and last session available to the game player.
 
 ## Recovering from a stopped game
 

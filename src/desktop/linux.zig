@@ -263,7 +263,7 @@ const Players = @import("linux_players.zig");
 const Command = enum { scan_card, close_replay, motion_pad, players, dropped_file, open_rom, open_replay, apply_patch, sessions, settings, test_rumble, new_player, import_mgba, link, netplay, movie, record, report, screenshot, processed, pause_unfocused, menu, cancel, toggle_pause, save_state, load_state, states, accessories, achievements, cheats, toggle_mute, library, restart_game, stop_game };
 fn allowedInReplay(command: Command) bool {
     return switch (command) {
-        .menu, .close_replay, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
+        .menu, .close_replay, .toggle_mute, .players, .dropped_file, .new_player, .movie, .toggle_pause, .screenshot, .processed => true,
         else => false,
     };
 }
@@ -888,13 +888,13 @@ const App = struct {
             const html = try @import("windows/quick_menu.zig").render(a, .{
                 .paused = app.paused,
                 .can_load = !replay and app.session.states.occupied[0],
-                .muted = if (!replay and app.audio != null) muted else null,
+                .muted = if (app.audio != null) muted else null,
                 .extra = menu_buttons,
                 .hint = "↑ ↓ Select　 Enter Confirm　 Esc Back",
                 .replay = replay,
             });
             defer a.free(html);
-            const reply = try @import("windows/web_dialog.zig").run(a, if (replay) "Replay" else "Quick Menu", .{ .width = 330, .height = if (replay) 380 else 660 }, html.ptr, "choose:") orelse return false;
+            const reply = try @import("windows/web_dialog.zig").run(a, if (replay) "Replay" else "Quick Menu", .{ .width = 330, .height = if (replay) 430 else 660 }, html.ptr, "choose:") orelse return false;
             defer a.free(reply);
             choice = std.meta.stringToEnum(Command, reply) orelse return false;
         }
@@ -1013,8 +1013,12 @@ const App = struct {
                 app.session.clearHistory();
             },
             .toggle_mute => if (app.audio) |audio| {
-                try app.settings.storeEffective(.muted, app.session.rom_hash, @intFromBool(!muted));
-                app.launch.muted = null;
+                if (app.viewer != null) {
+                    app.launch.muted = !muted;
+                } else {
+                    try app.settings.storeEffective(.muted, app.session.rom_hash, @intFromBool(!muted));
+                    app.launch.muted = null;
+                }
                 app.mix.muted = !muted;
                 audio.buffer.muted.store(!muted, .monotonic);
             } else return error.AudioDisabledAtLaunch,

@@ -227,8 +227,8 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     const restart_item = addCommand(emulation, target, action, .restart_game, "Restart Game", "r");
     const stop_item = addCommand(emulation, target, action, .stop_game, "Stop Game", ".");
     separator(emulation);
-    const fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
-    const half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
+    var fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
+    var half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");
     const advance_frame_item = addCommand(
         emulation,
         target,
@@ -299,7 +299,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(audio, "setAutoenablesItems:", void, .{false});
     send(audio, "setDelegate:", void, .{audio_delegate});
     const volume = PercentControl.add(audio, target, action, "Volume", .preview_volume);
-    const mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
+    var mute_item = addCommand(audio, target, action, .toggle_mute, "Mute Audio", "");
     const channels = addSubmenu(audio, "Mute Channels");
     send(channels, "setAutoenablesItems:", void, .{false});
     var channel_items: [6]*Id = undefined;
@@ -342,6 +342,11 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
             send(send(application_menu, "itemAtIndex:", *Id, .{i}), "setHidden:", void, .{true});
         const replay_menu = addSubmenu(bar, "Replay");
         _ = addCommand(replay_menu, target, action, .toggle_pause, "Pause / Resume Replay", "p");
+        half_speed_item = addCommand(replay_menu, target, action, .toggle_half_speed, "Half Speed", "j");
+        fast_forward_item = addCommand(replay_menu, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
+        separator(replay_menu);
+        mute_item = addCommand(replay_menu, target, action, .toggle_mute, "Mute Audio", "");
+        separator(replay_menu);
         _ = addCommand(replay_menu, target, action, .quit, "Close Replay", "w");
         _ = addCommand(replay_menu, target, action, .quit, "Quit Zaza", "q");
     }
@@ -607,16 +612,20 @@ pub fn confirmChange(comptime verb: [:0]const u8, slot: usize) bool {
     return send(alert, "runModal", isize, .{}) == 1001;
 }
 
+pub fn updateSpeed(menu: @This(), loaded: bool, speed: @import("desktop_config.zig").Speed) void {
+    send(menu.half_speed_item, "setEnabled:", void, .{loaded});
+    send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
+    send(menu.fast_forward_item, "setEnabled:", void, .{loaded});
+    send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .double or speed == .fast))});
+}
+
 pub fn updateGameControls(menu: @This(), loaded: bool, paused: bool, speed: @import("desktop_config.zig").Speed) void {
     send(menu.beast_gate_item, "setEnabled:", void, .{loaded});
     send(menu.progress_gate_item, "setEnabled:", void, .{loaded});
     send(menu.gate_item, "setEnabled:", void, .{loaded});
     send(menu.achievements_item, "setEnabled:", void, .{loaded});
     send(menu.cheats_item, "setEnabled:", void, .{loaded});
-    send(menu.half_speed_item, "setEnabled:", void, .{loaded});
-    send(menu.half_speed_item, "setState:", void, .{@as(isize, @intFromBool(speed == .half))});
-    send(menu.fast_forward_item, "setEnabled:", void, .{loaded});
-    send(menu.fast_forward_item, "setState:", void, .{@as(isize, @intFromBool(speed == .double or speed == .fast))});
+    menu.updateSpeed(loaded, speed);
     send(menu.quick_item, "setEnabled:", void, .{loaded});
     send(menu.stop_item, "setEnabled:", void, .{loaded});
     send(menu.restart_item, "setEnabled:", void, .{loaded});

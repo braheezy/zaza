@@ -311,6 +311,7 @@ const App = struct {
     replay_arena: ?std.heap.ArenaAllocator = null,
     replay: ?Replay.Player = null,
     replay_paused: bool = false,
+    replay_speed: Config.Speed = .normal,
     replay_done: bool = false,
     replay_title: []const u8 = "",
 
@@ -1075,6 +1076,7 @@ const App = struct {
         app.video_thread.configure(app.core.io, app.core.allocator, settings, app.launch);
         app.applyDisplayLocked(settings);
         app.replay_title = title;
+        app.menu.updateSpeed(true, app.replay_speed);
         app.core.windows.lock();
         defer app.core.windows.unlock();
         try app.core.fmtTitle(app.window_id, "{s} · Replay", .{title});
@@ -1131,14 +1133,31 @@ const App = struct {
         if (app.replay_path != null) {
             switch (action) {
                 .quit => app.core.exit(),
-                .toggle_pause => {
+                .toggle_mute => {
+                    app.game_mutex.lockUncancelable(app.core.io);
+                    defer app.game_mutex.unlock(app.core.io);
+                    const audio = app.audio orelse return;
+                    const muted = !audio.buffer.muted.load(.monotonic);
+                    app.launch.muted = muted;
+                    audio.buffer.muted.store(muted, .monotonic);
+                    app.menu.updateMute(muted);
+                },
+                .toggle_pause, .toggle_half_speed, .toggle_fast_forward => {
                     app.game_mutex.lockUncancelable(app.core.io);
                     defer app.game_mutex.unlock(app.core.io);
                     if (app.replay_done) return;
-                    app.replay_paused = !app.replay_paused;
+                    if (action == .toggle_pause) {
+                        app.replay_paused = !app.replay_paused;
+                    } else {
+                        app.replay_speed = if (action == .toggle_fast_forward)
+                            app.replay_speed.cycleFastForward()
+                        else if (app.replay_speed == .half) .normal else .half;
+                        app.menu.updateSpeed(true, app.replay_speed);
+                    }
+                    if (app.audio) |audio| audio.buffer.discardQueued();
                     app.core.windows.lock();
                     defer app.core.windows.unlock();
-                    try app.core.fmtTitle(app.window_id, "{s} · {s}", .{ app.replay_title, @as([]const u8, if (app.replay_paused) "Paused" else "Replay") });
+                    try app.core.fmtTitle(app.window_id, "{s} · {s} · {s}", .{ app.replay_title, @as([]const u8, if (app.replay_paused) "Paused" else "Replay"), app.replay_speed.label() });
                 },
                 else => {},
             }
@@ -2129,33 +2148,41 @@ const App = struct {
         if (app.replay_path != null) {
             if (app.replay_paused or app.replay_done) return;
             const replay = if (app.replay) |*player| player else return;
-            replay.machine.setAudioCapture(if (app.liveAudio()) |audio| &audio.capture else null);
+            const speed = app.replay_speed;
+            const period: i96 = if (speed == .half) 2 * frame_period_ns else frame_period_ns;
+            app.next_frame_ns = @max(now_ns, deadline_ns + period);
+            if (app.audio) |audio| audio.buffer.setSourceRate(speed.audioRate());
             const enhanced = app.affineCapture(visible);
-            replay.machine.machine.affine_output = enhanced;
             defer replay.machine.machine.affine_output = null;
-            const advanced = replay.next() catch |err| failed: {
-                if (app.audio) |audio| {
-                    if (audio.capture.failure != null and audio.capture.failure.? == err) {
-                        audio.buffer.discardQueued();
-                        app.recovery_pending.store(true, .release);
-                        // next() consumed the step and the core finished its frame.
-                        replay.frame += 1;
-                        break :failed true;
+            var advanced = false;
+            for (0..speed.framesPerTick()) |index| {
+                const live = if (speed.audioRate() == 0) null else app.liveAudio();
+                replay.machine.setAudioCapture(if (live) |audio| &audio.capture else null);
+                replay.machine.machine.affine_output = if (index + 1 == speed.framesPerTick()) enhanced else null;
+                advanced = replay.next() catch |err| failed: {
+                    if (app.audio) |audio| {
+                        if (audio.capture.failure != null and audio.capture.failure.? == err) {
+                            audio.buffer.discardQueued();
+                            app.recovery_pending.store(true, .release);
+                            // next() consumed the step and the core finished its frame.
+                            replay.frame += 1;
+                            break :failed true;
+                        }
                     }
-                }
-                app.replay_done = true;
-                core.windows.lock();
-                defer core.windows.unlock();
-                core.fmtTitle(app.window_id, "Replay stopped · {s}", .{@errorName(err)}) catch {};
-                return;
-            };
-            if (advanced) {
-                app.pending_period_ns = frame_period_ns;
-                if (app.liveAudio()) |audio| {
-                    produced_audio = audio.pcm.written().len != 0;
-                    audio.publish();
-                }
-            } else {
+                    app.replay_done = true;
+                    core.windows.lock();
+                    defer core.windows.unlock();
+                    core.fmtTitle(app.window_id, "Replay stopped · {s}", .{@errorName(err)}) catch {};
+                    return;
+                };
+                if (!advanced) break;
+            }
+            app.pending_period_ns = period;
+            if (app.liveAudio()) |audio| {
+                produced_audio = audio.pcm.written().len != 0;
+                audio.publish();
+            }
+            if (!advanced) {
                 app.replay_done = true;
                 core.windows.lock();
                 defer core.windows.unlock();
