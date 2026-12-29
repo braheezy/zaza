@@ -2,7 +2,7 @@
 
 Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fiforoute.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU and HALT phase show progress screens during their sweeps. Retain the `ppubus` save if the flashcart exports it.
+The December 28 console sessions captured `irqdma.gba`, `prefetchmix.gba`, `wakefifo.gba`, revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba`. All seven captures are recorded in the checklist. The raw `ppubus` SRAM results would help confirm OAM contention if the flashcart exported the save.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
@@ -10,11 +10,11 @@ For reproduction, `sh test/hardware/build.sh --archive` builds the full collecti
 | --- | --- |
 | irqdma | [Hardware capture](irqdma.jpg) selected the paused CPU IRQ synchronizer model across all 120 cells. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
 | prefetchmix | [Hardware capture](prefetchmix.jpg) matches all 24 readings after the initial-halfword restart correction. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
-| ppubus | Run the revised PPUBUS2 build without input. Watch the progress screens while each configuration is sampled. Photograph DONE or ERROR. Retain the test save if available. [Predicted readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
+| ppubus | [Hardware capture](ppubus.jpg) establishes the contention phase ranges and CRCs for fourteen configurations. [Observed readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
 | wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
-| haltphase | Run without input and photograph DONE, including the DMA IF rows. Sweeps the HALT restart boundary for two transfer lengths and measures DMA completion IF visibility during a chained grant. [Predicted readings](../../agents/hardware-verification.md#halt-restart-and-dma-completion-irq-timing) |
-| fifostate | Run without input and photograph the complete DONE table. Tests preceding timer and DMA history, reset state and individual channel timing. [Predicted readings](../../agents/hardware-verification.md#fifo-request-history-controls) |
-| fiforoute | Run without input and photograph DONE. Tests FIFO DMA routing, narrow-write occupancy, and overflow/reset behavior while an output word plays. [Predicted readings](../../agents/hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) |
+| haltphase | [Hardware capture](haltphase.jpg) verifies delayed completion IF and the two-clock timer-wake release overlap. [Observed readings](../../agents/hardware-verification.md#halt-restart-and-dma-completion-irq-timing) |
+| fifostate | [Hardware capture](fifostate.jpg) isolates the preceding timer disable boundary independently of DMA history and FIFO reset. [Observed readings](../../agents/hardware-verification.md#fifo-request-history-controls) |
+| fiforoute | [Hardware capture](fiforoute.jpg) confirms fixed DMA routing, narrow-write occupancy, and overflow/reset behavior. [Observed readings](../../agents/hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |

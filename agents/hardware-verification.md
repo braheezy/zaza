@@ -326,6 +326,27 @@ The probe runs automatically in approximately 45–55 seconds on a 60 Hz console
 
 The revised build, SHA-256 `ade0dfc4709218af0597553b4c8334e91fd796365afdb9028d631d9f43c3dcdc`, displays a readable white progress screen before each calibration and configuration. An early IWRAM/EWRAM control reports an IRQ or timer error if the measuring callback fails. It dynamically selects the next eligible scanline, avoiding an entire frame of waiting after a late trial. VBlank calibration failure marks the VBlank row invalid and preserves the other results. Each completed configuration writes its raw data and progress count to SRAM incrementally. The emibios-booted ReleaseFast runner completes all fourteen rows with E0 D0 B6 P2 Z193/193 and a valid 32 KiB save headed `ZPPUBUS2`, including 14 completed rows. All 17,248 extra-wait samples remain zero in Zaza. The progress and DONE screenshots are staged at `zig-out/hw-community/prefetch-ppu/ppubus-v2-progress.png` and `ppubus-v2-final.png`. The revised ROM is available for the next console session.
 
+The [December 28 completed console run](../test/hardware/ppubus.jpg) reports E0 D0 B6 P2 Z193/193. Both calibration values and the RAM, forced-blank, and VBlank controls agree with Zaza. The remaining rows measure real CPU memory contention during display rendering.
+
+| Case | First | Last | N | Max | Mask | CRC32 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| RAM | 0 | 0 | 0 | 0 | 0 | 71BCA8C6 |
+| BLANK | 0 | 0 | 0 | 0 | 0 | 71BCA8C6 |
+| VBL | 0 | 0 | 0 | 0 | 0 | 71BCA8C6 |
+| M0-4 | 32 | 1012 | 93 | 1 | 1 | 82B15C5E |
+| M0-8 | 32 | 1020 | 155 | 1 | 1 | E00BD46B |
+| M2 | 34 | 1006 | 487 | 2 | C | 08B30969 |
+| M3-L | 35 | 1003 | 243 | 1 | 8 | DADCA2BE |
+| M3-M | 35 | 1003 | 243 | 1 | 8 | DADCA2BE |
+| M3-H | 0 | 0 | 0 | 0 | 0 | 71BCA8C6 |
+| M4 | 35 | 1003 | 243 | 1 | 8 | DADCA2BE |
+| M5 | 35 | 1003 | 243 | 1 | 8 | DADCA2BE |
+| PAL | 47 | 1003 | 240 | 1 | 8 | 1025E8F1 |
+| OBJ | 45 | 235 | 96 | 1 | 0 | 2459B90B |
+| OAM | 41 | 481 | 131 | 1 | 0 | F06A28DD |
+
+Simple periodic wait patterns reproduce the photographed summary and CRC of thirteen configurations. For M0-4, 31 consecutive 32-clock fetch groups beginning at phase 32 stall by one clock at offsets 0, 4 and 20. For M0-8, the offsets are 0, 4, 12, 20 and 28. M2 waits two clocks at phases 34 through 1002 in steps of four, one at phases 35 through 1003 in steps of four, and one at 1006. The four contended bitmap rows wait one clock every four clocks from 35 through 1003. Palette waits one every four clocks from 47 through 1003, and OBJ waits one every two clocks from 45 through 235. Unlisted phases have zero waits. These candidate arrays match the corresponding physical CRCs and all reported summary fields and are staged at `zig-out/hw-community/batch-20261229/ppubus-crc-candidates.json`. The OAM row needs its individual samples or an independently derived sprite evaluation schedule. The bitmap VRAM split at 06014000 is directly established by M3-M and M3-H. Implementing these waits requires the same phase reference in timed CPU/DMA bus accesses and the optimized instruction and memory-transfer paths.
+
 ### IE and IF register propagation
 
 The [Alyosha IRQ tests](https://github.com/alyosha-tas/gba-tests/tree/master/irq) vary the timing of a Thumb I/O access by one clock per trial around Timer 0 overflow. The original ROMs and assembly are staged in `zig-out/hw-community/irq-halt/`. The unchanged ROM hashes are IE `89c5034ec30693fdc188ddaaffcb3fae64ccacc84f82cbbdbaf484469dffaea9`, IF `97470b11be500b2b1d8be32d1e24780225f371286c43dec309d8258487bfb0a1` and IF_Timer `f58a113ff0763de4d2054eacd1d92e89aa66475054cf89909c3f3e0f9a040779`.
@@ -427,6 +448,17 @@ The [haltphase probe](../test/hardware/haltphase.zig) reuses the HALT measuremen
 
 The staged `test/hardware/zig-out/pending/haltphase.gba` has SHA-256 `89d4578ade1e1dd1719cdc89d850422fbc3dd6e573865885a8c3bdca63e36ccb`. The current ReleaseFast CLI completes with E0 and identical cartridge-entry and emibios-startup screens. Its results are BASE 26–26, additional clocks `0 0 0 0 0 1 2 3 4 5 6 7 8` for each transfer length and DMA TAIL 26 for both lengths. All three chained-grant controls give OFF `000000`, ON `111111` and GAP 2. The second experimental core completes with E0, BASE 27–27 and DMA TAIL 29. Its additional wake delays diverge from the current core near the DMA release, and its ON readings are `011111` across all three transfer lengths with GAP still 2. The probe therefore distinguishes the delayed DMA IRQ hypothesis independently of BIOS timing. Screens, the trace harness, logs and the experimental diff are staged in `zig-out/hw-community/halt-wake/`. The [screen format](../test/hardware/README.md#reading-haltphasegba) explains the readings. Stage this probe with the revised PPU test and FIFO history controls for the next console session.
 
+The [completed console run](../test/hardware/haltphase.jpg) reports E0, BASE 26–26 for both lengths and DMA TAIL 28 for both lengths. The minimum and maximum rows agree at every sampled phase. Missing phases are marked with dots in the photograph.
+
+| Last DMA timer sample | -4 | -3 | -2 | -1 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 halfwords | 0 | . | 0 | . | 0 | . | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+| 8 halfwords | 0 | 0 | . | . | 0 | 0 | 0 | 1 | 2 | 3 | . | 5 | 6 |
+
+Every sampled phase follows `max(0, last - 2)`. This establishes the two-clock difference at the release boundary for both grant lengths, with the timer-only return remaining at 26. All three DMA IF rows read OFF `000000`, ON `011111`, GAP 2. The physical IF results select the delayed DMA-completion latch, independently of the HALT restart path. The previous experimental model's absolute BASE 27 is excluded. The next correction should preserve the no-DMA control, permit wake progress during a grant and account for the remaining release overlap, then verify all sampled phases and the completion flag timing.
+
+A third isolated core experiment retains the existing one-clock HALT restart, allows it to retire during DMA, and omits the extra bus-release clock for a grant that began while halted. The final-write DMA IRQ request passes through the extra peripheral stage before IF latches. It reproduces BASE 26, DMA TAIL 28, every observed phase in both transfer lengths, and every observed DMA IF bit and gap. It also reproduces the seven HALT rows of `wakefifo.gba`, including the absolute timer samples and return times. The FIFO history rows retain their separate discrepancy. The matching screenshots and experimental diff are in `zig-out/hw-community/batch-20261229/`. Production integration must preserve an in-flight DMA IRQ stage across state restoration, account for grants outside timed bus intervals, and verify the CPU and IRQ scheduler paths before adopting the experiment.
+
 ### FIFO request history controls
 
 The new [fifostate probe](../test/hardware/fifostate.zig) reproduces the prior ADD and LDM histories and isolates twelve preceding conditions. The original IWRAM measurement routine keeps its instruction layout and both timer checkpoints. For direct Timer 0 phase measurements the probe changes only the load address and return-value instruction, then restores the original opcodes. DMA is disabled for those measurements. Separate trials measure both channels and each channel independently, and enable the timer and DMA completion IRQ flags with IME disabled to determine whether the antecedent and target transfers completed. The unmodified both-channel trial serves as a control for the IRQ-enabled measurement.
@@ -439,7 +471,7 @@ The staged build `test/hardware/zig-out/pending/fifostate.gba` has SHA-256 `75a0
 | RESET | 0 | 0 |
 | ENABLE | 0 | 0 |
 | A22-T | 22 | 0 |
-| A21 | 22 | 0 |
+| A21 | 22 | 7 |
 | A22 | 22 | 0 |
 | A23 | 22 | 0 |
 | A12 | 80 | 7 |
@@ -449,6 +481,25 @@ The staged build `test/hardware/zig-out/pending/fifostate.gba` has SHA-256 `75a0
 | WAIT | 22 | 0 |
 
 A22-T runs the preceding ADD22 with DMA disabled, ENABLE enables/disables the channels without a timer start, RESET pulses the FIFO reset alone, MASTER power-cycles sound after ADD22, and NO RST omits the target's FIFO reset. WAIT inserts 256 IWRAM clocks after the preceding ADD22. The physical timer and IRQ readings will determine whether the previous ADD22 actually overflows or transfers after the measured interval, whether the target's timer phase shifts, and whether the delay depends on each individual channel or on the prior reset. No core FIFO timing change is justified until those alternatives can be distinguished. The [screen format](../test/hardware/README.md#reading-fifostategba) describes all columns. Stage this ROM with the revised PPU test for the next console session.
+
+The [completed console run](../test/hardware/fifostate.jpg) reports E0 D0. Every preceding interval and IF mask agrees with Zaza, including A21's PF7. Every target reads -28 and +4 at the two Timer 0 checkpoints and TF7 after returning. The measured transfer delays are below.
+
+| History | Both | A | B |
+| --- | ---: | ---: | ---: |
+| CLEAN | 90 | 62 | 62 |
+| RESET | 90 | 62 | 62 |
+| ENABLE | 90 | 62 | 62 |
+| A22-T | 32 | 32 | 32 |
+| A21 | 90 | 62 | 62 |
+| A22 | 32 | 32 | 32 |
+| A23 | 90 | 62 | 62 |
+| A12 | 90 | 62 | 62 |
+| L21 | 90 | 62 | 62 |
+| MASTER | 32 | 32 | 32 |
+| NO RST | 32 | 32 | 32 |
+| WAIT | 32 | 32 | 32 |
+
+The five shortened targets are reproduced with DMA disabled for the antecedent, with master sound power-cycled, with the target FIFO reset omitted, and after 256 intervening clocks. The timer-only counter phases and eventual completion flags match. A21 completes its overflow and transfers, and A23 stops earlier without an overflow; both controls retain normal target timing. The narrowed investigation is the Timer 0 disable boundary in ADD22 and propagation of the subsequent timer-to-DMA request. Both channels complete after the target's last timing checkpoint in the shortened cases. A prior channel transfer, FIFO contents, sampled timer count, or short-lived pending request alone cannot explain the observations.
 
 ### Published Direct Sound FIFO evidence
 
@@ -475,6 +526,17 @@ The [fiforoute probe](../test/hardware/fiforoute.zig) runs timer 0 for FIFO A or
 
 Both versions produce the same routing table. The A timer triggers either DMA channel with a FIFO A destination, the B timer triggers either with FIFO B, and neither triggers a memory destination. The corrected overflow/explicit-reset controls report O5 R2, compared with O21 R2 in the previous build. A console result of O2 would indicate the overflow also discards the playing word. The staged `test/hardware/zig-out/pending/fiforoute.gba` has SHA-256 `d015bcb39abaa07dd2e67b9e97c3772bc8554b60673f46b57d8cf2e9d91a27ed`. The corrected CLI reaches identical DONE screens with cartridge entry and emibios startup. The [screen format](../test/hardware/README.md#reading-fiforoutegba) describes the readings. Include this probe with `fifostate`, `haltphase` and revised `ppubus` in the next console session.
 
+The [completed console run](../test/hardware/fiforoute.jpg) confirms all fifteen corrected write-count readings and O5 R2. The routing rows establish fixed channel selection independent of destination, including four words written to a fixed IWRAM address.
+
+| FIFO timer | DMA | FIFO A destination | FIFO B destination | IWRAM destination |
+| --- | ---: | ---: | ---: | --- |
+| A | 1 | 1 | 1 | 1F |
+| A | 2 | 0 | 0 | 0N |
+| B | 1 | 0 | 0 | 0N |
+| B | 2 | 1 | 1 | 1F |
+
+The request bits now directly select DMA1 and DMA2 in the timed arbiter, nested preemption, and deadline recomputation. The selected channel still writes to its programmed destination using the existing forced four-word fixed transfer. The twelve-case bus regression verifies selection, source advancement and IWRAM writes. Existing pending-state masks retain their representation. The corrected ReleaseFast CLI matches every displayed cell of `fiforoute.gba`. The `fifostate`, `haltphase`, `fifoedge`, and published Direct Sound timing screens remain pixel-identical to the preceding build. All 573 unit tests pass with two skipped, and the 40,800-frame SMA4 replay verifies its expected digest. The new screenshots and replay log are staged in `zig-out/hw-community/batch-20261229/`.
+
 ### IRQ enable and DMA start timing
 
 Ran two targeted community ROMs from the archived NanoBoyAdvance hardware test repository. [IRQ delay](https://github.com/nba-emu/hw-test/tree/master/irq/irq-delay) (`70d36ec5765f21a6a1690a14fe046d377f51283901a6d15958ca0b5a6147b125`) raises a timer IRQ with IME cleared, waits for the request to settle, resets the timer, then enables IME. The handler measures elapsed clocks. [DMA start delay](https://github.com/nba-emu/hw-test/tree/master/dma/start-delay) (`dfd922caac35579b1ea2ef60aa2c12b92f7025ae9f17c75fee053f2c870ed9c8`) measures a DMA0 immediate halfword read from a timer.
@@ -495,12 +557,12 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 | --- | --- |
 | IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | The December 28 capture matches all 120 cells of the paused-synchronizer model. The corrected core and 90-trial regression match hardware. |
 | DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The corrected first-halfword restart model passes all 18 prefetch ROMs and all 77 short timer readings, plus all 24 console table cells. Video-memory contention remains a separate timing investigation. |
-| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The December 28 `wakefifo.gba` capture constrains the two-clock wake differences. The staged `haltphase.gba` measures wake at the DMA release boundary and captures DMA completion IF during a chained transfer. Hold it with the other pending probes. |
-| PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | Mode 3, 4 and 5 RAM-access sweeps each report 1,231 zero stall bits in Zaza. Published display-control latch output aligns visually. The first console run yielded no DONE capture. A revised `ppubus.gba` displays progress, saves completed rows and passes its emulator-side controls. Hold it for the next session. |
-| Stereo FIFO phase 22 (REQ-019, REQ-040) | Original sweep matches 53/54 and follow-up matches 63/63. The December 28 `wakefifo.gba` capture reproduces the phase 22 difference after ADD22 across all eight clock phases. The staged `fifostate.gba` probe distinguishes preceding IRQ status, timer phase, per-channel timing, and reset behavior. Hold it with the revised PPU test. |
+| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The physical `haltphase.gba` capture confirms delayed completion IF and a two-clock timer-wake release overlap for both transfer lengths. Preserve the timer-only 26-clock control while correcting these paths. |
+| PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | The completed physical `ppubus.gba` capture establishes the contention patterns. Thirteen of fourteen candidate phase arrays reproduce the photographed CRCs. Implement and verify timed and optimized bus contention, including sprite evaluation. |
+| Stereo FIFO phase 22 (REQ-019, REQ-040) | The physical `fifostate.gba` capture isolates the antecedent timer disable boundary independently of prior DMA and FIFO/master resets. Investigate the subsequent timer-to-DMA request propagation. |
 | Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
 | SRAM mirroring (REQ-017) | The flashcart does not mirror at 32 KiB. Wider loads replicate the byte. Retail cartridge capacity and mapping remain separate. Defer until a real compatibility problem requires this check. |
-| APU accuracy (REQ-039) | The word-ring narrow writes and queued overflow behavior are corrected from published evidence. The staged `fiforoute.gba` measures completion IRQ routing and the output-stage overflow/reset boundary independently of audio capture. |
+| APU accuracy (REQ-039) | The physical `fiforoute.gba` capture confirms all narrow-write, overflow and output-stage controls and fixed DMA request routing. Zaza now selects the DMA channel independently of its destination. |
 
 Batch all remaining questions into a single flashing session. Prefer a single ROM with independently selectable tests when the instruction layout, boot conditions and timing can be preserved. Otherwise stage the necessary standalone ROMs together with hashes, the exact action for each and the expected Zaza result. Screen results should include row identifiers. Ask for captures only once the emulator-side investigation is complete.
 

@@ -413,13 +413,12 @@ fn advancePeripherals(self: *Bus, cycles: u64) void {
     self.timer_elapsed = 0;
 }
 
-fn fifoRequest(channel: DMA.Channel) u2 {
+fn fifoRequest(channel: DMA.Channel, index: usize) u2 {
+    if (index != 1 and index != 2) return 0;
     if (channel.control & DMA.enable == 0 or channel.trigger() != .special) return 0;
-    return switch (channel.next_destination & ~@as(u32, 3)) {
-        Audio.base + 0x40 => 1,
-        Audio.base + 0x44 => 2,
-        else => 0,
-    };
+    // FIFO A requests DMA1 and FIFO B requests DMA2. The DMA destination
+    // register still determines where the four words are written.
+    return @as(u2, 1) << @intCast(index - 1);
 }
 
 // Clock the sample immediately. The request must propagate before DMA can
@@ -428,8 +427,8 @@ fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
     const latency = 3;
     const ready = (self.bus_cycles + self.cpu_internal_cycles + latency) -| remaining;
     const fresh = requests & ~self.sound_dma_requests;
-    for (self.dma.channels[1..3]) |*channel| {
-        const request = fifoRequest(channel.*) & fresh;
+    for (self.dma.channels[1..3], 1..3) |*channel, index| {
+        const request = fifoRequest(channel.*, index) & fresh;
         if (request == 0) continue;
         self.sound_dma_requests |= request;
         channel.ready_at = ready;
@@ -673,8 +672,8 @@ pub fn arbitrateDma(self: *Bus) void {
         var granted: u2 = 0;
         if (self.sound_dma_requests != 0) {
             var pending: u2 = 0;
-            for (self.dma.channels[1..3]) |channel| {
-                const request = self.sound_dma_requests & fifoRequest(channel);
+            for (self.dma.channels[1..3], 1..3) |channel, index| {
+                const request = self.sound_dma_requests & fifoRequest(channel, index);
                 if (request == 0 or channel.ready_at <= now) continue;
                 pending |= request;
                 self.scheduleDma(channel.ready_at);
@@ -700,7 +699,7 @@ fn refreshDmaDeadline(self: *Bus) bool {
     for (self.dma.channels, 0..) |channel, index| {
         if (channel.control & DMA.enable == 0) continue;
         const display = self.display_dma_requests & (@as(u4, 1) << @intCast(index)) != 0;
-        const fifo = if (index == 1 or index == 2) fifoRequest(channel) else 0;
+        const fifo = fifoRequest(channel, index);
         valid_sound |= fifo;
         if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifo != 0) {
             self.scheduleDma(channel.ready_at);
@@ -811,14 +810,14 @@ fn requestedDmaChannel(self: *Bus, index: usize, forced_trigger: ?DMA.Trigger, r
     if (forced_trigger) |forced| {
         if (trigger != forced) return null;
     } else if (trigger != .immediate and self.display_dma_requests & bit == 0 and
-        (index != 1 and index != 2 or requests & fifoRequest(channel) == 0)) return null;
+        requests & fifoRequest(channel, index) == 0) return null;
     const display = self.display_dma_requests & bit != 0;
     if (trigger == .special) {
         if (index == 3) {
             if (forced_trigger != null or !display or !self.videoDmaEnabled()) return null;
         } else {
             if (index != 1 and index != 2) return null;
-            if (requests & fifoRequest(channel) == 0) return null;
+            if (requests & fifoRequest(channel, index) == 0) return null;
             // Sound DMA forces four words to a fixed destination.
             channel.latched_count = 4;
             channel.control = (channel.control & ~@as(u16, 0x60)) | 0x440;
@@ -891,7 +890,7 @@ fn preemptDma(self: *Bus, active: usize, origin: u64) bool {
     var interrupted = false;
     for (0..active) |index| {
         const channel = self.dma.channels[index];
-        const sound = if (channel.ready_at <= self.bus_cycles + self.cpu_internal_cycles) self.sound_dma_requests & fifoRequest(channel) else 0;
+        const sound = if (channel.ready_at <= self.bus_cycles + self.cpu_internal_cycles) self.sound_dma_requests & fifoRequest(channel, index) else 0;
         const pending = self.requestedDmaChannel(index, null, sound) orelse continue;
         self.sound_dma_requests &= ~sound;
         self.runDmaChannel(index, pending, origin);
@@ -3137,6 +3136,35 @@ test "FIFO DMA preserves a second timer request during a bus grant" {
     bus.arbitrateDma();
     try std.testing.expectEqual(ewram_base + 16, bus.dma.channels[2].next_source);
     try std.testing.expectEqual(0, bus.sound_dma_requests);
+}
+
+test "hardware FIFO requests select their DMA channel independently of destination" {
+    for (1..3) |request_index| {
+        for (1..3) |channel_index| {
+            for ([_]u32{ Audio.base + 0x40, Audio.base + 0x44, iwram_base + 0x20 }) |destination| {
+                var bus: Bus = .{ .rom = &.{} };
+                const values = [_]u32{ 0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444 };
+                for (values, 0..) |value, i| bus.writeData(u32, ewram_base + @as(u32, @intCast(i * 4)), value);
+                bus.writeData(u32, iwram_base + 0x20, 0xdead_beef);
+                bus.writeData(u32, iwram_base + 0x24, 0xdead_beef);
+                const base = DMA.base + @as(u32, @intCast(channel_index * 12));
+                bus.writeData(u32, base, ewram_base);
+                bus.writeData(u32, base + 4, destination);
+                bus.writeData(u32, base + 8, 0xf200_0001);
+                bus.queueSoundDma(@as(u2, 1) << @intCast(request_index - 1), 0);
+                bus.instruction_bus_origin = bus.bus_cycles;
+                bus.bus_cycles += 3;
+                bus.arbitrateDma();
+                const triggered = request_index == channel_index;
+                try std.testing.expectEqual(ewram_base + @as(u32, if (triggered) 16 else 0), bus.dma.channels[channel_index].next_source);
+                try std.testing.expectEqual(destination, bus.dma.channels[channel_index].next_destination);
+                if (destination == iwram_base + 0x20) {
+                    try std.testing.expectEqual(if (triggered) values[3] else 0xdead_beef, bus.readData(u32, destination));
+                    try std.testing.expectEqual(@as(u32, 0xdead_beef), bus.readData(u32, destination + 4));
+                }
+            }
+        }
+    }
 }
 
 test "simultaneous FIFO DMA refills share the bus entry and exit clocks" {
