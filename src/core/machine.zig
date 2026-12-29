@@ -7591,15 +7591,65 @@ test "stereo FIFO DMA timing across Thumb bus boundaries" {
             const expected: u32 = if (body.len == 16)
                 (if (phase == 0 or phase > 12) @as(u32, 22) else 80)
             else switch (phase) {
-                0, 22...26 => 32,
+                0, 23...26 => 32,
                 12...17 => 89,
                 else => 90,
             };
-            // One unresolved boundary in fifo.jpg. Allow a future correction
-            // without teaching the scheduler about the test's instruction mix.
-            if (body.len == 1 and phase == 22 and elapsed == 90) continue;
             errdefer std.debug.print("body {d} phase {d}\n", .{ body.len, phase });
             try std.testing.expectEqual(expected, elapsed);
+        }
+    }
+
+    // The history controls in fifostate.gba isolate a prior ADD22 trial
+    // even with DMA disabled. ADD21 and ADD23 are the adjacent controls.
+    const previous_code = prefix ++ [_]u16{0x3401} ** 16 ++ [_]u16{
+        0xe000, 0x46c0, 0x8882, 0x2300, 0x6003, 0x46c0, 0xe7fe, 0xe7fe,
+    };
+    const target = Bus.iwram_base + 0x100;
+    const target_code = prefix ++ [_]u16{0xcaf0} ++ suffix;
+    for (21..24) |history| {
+        for ([_]u2{ 1, 2, 3 }) |channels| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&.{});
+            const bus = &machine.bus;
+            for (previous_code, 0..) |op, i| bus.writeData(u16, Bus.iwram_base + @as(u32, @intCast(i * 2)), op);
+            for (target_code, 0..) |op, i| bus.writeData(u16, target + @as(u32, @intCast(i * 2)), op);
+            machine.cpu.cpsr = 0x3f;
+            machine.cpu.instruction_address = Bus.iwram_base;
+            machine.cpu.refillThumbPipeline(bus);
+            machine.cpu.registers[0] = Timers.base;
+            machine.cpu.registers[1] = 0x810000 - 13 - @as(u32, @intCast(history));
+            machine.cpu.registers[2] = Bus.ewram_base;
+            bus.writeData(u16, 0x04000084, 0x80);
+            bus.writeData(u16, 0x04000082, 0x9a00);
+            bus.writeData(u32, Timers.base + 4, 0x800000);
+
+            // Retire the ADD measurement, the timer stop and one idle opcode.
+            for (0..prefix.len + 16 + 5) |_| try machine.stepTimed();
+            try std.testing.expectEqual(history == 22, bus.timers.read(u16, Timers.base) == 0xffff);
+            try std.testing.expectEqual(@as(u8, 0), bus.timers.channels[0].control);
+
+            bus.writeData(u16, 0x04000082, 0x9a00);
+            for (0..2) |i| {
+                if (channels & (@as(u2, 1) << @as(u1, @intCast(i))) == 0) continue;
+                const base = Dma.base + @as(u32, @intCast(i + 1)) * 12;
+                bus.writeData(u32, base, Bus.ewram_base);
+                bus.writeData(u32, base + 4, 0x040000a0 + @as(u32, @intCast(i * 4)));
+                bus.writeData(u32, base + 8, 0xb6400004);
+            }
+            machine.cpu.instruction_address = target;
+            machine.cpu.refillThumbPipeline(bus);
+            machine.cpu.registers[1] = 0x810000 - 13 - 22;
+            machine.cpu.registers[2] = Bus.ewram_base;
+            var batched = machine;
+            const steps = prefix.len + 3;
+            for (0..steps) |_| try machine.stepTimed();
+            var left: usize = steps;
+            while (left != 0) left -= try batched.stepBatch(left);
+            const expected: u32 = if (history == 22) 32 else if (channels == 3) 90 else 62;
+            try std.testing.expectEqual(expected, machine.cpu.registers[2] -% machine.cpu.registers[1]);
+            try std.testing.expectEqual(machine.cpu.registers[1], batched.cpu.registers[1]);
+            try std.testing.expectEqual(machine.cpu.registers[2], batched.cpu.registers[2]);
         }
     }
 }

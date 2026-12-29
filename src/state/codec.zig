@@ -87,7 +87,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     // requires a nonzero flag byte. V21 also represents an unstarted stream
     // with a partly or fully buffered initial halfword and zero flags.
     const initial_prefetch = bus.cartridge_prefetch.progress != 0 and !bus.cartridge_prefetch.started;
-    const version: u8 = if (bus.sprite_timing.history) 23 else if (bus.dma_irq_pending != 0) 22 else if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.timers.hasStartupOverflow()) 24 else if (bus.sprite_timing.history) 23 else if (bus.dma_irq_pending != 0) 22 else if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -133,7 +133,11 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         try transfer(writer, &bus.cpu_data_latch);
     }
     if (version >= 22) try writer.writeByte(bus.dma_irq_pending);
-    if (version >= 23) try transfer(writer, &bus.sprite_timing);
+    if (version >= 23) {
+        // A v24 state can have a pending timer pulse without sprite history.
+        var evaluation = if (bus.sprite_timing.history) bus.sprite_timing else @as(@TypeOf(bus.sprite_timing), .{});
+        try transfer(writer, &evaluation);
+    }
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -157,7 +161,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 23) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 24) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -307,8 +311,14 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     }
     if (version >= 23) {
         try transfer(&reader, &bus.sprite_timing);
-        if (!bus.sprite_timing.valid()) return error.InvalidState;
+        if (bus.sprite_timing.history) {
+            if (!bus.sprite_timing.valid()) return error.InvalidState;
+        } else if (version == 23 or !std.meta.eql(bus.sprite_timing, @as(@TypeOf(bus.sprite_timing), .{}))) {
+            return error.InvalidState;
+        }
     }
+    if (bus.timers.hasStartupOverflow() != (version == 24)) return error.InvalidState;
+    if (version == 24 and (bus.timers.pending_cycles != 0 or bus.timers.cyclesUntilOverflow() != 1)) return error.InvalidState;
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
@@ -1246,4 +1256,32 @@ test "sprite attribute evaluation persists across portable states" {
     _ = bus.readData(u16, Bus.vram_base + 0x10000);
     try std.testing.expectEqual(@as(u64, 2), bus.bus_cycles - bus.instruction_bus_origin.?);
     bus.instruction_bus_origin = null;
+}
+
+test "timer restart overflow survives portable states before it reaches IF" {
+    const allocator = std.testing.allocator;
+    var machine: Emulator = undefined;
+    try machine.init(&.{ 0, 0, 0, 0, 0, 0, 0, 0 }, .{});
+    const bus = &machine.machine.bus;
+    const codec = StateCodec.init(&machine);
+    const old = try codec.saveAlloc(allocator);
+    defer allocator.free(old);
+
+    bus.timers.write(u32, 0x0400_0100, 0x0080_fffe);
+    bus.advanceWithinDisplayInterval(2);
+    bus.timers.write(u8, 0x0400_0102, 0);
+    try std.testing.expectEqual(@as(u16, 0xffff), bus.timers.read(u16, 0x0400_0100));
+    bus.timers.write(u32, 0x0400_0100, 0x00c0_ffdc);
+    const pending = try codec.saveAlloc(allocator);
+    defer allocator.free(pending);
+    try std.testing.expectEqual(24, pending[magic.len]);
+    try codec.load(allocator, old);
+    try std.testing.expect(!bus.timers.hasStartupOverflow());
+    try codec.load(allocator, pending);
+    try std.testing.expect(bus.timers.hasStartupOverflow());
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u14, 8), bus.peripheral_irq_pending);
+    try std.testing.expectEqual(@as(u16, 0xffdc), bus.timers.read(u16, 0x0400_0100));
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u16, 8), bus.irq_flags & 8);
 }

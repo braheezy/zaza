@@ -16,7 +16,17 @@ pub const Timer = struct {
     reload: u16 = 0,
     counter: u16 = 0,
     control: u8 = 0,
-    startup: u1 = 0,
+    startup: Startup = .none,
+};
+
+const Startup = enum(u8) {
+    none = 0,
+    load = 1,
+    overflow = 2,
+
+    fn clocks(self: Startup) u1 {
+        return @intFromBool(self != .none);
+    }
 };
 
 pub fn contains(address: u32) bool {
@@ -58,8 +68,14 @@ pub fn write(self: *Timers, comptime T: type, address: u32, value: T) void {
                 const was_enabled = timer.control & 0x80 != 0;
                 timer.control = byte & @as(u8, if (offset / 4 == 0) 0xC3 else 0xC7);
                 if (!was_enabled and timer.control & 0x80 != 0) {
+                    // A stopped counter at FFFF can overflow on its startup
+                    // clock, before the normal loaded counter begins counting.
+                    const period = prescalers[timer.control & 3];
+                    const startup_edge = (@as(u16, self.divider) + 1) % period == 0;
+                    timer.startup = if (timer.counter == 0xffff and timer.control & 4 == 0 and startup_edge) .overflow else .load;
                     timer.counter = timer.reload;
-                    timer.startup = 1;
+                } else if (timer.control & 0x84 != 0x80 and timer.startup == .overflow) {
+                    timer.startup = .load;
                 }
             },
             3 => {},
@@ -67,6 +83,13 @@ pub fn write(self: *Timers, comptime T: type, address: u32, value: T) void {
         }
     }
     self.until_overflow = self.nextOverflow();
+}
+
+pub fn hasStartupOverflow(self: *const Timers) bool {
+    for (self.channels) |timer| {
+        if (timer.startup == .overflow) return true;
+    }
+    return false;
 }
 
 pub fn cyclesUntilOverflow(self: *const Timers) u64 {
@@ -83,6 +106,8 @@ pub fn cyclesUntilIrqOrFifoRefill(self: *const Timers, quiet_clocks: [2]u8) u64 
             first = no_deadline;
             continue;
         }
+        // A startup pulse can change the IRQ, FIFO and cascade deadlines.
+        if (timer.startup == .overflow) return 1;
         const reload_ticks = @as(u64, 0x10000) - timer.reload;
         if (timer.control & 4 != 0) {
             // Pending cycles cannot cross an upstream overflow. Count from its next tick.
@@ -136,8 +161,9 @@ pub fn sampleBeforeOverflow(self: *const Timers, index: u2, ahead: u64) struct {
 
 inline fn cyclesToTicks(self: *const Timers, timer: Timer, ticks: u64) u64 {
     const period = prescalers[timer.control & 3];
-    const phase = (@as(u16, self.divider) + timer.startup) % period;
-    return timer.startup + ticks * period - phase;
+    const startup = timer.startup.clocks();
+    const phase = (@as(u16, self.divider) + startup) % period;
+    return startup + ticks * period - phase;
 }
 
 // Cascade timers only tick when a clock-driven timer overflows.
@@ -145,6 +171,7 @@ pub fn nextOverflow(self: *const Timers) u64 {
     var earliest: u64 = std.math.maxInt(u64);
     for (self.channels) |timer| {
         if (timer.control & 0x80 == 0 or timer.control & 4 != 0) continue;
+        if (timer.startup == .overflow) return 1;
         earliest = @min(earliest, self.cyclesToOverflow(timer));
     }
     return earliest;
@@ -196,25 +223,31 @@ fn advanceCounters(self: *Timers, cycles: u64) u14 {
             continue;
         }
         var ticks = previous_overflows;
+        previous_overflows = 0;
         if (timer.control & 4 == 0) {
             const period = prescalers[timer.control & 3];
-            const phase = (@as(u16, start) + timer.startup) % period;
-            const counting = cycles -| timer.startup;
-            if (cycles != 0) timer.startup = 0;
+            const startup = timer.startup.clocks();
+            const phase = (@as(u16, start) + startup) % period;
+            const counting = cycles -| startup;
+            if (cycles != 0) {
+                if (timer.startup == .overflow and phase == 0) previous_overflows = 1;
+                timer.startup = .none;
+            }
             ticks = counting / period;
             const remainder = counting % period + phase;
             ticks += remainder / period;
         }
         const until_overflow = @as(u64, 0x10000) - timer.counter;
-        previous_overflows = 0;
         if (ticks < until_overflow) {
             timer.counter += @intCast(ticks);
         } else {
             const period = @as(u64, 0x10000) - timer.reload;
             const remaining = ticks - until_overflow;
-            self.overflowed |= @as(u4, 1) << @intCast(index);
-            previous_overflows = 1 + remaining / period;
+            previous_overflows += 1 + remaining / period;
             timer.counter = timer.reload + @as(u16, @intCast(remaining % period));
+        }
+        if (previous_overflows != 0) {
+            self.overflowed |= @as(u4, 1) << @intCast(index);
             if (timer.control & 0x40 != 0) interrupts |= @as(u14, 1) << @intCast(3 + index);
         }
     }
@@ -303,4 +336,34 @@ test "timer control byte masks and restart load the latest reload value" {
     timers.write(u8, base + 2, 0);
     timers.write(u8, base + 2, 0x80);
     try std.testing.expectEqual(@as(u16, 0x5678), timers.read(u16, base));
+}
+
+test "restarting a timer at FFFF delivers a startup overflow without advancing the reload" {
+    var timers: Timers = .{};
+    timers.write(u32, base, 0x0080_fffd);
+    _ = timers.advance(3);
+    timers.write(u8, base + 2, 0);
+    try std.testing.expectEqual(@as(u16, 0xffff), timers.read(u16, base));
+    _ = timers.advance(256);
+    timers.write(u32, base + 4, 0x00c4_ffff);
+    timers.write(u32, base, 0x00c0_ffdc);
+    try std.testing.expectEqual(@as(u64, 1), timers.cyclesUntilOverflow());
+    try std.testing.expectEqual(@as(u14, 0x18), timers.advance(1));
+    try std.testing.expectEqual(@as(u4, 3), timers.overflowed);
+    try std.testing.expectEqual(@as(u16, 0xffdc), timers.read(u16, base));
+    try std.testing.expectEqual(@as(u64, 36), timers.cyclesUntilOverflow());
+    try std.testing.expectEqual(@as(u14, 0), timers.advance(35));
+    try std.testing.expectEqual(@as(u14, 0x18), timers.advance(1));
+}
+
+test "timer restart overflow respects the selected divider edge" {
+    for ([_]u16{ 62, 63 }) |divider| {
+        var timers: Timers = .{ .divider = @intCast(divider) };
+        timers.channels[0].counter = 0xffff;
+        timers.write(u32, base, 0x00c1_ffdc);
+        try std.testing.expectEqual(divider == 63, timers.hasStartupOverflow());
+        const irq: u14 = if (divider == 63) 8 else 0;
+        try std.testing.expectEqual(irq, timers.advance(1));
+        try std.testing.expectEqual(@as(u16, 0xffdc), timers.read(u16, base));
+    }
 }
