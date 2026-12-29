@@ -184,7 +184,8 @@ pub fn stepTimed(self: *Machine) !void {
         const display_cycles = self.next_display_edge - self.elapsed_cycles;
         // Timer and display events can wake the CPU. Line boundaries also
         // let runToVBlank stop exactly at its target while the CPU sleeps.
-        const timer_cycles = if (self.bus.peripheral_irq_pending != 0 or self.bus.irqControlPending()) 1 else self.bus.timers.cyclesUntilOverflow();
+        const timer_cycles = if (self.bus.dma_irq_pending != 0 or self.bus.peripheral_irq_pending != 0 or
+            self.bus.irqControlPending()) 1 else self.bus.timers.cyclesUntilOverflow();
         self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion(),
             self.bus.cyclesUntilDisplayIrq(self.bus.display_phase)));
         return;
@@ -353,7 +354,7 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
     if (bus.irqControlPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or bus.observesCpuDataBus() or
-        bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0)
+        bus.pending_timer_write != null or bus.irqPropagationPending())
     {
         if (bus.power_mode == .halt) {
             if (limit >= 2 and self.wakeBiosIntoIrq()) return 2;
@@ -437,7 +438,7 @@ fn wakeBiosIntoIrq(self: *Machine) bool {
     if (cpu.instruction_address > Bus.bios_size_bytes - 12 or !cpu.inArmState() or cpu.irqMasked() or
         bus.bios == null or !bus.irqLine() or bus.vblank_irq_delay != 0 or bus.irqControlPending() or
         self.dma_cycles_pending != 0 or bus.immediate_dma_at != null or bus.dma_active or
-        bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0 or
+        bus.pending_timer_write != null or bus.irqPropagationPending() or
         bus.rtc != null or bus.sound_dma_requests != 0) return false;
     const cycles = 4;
     if (cycles >= @min(self.next_display_edge - self.elapsed_cycles, self.peripheralInterval())) return false;
@@ -810,10 +811,8 @@ fn advanceWideTimerPoll(self: *Machine, timer: u2, limit: usize, regs: WideTimer
     const std = @import("std");
     const cpu = &self.cpu;
     const bus = &self.bus;
-    const pending_irq = bus.peripheral_irq_pending | bus.peripheral_irq_new |
-        bus.peripheral_irq_sync;
     if (bus.sound_dma_requests != 0 or bus.pending_timer_write != null or
-        bus.vblank_irq_delay != 0 or pending_irq != 0) return 0;
+        bus.vblank_irq_delay != 0 or bus.irqPropagationPending()) return 0;
     const steps = WideTimerRegisters.steps;
     const first: u64 = timing.gamePakAccessCycles(u16, .nonsequential, bus.waitcnt, 0);
     const sequential: u64 = timing.gamePakAccessCycles(u16, .sequential, bus.waitcnt, 0);
@@ -921,7 +920,7 @@ noinline fn advanceQuietHalt(self: *Machine, frame_end: u64) bool {
     const hblank_requests = bus.dispstat & (1 << 4) != 0;
     if (bus.hasEnabledInterrupt() or bus.vblank_irq_delay != 0 or bus.irqControlPending() or self.dma_cycles_pending != 0 or
         bus.immediate_dma_at != null or bus.dma_active or
-        bus.pending_timer_write != null or bus.peripheral_irq_pending | bus.peripheral_irq_new | bus.peripheral_irq_sync != 0) return false;
+        bus.pending_timer_write != null or bus.irqPropagationPending()) return false;
     if (hblank_requests) {
         // A masked, latched HBlank request cannot wake HALT. VBlank DMA could
         // clear or read IF at the endpoint, so keep the ordinary event order there.
@@ -6898,6 +6897,65 @@ test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
         try std.testing.expectEqualDeep(reference.cpu, batched.cpu);
         try std.testing.expectEqualDeep(reference.bus, batched.bus);
         try std.testing.expectEqualDeep(reference.rendered_frame, batched.rendered_frame);
+    }
+}
+
+test "hardware HALT restart overlaps DMA for each final timer sample phase" {
+    const std = @import("std");
+    for ([_]u16{ 8, 32 }) |count| {
+        var sampled: u13 = 0;
+        for (0..25) |offset| {
+            var machine: Machine = undefined;
+            machine.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 });
+            const bus = &machine.bus;
+            bus.writeData(u32, 0x0400_00b0, Timers.base);
+            bus.writeData(u32, 0x0400_00b4, Bus.iwram_base);
+            bus.writeData(u32, 0x0400_00b8, 0x8100_0000 | @as(u32, count));
+            bus.irq_enable = 8;
+            bus.power_mode = .halt;
+            const ticks = 2 * @as(u32, count) - 10 + @as(u32, @intCast(offset));
+            bus.timers.write(u32, Timers.base, 0x00c0_0000 | (0x10000 - ticks));
+            bus.timers.write(u16, Timers.base, 0);
+            const overflow = machine.elapsed_cycles + bus.timers.cyclesUntilOverflow();
+            const pc = machine.cpu.instruction_address;
+            for (0..20) |_| {
+                try machine.stepTimed();
+                if (bus.power_mode == .running) break;
+            } else return error.HaltDidNotWake;
+            const last: i16 = @bitCast(std.mem.readInt(u16, bus.iwram[(count - 1) * 2 ..][0..2], .little));
+            const resumed = @as(i64, @intCast(machine.elapsed_cycles)) - @as(i64, @intCast(overflow));
+            // Console END minus BASE follows max(0, LAST - 2). The BIOS
+            // return cost cancels, leaving the first resumed fetch boundary.
+            try std.testing.expectEqual(@max(@as(i64, 3), @as(i64, last) + 1), resumed);
+            try std.testing.expectEqual(pc, machine.cpu.instruction_address);
+            if (last >= -4 and last <= 8) sampled |= @as(u13, 1) << @intCast(last + 4);
+        }
+        try std.testing.expectEqual(std.math.maxInt(u13), sampled);
+    }
+}
+
+test "hardware DMA completion wakes HALT two clocks later than the timer control" {
+    const std = @import("std");
+    for ([_]u16{ 8, 32 }) |count| {
+        var machine: Machine = undefined;
+        machine.initCartridge(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 });
+        const bus = &machine.bus;
+        bus.writeData(u32, 0x0400_00b0, Timers.base);
+        bus.writeData(u32, 0x0400_00b4, Bus.iwram_base);
+        bus.writeData(u32, 0x0400_00b8, 0xc100_0000 | @as(u32, count));
+        bus.irq_enable = 1 << 8;
+        bus.power_mode = .halt;
+        bus.timers.write(u32, Timers.base, 0x0080_0000);
+        const pc = machine.cpu.instruction_address;
+        for (0..20) |_| {
+            try machine.stepTimed();
+            if (bus.power_mode == .running) break;
+        } else return error.HaltDidNotWake;
+        const last = std.mem.readInt(u16, bus.iwram[(count - 1) * 2 ..][0..2], .little);
+        const now = bus.timers.read(u16, Timers.base);
+        try std.testing.expectEqual(@as(u16, 5), now -% last);
+        try std.testing.expectEqual(pc, machine.cpu.instruction_address);
+        try std.testing.expectEqual(@as(u16, 1 << 8), bus.irq_flags);
     }
 }
 

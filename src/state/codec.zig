@@ -87,7 +87,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     // requires a nonzero flag byte. V21 also represents an unstarted stream
     // with a partly or fully buffered initial halfword and zero flags.
     const initial_prefetch = bus.cartridge_prefetch.progress != 0 and !bus.cartridge_prefetch.started;
-    const version: u8 = if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.dma_irq_pending != 0) 22 else if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -132,6 +132,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         try transfer(writer, &bus.iwram_bus_word);
         try transfer(writer, &bus.cpu_data_latch);
     }
+    if (version >= 22) try writer.writeByte(bus.dma_irq_pending);
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -155,7 +156,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 21) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 22) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -298,6 +299,11 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
         try transfer(&reader, &bus.iwram_bus_word);
         try transfer(&reader, &bus.cpu_data_latch);
     }
+    if (version >= 22) {
+        const pending = try reader.takeByte();
+        if (pending == 0 or pending > 15) return error.InvalidState;
+        bus.dma_irq_pending = @intCast(pending);
+    }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
@@ -332,6 +338,11 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
             try transfer(writer, &@field(bus, name));
         }
     }
+    // Preserve the previous digest when neither player has a DMA completion
+    // in flight. The packed mask distinguishes the two players otherwise.
+    const dma_irqs = @as(u8, cable.players[0].machine.bus.dma_irq_pending) |
+        @as(u8, cable.players[1].machine.bus.dma_irq_pending) << 4;
+    if (dma_irqs != 0) try writer.writeByte(dma_irqs);
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
     return digest;
@@ -388,6 +399,9 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "irq_release_mask")) {
                 // Version 19 appends the remaining CPU IRQ line pulse.
                 if (reading) value.irq_release_mask = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_irq_pending")) {
+                // Version 22 appends the DMA completion request stage.
+                if (reading) value.dma_irq_pending = 0;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "iwram_bus_word")) {
                 if (reading) value.iwram_bus_word = 0; // Version 21 appends the bus latches.
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "cpu_data_latch")) {
@@ -406,6 +420,9 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_cpu_idle_until")) {
                 // The DMA grant and its overlapped internal clocks retire together.
                 if (reading) value.dma_cpu_idle_until = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_halt_overlap")) {
+                // A grant is atomic at a checkpoint; its entry mode is transient.
+                if (reading) value.dma_halt_overlap = false;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_display_sync")) {
                 if (reading) value.dma_display_sync = null;
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "display_dma_elapsed")) {
@@ -671,6 +688,61 @@ test "pending display DMA survives portable states and clears on older loads" {
     bus.arbitrateDma();
     try std.testing.expectEqual(@as(u32, 0x1234_5678), bus.readData(u32, Bus.ewram_base));
     try std.testing.expectEqual(@as(u4, 0), bus.display_dma_requests);
+}
+
+test "DMA completion IRQ survives a checkpoint after an overlapped HALT wake" {
+    const allocator = std.testing.allocator;
+    var emulator: Emulator = undefined;
+    try emulator.init(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 }, .{});
+    const machine = &emulator.machine;
+    const bus = &machine.bus;
+    const codec = StateCodec.init(&emulator);
+    const old = try codec.saveAlloc(allocator);
+    defer allocator.free(old);
+    try std.testing.expect(old[magic.len] < 22);
+
+    bus.writeData(u32, 0x0400_00b0, Bus.iwram_base);
+    bus.writeData(u32, 0x0400_00b4, Bus.iwram_base + 0x40);
+    bus.writeData(u32, 0x0400_00b8, 0xc000_0008);
+    bus.irq_enable = (1 << 8) | 8;
+    bus.power_mode = .halt;
+    bus.timers.write(u32, 0x0400_0100, 0x00c0_fffc);
+    bus.timers.write(u16, 0x0400_0100, 0);
+    for (0..4) |_| {
+        try machine.stepTimed();
+        if (bus.dma_irq_pending != 0) break;
+    } else return error.DmaCompletionNotPending;
+    try std.testing.expectEqual(.running, bus.power_mode);
+    try std.testing.expectEqual(@as(u16, 8), bus.irq_flags);
+    try std.testing.expectEqual(@as(u4, 1), bus.dma_irq_pending);
+    try std.testing.expectEqual(@as(u14, 0), bus.peripheral_irq_pending);
+    const pending = try codec.saveAlloc(allocator);
+    defer allocator.free(pending);
+    try std.testing.expectEqual(22, pending[magic.len]);
+    try codec.load(allocator, old);
+    try std.testing.expectEqual(@as(u4, 0), bus.dma_irq_pending);
+    try codec.load(allocator, pending);
+    const roundtrip = try codec.saveAlloc(allocator);
+    defer allocator.free(roundtrip);
+    try std.testing.expectEqualSlices(u8, pending, roundtrip);
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u14, 1 << 8), bus.peripheral_irq_pending);
+    try std.testing.expectEqual(@as(u16, 8), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u16, (1 << 8) | 8), bus.irq_flags);
+
+    // Restore the same checkpoint and retire the queued instruction via the
+    // normal scheduler. Both runs must produce the same state bytes.
+    try codec.load(allocator, pending);
+    try machine.stepTimed();
+    const retired = try codec.saveAlloc(allocator);
+    defer allocator.free(retired);
+    try codec.load(allocator, pending);
+    try machine.stepTimed();
+    const repeated = try codec.saveAlloc(allocator);
+    defer allocator.free(repeated);
+    try std.testing.expectEqualSlices(u8, retired, repeated);
+    try std.testing.expectEqual(@as(u16, (1 << 8) | 8), bus.irq_flags);
 }
 
 test "IWRAM and DMA-observable CPU bus latches survive portable states" {

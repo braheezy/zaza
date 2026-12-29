@@ -115,6 +115,8 @@ cpu_internal_cycles: u64 = 0,
 // Earliest CPU boundary for any pending DMA request.
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
+// Only a CPU already halted when the grant begins can overlap its restart.
+dma_halt_overlap: bool = false,
 // Internal CPU clocks that can still retire during the current DMA grant.
 dma_cpu_idle_until: u64 = 0,
 dma_sequential: bool = false,
@@ -128,6 +130,8 @@ instruction_bus_origin: ?u64 = null,
 timer_elapsed: u64 = 0,
 // An overflow reaches IF on the following clock and the CPU two clocks later.
 peripheral_irq_pending: u14 = 0,
+// DMA completion has an additional device clock before the normal IF latch.
+dma_irq_pending: u4 = 0,
 peripheral_irq_new: u14 = 0,
 peripheral_irq_sync: u14 = 0,
 pending_timer_write: ?struct { address: u32, value: u32, size: u8 } = null,
@@ -315,6 +319,10 @@ pub fn cyclesUntilVcountMatchChange(self: *const Bus) u64 {
 fn advanceTimers(self: *Bus, cycles: u64) void {
     if (cycles == 0) return;
     const phase = self.display_phase + self.timer_elapsed;
+    if (self.dma_halt_overlap and self.power_mode == .halt) {
+        self.advanceHaltedDma(cycles, phase);
+        return;
+    }
     const active = if (self.dma_active and self.power_mode != .halt and self.instruction_bus_origin != null)
         @min(cycles, self.dma_cpu_idle_until -| (self.instruction_bus_origin.? + self.timer_elapsed))
     else
@@ -323,11 +331,32 @@ fn advanceTimers(self: *Bus, cycles: u64) void {
     self.advanceTimerInterval(cycles - active, phase + active, false);
 }
 
+fn advanceHaltedDma(self: *Bus, cycles: u64, phase: u64) void {
+    var remaining = cycles;
+    while (remaining != 0) {
+        const at = phase + cycles - remaining;
+        // The halted CPU's wake synchronizer and restart clock still run
+        // while DMA owns the bus. After restart, fetch waits for DMA and
+        // the normal CPU IRQ propagation pauses with it.
+        if (self.haltWakeLine()) {
+            self.advanceTimerInterval(1, at, true);
+            self.power_mode = .running;
+            self.advanceTimerInterval(remaining - 1, at + 1, false);
+            return;
+        }
+        const batch = if (self.hasEnabledInterrupt() or self.irqPropagationPending() or
+            self.pending_timer_write != null or self.irqControlPending()) 1 else @min(remaining,
+            self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), self.cyclesUntilDisplayIrq(at));
+        self.advanceTimerInterval(batch, at, true);
+        remaining -= batch;
+    }
+}
+
 fn advanceTimerInterval(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void {
     if (cycles == 0) return;
     // Most instructions end before any peripheral event needs dispatch.
     if (cycles < self.cyclesUntilDisplayIrq(phase) and self.pending_timer_write == null and
-        self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync == 0 and
+        !self.irqPropagationPending() and
         self.serial.remaining == 0 and cycles < self.timers.cyclesUntilOverflow() and
         (self.audio.capture == null or cycles < @as(u64, Audio.sample_period) - self.audio.sample_phase))
     {
@@ -362,7 +391,8 @@ fn advanceTimerEvents(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void
 fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) void {
     var remaining = cycles;
     while (remaining != 0) {
-        const propagating = self.peripheral_irq_pending != 0 or (cpu_clock and self.peripheral_irq_new | self.peripheral_irq_sync != 0);
+        const propagating = self.dma_irq_pending != 0 or self.peripheral_irq_pending != 0 or
+            (cpu_clock and self.peripheral_irq_new | self.peripheral_irq_sync != 0);
         const next_display_irq = self.cyclesUntilDisplayIrq(phase + cycles - remaining);
         var batch: u64 = if (propagating) 1 else @min(remaining, self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), next_display_irq);
         if (self.audio.capture != null) batch = @min(batch, @as(u64, Audio.sample_period) - self.audio.sample_phase);
@@ -374,7 +404,9 @@ fn advanceTimersAndSerial(self: *Bus, cycles: u64, phase: u64, cpu_clock: bool) 
             self.peripheral_irq_new |= fresh;
         }
         self.requestInterrupt(self.peripheral_irq_pending);
-        self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch);
+        self.peripheral_irq_pending = self.timers.advance(batch) | self.serial.advance(batch) |
+            (@as(u14, self.dma_irq_pending) << 8);
+        self.dma_irq_pending = 0;
         self.vblank_irq_delay = @intCast(self.vblank_irq_delay -| batch);
         if (cpu_clock) self.advanceIrqControl(batch);
         if (batch == next_display_irq) {
@@ -434,9 +466,17 @@ fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
         channel.ready_at = ready;
         self.scheduleDma(ready);
     }
-    // Long device-only intervals can span several refills.
-    if (remaining >= latency and self.instruction_bus_origin == null and !self.dma_active)
-        self.arbitrateDma();
+    // Long device-only intervals can span several refills. Preserve that
+    // shortcut for ordinary audio, but leave HALT and completion IRQ grants
+    // to the timed arbiter, including other pending DMA channels which could
+    // share or preempt this sound grant.
+    if (remaining < latency or self.instruction_bus_origin != null or self.dma_active or self.power_mode != .running) return;
+    for (self.dma.channels, 0..) |channel, index| {
+        if (channel.control & (DMA.enable | (1 << 14)) != (DMA.enable | (1 << 14))) continue;
+        const display = self.display_dma_requests & (@as(u4, 1) << @intCast(index)) != 0;
+        if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifoRequest(channel, index) != 0) return;
+    }
+    self.arbitrateDma();
 }
 
 // A multi-word CPU transfer exposes a new arbitration point after each
@@ -619,6 +659,10 @@ pub fn haltWakeLine(self: *const Bus) bool {
 
 pub fn irqControlPending(self: *const Bus) bool {
     return self.irq_assert_delay != 0 or self.irq_release_mask != 0;
+}
+
+pub fn irqPropagationPending(self: *const Bus) bool {
+    return self.dma_irq_pending != 0 or self.peripheral_irq_pending | self.peripheral_irq_new | self.peripheral_irq_sync != 0;
 }
 
 inline fn advanceIrqControl(self: *Bus, cycles: u64) void {
@@ -841,8 +885,13 @@ fn syncDmaClock(self: *Bus) void {
 
 fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
     self.syncDmaClock();
+    const began_halted = self.power_mode == .halt and self.instruction_bus_origin != null;
     self.dma_active = true;
-    defer self.dma_active = false;
+    self.dma_halt_overlap = began_halted;
+    defer {
+        self.dma_halt_overlap = false;
+        self.dma_active = false;
+    }
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
     var owns_bus = false;
     for (0..self.dma.channels.len) |index| {
@@ -856,8 +905,14 @@ fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
         self.runDmaChannel(index, channel, origin);
     }
     if (owns_bus) {
-        self.bus_cycles += 1;
-        self.cartridge_prefetch.advance(1);
+        // Materialize the last write before deciding whether restart has
+        // completed. If the CPU is now awake, it can fetch immediately.
+        // Otherwise DMA still retires its normal release clock.
+        if (began_halted) self.syncDmaClock();
+        if (!began_halted or self.power_mode != .running) {
+            self.bus_cycles += 1;
+            self.cartridge_prefetch.advance(1);
+        }
         self.syncDmaGrant();
         self.syncDmaClock();
     }
@@ -875,7 +930,13 @@ fn runDmaChannel(self: *Bus, index: usize, channel: DMA.Channel, origin: u64) vo
         self.transferDma(u32, index, channel, true, origin);
     }
     if (channel.control & (1 << 14) != 0) {
-        self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
+        if (self.instruction_bus_origin != null) {
+            self.syncDmaClock();
+            self.dma_irq_pending |= @as(u4, 1) << @intCast(index);
+        } else {
+            // The standalone, untimed bus transfer API has no device clock.
+            self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
+        }
     }
     _ = self.preemptDma(index, origin);
 }
@@ -3165,6 +3226,62 @@ test "hardware FIFO requests select their DMA channel independently of destinati
             }
         }
     }
+}
+
+test "hardware DMA completion IF becomes visible on the second chained DMA sample" {
+    for ([_]u16{ 1, 8, 32 }) |count| {
+        for ([_]bool{ false, true }) |irq| {
+            var bus: Bus = .{ .rom = &.{} };
+            bus.writeData(u32, DMA.base, iwram_base);
+            bus.writeData(u32, DMA.base + 4, ewram_base);
+            bus.writeData(u32, DMA.base + 8, (if (irq) @as(u32, 0xe100_0000) else 0xa100_0000) | count);
+            bus.writeData(u32, DMA.base + 12, if_address);
+            bus.writeData(u32, DMA.base + 16, iwram_base + 0x100);
+            bus.writeData(u32, DMA.base + 20, 0xa100_0006);
+            bus.advanceDevices(0, timing.hblank_start);
+            const ready = bus.immediate_dma_at.?;
+            const wait = ready -| (bus.bus_cycles + bus.cpu_internal_cycles);
+            bus.cpu_internal_cycles += wait;
+            bus.advanceWithinDisplayInterval(wait);
+            const before = bus.bus_cycles;
+            bus.instruction_bus_origin = before;
+            bus.arbitrateDma();
+            bus.instruction_bus_origin = null;
+            bus.advanceWithinDisplayInterval(bus.bus_cycles - before);
+            for (0..6) |i| {
+                const sample = std.mem.readInt(u16, bus.iwram[0x100 + i * 2 ..][0..2], .little);
+                try std.testing.expectEqual(@as(u16, if (irq and i != 0) 1 << 8 else 0), sample);
+            }
+            try std.testing.expectEqual(@as(u16, if (irq) 1 << 8 else 0), bus.irq_flags);
+        }
+    }
+}
+
+test "completion IRQ sound DMA scheduled by a device interval uses timed arbitration" {
+    var bus: Bus = .{ .rom = &.{} };
+    bus.audio.master_enabled = true;
+    bus.audio.direct_control = 0x0100;
+    bus.writeData(u32, DMA.base + 12, ewram_base);
+    bus.writeData(u32, DMA.base + 16, Audio.base + 0x40);
+    bus.writeData(u32, DMA.base + 20, 0xf200_0004);
+    bus.timers.write(u32, Timers.base, 0x0080_fff8);
+    bus.timers.write(u16, Timers.base, 0);
+    bus.advanceWithinDisplayInterval(32);
+    try std.testing.expectEqual(@as(u2, 1), bus.sound_dma_requests);
+    try std.testing.expectEqual(ewram_base, bus.dma.channels[1].next_source);
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+
+    const before = bus.bus_cycles;
+    bus.instruction_bus_origin = before;
+    bus.arbitrateDma();
+    bus.instruction_bus_origin = null;
+    bus.advanceWithinDisplayInterval(bus.bus_cycles - before);
+    try std.testing.expectEqual(ewram_base + 16, bus.dma.channels[1].next_source);
+    try std.testing.expectEqual(@as(u4, 0), bus.dma_irq_pending);
+    try std.testing.expectEqual(@as(u14, 1 << 9), bus.peripheral_irq_pending);
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags);
+    bus.advanceWithinDisplayInterval(1);
+    try std.testing.expectEqual(@as(u16, 1 << 9), bus.irq_flags);
 }
 
 test "simultaneous FIFO DMA refills share the bus entry and exit clocks" {
