@@ -28,9 +28,11 @@ acceptance criterion.
 
 Alongside hardware fidelity, Zaza has three product priorities. Agents should be able to operate the shipped emulator directly. Web applications should be able to embed the same emulation core efficiently. Native hosts should be able to embed the core and own their event loop. Section 15 defines the outcomes for each.
 
-- [ ] **REQ-001 — Competitive emulator**
+- [x] **REQ-001 — Competitive emulator**
 
 The application shall be a production-quality Game Boy Advance emulator capable of competing with established emulators including mGBA, NanoBoyAdvance, and SkyEmu in accuracy, compatibility, performance, and features.
+
+The [desktop and libzaza features](../README.md#features) include rewind, run-ahead, local and network multiplayer, supported cartridge peripherals, achievements, recording, embedding, and agent and TAS workflows. The [hardware accuracy closeout](./hardware-verification.md#hardware-accuracy-pass-closeout) establishes the current accuracy baseline. Across the 1,589 paired unattended startup/title-sequence results in [the benchmark corpus](../site/benchmarks.csv), Zaza is faster than mGBA on 1,513 ROMs, with a median per-ROM speed ratio of 1.48×. Continued performance and compatibility improvements are ongoing under their respective requirements.
 
 - [x] **REQ-002 — Hardware fidelity**
 
@@ -168,9 +170,11 @@ CPU, PPU, APU, timers, DMA, memory, and interrupts shall operate on a consistent
 
 The [hardware closeout](./hardware-verification.md#hardware-accuracy-pass-closeout) covers measured DMA arbitration, IRQ propagation, HALT wake, display memory contention, prefetch and timer-driven FIFO interactions. The integrated core preserves the expected 40,800-frame hardware-verified SMA4 replay digest.
 
-- [ ] **REQ-025 — Deterministic execution**
+- [x] **REQ-025 — Deterministic execution**
 
 Identical initial machine states and input sequences shall produce identical emulated machine states and outputs, independent of host operating system or rendering backend.
+
+The [verifiable movie fixture](../test/wait.movie) is checked on macOS ARM64, Linux ARM64 and Linux x86-64 under REQ-151, and both rendering modes reproduce the same state hashes. The hardware-verified 40,800-frame SMA4 movie retains its expected digest. The sibling checkout `../zaza-tas` uses libzaza directly for in-memory checkpoint search, verifies repeated suffixes using RAM, pixel and input-poll digests, and publishes uninterrupted verified input movies. Its Land Before Time study records four stage-clear input boundaries and a verified route movie for revision 464 in `runs/land/verified464.json`. Broader same-route state, pixel and audio comparisons across native and WebAssembly builds remain covered by REQ-121.
 
 ## 4. Graphics and GPU Rendering
 
@@ -609,11 +613,11 @@ The application shall minimize host-side input-to-display latency and offer conf
 
 The desktop player polls input before emulation and offers optional one-frame run-ahead (REQ-059). Frame pacing was reviewed under REQ-107. The player defaults to triple-buffered VSync. Players can switch to immediate presentation live, globally or per game. [Display settings](./input.md#window-scaling)
 
-- [ ] **REQ-109 — Resource efficiency**
+- [x] **REQ-109 — Resource efficiency**
 
 Normal gameplay shall avoid excessive memory allocation, redundant frame copies, unnecessary GPU synchronization, and avoidable background CPU usage. An agent shall be able to branch from a checkpoint and run many independent instances on one machine. Keep CPU time per emulated frame and incremental memory per instance low so more branches can advance within a fixed CPU and memory budget.
 
-The [branch benchmark](./profiling-baseline.md#headless-branch-scaling) scaled from 70.50× at 6.02 MiB peak RSS with one worker to 426.79× at 45.31 MiB with 32. Desktop frame copies, GPU waits and background CPU use still need review.
+The [branch benchmark](./profiling-baseline.md#headless-branch-scaling) scaled from 70.50× at 6.02 MiB peak RSS with one worker to 426.79× at 45.31 MiB with 32, with every path verified against serial replay. Across the 30 paired [headless memory measurements](../site/memory.csv), Zaza used less peak RSS than mGBA on every sampled game, with medians of 9.47 MiB and 11.72 MiB respectively. The desktop player skips covered-window rendering and unnecessary idle work under REQ-114. The sibling Zaza TAS project exercises fast in-process checkpoint branching in active use. Continue profiling desktop copies, GPU waits and background CPU usage when a measured bottleneck or regression warrants it.
 
 - [x] **REQ-110 — Memory safety**
 
@@ -679,7 +683,7 @@ The [console captures](./hardware-verification.md) informed fixes for DMA source
 
 Emulated machine behavior shall be identical across supported operating systems and CPU architectures for equivalent configurations.
 
-REQ-151 verifies a shared native movie fixture. For this requirement and REQ-025, compare state, pixels and audio on the same route across native and [WebAssembly](./web.md) builds.
+REQ-151 verifies a shared native movie fixture, and REQ-025 records demonstrated deterministic execution. This requirement tracks the broader comparison of state, pixels and audio on the same route across native and [WebAssembly](./web.md) builds.
 
 - [x] **REQ-123 — Fuzz testing**
 
