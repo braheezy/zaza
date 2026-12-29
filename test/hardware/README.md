@@ -1,8 +1,8 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fiforoute.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba`, new `fifostate.gba` and `haltphase.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU and HALT phase show progress screens during their sweeps. Retain the `ppubus` save if the flashcart exports it.
+The December 28 console batch captured `irqdma.gba`, `prefetchmix.gba` and `wakefifo.gba`. The revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba` are staged for the next console session. Run each without input and photograph DONE or ERROR. PPU and HALT phase show progress screens during their sweeps. Retain the `ppubus` save if the flashcart exports it.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
@@ -14,6 +14,7 @@ For reproduction, `sh test/hardware/build.sh --archive` builds the full collecti
 | wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
 | haltphase | Run without input and photograph DONE, including the DMA IF rows. Sweeps the HALT restart boundary for two transfer lengths and measures DMA completion IF visibility during a chained grant. [Predicted readings](../../agents/hardware-verification.md#halt-restart-and-dma-completion-irq-timing) |
 | fifostate | Run without input and photograph the complete DONE table. Tests preceding timer and DMA history, reset state and individual channel timing. [Predicted readings](../../agents/hardware-verification.md#fifo-request-history-controls) |
+| fiforoute | Run without input and photograph DONE. Tests FIFO DMA routing, narrow-write occupancy, and overflow/reset behavior while an output word plays. [Predicted readings](../../agents/hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) |
 | fifoedge | [Hardware capture](fifoedge.jpg) matched all 63 readings. [Phase 22 controls and expected readings](../../agents/hardware-verification.md#fifo-phase-22-follow-up) |
 | savebus | The [timing retest](savebus-retest.jpg) matched all 12 read timings. The [byte test](savebus-byte.jpg) confirmed byte replication and no 32 KiB mirror on the flashcart. |
 | sweep | Run once without input. Photograph DONE or the stalled RUN line. Covers DE00–DEFF with all 16 NZCV combinations at both halfword positions in a word. |
@@ -70,6 +71,12 @@ The bottom table reports elapsed clocks from the original `fifo.s` LDM trial acr
 BASE gives the minimum and maximum timer-only HALT return readings for each sweep. LST is the last Timer 0 sample during HBlank DMA, measured relative to overflow. The 32L/32H and 8L/8H rows give the minimum and maximum additional clocks beyond the corresponding timer-only control for 32- and 8-halfword transfers. A dot indicates a phase that was never sampled. Each phase is collected from three countdown sweeps and grouped by actual Timer 0 readings.
 
 DMA TAIL gives the difference between the last DMA sample and the first timer access following a DMA-completion IRQ wake, for both transfer lengths. The DMA IF rows use simultaneous HBlank requests. DMA0 transfers 1, 8 or 32 halfwords and DMA1 samples IF six times. OFF and ON show the DMA0 completion bit with IRQ generation disabled and enabled respectively. GAP is the distance from the last DMA0 timer sample to the first DMA1 timer sample in a separate timing control. E counts invalid timer, transfer or interrupt samples.
+
+## Reading fiforoute.gba
+
+T selects the timer driving FIFO A or B. DMA selects the armed channel (1 or 2). The A, B and RAM columns give the DMA completion IF bit for each destination. The RAM result includes a memory check. N means all four destination words retained their initial value, F means the final source word reached the fixed destination, I means all four source words were written to consecutive addresses, and ? indicates a different result.
+
+WRITES contains the number of preceding FIFO register writes at each width. Each value in the three rows is the timer overflow number on which the first completion IRQ is observed. A value of 41 indicates a timeout after 40 overflows. O and R at the top give the first refill overflow number after overflowing the queue or explicitly resetting it while a word is playing, then adding four words. A value of 5 indicates the remaining three samples in the output word delayed the refill, and 2 indicates the output word was cleared.
 
 ## Reading fifostate.gba
 

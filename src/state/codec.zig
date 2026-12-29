@@ -1047,6 +1047,56 @@ test "public state bytes round trip, reject damage and keep the audio sink" {
     try std.testing.expectError(error.DifferentCartridge, StateCodec.init(emu).load(a, bytes));
 }
 
+test "Direct Sound state preserves partial FIFO writes and the playing word" {
+    const allocator = std.testing.allocator;
+    const emu = try allocator.create(Emulator);
+    defer allocator.destroy(emu);
+    try emu.init(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 }, .{});
+    const bus = &emu.machine.bus;
+    const address = 0x0400_00a0;
+    bus.writeData(u8, 0x0400_0084, 0x80);
+    bus.writeData(u16, 0x0400_0082, 0x0300);
+    for (0..8) |_| {
+        bus.writeData(u32, address, 0x4433_2211);
+        for (0..4) |_| _ = bus.audio.clockFifos(1);
+    }
+    bus.writeData(u32, address, 0x0403_0201);
+    _ = bus.audio.clockFifos(1);
+    bus.writeData(u16, address + 2, 0x0605);
+    const codec = StateCodec.init(emu);
+    const bytes = try codec.saveAlloc(allocator);
+    defer allocator.free(bytes);
+    const expected = [_]u8{ 2, 3, 4, 0x11, 0x22, 5, 6, 0x11, 0x55, 0x33, 0x44 };
+    for (0..2) |_| {
+        try codec.load(allocator, bytes);
+        bus.writeData(u8, address + 1, 0x55);
+        for (expected) |sample| {
+            _ = bus.audio.clockFifos(1);
+            try std.testing.expectEqual(@as(i8, @bitCast(sample)), bus.audio.fifos[0].sample);
+        }
+        // Mutate the unread slot as well as the queue before reloading.
+        bus.writeData(u32, address, 0xffff_ffff);
+    }
+
+    // Older byte-oriented states can have an unaligned head and a partial
+    // word. Preserve those queued bytes and append subsequent lane writes.
+    bus.audio.fifos[0] = .{};
+    const fifo = &bus.audio.fifos[0];
+    fifo.head = 31;
+    fifo.count = 3;
+    fifo.bytes[31] = 1;
+    fifo.bytes[0..6].* = .{ 2, 3, 4, 5, 6, 7 };
+    const legacy = try codec.saveAlloc(allocator);
+    defer allocator.free(legacy);
+    fifo.* = .{};
+    try codec.load(allocator, legacy);
+    bus.writeData(u8, address + 2, 9);
+    for ([_]u8{ 1, 2, 3, 4, 5, 9, 7 }) |sample| {
+        _ = bus.audio.clockFifos(1);
+        try std.testing.expectEqual(@as(i8, @bitCast(sample)), fifo.sample);
+    }
+}
+
 test "e-Reader restores a pending scanline and keeps bank zero accessible" {
     const a = std.testing.allocator;
     const emu = try a.create(Emulator);

@@ -3158,7 +3158,7 @@ test "a cached Thumb RAM poll spans quiet scanlines up to VCOUNT IRQ or VBlank D
             bus.writeData(u16, Bus.dispstat_address, 1 << 4);
             // The FIFO timer can tick quietly even while another timer has an IRQ armed.
             bus.audio.master_enabled = true;
-            for (0..8) |_| bus.audio.write(u32, 0x0400_00a0, 0x1234_5678);
+            for (0..7) |_| bus.audio.write(u32, 0x0400_00a0, 0x1234_5678);
             if (scenario == 1) {
                 bus.audio.direct_control = 0x0100;
                 bus.timers.write(u32, 0x0400_0100, 0x0080_fe00);
@@ -6872,7 +6872,7 @@ test "HALT advances quiet scanlines up to DMA, VCOUNT and cascaded IRQ edges" {
             .fifo_dma => {
                 bus.audio.master_enabled = true;
                 bus.audio.direct_control = 0x0100;
-                for (0..8) |_| bus.audio.write(u32, 0x0400_00A0, 0x1234_5678);
+                for (0..7) |_| bus.audio.write(u32, 0x0400_00A0, 0x1234_5678);
                 bus.timers.write(u32, Timers.base, 0x0080_ff00);
                 bus.writeData(u32, 0x0400_00BC, Bus.ewram_base);
                 bus.writeData(u32, 0x0400_00C0, 0x0400_00A0);

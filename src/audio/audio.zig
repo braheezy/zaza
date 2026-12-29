@@ -132,11 +132,21 @@ const Fifo = struct {
         }
     }
 
-    fn push(self: *Fifo, comptime T: type, value: T) void {
+    fn push(self: *Fifo, comptime T: type, offset: u2, value: T) void {
+        std.debug.assert(@as(usize, offset) + @sizeOf(T) <= @sizeOf(u32));
+        const tail = self.head +% @as(u5, @truncate(self.count));
+        // Every register write advances a word, even if only some lanes
+        // change. Unwritten lanes retain the contents of this ring slot.
         for (0..@sizeOf(T)) |lane| {
-            if (self.count == self.bytes.len) return;
-            self.bytes[self.head +% @as(u5, @truncate(self.count))] = @truncate(value >> @intCast(lane * 8));
-            self.count += 1;
+            self.bytes[tail +% @as(u5, @intCast(@as(usize, offset) + lane))] = @truncate(value >> @intCast(lane * 8));
+        }
+        self.count += @sizeOf(u32);
+        // The eight-slot ring has seven usable words. When the write pointer
+        // catches the read pointer, the queue becomes empty. The separately
+        // playing word continues to drain.
+        if (self.count >= self.bytes.len) {
+            self.head = tail +% @sizeOf(u32);
+            self.count = 0;
         }
     }
 };
@@ -175,7 +185,7 @@ pub fn write(self: *Audio, comptime T: type, address: u32, value: T) void {
     std.debug.assert(address + @sizeOf(T) <= end);
     const start = address - base;
     if (start >= fifo_start and start < fifo_end) {
-        self.fifos[(start - fifo_start) / 4].push(T, value);
+        self.fifos[(start - fifo_start) / 4].push(T, @truncate(start), value);
         return;
     }
     for (0..@sizeOf(T)) |index| {
@@ -382,9 +392,75 @@ test "Direct Sound requests DMA before fetching the next output word" {
                 34 => 49,
                 else => unreachable,
             };
-            for (0..16) |offset| audio.write(u8, fifo_address, start + @as(u8, @intCast(offset)));
+            for (0..4) |word| {
+                var value: u32 = 0;
+                for (0..4) |lane| {
+                    const sample = start + @as(u8, @intCast(word * 4 + lane));
+                    value |= @as(u32, sample) << @intCast(lane * 8);
+                }
+                audio.write(u32, fifo_address, value);
+            }
         }
         try std.testing.expectEqual(@as(i8, @intCast(tick)), audio.fifos[0].sample);
+    }
+}
+
+test "Direct Sound partial register writes reuse lanes in successive ring slots" {
+    const address = base + fifo_start;
+    for (0..2) |channel| {
+        const fifo_address = address + @as(u32, @intCast(channel * 4));
+        var audio: Audio = .{ .master_enabled = true, .direct_control = if (channel == 0) 0x0300 else 0x3000 };
+        const fifo = &audio.fifos[channel];
+        // Cycle through all eight physical slots without overflowing the queue.
+        for (0..8) |_| {
+            audio.write(u32, fifo_address, 0x4433_2211);
+            for (0..4) |_| _ = audio.clockFifos(1);
+        }
+        audio.write(u8, fifo_address, 0x55);
+        audio.write(u8, fifo_address + 1, 0x66);
+        audio.write(u8, fifo_address + 2, 0x77);
+        audio.write(u8, fifo_address + 3, 0x08);
+        audio.write(u16, fifo_address, 0x0a09);
+        audio.write(u16, fifo_address + 2, 0x0c0b);
+        audio.write(u32, fifo_address, 0x100f_0e0d);
+        try std.testing.expectEqual(@as(u8, 28), fifo.count);
+        const expected = [_]u8{
+            0x55, 0x22, 0x33, 0x44,
+            0x11, 0x66, 0x33, 0x44,
+            0x11, 0x22, 0x77, 0x44,
+            0x11, 0x22, 0x33, 0x08,
+            0x09, 0x0a, 0x33, 0x44,
+            0x11, 0x22, 0x0b, 0x0c,
+            0x0d, 0x0e, 0x0f, 0x10,
+        };
+        for (expected, 0..) |sample, tick| {
+            const request = audio.clockFifos(1);
+            try std.testing.expectEqual(if (tick >= 13) @as(u2, 1) << @intCast(channel) else 0, request);
+            try std.testing.expectEqual(@as(i8, @bitCast(sample)), fifo.sample);
+        }
+        try std.testing.expectEqual(@as(u8, 0), fifo.count);
+    }
+}
+
+test "Direct Sound overflow empties queued words while the output word drains" {
+    const address = base + fifo_start;
+    var audio: Audio = .{ .master_enabled = true, .direct_control = 0x0300 };
+    audio.write(u32, address, 0x0403_0201);
+    _ = audio.clockFifos(1);
+    for (0..7) |_| audio.write(u32, address, 0x8877_6655);
+    try std.testing.expectEqual(@as(u8, 28), audio.fifos[0].count);
+    audio.write(u16, address + 2, 0x1234);
+    try std.testing.expectEqual(@as(u8, 0), audio.fifos[0].count);
+    try std.testing.expectEqual(@as(u8, 3), audio.fifos[0].output_bytes);
+    for (2..5) |sample| {
+        try std.testing.expectEqual(@as(u2, 1), audio.clockFifos(1));
+        try std.testing.expectEqual(@as(i8, @intCast(sample)), audio.fifos[0].sample);
+    }
+    // The next write wraps to the first discarded slot, preserving its lanes.
+    audio.write(u8, address, 0x09);
+    for ([_]u8{ 0x09, 0x66, 0x77, 0x88 }) |sample| {
+        _ = audio.clockFifos(1);
+        try std.testing.expectEqual(@as(i8, @bitCast(sample)), audio.fifos[0].sample);
     }
 }
 

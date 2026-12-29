@@ -56,6 +56,11 @@ pub fn build(b: *std.Build) void {
     });
     fifo_state.step.root_module.addAssemblyFile(b.path("fifo.s"));
     fifo_state.step.root_module.addAssemblyFile(b.path("fifostate.s"));
+    _ = sdk.addExecutable(.{
+        .name = "fiforoute",
+        .build_options = .{ .text_charsets = .{ .latin = true } },
+        .root_source_file = b.path("fiforoute.zig"),
+    });
     if (!archive) return;
 
     for ([_][]const u8{ "stopWake", "tileDemo" }) |name| {

@@ -20,7 +20,7 @@ fn buildRom() [right_source_offset + 512]u8 {
     var cursor: usize = program.len * 4;
     pair(&bytes, &cursor, 0x04000084, 0x80); // Sound master enable.
     pair(&bytes, &cursor, 0x04000080, 0x520C0000); // A left/timer 0, B right/timer 1.
-    for (0..8) |word| {
+    for (0..7) |word| {
         const sample: u32 = @intCast(word * 4 + 1);
         pair(&bytes, &cursor, 0x040000A0, 0x03020100 + sample * 0x01010101);
         pair(&bytes, &cursor, 0x040000A4, 0xFCFDFEFF - sample * 0x01010101); // Descending signed ramp.
@@ -38,8 +38,8 @@ fn buildRom() [right_source_offset + 512]u8 {
     pair(&bytes, &cursor, 0x040000D8, 0x06000000);
     pair(&bytes, &cursor, 0x040000DC, 0x84001000);
     // Zero-initialized table terminator. The ramp continues into the DMA source.
-    for (bytes[source_offset..right_source_offset], 0..) |*byte, i| byte.* = @truncate(i + 33);
-    for (bytes[right_source_offset..], 0..) |*byte, i| byte.* = 0 -% @as(u8, @truncate(i + 34));
+    for (bytes[source_offset..right_source_offset], 0..) |*byte, i| byte.* = @truncate(i + 29);
+    for (bytes[right_source_offset..], 0..) |*byte, i| byte.* = 0 -% @as(u8, @truncate(i + 30));
     return bytes;
 }
 

@@ -261,7 +261,7 @@ The [desktop background](./input.md#game-background) supports local PNG and JPEG
 
 The emulator shall accurately reproduce the GBA audio subsystem, including its four legacy programmable sound channels and two Direct Sound channels.
 
-[APU tests](../src/audio/audio.zig) cover square waves, sweep, envelopes, wave RAM, noise, stereo routing and Direct Sound FIFO requests. These tests establish channel behavior in Zaza. Full output accuracy against GBA hardware remains unverified.
+[APU tests](../src/audio/audio.zig) cover square waves, sweep, envelopes, wave RAM, noise, stereo routing and Direct Sound FIFO requests. The [published Direct Sound observations](./hardware-verification.md#published-direct-sound-fifo-evidence) support the corrected narrow register writes and seven-word queued capacity. The [routing and overflow controls](./hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) will verify DMA routing and whether overflow also clears the output stage. Full output accuracy against GBA hardware remains unverified.
 
 - [ ] **REQ-040 — Audio timing**
 
