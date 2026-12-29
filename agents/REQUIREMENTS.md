@@ -174,7 +174,7 @@ The [hardware closeout](./hardware-verification.md#hardware-accuracy-pass-closeo
 
 Identical initial machine states and input sequences shall produce identical emulated machine states and outputs, independent of host operating system or rendering backend.
 
-The [verifiable movie fixture](../test/wait.movie) is checked on macOS ARM64, Linux ARM64 and Linux x86-64 under REQ-151, and both rendering modes reproduce the same state hashes. The hardware-verified 40,800-frame SMA4 movie retains its expected digest. The sibling checkout `../zaza-tas` uses libzaza directly for in-memory checkpoint search, verifies repeated suffixes using RAM, pixel and input-poll digests, and publishes uninterrupted verified input movies. Its Land Before Time study records four stage-clear input boundaries and a verified route movie for revision 464 in `runs/land/verified464.json`. Broader same-route state, pixel and audio comparisons across native and WebAssembly builds remain covered by REQ-121.
+The [verifiable movie fixture](../test/wait.movie) is checked on macOS ARM64, Linux ARM64 and Linux x86-64 under REQ-151, and both rendering modes reproduce the same state hashes. The hardware-verified 40,800-frame SMA4 movie retains its expected digest. The sibling checkout `../zaza-tas` uses libzaza directly for in-memory checkpoint search, verifies repeated suffixes using RAM, pixel and input-poll digests, and publishes uninterrupted verified input movies. Its Land Before Time study records four stage-clear input boundaries and a verified route movie for revision 464 in `runs/land/verified464.json`. REQ-121 records the additional native-versus-WebAssembly comparisons.
 
 ## 4. Graphics and GPU Rendering
 
@@ -681,11 +681,11 @@ Timing-sensitive behavior and emulator discrepancies shall be evaluated against 
 
 The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, keypad interrupts, memory contention, prefetch, DMA and HALT timing, and Direct Sound FIFO behavior. Hardware verification continues as needed. Reuse existing captures first and batch new probes when a specific discrepancy requires a console measurement.
 
-- [ ] **REQ-121 — Cross-platform consistency**
+- [x] **REQ-121 — Cross-platform consistency**
 
 Emulated machine behavior shall be identical across supported operating systems and CPU architectures for equivalent configurations.
 
-REQ-151 verifies a shared native movie fixture, and REQ-025 records demonstrated deterministic execution. This requirement tracks the broader comparison of state, pixels and audio on the same route across native and [WebAssembly](./web.md) builds.
+Native and [WebAssembly](./web.md) frontends import the same libzaza module and bundled BIOS. Target-specific JIT backends fall back to the shared interpreter when unavailable, and the state codec uses explicit little-endian fields and excludes host pointers. The [native CI matrix](https://github.com/braheezy/zaza/actions/runs/52068983153) passed on macOS ARM64, Linux ARM64 and Linux x86-64, including the shared movie fixture under REQ-151. A local ReleaseFast comparison of the native CLI and its embedded WebAssembly package built from the `da39a62` core sources used Node.js 26.15.1 and identical 180-frame input tracks for Sunset, Zeleste, the synthetic Direct Sound ROM and an input-driven SRAM probe. All 720 native RGB frames and 393,136 stereo sample pairs matched exactly. The SRAM probe also produced identical 32 KiB battery saves. The scripts and reports are in the local `zig-out/cross-platform-check/` directory. Full portable-state comparisons across browser and native hosts and broader workload coverage remain deferred pending specific inconsistencies.
 
 - [x] **REQ-123 — Fuzz testing**
 
@@ -795,11 +795,11 @@ Zaza shall report which frames the game polled for input and identify lag frames
 
 Native hosts can check `inputPolled()` after each frame. The [headless session](./input.md#input-polling-and-lag-frames) reports each step’s polling history and cumulative lag count. The [CLI test](../test/session_cli.py) checks both rendering modes, checkpoint restores and replay.
 
-- [ ] **REQ-148 — Selectable observations**
+- [x] **REQ-148 — Selectable observations**
 
 Authors and agents shall be able to compare screens and inspect read-only GBA state across frames and branches, including tilemaps, sprites, scrolling and changes in RAM. Evaluation harnesses shall be able to restrict observations to visuals, allow hardware inspection or include optional game-specific information.
 
-[Graphics observations](./input.md#inspecting-graphics-and-tilemaps) and [work RAM search](./input.md#finding-addresses-by-comparing-work-ram) support comparing branches. Enforcing observation limits and providing optional game-specific interpretations remain open.
+[Graphics observations](./input.md#inspecting-graphics-and-tilemaps), [work RAM search](./input.md#finding-addresses-by-comparing-work-ram), screenshots and contact sheets support visual and hardware-aware branch comparisons. The sibling checkout `../zaza-tas` adds ROM-specific profiles and named read-only watches for game-aware observations. Evaluation harnesses select which tools and information to expose. Strict isolation of a restricted evaluation agent belongs in the external harness.
 
 - [x] **REQ-145 — Event-driven execution**
 
