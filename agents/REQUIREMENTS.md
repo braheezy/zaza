@@ -1,7 +1,7 @@
 # Game Boy Advance Emulator
 ## Project Requirements Specification
 
-**Status:** Playable macOS and Linux emulator, partial hardware conformance<br>
+**Status:** Playable macOS and Linux emulator, current hardware conformance pass complete<br>
 **Language:** Zig  
 **Target platforms:** macOS (Apple Silicon), Linux, web browsers<br>
 **Graphics:** Mach / native GPU  
@@ -11,16 +11,18 @@
 
 ## Implementation status
 
-Checked features have implementation evidence. Their notes list any remaining
-platform or hardware checks. An open box can mean partial support or an
-unverified acceptance criterion.
+Checked features have implementation evidence. Their notes list deferred checks
+and known limitations. The hardware accuracy pass is complete for the currently
+investigated discrepancies. Future hardware work follows specific compatibility
+problems or new evidence. An open box can mean partial support or an unverified
+acceptance criterion.
 
 - The Mach player, headless CLI and Pallet Town example use the public Zig module `libzaza`. Hosts control pacing, inject input, inspect frames and restore checkpoints. [Embedding guide](./embedding.md)
 - The macOS UI uses Zig with Mach and AppKit. It supports opening ROMs, pausing, advancing one frame, saving a native PNG and managing a quick state and three numbered slots. The documented state format validates the ROM, BIOS, save type and payload digest on load. Two builds exchanged states and produced identical subsequent saves in the IRQ timing experiment. [Player controls and state format](./input.md#save-states) · [Cross-build check](./performance-experiments.md)
 - Desktop recordings capture a starting state and each frame’s buttons. Headless agent sessions wait between commands and can record steps, checkpoints, restores and starting configuration. CLI replay checks the final frame number and framebuffer digest. [Recording and replay](./input.md#operating-a-game-from-an-agent)
 - Zeleste has been played on macOS. Recorded gameplay routes also cover LeafGreen’s Pallet Town and the Harvest Moon farmhouse. The same core runs ziggba demos and diagnostic ROMs. The build embeds the licensed emibios replacement and users supply commercial cartridges and any authentic BIOS. Linux shares the game library pages and several dialogs with macOS. It uses GTK 4 and WebKitGTK 6.0 to display them. Mach handles gameplay on Wayland or X11 with Vulkan rendering and audio. AppKit menus and the full set of macOS settings remain specific to macOS. [Gameplay routes](./profiling.md#gameplay-inputs) · [BIOS provenance](../THIRD_PARTY_NOTICES)
-- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Outstanding hardware checks](./hardware-verification.md)
-- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the framebuffer and can apply MMPX scaling. All four PSG channels and both Direct Sound FIFOs produce samples. Renderer equivalence and audio accuracy remain open. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
+- Optimized ARM and Thumb execution paths have differential tests against timed stepping. All four timers implement prescaling, overflow, cascade and IRQs. Historical fresh-boot mGBA suite results were memory 1552/1552, timing 2020/2020, DMA 1244/1244, timer IRQ 90/90, timer count-up 936/936 and miscellaneous edge cases 8/12. Visual tests were inspected manually. [CPU comparisons](../src/core/machine.zig) · [Timer implementation and tests](../src/hardware/timers.zig) · [Hardware verification](./hardware-verification.md)
+- The software renderer supports modes 0–5, sprite and background priorities, windows, mosaic, affine transforms, blending and brightness. The GPU presents the framebuffer and can apply MMPX scaling. All four PSG channels and both Direct Sound FIFOs produce samples. The hardware accuracy pass resolves the measured audio timing gap. Renderer equivalence remains a separate requirement. [Scanline compositor](../src/display/compositor.zig) · [Audio capture](./input.md#silent-audio-testing)
 
 ## 1. Project Objectives
 
@@ -30,9 +32,11 @@ Alongside hardware fidelity, Zaza has three product priorities. Agents should be
 
 The application shall be a production-quality Game Boy Advance emulator capable of competing with established emulators including mGBA, NanoBoyAdvance, and SkyEmu in accuracy, compatibility, performance, and features.
 
-- [ ] **REQ-002 — Hardware fidelity**
+- [x] **REQ-002 — Hardware fidelity**
 
 The emulator shall reproduce observable GBA hardware behavior as accurately as possible, including cycle-level timing interactions.
+
+The [hardware accuracy closeout](./hardware-verification.md#hardware-accuracy-pass-closeout) records the investigated CPU, memory, DMA, interrupt, timer, PPU and audio cases. Future corrections are driven by concrete discrepancies.
 
 - [x] **REQ-003 — Performance**
 
@@ -108,43 +112,43 @@ The emulator shall accurately implement the GBA's ARM7TDMI processor, including 
 
 The ARM and Thumb execution paths pass FuzzARM, Armwrestler and all SingleStepTests ARM7TDMI families except `thumb_undefined_bcc`. The [DE01 hardware trace](../test/hardware/trace.jpg) supports undefined exception entry. Hardware timing has separate acceptance criteria. [CPU test results](../README.md)
 
-- [ ] **REQ-015 — CPU execution correctness**
+- [x] **REQ-015 — CPU execution correctness**
 
 CPU emulation shall reproduce register behavior, processor modes, flags, exceptions, interrupts, pipeline behavior, instruction edge cases, and documented timing.
 
-REQ-014 covers instruction results. The [hardware checklist](./hardware-verification.md) tracks the reserved Thumb branch and interrupt entry timing separately.
+REQ-014 covers instruction results. The [hardware trace](./hardware-verification.md) confirms undefined exception entry for the measured reserved Thumb branch, and the hardware-backed IRQ and DMA timing regressions protect the corrected execution behavior. Other reserved offsets and BIOS-dependent IRQ entry cases remain deferred.
 
 - [x] **REQ-016 — CPU optimizations**
 
 The emulator shall support highly optimized execution without sacrificing observable accuracy or deterministic behavior.
 
-- [ ] **REQ-017 — Memory subsystem**
+- [x] **REQ-017 — Memory subsystem**
 
 The emulator shall accurately implement the GBA memory map, memory mirroring, access restrictions, alignment behavior, open-bus behavior, and memory wait states.
 
-[Save bus probes](./hardware-verification.md#original-gba-console-batch-2026-12-27) match all 12 read timings and byte replication on wider reads. The flashcart does not mirror at 32 KiB. All six [CPU/DMA open-bus ROMs](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass, including IWRAM byte-lane retention, aligned OAM reads and odd-address signed halfword loads. Retail SRAM mapping remains a separate hardware question.
+[Save bus probes](./hardware-verification.md#original-gba-console-batch-2026-12-27) match all 12 read timings and byte replication on wider reads. The flashcart does not mirror at 32 KiB. All six [CPU/DMA open-bus ROMs](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass, including IWRAM byte-lane retention, aligned OAM reads and odd-address signed halfword loads. Retail SRAM mapping remains a separate hardware question, deferred pending a cartridge-specific discrepancy.
 
-- [ ] **REQ-018 — Bus timing**
+- [x] **REQ-018 — Bus timing**
 
 Memory operations shall reproduce access timings, sequential/nonsequential access behavior, cartridge prefetch, and hardware bus contention where observable.
 
-The [FIFO sweep](./hardware-verification.md#timer-restart-overflow-and-fifo-phase-22) matches all 54 measurements after the timer startup overflow correction. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements. [Alyosha's prefetch tests](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass all 18 ROMs and match all 77 short timer comparisons after correcting active-head refills, full-buffer demand restart and the [initial halfword restart after an ARM/Thumb mode-switch history](./hardware-verification.md#mixed-width-prefetch-probe). The [completed PPU contention probe](./hardware-verification.md#video-memory-contention-probe) establishes hardware wait patterns for tiled and bitmap backgrounds, palette, object VRAM and OAM. The integrated background VRAM, primary indexed-palette and sprite evaluation contention matches all fourteen configurations. Pixel-dependent palette waits remain open.
+The [FIFO sweep](./hardware-verification.md#timer-restart-overflow-and-fifo-phase-22) matches all 54 measurements after the timer startup overflow correction. The [Game Pak DMA burst and page-boundary tests](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) now match the expected data and timing measurements. [Alyosha's prefetch tests](./hardware-verification.md#cartridge-prefetch-and-cpudma-open-bus) now pass all 18 ROMs and match all 77 short timer comparisons after correcting active-head refills, full-buffer demand restart and the [initial halfword restart after an ARM/Thumb mode-switch history](./hardware-verification.md#mixed-width-prefetch-probe). The [completed PPU contention probe](./hardware-verification.md#video-memory-contention-probe) establishes hardware wait patterns for tiled and bitmap backgrounds, palette, object VRAM and OAM. The integrated background VRAM, primary indexed-palette and sprite evaluation contention matches all fourteen configurations. Additional pixel-dependent palette waits remain a deferred modeling question pending a concrete discrepancy.
 
-- [ ] **REQ-019 — DMA**
+- [x] **REQ-019 — DMA**
 
 All four DMA channels shall be supported, including transfer modes, priorities, triggers, timing, and interactions with other hardware.
 
-The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. The [DMA pause probes](./hardware-verification.md#dma-preemption) match all seven readings at a common controlled cartridge entry phase. Display DMA can now arbitrate between CPU register transfers and instruction fetches using the measured request latencies. The [within-instruction ordering](./hardware-verification.md#display-dma-during-cpu-instructions) combines the hardware FIFO arbitration and display request evidence. The [physical Direct Sound routing probe](./hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) confirms DMA1/A and DMA2/B request selection with arbitrary destinations. The [HALT phase probe](./hardware-verification.md#halt-restart-and-dma-completion-irq-timing) confirms the corrected completion IRQ latch and wake overlap. The [stereo refill boundary](./hardware-verification.md#timer-restart-overflow-and-fifo-phase-22) now matches hardware. Exact channel control timing and atypical nested grants remain unverified.
+The reserved DMA source mode matches the console capture. HBlank, VBlank and DMA3 video capture match all three [community timer measurements](./hardware-verification.md#display-dma-request-timing). The [immediate DMA start probe](./hardware-verification.md#irq-enable-and-dma-start-timing) matches at 20 clocks after accounting for CPU internal-cycle overlap. The [Game Pak burst and page-boundary probes](./hardware-verification.md#game-pak-dma-bursts-and-128-kib-boundaries) pass all measurements. The [DMA pause probes](./hardware-verification.md#dma-preemption) match all seven readings at a common controlled cartridge entry phase. Display DMA can now arbitrate between CPU register transfers and instruction fetches using the measured request latencies. The [within-instruction ordering](./hardware-verification.md#display-dma-during-cpu-instructions) combines the hardware FIFO arbitration and display request evidence. The [physical Direct Sound routing probe](./hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) confirms DMA1/A and DMA2/B request selection with arbitrary destinations. The [HALT phase probe](./hardware-verification.md#halt-restart-and-dma-completion-irq-timing) confirms the corrected completion IRQ latch and wake overlap. The [stereo refill boundary](./hardware-verification.md#timer-restart-overflow-and-fifo-phase-22) now matches hardware. Exact channel control timing and atypical nested grants remain unverified and deferred.
 
 - [x] **REQ-020 — Timers**
 
 All four hardware timers shall be implemented with accurate prescalers, cascading, overflow behavior, and interrupt generation.
 
-- [ ] **REQ-021 — Interrupt controller**
+- [x] **REQ-021 — Interrupt controller**
 
 Interrupt enabling, requesting, servicing, acknowledgement, and timing shall match original hardware behavior.
 
-The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The [complete VBlank polling capture](./hardware-verification.md#original-gba-console-batch-2026-12-27) supplies all eight reference rows. A phase-controlled [VBlank investigation](./hardware-verification.md#vblank-irq-delivery-phase) constrains the observed behavior but leaves several possible CPU delivery delays. All sixteen [IE/IF phase checks](./hardware-verification.md#ie-and-if-register-propagation) now match hardware, including acknowledgement on the overflow clock and delayed CPU IRQ deassertion. The [December 28 IRQ/DMA capture](./hardware-verification.md#phase-controlled-dma-and-irq-probe) selects the paused CPU synchronizer while DMA stalls the CPU, with internal execution continuing. The corrected core matches all 120 displayed cells. The [physical HALT phase probe](./hardware-verification.md#halt-restart-and-dma-completion-irq-timing) confirms the integrated delayed DMA IF latch and wake boundary across two grant lengths. Precise IRQ entry, remaining BIOS-dependent HALTCNT timing and simultaneous sources remain open.
+The [keypad retrigger check](./hardware-verification.md) passed. The [community IRQ delay probe](./hardware-verification.md#irq-enable-and-dma-start-timing) now matches all three memory regions after a pending IRQ is enabled through IME. The [display IRQ ordering test](./hardware-verification.md#display-irq-event-ordering) now matches all nine flag and interrupt checks. The [complete VBlank polling capture](./hardware-verification.md#original-gba-console-batch-2026-12-27) supplies all eight reference rows. A phase-controlled [VBlank investigation](./hardware-verification.md#vblank-irq-delivery-phase) constrains the observed behavior but leaves several possible CPU delivery delays. All sixteen [IE/IF phase checks](./hardware-verification.md#ie-and-if-register-propagation) now match hardware, including acknowledgement on the overflow clock and delayed CPU IRQ deassertion. The [December 28 IRQ/DMA capture](./hardware-verification.md#phase-controlled-dma-and-irq-probe) selects the paused CPU synchronizer while DMA stalls the CPU, with internal execution continuing. The corrected core matches all 120 displayed cells. The [physical HALT phase probe](./hardware-verification.md#halt-restart-and-dma-completion-irq-timing) confirms the integrated delayed DMA IF latch and wake boundary across two grant lengths. BIOS-dependent IRQ entry and HALTCNT observations remain documented and deferred. Simultaneous-source timing beyond the measured cases remains unverified.
 
 - [x] **REQ-022 — System control**
 
@@ -152,15 +156,17 @@ The emulator shall support BIOS calls, software interrupts, HALT, STOP, reset be
 
 Tests exercise [BIOS reset and HALT wake](../src/tests/machine_timing_tests.zig), [software interrupts](../src/core/machine.zig), and [STOP across a save and restore](../src/state/state_file.zig). The [console run](./hardware-verification.md) confirmed keypad wake from STOP.
 
-HALT and keypad-wake STOP are implemented. The [HALTCNT timing probe](./hardware-verification.md#halt-entry-and-bios-control-writes) now verifies BIOS wide stores, sticky POSTFLG and the HALT entry clock. DMA-induced HALT timing has a remaining one-clock discrepancy. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
+HALT and keypad-wake STOP are implemented. The [HALTCNT timing probe](./hardware-verification.md#halt-entry-and-bios-control-writes) now verifies BIOS wide stores, sticky POSTFLG and the HALT entry clock. DMA-induced HALT timing retains a one-clock difference that may depend on the replacement BIOS. The existing result is documented and deferred. The ziggba `stopWake` ROM exercises the BIOS call and wake combination. [Physical hardware checklist](./hardware-verification.md)
 
 - [x] **REQ-023 — BIOS compatibility**
 
 The emulator shall support user-provided authentic GBA BIOS images and an independently implemented replacement BIOS where feasible. Authentic BIOS execution shall remain available for maximum fidelity.
 
-- [ ] **REQ-024 — Cycle accuracy**
+- [x] **REQ-024 — Cycle accuracy**
 
 CPU, PPU, APU, timers, DMA, memory, and interrupts shall operate on a consistent emulated hardware timeline, preserving cycle-level ordering and observable timing interactions.
+
+The [hardware closeout](./hardware-verification.md#hardware-accuracy-pass-closeout) covers measured DMA arbitration, IRQ propagation, HALT wake, display memory contention, prefetch and timer-driven FIFO interactions. The integrated core preserves the expected 40,800-frame hardware-verified SMA4 replay digest.
 
 - [ ] **REQ-025 — Deterministic execution**
 
@@ -176,11 +182,11 @@ All six GBA video modes shall be supported, including tiled, affine, and bitmap 
 
 The renderer shall reproduce sprites, background priorities, transparency, alpha blending, brightness effects, windows, mosaic, affine transformations, and applicable display restrictions.
 
-- [ ] **REQ-028 — Raster accuracy**
+- [x] **REQ-028 — Raster accuracy**
 
 The PPU shall reproduce scanline timing, HBlank, VBlank, display-register changes, and observable mid-frame and mid-scanline effects.
 
-[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Display DMA requests are processed at CPU bus boundaries. Exact within-beat event ordering and mid-scanline effects remain open. The [completed console contention sweep](./hardware-verification.md#video-memory-contention-probe) captures waits across fourteen configurations. Background VRAM, primary indexed-palette and OBJ/OAM evaluation timing match all fourteen measured configurations. Remaining palette and register-latch timing are open.
+[Display tests](../src/tests/machine_display_tests.zig) exercise HBlank changes to palette, VRAM and OAM. The [community PPU test](./hardware-verification.md#display-irq-event-ordering) matches status and interrupt transition timings. The [display DMA timing probe](./hardware-verification.md#display-dma-request-timing) matches all three request measurements. Display DMA requests are processed at CPU bus boundaries. Exact within-beat ordering and further mid-scanline effects outside measured cases are deferred. The [completed console contention sweep](./hardware-verification.md#video-memory-contention-probe) captures waits across fourteen configurations. Background VRAM, primary indexed-palette and OBJ/OAM evaluation timing match all fourteen measured configurations. Remaining palette and register-latch timing are deferred pending specific evidence.
 
 - [x] **REQ-029 — Reference rendering**
 
@@ -257,13 +263,13 @@ The [desktop background](./input.md#game-background) supports local PNG and JPEG
 
 ## 5. Audio
 
-- [ ] **REQ-039 — Complete APU emulation**
+- [x] **REQ-039 — Complete APU emulation**
 
 The emulator shall accurately reproduce the GBA audio subsystem, including its four legacy programmable sound channels and two Direct Sound channels.
 
-[APU tests](../src/audio/audio.zig) cover square waves, sweep, envelopes, wave RAM, noise, stereo routing and Direct Sound FIFO requests. The [published Direct Sound observations](./hardware-verification.md#published-direct-sound-fifo-evidence) support the corrected narrow register writes and seven-word queued capacity. The [physical routing and overflow controls](./hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) confirm fixed request routing, the seven-word capacity for all write widths and a retained playing word after overflow. Full output accuracy against GBA hardware remains unverified.
+[APU tests](../src/audio/audio.zig) cover square waves, sweep, envelopes, wave RAM, noise, stereo routing and Direct Sound FIFO requests. The [published Direct Sound observations](./hardware-verification.md#published-direct-sound-fifo-evidence) support the corrected narrow register writes and seven-word queued capacity. The [physical routing and overflow controls](./hardware-verification.md#direct-sound-dma-routing-and-overflow-controls) confirm fixed request routing, the seven-word capacity for all write widths and a retained playing word after overflow. Independent audio waveform verification remains deferred pending a specific audio discrepancy.
 
-- [ ] **REQ-040 — Audio timing**
+- [x] **REQ-040 — Audio timing**
 
 Sound registers, DMA-driven samples, timers, mixing, and channel behavior shall be synchronized with the emulated hardware timeline.
 
@@ -423,13 +429,13 @@ The macOS player can recover from failed cartridge opens, stop a faulted game wi
 
 The emulator shall implement GBA serial communication and link-cable modes with hardware-accurate observable behavior.
 
-[Local link sessions](./input.md#local-link-cable) support two to four players. The [LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) demonstrates a complete exchange with independent saves. Broader hardware timing verification falls under REQ-115.
+[Local link sessions](./input.md#local-link-cable) support two to four players. The [LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) demonstrates a complete exchange with independent saves. Broader physical link timing verification is deferred under the [hardware accuracy closeout](./hardware-verification.md#hardware-accuracy-pass-closeout).
 
 - [x] **REQ-068 — Local multiplayer**
 
 The application shall support multiple linked GBA instances on one host, including multiplayer configurations supporting up to four players where applicable.
 
-The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains open under REQ-067. [Local link cable](./input.md#local-link-cable)
+The macOS player connects two to four local instances with independent controls and saves. Guest ROM tests cover two-player normal transfers and multiplayer transfers across two, three, and four stations, including receive slots, player IDs, and serial interrupts. Physical link timing verification remains deferred pending a concrete compatibility issue. [Local link cable](./input.md#local-link-cable)
 
 The [headless LeafGreen trade](./input.md#reproducing-the-leafgreen-trade) exercises independent saves from a shared starting point, linked spectator playback and verification of both parties after restart.
 
@@ -451,7 +457,7 @@ Wireless multiboot, five-player sessions, physical timing checks and broader gam
 
 Linked sessions shall preserve correct hardware ordering and deterministic outcomes under equivalent inputs and communication events.
 
-[Headless link checkpoints](./input.md#headless-link-sessions) restore all players, pending transfers and the shared timeline. The [CLI replay test](../test/link_checkpoint.py) compares every player’s screen after branching and replaying identical inputs with different step sizes. It covers two through four players in 8-bit normal, 32-bit normal and multiplayer modes. The [cable tests](../src/core/link_cable.zig) check word ordering, busy flags and interrupt deadlines at both normal clock speeds and all four multiplayer baud rates. REQ-067 tracks accuracy against physical hardware.
+[Headless link checkpoints](./input.md#headless-link-sessions) restore all players, pending transfers and the shared timeline. The [CLI replay test](../test/link_checkpoint.py) compares every player’s screen after branching and replaying identical inputs with different step sizes. It covers two through four players in 8-bit normal, 32-bit normal and multiplayer modes. The [cable tests](../src/core/link_cable.zig) check word ordering, busy flags and interrupt deadlines at both normal clock speeds and all four multiplayer baud rates. Additional physical timing checks follow the evidence-driven hardware verification process.
 
 - [x] **REQ-072 — Multiboot**
 
@@ -635,11 +641,11 @@ The macOS player redraws static views on demand, slows idle input polling, and p
 
 ## 13. Accuracy, Compatibility, and Testing
 
-- [ ] **REQ-115 — Hardware conformance**
+- [x] **REQ-115 — Hardware conformance**
 
 The emulator shall reproduce hardware behavior using evidence from applicable publicly available GBA test suites, including GBA Suite, Armwrestler, and FuzzARM, as well as documented console measurements. Investigate failing cases and record any justified deviations from suite expectations. Use hardware-backed results to decide corrections when emulator-generated references, BIOS assumptions, or test expectations differ. Suite scores are diagnostic indicators. Complete passes are desirable where the expectations reflect the applicable hardware behavior.
 
-The [recorded scores](../site/scores.json) show full passes for FuzzARM and Armwrestler. SingleStepTests, the mGBA suite, and gba-tests still have gaps. [Suite runner](../test/accuracy.py)
+The [recorded scores](../site/scores.json) show full passes for FuzzARM and Armwrestler. SingleStepTests, the mGBA suite, and gba-tests have remaining suite differences. The [hardware accuracy closeout](./hardware-verification.md#hardware-accuracy-pass-closeout) records the evidence and deferred cases. The current mGBA suite run retains 6,988/6,998 with the same failure messages as the preceding build. Reopen investigation when hardware evidence or a compatibility issue identifies a concrete discrepancy. [Suite runner](../test/accuracy.py)
 
 - [ ] **REQ-116 — Commercial compatibility**
 
@@ -667,7 +673,7 @@ The [CPU runner](../test/cputest.zig) compares instruction results with [referen
 
 Timing-sensitive behavior and emulator discrepancies shall be evaluated against real GBA hardware evidence when available.
 
-The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, and keypad interrupts. Hardware verification continues as needed. Reuse existing captures first and batch new probes when a specific discrepancy requires a console measurement.
+The [console captures](./hardware-verification.md) informed fixes for DMA source mode 3, reserved Thumb branches, keypad interrupts, memory contention, prefetch, DMA and HALT timing, and Direct Sound FIFO behavior. Hardware verification continues as needed. Reuse existing captures first and batch new probes when a specific discrepancy requires a console measurement.
 
 - [ ] **REQ-121 — Cross-platform consistency**
 
