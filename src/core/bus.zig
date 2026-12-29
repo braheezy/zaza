@@ -3,6 +3,7 @@ const Bus = @This();
 const video = @import("../display/video.zig");
 const timing = @import("timing.zig");
 const DisplayRegisters = @import("../display/registers.zig");
+const SpriteTiming = @import("../display/sprite_timing.zig");
 const contention = @import("../display/contention.zig");
 const Audio = @import("../audio/audio.zig");
 const Timers = @import("../hardware/timers.zig");
@@ -83,6 +84,7 @@ palette: [palette_size_bytes]u8 = @splat(0),
 vram: [vram_size_bytes]u8 = @splat(0),
 bg_vram_revision: u64 = 0,
 oam: [oam_size_bytes]u8 = @splat(0),
+sprite_timing: SpriteTiming = .{},
 // Display control storage; rendering currently uses only the mode bits.
 dispcnt: u16 = 0,
 bg_at_latch: ?u4 = null,
@@ -346,8 +348,7 @@ fn advanceHaltedDma(self: *Bus, cycles: u64, phase: u64) void {
             return;
         }
         const batch = if (self.hasEnabledInterrupt() or self.irqPropagationPending() or
-            self.pending_timer_write != null or self.irqControlPending()) 1 else @min(remaining,
-            self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), self.cyclesUntilDisplayIrq(at));
+            self.pending_timer_write != null or self.irqControlPending()) 1 else @min(remaining, self.timers.cyclesUntilOverflow(), self.serial.cyclesUntilCompletion(), self.cyclesUntilDisplayIrq(at));
         self.advanceTimerInterval(batch, at, true);
         remaining -= batch;
     }
@@ -478,7 +479,7 @@ fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
         if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifoRequest(channel, index) != 0) {
             const source = channel.next_source >> 24;
             const destination = channel.next_destination >> 24;
-            if (channel.control & (1 << 14) != 0 or source == 5 or source == 6 or destination == 5 or destination == 6) return;
+            if (channel.control & (1 << 14) != 0 or (source >= 5 and source <= 7) or (destination >= 5 and destination <= 7)) return;
         }
     }
     self.arbitrateDma();
@@ -561,6 +562,7 @@ fn internalDmaPossible(self: *const Bus, cycles: u64) bool {
 pub fn advanceWithinDisplayInterval(self: *Bus, cycles: u64) void {
     self.advancePeripherals(cycles);
     const at_line_start = self.display_phase % timing.cycles_per_line == 0;
+    self.sprite_timing.retire(cycles);
     self.display_phase += cycles;
     if (at_line_start and cycles != 0) {
         self.dispstat &= ~vcount_match_status;
@@ -569,8 +571,10 @@ pub fn advanceWithinDisplayInterval(self: *Bus, cycles: u64) void {
 }
 
 pub fn advanceDevices(self: *Bus, old_phase: u64, cycles: u64) void {
+    if (self.display_phase != old_phase) self.sprite_timing = .{};
     self.display_phase = old_phase;
     self.advancePeripherals(cycles);
+    self.sprite_timing.retire(cycles);
     const phase = (old_phase + cycles) % timing.cycles_per_frame;
     self.display_phase = phase;
     const status = self.displayStatusAt(phase);
@@ -1066,6 +1070,15 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     const source_region: u8 = @truncate(source >> 24);
     const destination_region: u8 = @truncate(destination >> 24);
     const rom = source_region >= 8 and source_region < 13;
+    const sprite_sensitive = destination_region == 7 and self.spriteTimingEnabled();
+    const phase = self.videoBusPhase() % timing.cycles_per_frame;
+    // VBlank OAM uploads can still use a contiguous copy if the transfer
+    // finishes before evaluation for line zero begins.
+    const sprite_span_limit: u64 = if (sprite_sensitive)
+        if (phase >= timing.vblank_start and phase < timing.vblank_end) timing.vblank_end - phase else 0
+    else
+        std.math.maxInt(u64);
+    if (sprite_span_limit == 0) return null;
     if (source_step != @sizeOf(T)) return null;
     if (!rom and (destination_region != 7 or
         (source_region != 2 and source_region != 3))) return null;
@@ -1089,7 +1102,7 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
             @as(u64, count - first) * timing.gamePakAccessCycles(T, .sequential, self.waitcnt, window);
         var prefetch = self.cartridge_prefetch;
         const cycles = prefetch.stop() + read_cycles + write_cycles;
-        if (!self.canCopyDmaCycles(cycles)) return null;
+        if (cycles >= sprite_span_limit or !self.canCopyDmaCycles(cycles)) return null;
         self.cartridge_prefetch = prefetch;
         self.bus_cycles += cycles;
         if (destination_region == 3) self.iwram_data_cycles += write_cycles;
@@ -1097,7 +1110,7 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
     } else blk: {
         const span = self.ramTransferSpan(T, source, count) orelse return null;
         const read_cycles = @as(u64, count) * timing.ramAccessCycles(T, source_region);
-        if (!self.canCopyDmaCycles(read_cycles + write_cycles)) return null;
+        if (read_cycles + write_cycles >= sprite_span_limit or !self.canCopyDmaCycles(read_cycles + write_cycles)) return null;
         self.bus_cycles += read_cycles + write_cycles;
         self.cartridge_prefetch.advance(read_cycles + write_cycles);
         if (source_region == 3) self.iwram_data_cycles += read_cycles;
@@ -2072,6 +2085,7 @@ fn writeAligned(self: *Bus, comptime T: type, aligned_address: u32, value: T) vo
     if (T == u16) {
         if (aligned_address == dispcnt_address) {
             self.recordBackgroundWrite(value);
+            if ((self.dispcnt ^ value) & 0x1020 != 0) self.noteSpriteMutation();
             self.dispcnt = value;
             return;
         }
@@ -2169,9 +2183,37 @@ fn chargeInternalAccess(self: *Bus, comptime T: type, address: u32) void {
     if (region == iwram_base >> 24) self.iwram_data_cycles += cycles;
 }
 
-fn videoBusPhase(self: *const Bus) u64 {
+fn videoBusAhead(self: *const Bus) u64 {
     const elapsed = if (self.instruction_bus_origin) |origin| self.bus_cycles - origin else 0;
-    return self.display_phase + self.deferred_cycles + elapsed;
+    return self.deferred_cycles + elapsed;
+}
+
+fn videoBusPhase(self: *const Bus) u64 {
+    return self.display_phase + self.videoBusAhead();
+}
+
+fn spriteTimingEnabled(self: *const Bus) bool {
+    return self.dispcnt & 0x1000 != 0 or self.sprite_timing.history;
+}
+
+fn noteSpriteMutation(self: *Bus) void {
+    _ = self.sprite_timing.advance(self.display_phase, self.videoBusAhead(), self.dispcnt, &self.oam);
+    if (self.sprite_timing.next_slot != 0) self.sprite_timing.history = true;
+}
+
+fn spriteMemoryCycles(self: *Bus, base: u8, region: u8) u64 {
+    if (!self.spriteTimingEnabled()) return base;
+    const ahead = self.videoBusAhead();
+    var cycles: u64 = 0;
+    for (0..base) |_| {
+        cycles += 1;
+        while (true) {
+            const access = self.sprite_timing.advance(self.display_phase, ahead + cycles, self.dispcnt, &self.oam);
+            if (!(if (region == 7) access.oam else access.vram)) break;
+            cycles += 1;
+        }
+    }
+    return cycles;
 }
 
 fn backgroundVram(self: *const Bus, address: u32) bool {
@@ -2188,9 +2230,13 @@ fn backgroundFetchEnables(self: *const Bus) u4 {
 /// is included in the conservative gate so a span cannot wrap into drawing.
 pub fn videoTimingMayStall(self: *const Bus, address: u32) bool {
     const region = address >> 24;
-    if ((region != 5 and region != 6) or self.dispcnt & 0x80 != 0) return false;
+    if (region < 5 or region > 7) return false;
     const frame = self.videoBusPhase() % timing.cycles_per_frame;
+    // The last VBlank line prepares line zero. Guard whole-bank VRAM spans
+    // as well as individual addresses, since a span can reach the OBJ bank.
     if (frame >= timing.vblank_start and frame < timing.vblank_end) return false;
+    if ((region == 7 or region == 6) and self.spriteTimingEnabled()) return true;
+    if (region == 7 or self.dispcnt & 0x80 != 0) return false;
     // The optimized instruction interval ends at the next display edge.
     // Fine-scrolled text fetches can extend into early HBlank, but not past
     // clock 1035 (BG3's final eight-bit tile fetch).
@@ -2209,11 +2255,15 @@ pub fn videoTimingMayStall(self: *const Bus, address: u32) bool {
     };
 }
 
-fn memoryAccessCycles(self: *const Bus, comptime T: type, address: u32) u64 {
+fn memoryAccessCycles(self: *Bus, comptime T: type, address: u32) u64 {
     const region: u8 = @truncate(address >> 24);
     const base = timing.ramAccessCycles(T, region);
+    if (region == 7) return self.spriteMemoryCycles(base, region);
+    if (region == 6 and !self.backgroundVram(address)) {
+        if (self.vramOffset(address) == null) return base;
+        return self.spriteMemoryCycles(base, region);
+    }
     if ((region != 5 and region != 6) or self.dispcnt & 0x80 != 0) return base;
-    if (region == 6 and !self.backgroundVram(address)) return base;
     const enabled = self.backgroundFetchEnables();
     const phase = self.videoBusPhase();
     var cycles: u64 = 0;
@@ -2262,6 +2312,28 @@ test "hardware background VRAM and primary palette contention CRCs" {
     }
 }
 
+test "hardware sprite VRAM and OAM contention CRCs" {
+    for ([_]u32{ vram_base + 0x10000, oam_base }, [_]u32{ 0x2459B90B, 0xF06A28DD }) |address, crc| {
+        var bus: Bus = .{ .rom = &.{}, .dispcnt = 0x1000 };
+        for (0..128) |index| {
+            const offset = index * 8;
+            std.mem.writeInt(u16, bus.oam[offset..][0..2], if (index < 3) 32 else 0x0200, .little);
+            if (index < 3) std.mem.writeInt(u16, bus.oam[offset + 2 ..][0..2], 0xc000 | @as(u16, @intCast(index * 64)), .little);
+        }
+        var waits: [timing.cycles_per_line]u8 = undefined;
+        for (&waits, 0..) |*wait, phase| {
+            bus.display_phase = 32 * timing.cycles_per_line + phase - 1;
+            bus.sprite_timing = .{};
+            const before = bus.bus_cycles;
+            bus.instruction_bus_origin = before;
+            _ = bus.readData(u16, address);
+            bus.instruction_bus_origin = null;
+            wait.* = @intCast(bus.bus_cycles - before - 1);
+        }
+        try std.testing.expectEqual(crc, std.hash.Crc32.hash(&waits));
+    }
+}
+
 test "video word accesses and DMA writes arbitrate each halfword" {
     var bus: Bus = .{ .rom = &.{}, .dispcnt = 0x0403, .bg_enable_ready = 4, .display_phase = 33 };
     bus.instruction_bus_origin = bus.bus_cycles;
@@ -2294,6 +2366,22 @@ test "video word accesses and DMA writes arbitrate each halfword" {
     try std.testing.expectEqual(@as(u64, 6), bus.bus_cycles - start);
     try std.testing.expectEqual(@as(u32, 0x5566_7788), bus.readVram(u32, vram_base));
 }
+test "sprite OAM DMA arbitrates the attribute evaluation beat" {
+    var bus: Bus = .{ .rom = &.{}, .dispcnt = 0x1000 };
+    bus.writeData(u32, iwram_base, 0x0200_0200);
+    bus.writeData(u32, DMA.base, iwram_base);
+    bus.writeData(u32, DMA.base + 4, oam_base + 8);
+    bus.writeData(u32, DMA.base + 8, 0x8400_0001);
+    bus.cpu_internal_cycles += 2;
+    bus.display_phase = 38;
+    const start = bus.bus_cycles;
+    bus.instruction_bus_origin = start;
+    bus.arbitrateDma();
+    try std.testing.expectEqual(@as(u64, 5), bus.bus_cycles - start);
+    try std.testing.expectEqual(@as(u32, 0x0200_0200), std.mem.readInt(u32, bus.oam[8..12], .little));
+    try std.testing.expect(bus.sprite_timing.history);
+}
+
 fn alignDataAddress(comptime T: type, address: u32) u32 {
     comptime std.debug.assert(T == u8 or T == u16 or T == u32);
     return address & ~@as(u32, @sizeOf(T) - 1);
@@ -2318,6 +2406,7 @@ pub inline fn tryWriteOam(self: *Bus, comptime T: type, address: u32, value: T) 
     const offset = oamOffset(alignDataAddress(T, address)) orelse return false;
     // Byte stores are ignored throughout the OAM mirrors.
     if (T != u8) {
+        if (self.spriteTimingEnabled()) self.noteSpriteMutation();
         std.mem.writeInt(T, self.oam[offset..][0..@sizeOf(T)], value, .little);
         if (self.oam_latch == .clean) self.oam_latch = .dirty;
     }

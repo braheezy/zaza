@@ -32,3 +32,14 @@ pub fn tilePixel(vram: []const u8, base: usize, x: usize, y: usize, eight_bit: b
     const packed_pixels = vram[base + y * 4 + x / 2];
     return (packed_pixels >> @intCast((x & 1) * 4)) & 15;
 }
+
+// The prohibited shape encodes an 8x8 evaluation footprint.
+pub fn objectDimensions(shape: u2, size: u2) [2]usize {
+    const sizes = [4][4][2]usize{
+        .{ .{ 8, 8 }, .{ 16, 16 }, .{ 32, 32 }, .{ 64, 64 } },
+        .{ .{ 16, 8 }, .{ 32, 8 }, .{ 32, 16 }, .{ 64, 32 } },
+        .{ .{ 8, 16 }, .{ 8, 32 }, .{ 16, 32 }, .{ 32, 64 } },
+        .{ .{ 8, 8 }, .{ 8, 8 }, .{ 8, 8 }, .{ 8, 8 } },
+    };
+    return sizes[shape][size];
+}

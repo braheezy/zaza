@@ -37,6 +37,7 @@ pub fn repeat(cpu: *Cpu, bus: anytype, pc: u32, pair: [2]u32, limit: usize, budg
     const source = bus.ramWordSpan(from, words) orelse return .{};
     const length = words * 4;
     const output = if (dr == 7) blk: {
+        if (bus.videoTimingMayStall(to)) return .{};
         const start = to & 1023;
         if (start + length > 1024) return .{};
         break :blk bus.oam[start..][0..length];

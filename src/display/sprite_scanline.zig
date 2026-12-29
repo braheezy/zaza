@@ -343,12 +343,7 @@ const Object = struct {
         const mode: u2 = @truncate(first >> 10);
         const shape = first >> 14;
         if ((!affine and double_or_hidden) or shape == 3 or mode == 3) return null;
-        const sizes = [3][4][2]usize{
-            .{ .{ 8, 8 }, .{ 16, 16 }, .{ 32, 32 }, .{ 64, 64 } },
-            .{ .{ 16, 8 }, .{ 32, 8 }, .{ 32, 16 }, .{ 64, 32 } },
-            .{ .{ 8, 16 }, .{ 8, 32 }, .{ 16, 32 }, .{ 32, 64 } },
-        };
-        const width, const height = sizes[shape][second >> 14];
+        const width, const height = pixels_shared.objectDimensions(@truncate(shape), @truncate(second >> 14));
         const scale: usize = if (double_or_hidden) 2 else 1;
         const relative_y = (y -% @as(usize, @as(u8, @truncate(first)))) & 255;
         if (relative_y >= height * scale) return null;

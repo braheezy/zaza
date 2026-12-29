@@ -443,7 +443,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
                     }
                     return .{ .cost = 1 + @as(u6, @intFromBool(load)) };
                 }
-                if (width == .halfword and !load and bus.tryWriteOam(u16, transfer.address, @truncate(self.registers[transfer.register])))
+                if (width == .halfword and !load and !bus.videoTimingMayStall(transfer.address) and bus.tryWriteOam(u16, transfer.address, @truncate(self.registers[transfer.register])))
                     return .{ .cost = @intCast(timing.ramAccessCycles(u16, 7)) };
                 if (load) return loadCartridge(self, bus, width, transfer.address, transfer.register);
                 return .{ .flow = .handoff };
@@ -498,6 +498,7 @@ fn mappedRegisterTransfer(self: *Cpu, bus: anytype, op: u16, comptime stack: boo
     const cycles = data_cycles + @intFromBool(load);
     if (cycles > budget) return null;
     const writeback = if (push) start else base +% (count * 4);
+    if (oam and bus.videoTimingMayStall(start)) return null;
     if (oam and count == 1) {
         const reg: u3 = @intCast(@ctz(list));
         if (!bus.tryWriteOam(u32, start, self.registers[reg])) return null;
