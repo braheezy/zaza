@@ -61,6 +61,7 @@ pub noinline fn repeat(
     var run: Cpu.InstructionRun = .{};
     for (0..possible) |_| {
         const address = source +% 1;
+        if (bus.videoTimingMayStall(address) or bus.videoTimingMayStall(destination)) break;
         const region: u8 = @truncate(address >> 24);
         const input = (if (region == 6)
             bus.videoRamBytes(u8, address)

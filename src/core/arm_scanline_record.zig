@@ -89,6 +89,7 @@ noinline fn run(
         if (scratch_offset < code_offset + encoded.len + 8 and code_offset < scratch_offset + data.len) return .{};
     }
 
+    if (bus.videoTimingMayStall(Bus.vram_base + 0x6700)) return .{};
     const tag = bus.vram[0x6700];
     const current_line = cpu.registers[12];
     const record_tag = tag == current_line;

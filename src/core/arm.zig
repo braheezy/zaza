@@ -1664,6 +1664,7 @@ pub fn tryIwramLoadPc(self: *Cpu, bus: anytype, budget: u64) bool {
 // Read the live table and charge the source fetch, data beat, load completion
 // and destination refill before committing the redirect.
 pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, budget: u64, comptime scope: RedirectScope) ?u8 {
+    if (@TypeOf(source).region == .vram and bus.videoTimingMayStall(@import("bus.zig").vram_base)) return null;
     const word = (self.pipeline orelse return null)[0];
     if (word & 0xf000 != 0xf000 or !source.contains(self.instruction_address +% 8)) return null;
     const condition: u4 = @truncate(word >> 28);
@@ -1686,7 +1687,7 @@ pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, 
             break :load bus.iwramWord(address);
         }
         const video = bus.codeMapping(.vram);
-        if (scope == .iwram_only or !video.contains(address)) return null;
+        if (scope == .iwram_only or !video.contains(address) or bus.videoTimingMayStall(address)) return null;
         data_cycles = @TypeOf(video).fetchCycles(u32);
         break :load video.read(u32, address);
     } else if (scope != .iwram_only and word & 0x0fff_fff0 == 0x012f_ff10) bx: {
@@ -1706,6 +1707,7 @@ pub noinline fn tryMappedArmRedirect(self: *Cpu, bus: anytype, source: anytype, 
         if (eligible) {
             const code = bus.codeMapping(region);
             if (code.contains(target) and code.contains(target +% 4)) {
+                if (region == .vram and bus.videoTimingMayStall(@import("bus.zig").vram_base)) return null;
                 const cost = source_fetch + data_cycles + internal + 2 * @TypeOf(code).fetchCycles(u32);
                 if (cost > budget) return null;
                 self.pipeline = .{ code.read(u32, target), code.read(u32, target + 4) };

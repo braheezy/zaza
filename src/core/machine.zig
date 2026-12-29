@@ -375,6 +375,10 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     }
     // Take an enabled IRQ before choosing the runner for its vector.
     const mapping = bus.codeRegion(self.cpu.instruction_address);
+    if (mapping == .vram and bus.videoTimingMayStall(Bus.vram_base)) {
+        try self.stepTimed();
+        return 1;
+    }
     const arm = self.cpu.inArmState();
     const pending_irq = bus.irqLine();
     if (pending_irq) {
@@ -1710,6 +1714,49 @@ test "streamed cartridge ARM transfer widths and writeback match timed steps" {
             try std.testing.expectEqualDeep(reference.bus, batched.bus);
             try std.testing.expectEqual(reference.elapsed_cycles, batched.elapsed_cycles);
         }
+    }
+}
+
+test "contended video data and opcode fetches agree between batched and timed execution" {
+    const std = @import("std");
+    const cases = [_]struct { control: u16, address: u32, thumb: bool, video_code: bool = false }{
+        .{ .control = 0x0403, .address = Bus.vram_base, .thumb = false },
+        .{ .control = 0x0403, .address = Bus.vram_base, .thumb = true },
+        .{ .control = 0x0100, .address = Bus.palette_base, .thumb = true },
+        .{ .control = 0x0403, .address = Bus.iwram_base, .thumb = false, .video_code = true },
+    };
+    const arm_words = [_]u32{ 0xe1d1_00b0, 0xe1c1_00b0, 0xe591_2000, 0xe581_2000, 0xeaff_fffe, 0, 0 };
+    const thumb_words = [_]u16{ 0x8808, 0x8008, 0x680a, 0x600a, 0xe7fe, 0, 0 };
+    for (cases) |case| {
+        var batch: Machine = undefined;
+        const rom = if (case.thumb) std.mem.asBytes(&thumb_words) else std.mem.asBytes(&arm_words);
+        batch.initCartridge(rom);
+        const bus = &batch.bus;
+        if (case.thumb) {
+            batch.cpu.cpsr |= 1 << 5;
+            batch.cpu.pipeline = bus.fetchThumbPair(Bus.rom_base);
+        }
+        if (case.video_code) {
+            @memcpy(bus.vram[0..rom.len], rom);
+            batch.cpu.instruction_address = Bus.vram_base;
+            batch.cpu.refillArmPipeline(bus);
+        }
+        batch.cpu.registers[1] = case.address;
+        batch.advanceClock(32);
+        bus.dispcnt = case.control;
+        bus.bg_enable_ready = @truncate(case.control >> 8);
+        bus.bg_enable_previous = bus.bg_enable_ready;
+        var reference = batch;
+        var retired: usize = 0;
+        while (retired < 4) {
+            const steps = try batch.stepBatch(4 - retired);
+            try std.testing.expect(steps != 0);
+            retired += steps;
+            for (0..steps) |_| try reference.stepTimed();
+        }
+        try std.testing.expectEqual(reference.elapsed_cycles, batch.elapsed_cycles);
+        try std.testing.expectEqualDeep(reference.cpu, batch.cpu);
+        try std.testing.expectEqualDeep(reference.bus, batch.bus);
     }
 }
 

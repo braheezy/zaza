@@ -2,7 +2,7 @@
 
 Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fiforoute.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
-The December 28 console sessions captured `irqdma.gba`, `prefetchmix.gba`, `wakefifo.gba`, revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba`. All seven captures are recorded in the checklist. The raw `ppubus` SRAM results would help confirm OAM contention if the flashcart exported the save.
+The December 28 console sessions captured `irqdma.gba`, `prefetchmix.gba`, `wakefifo.gba`, revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba`. All seven captures are recorded in the checklist. The reconstructed PPU wait arrays match all fourteen photographed CRCs; the raw `ppubus` SRAM file remains an optional independent check if available.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 

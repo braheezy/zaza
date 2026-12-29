@@ -144,7 +144,8 @@ pub inline fn accessRam(
             if (cost > budget) return null;
             if (bus.tryWriteOam(T, aligned, @truncate(self.readRegister(register)))) return cost;
         }
-        if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load))) return null;
+        if (memory == .work or region != 6 or (T == u8 and (memory != .video_byte_load or !load)) or
+            bus.videoTimingMayStall(aligned)) return null;
         break :blk bus.videoRamBytes(T, aligned) orelse return null;
     };
     const data_cycles = timing.ramAccessCycles(T, region);

@@ -433,7 +433,7 @@ inline fn executeRomThumb(self: *Cpu, bus: anytype, comptime opcode: u16, op: u1
                 load,
                 budget,
             ) orelse {
-                if (width == .halfword and transfer.address >> 24 == 5) {
+                if (width == .halfword and transfer.address >> 24 == 5 and !bus.videoTimingMayStall(transfer.address)) {
                     const offset = transfer.address & 0x3fe;
                     if (load) {
                         const value = std.mem.readInt(u16, bus.palette[offset..][0..2], .little);

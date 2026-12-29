@@ -3,6 +3,7 @@ const Bus = @This();
 const video = @import("../display/video.zig");
 const timing = @import("timing.zig");
 const DisplayRegisters = @import("../display/registers.zig");
+const contention = @import("../display/contention.zig");
 const Audio = @import("../audio/audio.zig");
 const Timers = @import("../hardware/timers.zig");
 const DMA = @import("../hardware/dma.zig");
@@ -248,7 +249,7 @@ inline fn isIrqOrWaitcnt(address: u32) bool {
 
 inline fn chargeControlAccess(self: *Bus, comptime T: type, address: u32) void {
     self.next_fetch_nonsequential = true;
-    self.chargeInternalAccess(T, 0x04);
+    self.chargeInternalAccess(T, address);
     // IRQ register accesses before the next device event can use the live flags.
     if (address & ~@as(u32, 3) != waitcnt_address and self.batch_deadline != 0 and
         self.bus_cycles + self.cpu_internal_cycles < self.irq_access_deadline) return;
@@ -467,14 +468,18 @@ fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
         self.scheduleDma(ready);
     }
     // Long device-only intervals can span several refills. Preserve that
-    // shortcut for ordinary audio, but leave HALT and completion IRQ grants
-    // to the timed arbiter, including other pending DMA channels which could
-    // share or preempt this sound grant.
+    // shortcut for ordinary audio, but leave HALT, completion IRQs and video
+    // memory transfers to the timed arbiter, including other pending DMA
+    // channels which could share or preempt this sound grant.
     if (remaining < latency or self.instruction_bus_origin != null or self.dma_active or self.power_mode != .running) return;
     for (self.dma.channels, 0..) |channel, index| {
-        if (channel.control & (DMA.enable | (1 << 14)) != (DMA.enable | (1 << 14))) continue;
+        if (channel.control & DMA.enable == 0) continue;
         const display = self.display_dma_requests & (@as(u4, 1) << @intCast(index)) != 0;
-        if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifoRequest(channel, index) != 0) return;
+        if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifoRequest(channel, index) != 0) {
+            const source = channel.next_source >> 24;
+            const destination = channel.next_destination >> 24;
+            if (channel.control & (1 << 14) != 0 or source == 5 or source == 6 or destination == 5 or destination == 6) return;
+        }
     }
     self.arbitrateDma();
 }
@@ -1016,7 +1021,7 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         } else if (destination >> 24 == vram_base >> 24) {
             // The active DMA already owns the bus. VRAM has no MMIO side effects.
             self.next_fetch_nonsequential = true;
-            self.chargeInternalAccess(T, vram_base >> 24);
+            self.chargeInternalAccess(T, destination);
             self.writeVram(T, destination, value);
         } else {
             self.writeData(T, write_address, value);
@@ -1416,11 +1421,11 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
     if (iwramOffset(address)) |offset| return self.fetchIwram(T, offset);
     if (ewramOffset(address)) |offset| {
         const value = std.mem.readInt(T, self.ewram[offset..][0..@sizeOf(T)], .little);
-        return self.finishHalfwordBusFetch(T, ewram_base >> 24, value);
+        return self.finishHalfwordBusFetch(T, address, value);
     }
     if (address >> 24 == vram_base >> 24) {
         const value = self.readVram(T, address);
-        return self.finishHalfwordBusFetch(T, vram_base >> 24, value);
+        return self.finishHalfwordBusFetch(T, address, value);
     }
     if (address < bios_size_bytes) {
         self.next_fetch_nonsequential = false;
@@ -1437,9 +1442,9 @@ fn fetch(self: *Bus, comptime T: type, address: u32, access: timing.Access) T {
     return value;
 }
 
-inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, region: u8, value: T) T {
+inline fn finishHalfwordBusFetch(self: *Bus, comptime T: type, address: u32, value: T) T {
     self.next_fetch_nonsequential = true;
-    self.bus_cycles += timing.ramAccessCycles(T, region);
+    self.bus_cycles += self.memoryAccessCycles(T, address);
     self.prefetch_word = if (T == u32) value else @as(u32, value) * 0x0001_0001;
     self.noteCpuFetch(self.prefetch_word);
     return value;
@@ -1514,7 +1519,7 @@ fn finishRomFetch(self: *Bus, comptime T: type, value: T, cycles: u8) T {
 fn workRamAccess(self: *Bus, comptime T: type, address: u32) ?*[@sizeOf(T)]u8 {
     const bytes = self.workRamBytes(T, address) orelse return null;
     self.next_fetch_nonsequential = true;
-    self.chargeInternalAccess(T, @truncate(address >> 24));
+    self.chargeInternalAccess(T, address);
     return bytes;
 }
 
@@ -1544,6 +1549,7 @@ pub fn ramWordSpan(self: *Bus, address: u32, count: u32) ?[]u8 {
 /// Return a contiguous span only when all transfers fit in the same physical mapping.
 pub fn ramTransferSpan(self: *Bus, comptime T: type, address: u32, count: u32) ?[]u8 {
     const aligned = address & ~@as(u32, @sizeOf(T) - 1);
+    if (self.videoTimingMayStall(aligned)) return null;
     const tail = switch (aligned >> 24) {
         0x02 => self.ewram[aligned % ewram_size_bytes ..],
         0x03 => self.iwram[aligned % iwram_size_bytes ..],
@@ -1573,6 +1579,7 @@ pub fn iwramRegisterBytes(self: *Bus, address: u32, count: u32) ?[]u8 {
 pub fn mappedWordSpan(self: *Bus, aligned: u32, count: u32) ?[]u8 {
     const region = aligned >> 24;
     if (region != 5 and region != 7) return self.ramWordSpan(aligned, count);
+    if (self.videoTimingMayStall(aligned)) return null;
     const memory = if (region == 5) &self.palette else &self.oam;
     const offset = aligned % memory.len;
     if (count > (memory.len - offset) / 4) return null;
@@ -2149,18 +2156,144 @@ fn chargeDataAccess(self: *Bus, comptime T: type, address: u32) void {
         self.bus_cycles += timing.gamePakAccessCycles(T, access, self.waitcnt, window);
         self.next_rom_data_address = (address & ~@as(u32, 1)) + @max(2, @sizeOf(T));
     } else {
-        self.chargeInternalAccess(T, @truncate(address >> 24));
+        self.chargeInternalAccess(T, address);
     }
 }
 
-fn chargeInternalAccess(self: *Bus, comptime T: type, region: u8) void {
+fn chargeInternalAccess(self: *Bus, comptime T: type, address: u32) void {
+    const region: u8 = @truncate(address >> 24);
     self.next_rom_data_address = null;
-    const cycles = timing.ramAccessCycles(T, region);
+    const cycles = self.memoryAccessCycles(T, address);
     self.bus_cycles += cycles;
     self.cartridge_prefetch.advance(cycles);
     if (region == iwram_base >> 24) self.iwram_data_cycles += cycles;
 }
 
+fn videoBusPhase(self: *const Bus) u64 {
+    const elapsed = if (self.instruction_bus_origin) |origin| self.bus_cycles - origin else 0;
+    return self.display_phase + self.deferred_cycles + elapsed;
+}
+
+fn backgroundVram(self: *const Bus, address: u32) bool {
+    const offset = self.vramOffset(address) orelse return false;
+    return offset < (if (self.bitmapMode()) @as(u32, 0x14000) else 0x10000);
+}
+
+fn backgroundFetchEnables(self: *const Bus) u4 {
+    return self.bg_enable_ready & @as(u4, @truncate(self.dispcnt >> 8));
+}
+
+/// Fixed-cost CPU spans cannot account for a PPU wait within a transfer.
+/// Retain the fast path during forced blank and VBlank; the final VBlank line
+/// is included in the conservative gate so a span cannot wrap into drawing.
+pub fn videoTimingMayStall(self: *const Bus, address: u32) bool {
+    const region = address >> 24;
+    if ((region != 5 and region != 6) or self.dispcnt & 0x80 != 0) return false;
+    const frame = self.videoBusPhase() % timing.cycles_per_frame;
+    if (frame >= timing.vblank_start and frame < timing.vblank_end) return false;
+    // The optimized instruction interval ends at the next display edge.
+    // Fine-scrolled text fetches can extend into early HBlank, but not past
+    // clock 1035 (BG3's final eight-bit tile fetch).
+    if (self.instruction_bus_origin == null and self.batch_deadline != 0 and frame % timing.cycles_per_line >= 1036) return false;
+    const mode: u3 = @truncate(self.dispcnt);
+    const enabled = self.backgroundFetchEnables();
+    if (region == 5) return mode <= 2 or mode == 4 or (mode == 3 or mode == 5) and enabled & 4 == 0;
+    if (!self.backgroundVram(address)) return false;
+    const possible = self.bg_enable_previous | enabled;
+    return switch (mode) {
+        0 => possible != 0,
+        1 => possible & 7 != 0,
+        2 => possible & 12 != 0,
+        3...5 => possible & 4 != 0,
+        else => false,
+    };
+}
+
+fn memoryAccessCycles(self: *const Bus, comptime T: type, address: u32) u64 {
+    const region: u8 = @truncate(address >> 24);
+    const base = timing.ramAccessCycles(T, region);
+    if ((region != 5 and region != 6) or self.dispcnt & 0x80 != 0) return base;
+    if (region == 6 and !self.backgroundVram(address)) return base;
+    const enabled = self.backgroundFetchEnables();
+    const phase = self.videoBusPhase();
+    var cycles: u64 = 0;
+    // The VCOUNT calibration anchors samples to the clock at which the
+    // halfword would complete, including the first base access clock.
+    for (0..base) |_| {
+        cycles += 1;
+        while (if (region == 6) contention.backgroundBusy(self.dispcnt, enabled, &self.display_registers, phase + cycles) else contention.indexedPaletteBusy(self.dispcnt, enabled, phase + cycles)) {
+            cycles += 1;
+        }
+    }
+    return cycles;
+}
+
+test "hardware background VRAM and primary palette contention CRCs" {
+    const cases = [_]struct { control: u16, bgcnt: u16 = 0, address: u32 = vram_base, vblank: bool = false, crc: u32 }{
+        .{ .control = 0x0403, .address = iwram_base, .crc = 0x71BCA8C6 },
+        .{ .control = 0x0483, .crc = 0x71BCA8C6 },
+        .{ .control = 0x0403, .vblank = true, .crc = 0x71BCA8C6 },
+        .{ .control = 0x0100, .crc = 0x82B15C5E },
+        .{ .control = 0x0100, .bgcnt = 0x80, .crc = 0xE00BD46B },
+        .{ .control = 0x0402, .crc = 0x08B30969 },
+        .{ .control = 0x0403, .crc = 0xDADCA2BE },
+        .{ .control = 0x0403, .address = vram_base + 0x10000, .crc = 0xDADCA2BE },
+        .{ .control = 0x0403, .address = vram_base + 0x14000, .crc = 0x71BCA8C6 },
+        .{ .control = 0x0404, .crc = 0xDADCA2BE },
+        .{ .control = 0x0405, .crc = 0xDADCA2BE },
+        .{ .control = 0x0100, .address = palette_base, .crc = 0x1025E8F1 },
+    };
+    for (cases) |case| {
+        var bus: Bus = .{ .rom = &.{}, .dispcnt = case.control, .bg_enable_ready = @truncate(case.control >> 8) };
+        bus.display_registers.write(0x0400_0008, case.bgcnt);
+        var waits: [timing.cycles_per_line]u8 = undefined;
+        const line_start: u64 = if (case.vblank) timing.vblank_start else 32 * timing.cycles_per_line;
+        for (&waits, 0..) |*wait, phase| {
+            // A halfword completes one clock after its start in the absence
+            // of contention. The probe's phase is the calibrated completion.
+            bus.display_phase = line_start + phase - 1;
+            const before = bus.bus_cycles;
+            bus.instruction_bus_origin = before;
+            _ = bus.readData(u16, case.address);
+            bus.instruction_bus_origin = null;
+            wait.* = @intCast(bus.bus_cycles - before - 1);
+        }
+        try std.testing.expectEqual(case.crc, std.hash.Crc32.hash(&waits));
+    }
+}
+
+test "video word accesses and DMA writes arbitrate each halfword" {
+    var bus: Bus = .{ .rom = &.{}, .dispcnt = 0x0403, .bg_enable_ready = 4, .display_phase = 33 };
+    bus.instruction_bus_origin = bus.bus_cycles;
+    bus.writeData(u32, vram_base, 0x1122_3344);
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles);
+    try std.testing.expectEqual(@as(u32, 0x1122_3344), bus.readVram(u32, vram_base));
+    bus.instruction_bus_origin = bus.bus_cycles;
+    bus.display_phase = 33;
+    const before = bus.bus_cycles;
+    _ = bus.readData(u32, vram_base + 0x10000);
+    try std.testing.expectEqual(@as(u64, 3), bus.bus_cycles - before);
+
+    bus = .{ .rom = &.{}, .dispcnt = 0x0c02, .bg_enable_ready = 12, .display_phase = 31 };
+    bus.instruction_bus_origin = 0;
+    // Simultaneous affine backgrounds occupy all four VRAM slots until one
+    // layer's pipeline ends. Waits cannot be represented by an 8-bit cost.
+    _ = bus.readData(u32, vram_base);
+    try std.testing.expectEqual(@as(u64, 976), bus.bus_cycles);
+
+    bus = .{ .rom = &.{}, .dispcnt = 0x0403, .bg_enable_ready = 4 };
+    bus.writeData(u32, iwram_base, 0x5566_7788);
+    bus.writeData(u32, DMA.base, iwram_base);
+    bus.writeData(u32, DMA.base + 4, vram_base);
+    bus.writeData(u32, DMA.base + 8, 0x8400_0001);
+    bus.cpu_internal_cycles += 2;
+    bus.display_phase = 32;
+    const start = bus.bus_cycles;
+    bus.instruction_bus_origin = start;
+    bus.arbitrateDma();
+    try std.testing.expectEqual(@as(u64, 6), bus.bus_cycles - start);
+    try std.testing.expectEqual(@as(u32, 0x5566_7788), bus.readVram(u32, vram_base));
+}
 fn alignDataAddress(comptime T: type, address: u32) u32 {
     comptime std.debug.assert(T == u8 or T == u16 or T == u32);
     return address & ~@as(u32, @sizeOf(T) - 1);
@@ -3026,7 +3159,9 @@ test "palette RAM mirrors share storage and byte writes update only the addresse
 }
 
 test "palette block stores recheck the background half across mirrors" {
-    var bus: Bus = .{ .rom = &.{} };
+    // This exercises the contiguous-store invalidation shortcut, which is
+    // available while the PPU is forced blank.
+    var bus: Bus = .{ .rom = &.{}, .dispcnt = 0x80 };
     bus.bg_palette_dirty = false;
     var words = [_]u32{ 0x7C00, 0x03E0 };
     try std.testing.expect(bus.transferRegisterWords(palette_base + 0x600, &words, false));
