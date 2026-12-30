@@ -59,6 +59,13 @@ pub const Action = enum(isize) {
     toggle_movie,
     close_window,
     achievements,
+    speedrun_timer,
+    speedrun_split,
+    speedrun_reset,
+    speedrun_undo,
+    speedrun_skip,
+    speedrun_pause,
+    speedrun_retry,
     cheats,
     toggle_pause,
     toggle_fast_forward,
@@ -325,6 +332,15 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     separator(capture);
     const input_item = addCommand(capture, target, action, .toggle_input, "Record Input", "");
     const movie_item = addCommand(capture, target, action, .toggle_movie, "Record Video…", "");
+    const speedrun = addSubmenu(bar, "Speedrun");
+    send(speedrun, "setAutoenablesItems:", void, .{false});
+    _ = addCommand(speedrun, target, action, .speedrun_timer, "Show Timer…", "");
+    _ = addCommand(speedrun, target, action, .speedrun_split, "Start / Split", "");
+    _ = addCommand(speedrun, target, action, .speedrun_reset, "Reset Timer", "");
+    _ = addCommand(speedrun, target, action, .speedrun_retry, "Reset and Retry", "");
+    _ = addCommand(speedrun, target, action, .speedrun_undo, "Undo Split", "");
+    _ = addCommand(speedrun, target, action, .speedrun_skip, "Skip Split", "");
+    _ = addCommand(speedrun, target, action, .speedrun_pause, "Pause / Resume Timer", "");
     try @import("player_windows.zig").install(addSubmenu(bar, "Window"), target);
     const help = addSubmenu(bar, "Help");
     send(help, "setAutoenablesItems:", void, .{false});
@@ -682,10 +698,12 @@ fn addCommand(menu: *Id, target: *Class, selector: Selector, action: Action, tit
 pub const FileKind = enum { rom, patch };
 
 /// The selected URL is autoreleased. Consume its filesystem path in the menu callback.
-pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background, card, wav }) ?[]const u8 {
+pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, link_fourth, mgba_state, backup, replay, replay_rom, replay_bios, bios, background, card, wav, lss, autosplitter }) ?[]const u8 {
     const panel = send(class("NSOpenPanel"), "openPanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .wav => "Choose Achievement Sound",
+        .lss => "Import LiveSplit Splits",
+        .autosplitter => "Choose Autosplitter",
         .card => "Scan e-Reader Card",
         .background => "Choose Game Background",
         .rom => "Open ROM",
@@ -709,8 +727,9 @@ pub fn chooseFile(kind: enum { rom, patch, link_parent, link_child, link_third, 
         if (send(panel, "runModal", isize, .{}) != 1) return null;
         return std.mem.span(send(panel, "URL", *ns.URL, .{}).fileSystemRepresentation());
     }
-    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .wav) "wav" else if (kind == .card) "raw" else if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
+    const file_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .autosplitter) "json" else if (kind == .lss) "lss" else if (kind == .wav) "wav" else if (kind == .card) "raw" else if (kind == .background) "png" else if (kind == .patch) "ips" else if (kind == .backup or kind == .replay) "zip" else "gba")});
     const types = send(class("NSMutableArray"), "arrayWithObject:", *Id, .{file_type});
+    if (kind == .replay) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bk2")})});
     if (kind == .card) send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string("bmp")})});
     if (kind == .background) for ([_][:0]const u8{ "jpg", "jpeg" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
     if (kind == .patch) for ([_][:0]const u8{ "ups", "bps", "xdelta" }) |ext| send(types, "addObject:", void, .{send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(ext)})});
@@ -746,10 +765,12 @@ pub fn movieActive(menu: @This(), active: bool) void {
     send(menu.movie_item, "setTitle:", void, .{string(if (active) "Stop Video Recording" else "Record Video…")});
 }
 
-pub fn chooseCapturePath(kind: enum { native, processed, movie, backup, diagnostic }) ?[]const u8 {
+pub fn chooseCapturePath(kind: enum { native, processed, movie, backup, diagnostic, lss, run_draft }) ?[]const u8 {
     const panel = send(class("NSSavePanel"), "savePanel", *Id, .{});
     send(panel, "setTitle:", void, .{string(switch (kind) {
         .movie => "Record Video",
+        .lss => "Export LiveSplit Splits",
+        .run_draft => "Export Speedrun Draft",
         .diagnostic => "Save Gameplay Diagnostics",
         .backup => "Export Zaza Backup",
         .native => "Save Screenshot",
@@ -757,13 +778,15 @@ pub fn chooseCapturePath(kind: enum { native, processed, movie, backup, diagnost
     })});
     send(panel, "setNameFieldStringValue:", void, .{string(switch (kind) {
         .movie => "Gameplay.mov",
+        .lss => "Splits.lss",
+        .run_draft => "Speedrun draft.json",
         .diagnostic => "Gameplay diagnostics.zip",
         .backup => "Zaza Backup.zip",
         .native => "Screenshot.png",
         .processed => "Processed Screenshot.png",
     })});
     send(panel, "setAllowsOtherFileTypes:", void, .{false});
-    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .movie) "mov" else if (kind == .backup or kind == .diagnostic) "zip" else "png")});
+    const content_type = send(class("UTType"), "typeWithFilenameExtension:", *Id, .{string(if (kind == .run_draft) "json" else if (kind == .lss) "lss" else if (kind == .movie) "mov" else if (kind == .backup or kind == .diagnostic) "zip" else "png")});
     const types = send(class("NSArray"), "arrayWithObject:", *Id, .{content_type});
     send(panel, "setAllowedContentTypes:", void, .{types});
     if (send(panel, "runModal", isize, .{}) != 1) return null;
@@ -866,6 +889,21 @@ pub fn replayPrompt(title: [:0]const u8, detail: [:0]const u8, action: [:0]const
     return send(alert, "runModal", isize, .{}) == 1000;
 }
 
+pub fn moviePrompt(title: [:0]const u8, detail: [:0]const u8) enum { play, bios, cancel } {
+    const alert = send(class("NSAlert"), "new", *Id, .{});
+    defer alert.release();
+    send(alert, "setMessageText:", void, .{string(title)});
+    send(alert, "setInformativeText:", void, .{string(detail)});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Play Movie")});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Locate BIOS…")});
+    _ = send(alert, "addButtonWithTitle:", *Id, .{string("Cancel")});
+    return switch (send(alert, "runModal", isize, .{})) {
+        1000 => .play,
+        1001 => .bios,
+        else => .cancel,
+    };
+}
+
 pub fn recoveryAction(detail: [:0]const u8) ?Action {
     const alert = send(class("NSAlert"), "new", *Id, .{});
     defer alert.release();
@@ -906,7 +944,9 @@ pub fn showError(message: [:0]const u8, path: []const u8, err: anyerror) void {
             error.FinishRewinding => "Finish browsing rewind checkpoints and try again.",
             error.InvalidReplay, error.DamagedReplay => "Choose a complete ZIP created with Export Replay in Game Details.",
             error.UnsupportedReplayVersion => "This replay was made with a different replay format.",
-            error.ReplayRomMismatch => "Choose the exact game revision used to record this replay, including any patches.",
+            error.ReplayRomMismatch, error.Bk2RomMismatch => "Choose the exact game revision used to record this replay, including any patches.",
+            error.UnsupportedBk2StartingState => "A BK2 movie that begins from a foreign savestate or SaveRAM is unsupported.",
+            error.UnsupportedBk2PowerReset, error.UnsupportedBk2Subframe, error.UnsupportedBk2SensorCartridge => "This BK2 uses reset, subframe, or sensor inputs that Zaza cannot import yet.",
             error.IncompleteTranscript => "Finish recording before exporting the replay.",
             error.BackupPlayerBusy => "Open an empty player with File → New Player Window, then close the game window and restore from the empty player.",
             error.BackupOtherPlayers => "Close the other Zaza player windows and try again.",
@@ -959,7 +999,7 @@ fn droppedRom(sender: *Id) ?[]const u8 {
     const url = send(class("NSURL"), "URLWithString:", ?*Id, .{raw}) orelse return null;
     if (!send(url, "isFileURL", bool, .{}) or send(url, "hasDirectoryPath", bool, .{})) return null;
     const path = std.mem.span(send(url, "fileSystemRepresentation", ?[*:0]const u8, .{}) orelse return null);
-    return if (std.ascii.endsWithIgnoreCase(path, ".gba") or std.ascii.endsWithIgnoreCase(path, ".zip")) path else null;
+    return if (std.ascii.endsWithIgnoreCase(path, ".gba") or @import("replay_source.zig").isReplayPath(path)) path else null;
 }
 
 fn draggingEntered(_: *Id, _: Selector, sender: *Id) callconv(.c) usize {

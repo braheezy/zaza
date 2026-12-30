@@ -154,7 +154,8 @@ pub fn build(b: *Build) void {
     runStep(b, "example-pallet-town", "Navigate to the Pallet Town sign using the framebuffer", b.addRunArtifact(example));
 
     // Tests
-    const desktop_supported = (target.result.os.tag == .macos or target.result.os.tag == .linux) and b.dep_prefix.len == 0;
+    const desktop_supported = (target.result.os.tag == .macos or target.result.os.tag == .linux) and
+        (target.result.cpu.arch == .aarch64 or target.result.cpu.arch == .x86_64) and b.dep_prefix.len == 0;
     const archive = archiveReader(b, target, optimize) orelse return;
     // The upstream CLI's build script only accepts desktop targets. Resolve its
     // sources on the host and compile the archive library for Zaza's target.
@@ -171,8 +172,8 @@ pub fn build(b: *Build) void {
     if (desktop_supported) {
         desktop.dependOn(notices);
         addDesktop(b, target, optimize, imports, check, desktop, parser, archive, bindings, rar.path("LICENSE"), build_info);
-    } else if (target.result.os.tag != .macos) {
-        desktop.dependOn(&b.addFail("Desktop playback requires macOS or Linux.").step);
+    } else if (b.dep_prefix.len == 0) {
+        desktop.dependOn(&b.addFail("Desktop playback requires ARM64 or x86-64 macOS or Linux.").step);
     }
 }
 
@@ -330,6 +331,34 @@ fn addAchievements(b: *Build, module: *Module, target: Build.ResolvedTarget, opt
     return dep.path("LICENSE");
 }
 
+fn speedrunBindings(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*Module {
+    const name: []const u8 = switch (target.result.os.tag) {
+        .macos => switch (target.result.cpu.arch) {
+            .aarch64 => "livesplit_macos_arm64",
+            .x86_64 => "livesplit_macos_x64",
+            else => @panic("Unsupported speedrun timer architecture"),
+        },
+        .linux => switch (target.result.cpu.arch) {
+            .aarch64 => "livesplit_linux_arm64",
+            .x86_64 => "livesplit_linux_x64",
+            else => @panic("Unsupported speedrun timer architecture"),
+        },
+        else => unreachable,
+    };
+    const dep = b.lazyDependency(name, .{}) orelse return null;
+    const module = b.addTranslateC(.{ .root_source_file = dep.path("bindings/livesplit_core.h"), .target = target, .optimize = optimize }).createModule();
+    module.addObjectFile(dep.path("liblivesplit_core.a"));
+    module.link_libc = true;
+    if (target.result.os.tag == .macos) {
+        inline for (.{ "Carbon", "CoreFoundation", "CoreGraphics", "AppKit" }) |framework| module.linkFramework(framework, .{});
+        module.linkSystemLibrary("iconv", .{});
+        module.linkSystemLibrary("objc", .{});
+    } else {
+        inline for (.{ "gcc_s", "util", "rt", "pthread", "m", "dl" }) |lib| module.linkSystemLibrary(lib, .{});
+    }
+    return module;
+}
+
 fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, imports: []const Module.Import, check: *Build.Step, desktop: *Build.Step, parser: *Build.Dependency, archive: *Module, rar: *Module, rar_license: Build.LazyPath, build_info: *Build.Step.Options) void {
     const dep = b.lazyDependency("mach", .{
         .target = target,
@@ -340,6 +369,23 @@ fn addDesktop(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opt
     const mach = dep.module("mach");
     const app = frontendModule(b, target, optimize, "src/app.zig", imports);
     const rc_license = addAchievements(b, app, target, optimize) orelse return;
+    const timer = speedrunBindings(b, target, optimize) orelse return;
+    app.addImport("livesplit", timer);
+    const speedrun_test = frontendModule(b, target, optimize, "src/desktop/speedrun_timer.zig", imports);
+    speedrun_test.addImport("livesplit", timer);
+    const timer_tests = b.addTest(.{ .root_module = speedrun_test, .use_llvm = emulatorLlvm(speedrun_test) });
+    b.step("test-speedrun", "Test desktop split history through the LiveSplit C API").dependOn(&b.addRunArtifact(timer_tests).step);
+    const fixture = b.step("speedrun-fixture", "Install the autosplitter demo ROM, splits and JSON file");
+    const fixture_files = b.addWriteFiles();
+    const fixture_rom = fixture_files.add("autosplitter-demo.gba", &@import("src/desktop/speedrun/fixture.zig").rom);
+    fixture.dependOn(&b.addInstallFile(fixture_rom, "roms/autosplitter-demo.gba").step);
+    fixture.dependOn(&b.addInstallFile(b.path("src/desktop/speedrun/fixture.json"), "roms/autosplitter-demo.json").step);
+    fixture.dependOn(&b.addInstallFile(b.path("src/desktop/speedrun/fixture.lss"), "roms/autosplitter-demo.lss").step);
+    const licenses = b.path("src/desktop/speedrun/LICENSES.txt");
+    const locations: []const []const u8 = if (target.result.os.tag == .macos) &.{ "share/licenses/speedrun/", "Zaza.app/Contents/Resources/licenses/speedrun/" } else &.{"share/licenses/speedrun/"};
+    for (locations) |location| {
+        desktop.dependOn(&b.addInstallFile(licenses, b.fmt("{s}LICENSES.txt", .{location})).step);
+    }
     desktop.dependOn(&b.addInstallFile(rc_license, "share/licenses/rcheevos/LICENSE").step);
     app.addOptions("build_info", build_info);
     app.addImport("z7z", archive);

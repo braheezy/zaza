@@ -20,13 +20,15 @@ const controllerEditor = document.querySelector('#controller-editor');
 const padGrid = document.querySelector('#controller-bindings');
 const padConsole = padGrid.querySelector('.console');
 const padExtras = padGrid.querySelector('.extras');
+const speedrunBindings = padGrid.querySelector('.speedrun-bindings');
 const padScreen = padConsole.querySelector('.screen');
 const padButtons = [];
 const padStatus = document.querySelector('#capture-status');
 const swapButton = document.querySelector('#controller-swap');
 const clearButton = document.querySelector('#controller-clear');
 const padDone = document.querySelector('#controller-done');
-const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load', 'Turbo A', 'Turbo B', 'Cheat button'];
+const speedrunActions = ['Start / Split', 'Reset timer', 'Undo split', 'Skip split', 'Pause / Resume timer', 'Show timer', 'Reset and retry'];
+const padActions = ['A', 'B', 'Select', 'Start', 'Right', 'Left', 'Up', 'Down', 'R', 'L', 'Open library', 'Fast-forward', 'Quick save', 'Quick load', 'Turbo A', 'Turbo B', 'Cheat button', ...speedrunActions];
 const profileLabels = ['Bottom face', 'Right face', 'Left face', 'Top face', 'L shoulder', 'R shoulder',
   'L trigger', 'R trigger', 'Options / −', 'Menu / +', 'Left stick click', 'Right stick click'];
 const directionLabels = ['right', 'left', 'up', 'down'];
@@ -72,6 +74,13 @@ const bindingHints = {
   'Turbo B': 'Hold to press B repeatedly.',
   'Quick save': 'Hold for half a second to save. Hold with Fast-forward to rewind.',
   'Fast-forward': 'Hold with Quick save to browse rewind checkpoints.',
+  'Start / Split': 'Start timing or complete the next split while playing.',
+  'Reset timer': 'End the current attempt and record its history.',
+  'Undo split': 'Return to the preceding split.',
+  'Skip split': 'Advance past the current split.',
+  'Pause / Resume timer': 'Pause or resume the real-time timer.',
+  'Show timer': 'Open the speedrun timer window.',
+  'Reset and retry': 'Record the current attempt, reset the timer, and restart the cartridge.',
 };
 function showBindingHint(button) {
   if (selected >= 0) return;
@@ -98,6 +107,7 @@ function showDevice(keyboard) {
   padButtons.length = 0;
   padConsole.replaceChildren(padScreen);
   padExtras.replaceChildren();
+  speedrunBindings.replaceChildren();
   const actions = keyboard ? padActions.slice(0, 10).concat(padActions.slice(14)) : padActions;
     for (const [i, label] of actions.entries()) {
     const button = document.createElement('button');
@@ -120,7 +130,7 @@ function showDevice(keyboard) {
       drawPad();
     };
     padButtons.push(button);
-    (i < 10 ? padConsole : padExtras).append(button);
+    (i < 10 ? padConsole : i >= actions.length - speedrunActions.length ? speedrunBindings : padExtras).append(button);
   }
   bindingPager(padExtras, stopCapture);
   stopCapture();

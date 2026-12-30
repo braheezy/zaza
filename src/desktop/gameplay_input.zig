@@ -39,6 +39,10 @@ pub fn sampleCheatButton(self: *GameplayInput, pad: Pad) bool {
     return pressed;
 }
 
+pub fn turboActive(self: *const GameplayInput, pad: Pad) bool {
+    return (self.turbo_keys.held | self.turbo_keys.pressed_since_sample | pad.turbo) != 0;
+}
+
 pub fn sample(self: *GameplayInput, pad: Pad) input.Buttons {
     var buttons = self.buttons.sample() | pad.buttons;
     const turbo = self.turbo_keys.sample() | pad.turbo;

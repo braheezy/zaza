@@ -118,6 +118,10 @@ cpu_internal_cycles: u64 = 0,
 // Earliest CPU boundary for any pending DMA request.
 immediate_dma_at: ?u64 = null,
 dma_active: bool = false,
+// A grant can outlive the CPU bus access that started it. The frame runner
+// pauses it between transfer units, with all higher-priority grants retained.
+dma_grant: ?DmaGrant = null,
+dma_stop_at: u64 = std.math.maxInt(u64),
 // Only a CPU already halted when the grant begins can overlap its restart.
 dma_halt_overlap: bool = false,
 // Internal CPU clocks that can still retire during the current DMA grant.
@@ -472,11 +476,13 @@ fn queueSoundDma(self: *Bus, requests: u2, remaining: u64) void {
     // shortcut for ordinary audio, but leave HALT, completion IRQs and video
     // memory transfers to the timed arbiter, including other pending DMA
     // channels which could share or preempt this sound grant.
-    if (remaining < latency or self.instruction_bus_origin != null or self.dma_active or self.power_mode != .running) return;
+    if (remaining < latency or self.instruction_bus_origin != null or self.dma_active or self.dma_grant != null or self.power_mode != .running) return;
     for (self.dma.channels, 0..) |channel, index| {
         if (channel.control & DMA.enable == 0) continue;
         const display = self.display_dma_requests & (@as(u4, 1) << @intCast(index)) != 0;
-        if (channel.trigger() == .immediate or display or self.sound_dma_requests & fifoRequest(channel, index) != 0) {
+        // General-purpose grants require the resumable timed arbiter.
+        if (channel.trigger() == .immediate or display) return;
+        if (self.sound_dma_requests & fifoRequest(channel, index) != 0) {
             const source = channel.next_source >> 24;
             const destination = channel.next_destination >> 24;
             if (channel.control & (1 << 14) != 0 or (source >= 5 and source <= 7) or (destination >= 5 and destination <= 7)) return;
@@ -712,6 +718,14 @@ pub fn irqLine(self: *const Bus) bool {
 
 pub fn arbitrateDma(self: *Bus) void {
     if (self.dma_active) return;
+    if (self.dma_grant != null) {
+        // Untimed host reads and cheat edits may inspect a partial transfer.
+        // Only the timed machine scheduler can advance its live grant.
+        if (self.instruction_bus_origin == null) return;
+        self.continueDmaGrant();
+        if (self.dma_grant != null) return;
+        _ = self.refreshDmaDeadline();
+    }
     self.syncDisplayDmaBoundary(false);
     self.syncDmaBoundary();
     // Requests that mature on the release clock can immediately take the bus
@@ -737,9 +751,25 @@ pub fn arbitrateDma(self: *Bus) void {
             self.sound_dma_requests = pending;
         }
         self.runDmaRequests(null, granted);
+        if (self.dma_grant != null) return;
         const release_request = self.refreshDmaDeadline();
         if (self.bus_cycles + self.cpu_internal_cycles == now or !release_request) return;
     }
+}
+
+/// A conservative bound for the grants that could interrupt a CPU access
+/// before the requested frame boundary, including a register-list access.
+pub fn dmaMayCrossFrame(self: *const Bus, remaining: u64) bool {
+    if (self.dma_grant != null) return true;
+    var cycles: u64 = 0;
+    for (self.dma.channels, 0..) |channel, index| {
+        if (channel.control & DMA.enable == 0) continue;
+        const count: u64 = if (fifoRequest(channel, index) != 0) 4 else if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
+        // Allow both slow Game Pak word accesses, prefetch and grant overhead.
+        cycles += 64 * count + 128;
+        if (cycles >= remaining) return true;
+    }
+    return false;
 }
 
 // Rebuild the aggregate deadline after a grant. A request on the current
@@ -846,7 +876,7 @@ fn syncDisplayDmaBoundary(self: *Bus, force: bool) void {
 }
 
 fn syncDmaGrant(self: *Bus) void {
-    self.syncDisplayDmaBoundary(false);
+    self.syncDisplayDmaBoundary(self.dma_stop_at != std.math.maxInt(u64));
     self.syncDmaBoundary();
 }
 
@@ -892,85 +922,178 @@ fn syncDmaClock(self: *Bus) void {
     self.batch_deadline = 0;
 }
 
+pub const DmaProgress = struct {
+    channel: DMA.Channel,
+    source: u32,
+    destination: u32,
+    remaining: u32,
+    gamepak_next: ?u32 = null,
+    phase: enum { start, transfer, finish } = .start,
+    started: bool = false,
+
+    fn init(index: usize, channel: DMA.Channel) DmaProgress {
+        const word = channel.control & (1 << 10) != 0;
+        const mask: u32 = if (word) 3 else 1;
+        return .{
+            .channel = channel,
+            .source = channel.next_source & ~mask,
+            .destination = channel.next_destination & ~mask,
+            .remaining = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000,
+        };
+    }
+};
+
+pub const DmaGrant = struct {
+    forced_trigger: ?DMA.Trigger,
+    requests: u2,
+    next_index: u8 = 0,
+    owns_bus: bool = false,
+    began_halted: bool,
+    executing_bios: bool,
+    progress: [4]?DmaProgress = @splat(null),
+};
+
+pub fn validDmaGrant(self: *const Bus) bool {
+    const grant = self.dma_grant orelse return true;
+    if (self.dma_active or !grant.owns_bus or grant.next_index >= grant.progress.len or
+        grant.progress[grant.next_index] == null or grant.forced_trigger != null) return false;
+    for (grant.progress, 0..) |maybe, index| {
+        const progress = maybe orelse continue;
+        if (index > grant.next_index) return false;
+        const initial = DmaProgress.init(index, progress.channel);
+        if (progress.remaining > initial.remaining or
+            ((progress.phase == .finish) != (progress.remaining == 0))) return false;
+        const alignment: u32 = if (progress.channel.control & (1 << 10) != 0) 3 else 1;
+        if (progress.source & alignment != 0 or progress.destination & alignment != 0) return false;
+    }
+    return true;
+}
+
 fn runDmaRequests(self: *Bus, forced_trigger: ?DMA.Trigger, requests: u2) void {
+    std.debug.assert(self.dma_grant == null);
+    self.dma_grant = .{
+        .forced_trigger = forced_trigger,
+        .requests = requests,
+        .began_halted = self.power_mode == .halt and self.instruction_bus_origin != null,
+        .executing_bios = self.executing_bios,
+    };
+    self.continueDmaGrant();
+}
+
+// Keep the grant and its preempted channels live across a frontend frame.
+// The bus phase is committed by the machine before the next segment begins.
+fn continueDmaGrant(self: *Bus) void {
     self.syncDmaClock();
-    const began_halted = self.power_mode == .halt and self.instruction_bus_origin != null;
+    const grant = &self.dma_grant.?;
+    const previous_bios = self.executing_bios;
+    self.executing_bios = grant.executing_bios;
     self.dma_active = true;
-    self.dma_halt_overlap = began_halted;
+    self.dma_halt_overlap = grant.began_halted;
     defer {
         self.dma_halt_overlap = false;
         self.dma_active = false;
+        self.executing_bios = previous_bios;
     }
     const origin = self.instruction_bus_origin orelse self.bus_cycles;
-    var owns_bus = false;
-    for (0..self.dma.channels.len) |index| {
-        const channel = self.requestedDmaChannel(index, forced_trigger, requests) orelse continue;
-        // Pending channels share one bus takeover before the CPU resumes.
-        if (!owns_bus) {
-            self.bus_cycles += 1;
-            self.cartridge_prefetch.advance(1);
-            owns_bus = true;
+    while (grant.next_index < self.dma.channels.len) : (grant.next_index += 1) {
+        const index = grant.next_index;
+        if (grant.progress[index] == null) {
+            const channel = self.requestedDmaChannel(index, grant.forced_trigger, grant.requests) orelse continue;
+            if (!grant.owns_bus) {
+                self.bus_cycles += 1;
+                self.cartridge_prefetch.advance(1);
+                grant.owns_bus = true;
+            }
+            self.startDmaChannel(index, channel);
         }
-        self.runDmaChannel(index, channel, origin);
+        if (!self.continueDmaChannel(index, origin)) {
+            self.syncDmaGrant();
+            self.syncDmaClock();
+            _ = self.refreshDmaDeadline();
+            return;
+        }
     }
-    if (owns_bus) {
-        // Materialize the last write before deciding whether restart has
-        // completed. If the CPU is now awake, it can fetch immediately.
-        // Otherwise DMA still retires its normal release clock.
-        if (began_halted) self.syncDmaClock();
-        if (!began_halted or self.power_mode != .running) {
+    if (grant.owns_bus) {
+        if (grant.began_halted) self.syncDmaClock();
+        if (!grant.began_halted or self.power_mode != .running) {
             self.bus_cycles += 1;
             self.cartridge_prefetch.advance(1);
         }
         self.syncDmaGrant();
         self.syncDmaClock();
     }
+    self.dma_grant = null;
 }
 
-fn runDmaChannel(self: *Bus, index: usize, channel: DMA.Channel, origin: u64) void {
+fn startDmaChannel(self: *Bus, index: usize, channel: DMA.Channel) void {
     self.display_dma_requests &= ~(@as(u4, 1) << @intCast(index));
     if (channel.trigger() == .immediate or channel.control & (1 << 9) == 0) {
         self.dma.channels[index].control &= ~DMA.enable;
         if (index == 3) self.video_dma_armed = false;
     }
-    if (channel.control & (1 << 10) == 0) {
-        self.transferDma(u16, index, channel, true, origin);
-    } else {
-        self.transferDma(u32, index, channel, true, origin);
-    }
-    if (channel.control & (1 << 14) != 0) {
-        if (self.instruction_bus_origin != null) {
-            self.syncDmaClock();
-            self.dma_irq_pending |= @as(u4, 1) << @intCast(index);
-        } else {
-            // The standalone, untimed bus transfer API has no device clock.
-            self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
-        }
-    }
-    _ = self.preemptDma(index, origin);
+    self.dma_grant.?.progress[index] = DmaProgress.init(index, channel);
 }
 
-// A transfer can be interrupted only by a higher-priority channel.
+fn continueDmaChannel(self: *Bus, index: usize, origin: u64) bool {
+    const progress = &self.dma_grant.?.progress[index].?;
+    if (progress.phase != .finish) {
+        const complete = if (progress.channel.control & (1 << 10) == 0)
+            self.transferDmaProgress(u16, index, progress, true, origin)
+        else
+            self.transferDmaProgress(u32, index, progress, true, origin);
+        if (!complete) return false;
+        progress.phase = .finish;
+        if (progress.channel.control & (1 << 14) != 0) {
+            if (self.instruction_bus_origin != null) {
+                self.syncDmaClock();
+                self.dma_irq_pending |= @as(u4, 1) << @intCast(index);
+            } else {
+                self.requestInterrupt(@as(u14, 1) << @intCast(8 + index));
+            }
+        }
+    }
+    if (self.preemptDma(index, origin) == .paused) return false;
+    self.dma_grant.?.progress[index] = null;
+    return true;
+}
+
+const DmaPreemption = enum { none, interrupted, paused };
+
 // Nested grants strictly decrease the channel index, bounding depth at four.
-fn preemptDma(self: *Bus, active: usize, origin: u64) bool {
+// Resume an interrupted higher-priority channel before granting a new request.
+fn preemptDma(self: *Bus, active: usize, origin: u64) DmaPreemption {
     self.syncDmaGrant();
-    const ready = self.immediate_dma_at orelse return false;
-    const now = self.bus_cycles + self.cpu_internal_cycles;
-    if (ready > now) return false;
     var interrupted = false;
     for (0..active) |index| {
+        if (self.dma_grant) |*grant| {
+            if (grant.progress[index] != null) {
+                interrupted = true;
+                if (!self.continueDmaChannel(index, origin)) return .paused;
+                continue;
+            }
+        }
+        const ready = self.immediate_dma_at orelse continue;
+        if (ready > self.bus_cycles + self.cpu_internal_cycles) continue;
         const channel = self.dma.channels[index];
         const sound = if (channel.ready_at <= self.bus_cycles + self.cpu_internal_cycles) self.sound_dma_requests & fifoRequest(channel, index) else 0;
         const pending = self.requestedDmaChannel(index, null, sound) orelse continue;
         self.sound_dma_requests &= ~sound;
-        self.runDmaChannel(index, pending, origin);
+        self.startDmaChannel(index, pending);
         interrupted = true;
+        if (!self.continueDmaChannel(index, origin)) return .paused;
     }
     if (interrupted) _ = self.refreshDmaDeadline();
-    return interrupted;
+    return if (interrupted) .interrupted else .none;
 }
 
 fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel, comptime copy_spans: bool, origin: u64) void {
+    var progress = DmaProgress.init(index, channel);
+    const complete = self.transferDmaProgress(T, index, &progress, copy_spans, origin);
+    std.debug.assert(complete);
+}
+
+fn transferDmaProgress(self: *Bus, comptime T: type, index: usize, progress: *DmaProgress, comptime copy_spans: bool, origin: u64) bool {
+    const channel = progress.channel;
     const count: u32 = if (channel.latched_count != 0) channel.latched_count else if (index == 3) 0x10000 else 0x4000;
     const source_mode: u2 = @truncate(channel.control >> 7);
     const source_step = switch (source_mode) {
@@ -984,26 +1107,40 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         2 => 0,
         else => @sizeOf(T),
     };
-    var source = alignDataAddress(T, channel.next_source);
-    var destination = alignDataAddress(T, channel.next_destination);
-    _ = self.preemptDma(index, origin);
-    if (copy_spans and count >= 8 and destination_step == @sizeOf(T)) {
-        if (self.copyDmaSpan(T, source, destination, count, source_step)) |latch| {
-            const bytes = count * @sizeOf(T);
-            self.dma.channels[index].data_latch = latch;
-            self.finishDma(index, channel, (source + bytes) & DMA.sourceMask(index), (destination + bytes) & DMA.destinationMask(index));
-            return;
+    const eeprom_input = T == u16 and index == 3 and self.hasEepromAt(channel.next_destination);
+    const eeprom_output = T == u16 and index == 3 and self.hasEepromAt(channel.next_source);
+    if (progress.phase == .start) {
+        if (self.preemptDma(index, origin) == .paused) return false;
+        if (copy_spans and count >= 8 and destination_step == @sizeOf(T)) {
+            if (self.copyDmaSpan(T, progress.source, progress.destination, count, source_step)) |latch| {
+                const bytes = count * @sizeOf(T);
+                self.dma.channels[index].data_latch = latch;
+                self.finishDma(index, channel, (progress.source + bytes) & DMA.sourceMask(index), (progress.destination + bytes) & DMA.destinationMask(index));
+                progress.remaining = 0;
+                return true;
+            }
         }
+        if (eeprom_input) self.save.beginEepromCommand();
+        progress.phase = .transfer;
     }
-    const eeprom_input = T == u16 and index == 3 and self.hasEepromAt(destination);
-    const eeprom_output = T == u16 and index == 3 and self.hasEepromAt(source);
-    if (eeprom_input) self.save.beginEepromCommand();
-    var gamepak_next: ?u32 = null;
-    for (0..count) |beat| {
+    while (progress.remaining != 0) {
+        if (self.bus_cycles >= @max(self.dma_stop_at, self.dma_cpu_idle_until)) return false;
         // The resumed ROM access begins a new bus sequence after a channel switch.
-        if (beat != 0 and self.preemptDma(index, origin)) gamepak_next = null;
-        self.dma_sequential = beat != 0;
-        const read_address = self.dmaGamePakAddress(T, source, &gamepak_next);
+        if (progress.started) {
+            switch (self.preemptDma(index, origin)) {
+                .none => {},
+                .interrupted => progress.gamepak_next = null,
+                .paused => {
+                    progress.gamepak_next = null;
+                    return false;
+                },
+            }
+            if (self.bus_cycles >= @max(self.dma_stop_at, self.dma_cpu_idle_until)) return false;
+        }
+        self.dma_sequential = progress.started;
+        const source = progress.source;
+        const destination = progress.destination;
+        const read_address = self.dmaGamePakAddress(T, source, &progress.gamepak_next);
         const value: T = if (source < ewram_base) blk: {
             self.chargeDataAccess(T, source);
             break :blk wordLane(T, self.dma.channels[index].data_latch, destination);
@@ -1017,8 +1154,8 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         self.cpu_data_latch = null;
         self.dma_bus_word = if (T == u16) @as(u32, value) * 0x10001 else value;
         if (self.bus_cycles >= self.display_edge_at) self.syncDmaGrant();
-        self.dma_sequential = beat != 0 or romWindow(source) != null;
-        const write_address = self.dmaGamePakAddress(T, destination, &gamepak_next);
+        self.dma_sequential = progress.started or romWindow(source) != null;
+        const write_address = self.dmaGamePakAddress(T, destination, &progress.gamepak_next);
         if (eeprom_input) {
             self.chargeDataAccess(T, write_address);
             self.save.shiftEepromCommand(value);
@@ -1030,13 +1167,16 @@ fn transferDma(self: *Bus, comptime T: type, index: usize, channel: DMA.Channel,
         } else {
             self.writeData(T, write_address, value);
         }
-        source = (source +% source_step) & DMA.sourceMask(index);
-        destination = (destination +% destination_step) & DMA.destinationMask(index);
+        progress.source = (source +% source_step) & DMA.sourceMask(index);
+        progress.destination = (destination +% destination_step) & DMA.destinationMask(index);
+        progress.remaining -= 1;
+        progress.started = true;
     }
     // Device retirement includes the transfer, but programming begins only
     // when DMA3 clocks the final command bit into the EEPROM.
     if (eeprom_input) self.save.finishEepromCommand(count, self.bus_cycles - origin);
-    self.finishDma(index, channel, source, destination);
+    self.finishDma(index, channel, progress.source, progress.destination);
+    return true;
 }
 
 // Game Pak reads and writes share the cartridge's sequential address latch.
@@ -1134,6 +1274,7 @@ noinline fn copyDmaSpan(self: *Bus, comptime T: type, source: u32, destination: 
 }
 
 fn canCopyDmaCycles(self: *const Bus, cycles: u64) bool {
+    if (cycles >= self.dma_stop_at -| self.bus_cycles) return false;
     if (!self.canSpanBeforeDisplay(cycles)) return false;
     if (self.immediate_dma_at) |ready| {
         if (self.bus_cycles + self.cpu_internal_cycles + cycles >= ready) return false;

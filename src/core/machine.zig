@@ -20,6 +20,7 @@ const input = @import("input.zig");
 const SaveMemory = @import("../hardware/save_memory.zig");
 const Serial = @import("../hardware/serial.zig");
 const Timers = @import("../hardware/timers.zig");
+const DmaInstruction = @import("dma_instruction.zig");
 
 cpu: Cpu,
 bus: Bus,
@@ -27,6 +28,8 @@ cartridge_profile: CartridgeProfile = .standard,
 elapsed_cycles: u64 = 0,
 next_display_edge: u64 = timing.hblank_start,
 dma_cycles_pending: u64 = 0,
+dma_instruction: ?DmaInstruction.Replay = null,
+frame_deadline: u64 = @import("std").math.maxInt(u64),
 rendered_frame: video.Frame = @splat(@splat(.{ .red = 0, .green = 0, .blue = 0 })),
 vertical_windows: VerticalWindows = .{},
 text_bg_latch: u16 = 0,
@@ -147,6 +150,20 @@ fn stepCpu(self: *Machine, instruction_bus: anytype) !u64 {
 /// Advance the clock for one CPU instruction, IRQ entry, or halted interval.
 /// Bus and internal cycles advance the shared device clock.
 pub fn stepTimed(self: *Machine) !void {
+    if (self.bus.dma_grant != null) {
+        const before = self.bus.bus_cycles;
+        self.beginTimedBus();
+        self.limitDmaToFrame();
+        self.bus.arbitrateDma();
+        self.bus.dma_stop_at = @import("std").math.maxInt(u64);
+        self.endTimedBus();
+        self.advanceClock(self.bus.bus_cycles - before);
+        return;
+    }
+    if (self.dma_instruction != null) {
+        self.advanceClock(try self.stepInstruction(.sample_irq, &self.bus));
+        return;
+    }
     if (self.bus.power_mode == .stop) {
         if (self.bus.waitingInStop()) return;
         self.bus.power_mode = .running;
@@ -168,7 +185,9 @@ pub fn stepTimed(self: *Machine) !void {
             }
             const before = self.bus.bus_cycles;
             self.beginTimedBus();
+            self.limitDmaToFrame();
             self.bus.arbitrateDma();
+            self.bus.dma_stop_at = @import("std").math.maxInt(u64);
             self.endTimedBus();
             if (self.bus.bus_cycles != before) {
                 self.advanceClock(self.bus.bus_cycles - before);
@@ -186,21 +205,48 @@ pub fn stepTimed(self: *Machine) !void {
         // let runToVBlank stop exactly at its target while the CPU sleeps.
         const timer_cycles = if (self.bus.dma_irq_pending != 0 or self.bus.peripheral_irq_pending != 0 or
             self.bus.irqControlPending()) 1 else self.bus.timers.cyclesUntilOverflow();
-        self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion(),
-            self.bus.cyclesUntilDisplayIrq(self.bus.display_phase)));
+        self.advanceClock(@min(display_cycles, timer_cycles, self.bus.serial.cyclesUntilCompletion(), self.bus.cyclesUntilDisplayIrq(self.bus.display_phase)));
         return;
     }
     self.advanceClock(try self.stepInstruction(.sample_irq, &self.bus));
 }
 
+/// A clock-limited frontend step, including linked players and cheat hooks.
+pub fn stepTimedUntil(self: *Machine, deadline: u64) !void {
+    const previous = self.frame_deadline;
+    self.frame_deadline = deadline;
+    defer self.frame_deadline = previous;
+    try self.stepTimed();
+}
+
+fn limitDmaToFrame(self: *Machine) void {
+    const std = @import("std");
+    self.bus.dma_stop_at = if (self.frame_deadline == std.math.maxInt(u64))
+        std.math.maxInt(u64)
+    else
+        self.bus.bus_cycles + (self.frame_deadline -| self.elapsed_cycles);
+}
+
 /// Run one observed instruction with the same fetch, bus-beat and device timing as single stepping.
 pub fn recordIrqInstruction(self: *Machine, recorder: *@import("irq_memory.zig").Recorder) !void {
+    if (self.needsBoundedDma()) {
+        recorder.eligible = false;
+        try self.stepTimed();
+        return;
+    }
     self.advanceClock(try self.stepInstruction(.sample_irq, recorder));
 }
 
 const InstructionMode = enum { sample_irq, arm, thumb };
 
 fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_bus: anytype) !u64 {
+    if (comptime @TypeOf(instruction_bus) == *Bus) {
+        if (self.dma_instruction != null or self.needsBoundedDma()) return self.stepBoundedInstruction(mode);
+    }
+    return self.stepUnboundedInstruction(mode, instruction_bus);
+}
+
+fn stepUnboundedInstruction(self: *Machine, comptime mode: InstructionMode, instruction_bus: anytype) !u64 {
     const bus_cycles_before = self.bus.bus_cycles;
     self.beginTimedBus();
     defer self.endTimedBus();
@@ -218,6 +264,91 @@ fn stepInstruction(self: *Machine, comptime mode: InstructionMode, instruction_b
     self.bus.instruction_bus_origin = null;
     const bus_cycles = self.bus.bus_cycles - bus_cycles_before;
     return bus_cycles + idle;
+}
+
+// Ordinary instructions and DMA that fit before the next display frame keep
+// the existing fast paths. A block store can also enable DMA between beats.
+pub fn needsBoundedDma(self: *Machine) bool {
+    const std = @import("std");
+    if (self.frame_deadline == std.math.maxInt(u64)) return false;
+    if (self.bus.dmaMayCrossFrame(self.frame_deadline -| self.elapsed_cycles)) return true;
+    const queued = self.cpu.pipeline orelse return false;
+    const op = queued[0];
+    if (self.cpu.inArmState()) {
+        if (op & 0x0E10_0000 == 0x0800_0000) {
+            const base = self.cpu.readRegister(@truncate(op >> 16));
+            const count: u32 = if (@as(u16, @truncate(op)) == 0) 16 else @popCount(@as(u16, @truncate(op)));
+            const address = Cpu.blockTransferRange(op, base, count).address;
+            return reachesDmaRegisters(address, count * 4);
+        }
+        // SWP or a transfer writing back to PC can issue a bus access after
+        // enabling a channel, including its branch refill.
+        return op & 0x0FB0_00F0 == 0x0100_0090 or
+            (op & 0x0C1F_0000 == 0x040F_0000 and op & (1 << 21) != 0);
+    }
+    if (op & 0xF800 == 0xC000 or op & 0xFE00 == 0xB400) {
+        const push = op & 0xFE00 == 0xB400;
+        const base = self.cpu.readRegister(if (push) 13 else @as(u3, @truncate(op >> 8)));
+        const count: u32 = @popCount(@as(u8, @truncate(op))) + @as(u32, @intFromBool(push and op & 0x100 != 0));
+        const size = (if (count == 0) @as(u32, 16) else count) * 4;
+        return reachesDmaRegisters(if (push) base -% size else base, size);
+    }
+    return false;
+}
+
+fn reachesDmaRegisters(address: u32, size: u32) bool {
+    const start = address & ~@as(u32, 3);
+    return start < Dma.end and start +| size > Dma.base;
+}
+
+fn stepBoundedInstruction(self: *Machine, comptime mode: InstructionMode) !u64 {
+    const std = @import("std");
+    const bus = &self.bus;
+    bus.flushDeferred();
+    bus.batch_deadline = 0;
+    const before = bus.bus_cycles;
+    const saved_cpu = self.cpu;
+    self.beginTimedBus();
+    self.limitDmaToFrame();
+    defer {
+        bus.dma_stop_at = std.math.maxInt(u64);
+        self.endTimedBus();
+    }
+
+    const irq = mode == .sample_irq and bus.irqLine() and !self.cpu.irqMasked();
+    const kind: DmaInstruction.Kind = if (irq) .irq else if (self.cpu.inArmState()) .arm else .thumb;
+    var replay = self.dma_instruction orelse DmaInstruction.Replay{ .kind = kind };
+    if (replay.kind == .irq and bus.bios == null) return error.IrqNeedsBios;
+    bus.executing_bios = replay.kind != .irq and self.cpu.instruction_address < Bus.bios_size_bytes;
+    defer bus.executing_bios = false;
+    if (self.dma_instruction == null and bus.executing_bios) {
+        if (bus.immediate_dma_at) |ready| {
+            if (ready <= bus.bus_cycles + bus.cpu_internal_cycles) {
+                bus.arbitrateDma();
+                if (bus.dma_grant != null or bus.power_mode != .running or bus.bus_cycles >= bus.dma_stop_at)
+                    return bus.bus_cycles - before;
+            }
+        }
+    }
+    var cursor: DmaInstruction.Cursor = .{ .bus = bus, .replay = &replay };
+    switch (replay.kind) {
+        .arm => try self.cpu.stepArm(&cursor),
+        .thumb => try self.cpu.stepQueuedThumb(&cursor),
+        .irq => {
+            if (self.dma_instruction == null) bus.dma_bus_word = null;
+            self.cpu.enterIrq(&cursor);
+        },
+    }
+    if (cursor.invalid or cursor.index != replay.count) return error.InvalidDmaContinuation;
+    if (cursor.paused) {
+        self.cpu = saved_cpu;
+        self.dma_instruction = replay;
+        return bus.bus_cycles - before;
+    }
+    self.dma_instruction = null;
+    bus.dma_bus_word = null;
+    const idle = bus.finishCpuInternalCycles(self.cpu.internal_cycles - saved_cpu.internal_cycles);
+    return bus.bus_cycles - before + idle;
 }
 
 test "DMA reads sample the data driven during the preceding CPU load" {
@@ -258,6 +389,63 @@ test "DMA reads sample the data driven during the preceding CPU load" {
         try std.testing.expectEqualDeep(reference.bus, bus.*);
         try std.testing.expectEqualDeep(reference.cpu, machine.cpu);
     }
+}
+
+test "long DMA resumes a CPU register-list store without repeating its earlier bus writes" {
+    const std = @import("std");
+    const code = [_]u32{ 0xe8a007fe, 0xeafffffe }; // STMIA r0!,{r1-r10}; B .
+    var machine: Machine = undefined;
+    machine.initCartridgeWithBios(std.mem.asBytes(&code), @embedFile("emibios"));
+    const bus = &machine.bus;
+    bus.writeData(u32, Dma.base + 36, Bus.iwram_base);
+    bus.writeData(u32, Dma.base + 40, Bus.ewram_base);
+    machine.cpu.registers[0] = Dma.base + 44;
+    machine.cpu.registers[1] = 0x8500_0000; // Start DMA3 on the first store.
+    machine.cpu.registers[10] = 0x0080_abcd; // Enable Timer 0 on the last store.
+    // The later store must execute only after the suspended grant has finished.
+    try machine.runFrame(0);
+    try std.testing.expect(bus.dma_grant != null);
+    try std.testing.expect(machine.dma_instruction != null);
+    try std.testing.expect(machine.dma_instruction.?.count >= 2);
+    try std.testing.expectEqual(Dma.base + 44, machine.cpu.registers[0]);
+    try std.testing.expectEqual(@as(u8, 0), bus.timers.channels[0].control);
+    try machine.runFrame(0);
+    try std.testing.expect(bus.dma_grant != null);
+    try std.testing.expectEqual(@as(u8, 0), bus.timers.channels[0].control);
+    try machine.runFrame(0);
+    try std.testing.expectEqual(null, bus.dma_grant);
+    try std.testing.expectEqual(null, machine.dma_instruction);
+    try std.testing.expectEqual(Timers.base + 4, machine.cpu.registers[0]);
+    try std.testing.expectEqual(@as(u8, 0x80), bus.timers.channels[0].control);
+    try std.testing.expectEqual(@as(u16, 0xabcd), bus.timers.channels[0].reload);
+}
+
+test "frame-sliced DMA retains the uninterrupted transfer and CPU timing" {
+    const std = @import("std");
+    const code = [_]u32{
+        0xe59f0018, 0xe59f1018, 0xe5801000, 0xe59f1014,
+        0xe5801004, 0xe59f1010, 0xe5801008, 0xeafffffe,
+        0x040000d4, 0x03000000, 0x02000000, 0x85000000,
+    };
+    var reference: Machine = undefined;
+    reference.initCartridgeWithBios(std.mem.asBytes(&code), @embedFile("emibios"));
+    std.mem.writeInt(u32, reference.bus.iwram[0..4], 0x13572468, .little);
+    @memset(&reference.bus.ewram, 0xa5);
+    var sliced = reference;
+    while (reference.elapsed_cycles < timing.vblank_start) try reference.stepTimed();
+    // The instruction-at-a-time path completed the entire DMA in this step.
+    try std.testing.expect(reference.elapsed_cycles > timing.vblank_start + timing.cycles_per_frame);
+
+    try sliced.runFrame(0);
+    try sliced.runFrame(0);
+    while (sliced.bus.dma_grant != null or sliced.dma_instruction != null) try sliced.stepTimed();
+    try std.testing.expectEqual(reference.elapsed_cycles, sliced.elapsed_cycles);
+    try std.testing.expectEqual(reference.bus.bus_cycles, sliced.bus.bus_cycles);
+    try std.testing.expectEqual(reference.bus.cpu_internal_cycles, sliced.bus.cpu_internal_cycles);
+    try std.testing.expectEqualDeep(reference.cpu, sliced.cpu);
+    try std.testing.expectEqualDeep(reference.bus.dma, sliced.bus.dma);
+    try std.testing.expectEqual(reference.bus.dma_bus_word, sliced.bus.dma_bus_word);
+    try std.testing.expectEqualSlices(u8, &reference.bus.ewram, &sliced.bus.ewram);
 }
 
 pub inline fn beginTimedBus(self: *Machine) void {
@@ -305,6 +493,9 @@ fn runProfiledToVBlank(self: *Machine, instruction_budget: usize, comptime profi
         timing.vblank_start,
         timing.cycles_per_frame,
     );
+    const previous = self.frame_deadline;
+    self.frame_deadline = target;
+    defer self.frame_deadline = previous;
     var cache: BatchCache(profile) = .{};
     cache.thumb.frame_end = target;
     if (linked_blocks and profile == .standard) cache.block_epoch = blocks.beginFrame();
@@ -353,6 +544,10 @@ fn stepWithIrqCache(self: *Machine, limit: usize, comptime profile: CartridgePro
     const next = if (profile != .standard) trace.next else null;
     if (profile != .standard) trace.next = null;
     const bus = &self.bus;
+    if (bus.dma_grant != null or self.dma_instruction != null or self.needsBoundedDma()) {
+        try self.stepTimed();
+        return 1;
+    }
     if (bus.irqControlPending() or bus.vblank_irq_delay != 0 or self.dma_cycles_pending != 0 or bus.power_mode != .running or bus.immediate_dma_at != null or bus.observesCpuDataBus() or
         bus.pending_timer_write != null or bus.irqPropagationPending())
     {
@@ -880,8 +1075,7 @@ fn advanceWideTimerPoll(self: *Machine, timer: u2, limit: usize, regs: WideTimer
 
 inline fn peripheralInterval(self: *const Machine) u64 {
     const bus = &self.bus;
-    var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion(),
-        bus.cyclesUntilDisplayIrq(bus.display_phase), bus.cyclesUntilVcountMatchChange());
+    var interval = @min(bus.timers.cyclesUntilOverflow(), bus.serial.cyclesUntilCompletion(), bus.cyclesUntilDisplayIrq(bus.display_phase), bus.cyclesUntilVcountMatchChange());
     if (bus.e_reader) |*scanner| if (scanner.active()) {
         interval = @min(interval, scanner.remaining);
     };
@@ -1046,7 +1240,8 @@ fn repeatArmRamPoll(self: *Machine, limit: usize) !usize {
     const iwram_before = bus.iwram_data_cycles;
     const internal_before = cpu.internal_cycles;
     var cycles: u64 = 0;
-    for (0..3) |_| cycles += try self.stepInstruction(.arm, bus);
+    // The poll has already been bounded to the first device event.
+    for (0..3) |_| cycles += try self.stepUnboundedInstruction(.arm, bus);
     var repeats: u64 = 0;
     if (cpu.instruction_address == pc and nonsequential == bus.next_fetch_nonsequential and
         std.meta.eql(fifo, bus.cartridge_prefetch))
@@ -1270,7 +1465,8 @@ inline fn finishTimerPoll(
 
 fn stepPollIteration(self: *Machine, comptime mode: InstructionMode, comptime steps: usize) !void {
     for (0..steps) |_| {
-        const elapsed = try self.stepInstruction(mode, &self.bus);
+        // The caller verifies this complete iteration fits before the first event.
+        const elapsed = try self.stepUnboundedInstruction(mode, &self.bus);
         self.elapsed_cycles += elapsed;
         self.bus.deferred_cycles += elapsed;
     }
@@ -1939,8 +2135,17 @@ test "IRQ register writes around a timer overflow preserve the hardware delivery
             const bus = &machine.bus;
             const code = [_]u16{
                 if (acknowledge) 0x8008 else 0x6008, // STRH or STR r0,[r1]
-                0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0, 0x46C0,
-                0x46C0, 0x46C0, 0x46C0, 0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
+                0x46C0,
             };
             @memcpy(bus.iwram[0..@sizeOf(@TypeOf(code))], std.mem.asBytes(&code));
             machine.cpu.cpsr = 0x3f;
@@ -4547,9 +4752,9 @@ test "Thumb undefined exception preserves timing of earlier instructions in the 
     for ([_][2]u8{ .{ 0x00, 0xB1 }, .{ 0x01, 0xDE } }) |instruction| {
         const rom = [_]u8{
             0x01, 0x20, // MOVS r0, #1
-            0x08, 0x60, // STR r0, [r1]
+            0x08,           0x60, // STR r0, [r1]
             instruction[0], instruction[1],
-            0x00, 0x00,
+            0x00,           0x00,
         };
         var batched: Machine = undefined;
         batched.initCartridgeWithBios(&rom, &([_]u8{0} ** Bus.bios_size_bytes));

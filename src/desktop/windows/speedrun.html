@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Speedrun Timer</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;overflow:auto;display:flex;flex-direction:column;font:13px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--text,CanvasText);background:var(--background,Canvas)}
+[hidden]{display:none!important}
+header,footer,nav,#editor,#autosplitter{padding:10px 12px}
+header{border-bottom:1px solid var(--border,GrayText)}
+h1{font-size:16px;font-weight:600;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#category,.muted,th,#phase{color:var(--muted,GrayText)}
+#category{display:flex;justify-content:space-between;gap:8px}
+#phase{font-size:12px}
+#clock{font-size:clamp(30px,12vw,48px);line-height:1.2;letter-spacing:-1.5px;font-weight:600;text-align:right;margin:8px 0 0;white-space:nowrap}
+main{flex:1;overflow:auto;min-height:40px}
+table{border-collapse:collapse;width:100%;table-layout:auto}
+th{font-weight:500;font-size:11px;text-align:right;padding:7px 10px;white-space:nowrap;position:sticky;top:0;background:var(--background,Canvas)}
+th:first-child,td:first-child{text-align:left}
+td{padding:7px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--border,GrayText)}
+td:first-child{white-space:normal;overflow-wrap:anywhere}
+tr.current{background:var(--control,ButtonFace);box-shadow:inset 3px 0 var(--accent,Highlight)}
+tr.selected{outline:1px solid var(--accent,Highlight);outline-offset:-1px}
+.ahead{color:#169349}.behind{color:#d54b46}.gold{color:#bd8b17}
+footer{border-top:1px solid var(--border,GrayText);display:grid;grid-template-columns:1fr auto;gap:3px 8px}
+nav{border-top:1px solid var(--border,GrayText);display:flex;gap:5px;flex-wrap:wrap}
+button,input,select{font:inherit;color:inherit}
+button{border:1px solid var(--border,GrayText);border-radius:5px;padding:5px 9px;background:var(--control,ButtonFace);cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent,Highlight);color:var(--on_accent,HighlightText);font-weight:600;flex:1}
+#status{padding:0 12px;color:var(--muted,GrayText);min-height:1.4em;overflow-wrap:anywhere}
+#editor{border-top:1px solid var(--border,GrayText);display:grid;gap:5px}
+.auxBody{display:grid;gap:9px;padding:10px 12px}
+.auxBody h2{font-size:14px;margin:0;font-weight:600}
+#routeTools button{padding:5px 6px;flex:1;white-space:nowrap}
+#editor label{display:flex;align-items:center;gap:6px}
+#editor input,#profileEditor input[type=text],#importPanel input[type=url],#profileBar select{background:var(--control,Field);border:1px solid var(--border,GrayText);border-radius:3px;min-width:0;flex:1;padding:4px}
+#profileBar{display:flex;align-items:center;gap:6px;margin-top:6px}
+#profileBar select{width:100%}
+#profileBar button{white-space:nowrap}
+#profileEditor label{display:flex;align-items:center;gap:6px}
+#profileLinkInfo,#communityProfileCurrent{overflow-wrap:anywhere;color:var(--muted,GrayText)}
+#importPanel form{display:flex;gap:5px}
+#importPanel label{display:flex;align-items:flex-start;gap:6px}
+#importPanel input[type=checkbox]{margin-top:3px}
+#profileEditor .row,#communityProfileActions{flex-wrap:wrap}
+.row{display:flex;align-items:center;gap:5px}
+#autosplitter{border-top:1px solid var(--border,GrayText)}
+#autosplitter summary,#community summary{cursor:pointer;font-weight:500}
+#autosplitter .row{margin-top:6px}
+#autoMatch,#autoName{overflow-wrap:anywhere}
+#autoMatch.warning{color:var(--text,CanvasText);font-weight:500}
+#communityBody{display:grid;gap:8px;padding:10px 12px}
+#communityBody h2{font-size:14px;margin:0;font-weight:600}
+#communityBody label{display:grid;gap:3px;min-width:0}
+#communityBody input,#communityBody select{min-width:0;width:100%;background:var(--control,Field);border:1px solid var(--border,GrayText);border-radius:4px;padding:5px}
+#accountSettings{padding:6px 0 10px;border-bottom:1px solid var(--border,GrayText)}
+#accountConnectForm{display:grid;gap:6px}
+#accountSettings .row{flex-wrap:wrap;margin-top:6px}
+#accountStatus:not(:empty){margin-bottom:6px}
+#accountStatus,#accountSummary{overflow-wrap:anywhere}
+#accountSettings summary{padding-bottom:4px}
+#verifiedPBValue{display:flex;gap:5px;justify-content:flex-end;align-items:center;text-align:right;overflow-wrap:anywhere}
+#verifiedPBValue button{padding:2px 5px}
+#reviewOpen{grid-column:1/-1}
+#reviewPanel label{display:grid;gap:4px}
+#reviewPanel input,#reviewPanel select,#reviewPanel textarea{width:100%;min-width:0;font:inherit;color:inherit;background:var(--control,Field);border:1px solid var(--border,GrayText);border-radius:4px;padding:5px}
+#reviewPanel textarea{resize:vertical;min-height:60px}
+#reviewForm,#reviewVariables,#reviewTimes{display:grid;gap:8px}
+#reviewPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:220px;overflow:auto}
+#reviewWarning,#reviewStatus,#reviewRoute{overflow-wrap:anywhere}
+#reviewPanel .row{flex-wrap:wrap}
+#reviewRoute{font-weight:600}
+#communitySearch{display:flex;gap:5px;align-items:center}
+#communitySearch input{flex:1}
+#communityFilters{display:grid;gap:5px}
+#communityRules{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0;font:inherit;max-height:180px;overflow:auto}
+#communityRecords{width:100%;table-layout:fixed}
+#communityRecords th{position:static}
+#communityRecords th,#communityRecords td{padding:5px 4px}
+#communityRecords th:first-child,#communityRecords td:first-child{width:28px;text-align:right}
+#communityRecords th:nth-child(2),#communityRecords td:nth-child(2){text-align:left;white-space:normal;overflow-wrap:anywhere}
+#communityRecords th:last-child,#communityRecords td:last-child{width:90px}
+#communityStatus,#communityTitle,#communityTiming,#communityUpdated{overflow-wrap:anywhere}
+#communityTitle{font-weight:600}
+</style>
+<header>
+  <h1 id="game">Speedrun</h1>
+  <div id="category"><span id="categoryName"></span><span id="attempts"></span></div>
+  <div id="profileBar"><label for="profileSelect">Profile</label><select id="profileSelect" aria-label="Timing profile"></select><button id="profileManage" onclick="toggleProfiles()">Manage…</button></div>
+  <div id="clock">0.00</div>
+  <div class="row" style="flex-wrap:wrap"><select id="timingMethod" aria-label="Timing method" onchange="send('timing_method',{value:this.value})"><option value="real_time">Real time</option><option value="game_time">Game time</option></select><div id="phase" style="flex:1">Ready</div><button id="runMode" onclick="send('run_mode',{value:state.run_mode?'off':'on'})" title="Log emulator assistance and keep playing when the game loses focus">Run mode: Off</button></div>
+  <div id="assistStatus" class="muted" hidden></div>
+</header>
+<main id="splitView"><table><thead><tr><th>Split</th><th>Δ PB</th><th>Time</th></tr></thead><tbody id="splits"></tbody></table></main>
+<main id="community" hidden>
+  <section id="communityBody">
+    <h2>Speedrun.com</h2>
+    <details id="accountSettings">
+      <summary id="accountSummary">Connect Speedrun.com</summary>
+      <div id="accountStatus" class="muted" role="status"></div>
+      <form id="accountConnectForm" autocomplete="off">
+        <button type="button" id="accountAuth" onclick="send('account_auth_page')">Get API Key…</button>
+        <label>API key<input id="accountKey" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="250" required></label>
+        <button id="accountConnect">Connect</button>
+      </form>
+      <div class="row"><button id="accountRestore" hidden onclick="send('account_restore')">Retry Saved Key</button><button id="accountDisconnect" hidden onclick="send('account_disconnect')">Disconnect</button></div>
+    </details>
+    <form id="communitySearch" aria-label="Find game"><input id="communityQuery" aria-label="Game title" placeholder="Game title" maxlength="256"><button id="communitySearchButton">Search</button></form>
+    <div role="status" id="communityStatus" class="muted"></div>
+    <label id="communityMatchesLabel" hidden>Matching games<select id="communityMatches"></select></label>
+    <div id="communityTitle" hidden></div>
+    <label id="communityCategoryLabel" hidden>Category<select id="communityCategory"></select></label>
+    <label id="communityLevelLabel" hidden>Level<select id="communityLevel"></select></label>
+    <div id="communityFilters"></div>
+    <div id="communityTiming" class="muted" hidden></div>
+    <details id="communityRulesSection" hidden><summary>Rules</summary><pre id="communityRules"></pre></details>
+    <section id="communityProfileActions" class="row" hidden>
+      <label for="communityProfileName" style="flex:1;width:100%">Profile name<input id="communityProfileName" maxlength="128"></label>
+      <button id="communityCreateProfile" onclick="send('profile_create_community',{text:$('communityProfileName').value})">New Profile</button>
+      <button id="communityLinkProfile" onclick="send('profile_link_community')">Link Current Profile</button>
+      <div id="communityProfileCurrent"></div>
+    </section>
+    <div class="row"><button id="communityWebsite" hidden onclick="send('community_website')">View Website…</button><button id="communityRefresh" hidden onclick="send('community_refresh')">Refresh Records</button></div>
+    <table id="communityRecords" hidden><thead><tr><th>#</th><th>Runner</th><th>Time</th></tr></thead><tbody id="communityRecordRows"></tbody></table>
+    <div id="communityUpdated" class="muted" hidden></div>
+  </section>
+</main>
+<main id="profileEditor" hidden><section class="auxBody">
+  <h2>Timing Profiles</h2>
+  <label>Profile name <input id="profileName" type="text" maxlength="128" placeholder="Category or practice route"></label>
+  <div class="row"><button id="profileCreate" onclick="send('profile_create',{text:$('profileName').value})">New Profile</button><button id="profileRename" onclick="send('profile_rename',{text:$('profileName').value})">Rename</button></div>
+  <div id="profileLinkInfo" hidden></div>
+  <div class="row" id="profileLinkActions" hidden><button id="profileBrowse" onclick="browseProfile()">Browse Category</button><button id="profileUnlink" onclick="send('profile_unlink')">Unlink</button></div>
+</section></main>
+<main id="importPanel" hidden><section class="auxBody">
+  <h2>Import Splits</h2>
+  <label><input id="routeOnly" type="checkbox">Route template (clear attempt history and times)</label>
+  <div class="row"><button id="importFile" onclick="importSplits('import')">Choose File…</button></div>
+  <form id="importUrlForm" aria-label="Import splits from URL"><input id="splitUrl" type="url" placeholder="https://…/splits.lss" aria-label="Direct split-file URL" maxlength="4096"><button id="importUrl">Download</button></form>
+  <div class="row"><button id="cancelImport" hidden onclick="send('cancel_import')">Cancel Download</button></div>
+</section></main>
+<main id="reviewPanel" hidden><section class="auxBody">
+  <h2>Review Completed Run</h2>
+  <div id="reviewRoute"></div>
+  <div id="reviewAttempt" class="muted"></div>
+  <div id="reviewRunner" class="muted"></div>
+  <div role="status" id="reviewStatus" class="muted"></div>
+  <div id="reviewWarning" role="status"></div>
+  <div class="row"><button id="reviewRefresh" onclick="send('linked_refresh')">Refresh Requirements</button><button id="reviewWebsite" hidden onclick="send('draft_website')">View Category…</button><button id="reviewConnect" hidden onclick="showCommunity(true)">Connect Account…</button></div>
+  <details id="reviewRulesSection" hidden><summary>Category Rules</summary><pre id="reviewRules"></pre></details>
+  <form id="reviewForm" hidden>
+    <label>Run date<input id="reviewDate" type="date" required></label>
+    <label>Platform<select id="reviewPlatform"></select></label>
+    <label>Region<select id="reviewRegion"></select></label>
+    <div id="reviewVariables"></div>
+    <div id="reviewTimes">
+      <label id="reviewIngameLabel" hidden>Measured game time (seconds)<input id="reviewIngame" type="number" min="0.001" step="any" placeholder="Enter measured time"></label>
+      <label id="reviewLoadlessLabel" hidden>Measured real time without loads (seconds)<input id="reviewLoadless" type="number" min="0.001" step="any" placeholder="Enter measured time"></label>
+    </div>
+    <label>Video evidence URL<input id="reviewVideo" type="url" placeholder="https://…" maxlength="4096"></label>
+    <label>Run notes<textarea id="reviewNotes" maxlength="8192" placeholder="Emulator settings, version, and other details"></textarea></label>
+    <button id="reviewExport">Export Draft…</button>
+    <div class="muted">Export a local draft for review and submission.</div>
+  </form>
+</section></main>
+<footer id="summaryFooter"><span class="muted">Local PB</span><span id="pb">—</span><span class="muted">Sum of best</span><span id="sum">—</span>
+  <span id="verifiedPBLabel" class="muted" hidden>Speedrun.com PB</span><span id="verifiedPBValue" hidden><span id="verifiedPBText">—</span><button id="verifiedPBWebsite" hidden onclick="send('pb_website')">View</button><button id="linkedRefresh" onclick="send('linked_refresh')" title="Refresh verified personal best">Refresh</button></span>
+  <button id="reviewOpen" hidden onclick="showView('review')">Review Completed Run…</button>
+</footer>
+<nav><button class="primary" id="split" onclick="send('split')" title="Start / Split">Start</button><button id="pause" onclick="send('pause')">Pause</button><button id="reset" onclick="send('reset')">Reset</button><button id="undo" onclick="send('undo')">Undo</button><button id="skip" onclick="send('skip')">Skip</button><button id="retry" onclick="send('retry')" title="Reset timer and restart cartridge">Retry</button></nav>
+<nav id="routeTools"><button id="edit" onclick="toggleEditor()">Edit Splits</button><button id="import" onclick="toggleImport()">Import…</button><button id="export" onclick="send('export')">Export…</button><button id="communityOpen" onclick="showCommunity(true)">Community…</button></nav>
+<nav id="communityTools" hidden><button onclick="showCommunity(false)">Back to Splits</button></nav>
+<section id="editor" hidden>
+  <label>Game <input id="gameInput"><button onclick="edit('game',gameInput.value)">Set</button></label>
+  <label>Category <input id="categoryInput"><button onclick="edit('category',categoryInput.value)">Set</button></label>
+  <label>Split <input id="splitInput" placeholder="Split name"></label>
+  <div class="row"><button onclick="edit('rename',splitInput.value)">Rename</button><button onclick="edit('add',splitInput.value)">Add Below</button><button onclick="edit('remove')">Delete</button><button onclick="edit('up')" aria-label="Move up">↑</button><button onclick="edit('down')" aria-label="Move down">↓</button></div>
+</section>
+<details id="autosplitter">
+  <summary id="autoSummary">Autosplitter</summary>
+  <div id="autoName" class="muted">Choose a Zaza autosplitter JSON file.</div>
+  <div id="autoMatch" role="status"></div>
+  <div class="row"><button onclick="send('choose_autosplitter')">Choose File…</button><button id="autoToggle" hidden onclick="send(state.autosplitter.enabled?'disable_autosplitter':'enable_autosplitter')">Enable</button></div>
+</details>
+<div role="status" id="status"></div>
+<script>
+const $=id=>document.getElementById(id);
+const gameInput=$('gameInput'),categoryInput=$('categoryInput'),splitInput=$('splitInput');
+let state=null,selected=0,serial=0,pending=0,editing=false,lastRows='',lastAuto='',lastButtons='',lastIndex=null,community=null,lastProfiles='',lastProfileId=null,managingProfiles=false,importing=false,importConfirm=null,downloadBusy=false,lastCommunityProfile='',account=null,linked=null,lastReviewAttempt='',lastReviewMetadata=null;
+function send(action,detail={}){
+  if(pending||!state)return;
+  if(action.startsWith('community_')&&community?.busy&&action!=='community_show')return;
+  pending=++serial;
+  const message='speedrun:'+JSON.stringify({id:pending,action,...detail});
+  const bridge=window.webkit?.messageHandlers?.speedrun;
+  if(bridge)bridge.postMessage(message);else document.title=message;
+  buttons();
+}
+$('accountConnectForm').onsubmit=event=>{
+  event.preventDefault();
+  if(pending||!state||account?.busy)return;
+  const input=$('accountKey');
+  pending=++serial;
+  const bridge=window.webkit?.messageHandlers?.speedrun;
+  if(bridge)bridge.postMessage('speedrun:'+JSON.stringify({id:pending,action:'account_connect',text:input.value}));
+  else {
+    input.dataset.commandId=String(pending);
+    input.dispatchEvent(new Event('zaza-account-connect',{bubbles:true}));
+    delete input.dataset.commandId;
+  }
+  input.value='';
+  buttons();
+};
+function updateLinked(next){
+  if(next)linked=next;
+  const hasLink=!!state.profile_link;
+  $('verifiedPBLabel').hidden=!hasLink;$('verifiedPBValue').hidden=!hasLink;
+  const timing=state.profile_link?.timing;
+  $('verifiedPBLabel').textContent='Speedrun.com PB'+(timing&&timing!=='realtime'?' · '+(timingNames[timing]||timing):'');
+  const result=linked?.result,pb=account?.connected?result?.pb:null;
+  const value=$('verifiedPBText');
+  value.textContent=linked?.busy?'Checking…':pb?recordTime(pb.seconds):result?.pb_status==='No verified PB for this route.'?'None verified':!account?.connected?'Connect account':'Unavailable';
+  value.title=pb?(timingNames[state.profile_link?.timing]||'')+(pb.date?' · '+pb.date:''):result?.pb_status||linked?.status||'';
+  $('verifiedPBWebsite').hidden=!pb;
+  $('reviewOpen').hidden=!state.completed;
+}
+function localDate(ms){
+  const d=new Date(ms);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function updateReview(){
+  const completed=state.completed;
+  const meta=linked?.result?.metadata;
+  $('reviewConnect').hidden=!!account?.connected;
+  $('reviewWebsite').hidden=!meta||!completed;
+  $('reviewForm').hidden=!completed||!meta||!account?.connected;
+  $('reviewRunner').textContent=(account?.connected?'Runner '+account.name+' · ':'')+'Emulator Zaza';
+  if(!completed){
+    $('reviewRoute').textContent='';$('reviewAttempt').textContent='';$('reviewStatus').textContent='Complete an attempt on a linked timing profile.';
+    $('reviewWarning').textContent='';$('reviewRulesSection').hidden=true;
+    lastReviewAttempt='';lastReviewMetadata=null;return;
+  }
+  const capture=completed.capture,link=completed.link;
+  const key=JSON.stringify([completed.profile_id,capture.attempt,capture.finished_at_ms,capture.seconds]);
+  const changed=lastReviewAttempt!==key;
+  if(changed){
+    lastReviewAttempt=key;lastReviewMetadata=null;
+    $('reviewDate').value=localDate(capture.finished_at_ms);
+    for(const id of ['reviewVideo','reviewNotes','reviewIngame','reviewLoadless'])$(id).value='';
+    if(capture.ingame_seconds!=null&&capture.ingame_seconds>0)$('reviewIngame').value=String(capture.ingame_seconds);
+    $('reviewVariables').replaceChildren();$('reviewPlatform').replaceChildren();$('reviewRegion').replaceChildren();
+  }
+  $('reviewRoute').textContent=[link.game_name,link.category_name,link.level_name,...link.filters.map(f=>f.label)].filter(Boolean).join(' · ');
+  $('reviewAttempt').textContent='Attempt '+capture.attempt+' · Real time '+recordTime(capture.seconds)+(capture.ingame_seconds==null?'':' · Game time '+recordTime(capture.ingame_seconds));
+  $('reviewStatus').textContent=linked?.busy?'Loading category requirements…':linked?.status||linked?.result?.metadata_status||(!account?.connected?'Connect Speedrun.com to export your draft.':'');
+  const warnings=[];
+  if(capture.paused)warnings.push('The timer was paused during this attempt. Review the category rules.');
+  if(capture.run_mode){
+    const used=assistNames(capture.assist_flags);
+    warnings.push(used.length?'Run mode recorded: '+used.join(', ')+'. Review the category rules.':'Run mode recorded no emulator assists.');
+  }
+  if(meta?.emulators_allowed===false)warnings.push('This game’s ruleset disallows emulators. The run may be ineligible.');
+  if(link.timing!=='realtime')warnings.push('This category uses '+(timingNames[link.timing]||link.timing)+'. Review the measured time below.');
+  $('reviewWarning').textContent=warnings.join(' ');
+  const selectedRules=[];
+  for(const variable of meta?.variables||[]){
+    const current=[...$('reviewVariables').querySelectorAll('select')].find(s=>s.dataset.variable===variable.id);
+    const selection=link.filters.find(f=>f.id===variable.id)?.value||current?.value;
+    const choice=variable.choices.find(v=>v.id===selection);
+    if(choice?.rules)selectedRules.push(variable.name+' · '+choice.label+'\n'+choice.rules);
+  }
+  const rules=[meta?.rules,meta?.level_rules,...selectedRules].filter(Boolean);
+  $('reviewRulesSection').hidden=!rules.length;$('reviewRules').textContent=rules.join('\n\n');
+  if(!meta||lastReviewMetadata===meta)return;
+  const platform=$('reviewPlatform').value||meta.platforms.find(p=>p.name==='Game Boy Advance')?.id||(meta.platforms.length===1?meta.platforms[0].id:'');
+  const region=$('reviewRegion').value;
+  options($('reviewPlatform'),meta.platforms,platform,'Choose platform');$('reviewPlatform').required=meta.platforms.length>0;
+  options($('reviewRegion'),meta.regions,region,'Not specified');
+  const variables=$('reviewVariables');const old=new Map([...variables.querySelectorAll('select')].map(s=>[s.dataset.variable,{value:s.value,custom:s.nextElementSibling?.value||''}]));variables.replaceChildren();
+  for(const variable of meta.variables){
+    const pinned=link.filters.find(f=>f.id===variable.id);
+    const label=document.createElement('label');label.textContent=variable.name;
+    const select=document.createElement('select');select.dataset.variable=variable.id;
+    const previous=old.get(variable.id);
+    options(select,variable.choices,pinned?.value||previous?.value,variable.mandatory?'Choose value':'Not specified',v=>v.label);
+    select.required=variable.mandatory;select.dataset.pinned=pinned?'true':'false';label.append(select);
+    if(variable.user_defined&&!pinned){
+      select.append(new Option('Custom value…','__custom'));
+      if(previous?.value==='__custom')select.value='__custom';
+      const input=document.createElement('input');input.type='text';input.maxLength=256;input.placeholder='Custom value';input.value=previous?.custom||'';input.setAttribute('aria-label',variable.name+' custom value');
+      const toggle=()=>{input.hidden=select.value!=='__custom';input.required=!input.hidden;};
+      select.onchange=toggle;label.append(input);toggle();
+    }
+    variables.append(label);
+  }
+  $('reviewIngameLabel').hidden=!meta.run_times.includes('ingame');$('reviewIngame').required=link.timing==='ingame'&&!$('reviewIngameLabel').hidden;
+  $('reviewLoadlessLabel').hidden=!meta.run_times.includes('realtime_noloads');$('reviewLoadless').required=link.timing==='realtime_noloads'&&!$('reviewLoadlessLabel').hidden;
+  $('reviewVideo').required=meta.require_video;
+  lastReviewMetadata=meta;lastButtons='';
+}
+$('reviewForm').onsubmit=event=>{
+  event.preventDefault();
+  const capture=state.completed?.capture;if(!capture)return;
+  const optionalTime=id=>!$(id).closest('label').hidden&&$(id).value!==''?Number($(id).value):null;
+  send('export_draft',{draft:{attempt:capture.attempt,finished_at_ms:capture.finished_at_ms,date:$('reviewDate').value,platform:$('reviewPlatform').value,region:$('reviewRegion').value,video:$('reviewVideo').value,comment:$('reviewNotes').value,ingame:optionalTime('reviewIngame'),realtime_noloads:optionalTime('reviewLoadless'),variables:[...$('reviewVariables').querySelectorAll('select')].map(s=>({id:s.dataset.variable,value:s.value==='__custom'?s.nextElementSibling.value:s.value,custom:s.value==='__custom'}))}});
+};
+function updateAccount(next){
+  if(!next)return;
+  account=next;
+  $('accountSummary').textContent=next.connected?next.name+' · Connected':next.busy?'Speedrun.com account…':'Connect Speedrun.com';
+  $('accountStatus').textContent=next.status;
+  $('accountConnectForm').hidden=next.connected;
+  $('accountRestore').hidden=!next.can_restore;
+  $('accountDisconnect').hidden=!next.connected&&!next.can_forget;
+  label($('accountDisconnect'),next.connected?'Disconnect':'Forget Saved Key');
+}
+function edit(op,text=''){send('edit',{op,index:selected,text});}
+function resetImportConfirmation(){
+  importConfirm=null;label($('importFile'),'Choose File…');label($('importUrl'),downloadBusy?'Downloading…':'Download');
+}
+function importSplits(action){
+  if(!state||state.phase!==0||downloadBusy||pending)return;
+  const route_only=$('routeOnly').checked,text=action==='import_url'?$('splitUrl').value.trim():'';
+  if(action==='import_url'&&!text)return;
+  const key=JSON.stringify([state.active_profile,action,text,route_only]);
+  if((state.attempts>0||state.pb!=null)&&importConfirm!==key){
+    resetImportConfirmation();importConfirm=key;
+    label($(action==='import_url'?'importUrl':'importFile'),'Replace history…');
+    $('status').textContent='Export your current splits first. Click again to replace this profile’s splits and history.';return;
+  }
+  resetImportConfirmation();send(action,{text,route_only});
+}
+function toggleImport(){
+  if(!state||state.phase!==0)return;
+  if(!importing)closeEditor();
+  showView(importing?'splits':'import');
+}
+function closeEditor(){editing=false;$('editor').hidden=true;label($('edit'),'Edit Splits');}
+function toggleProfiles(){
+  if(!state)return;
+  if(!managingProfiles)closeEditor();
+  showView(managingProfiles?'splits':'profiles');
+}
+function browseProfile(){showCommunity(true,false);send('profile_browse');}
+$('profileSelect').onchange=()=>{if($('profileSelect').value!=='')send('profile_switch',{profile_id:Number($('profileSelect').value)});};
+$('importUrlForm').onsubmit=event=>{event.preventDefault();importSplits('import_url');};
+$('splitUrl').oninput=resetImportConfirmation;$('routeOnly').onchange=resetImportConfirmation;
+function drawProfiles(){
+  const key=JSON.stringify([state.active_profile,state.profiles,state.profile_link]);
+  if(key===lastProfiles)return;lastProfiles=key;
+  const changed=lastProfileId!==null&&lastProfileId!==state.active_profile;
+  lastProfileId=state.active_profile;
+  const active=state.profiles.find(p=>p.id===state.active_profile);
+  options($('profileSelect'),state.profiles,String(state.active_profile),'Choose profile');
+  $('profileName').value=active?.name||'';
+  const link=state.profile_link;
+  $('profileLinkInfo').hidden=!link;$('profileLinkActions').hidden=!link;
+  $('profileLinkInfo').textContent=link?[link.game_name,link.category_name,link.level_name,...link.filters.map(f=>f.label),timingNames[link.timing]].filter(Boolean).join(' · '):'';
+  $('communityProfileCurrent').textContent='Current profile: '+(active?.name||'Default');
+  if(changed){selected=0;lastRows='';lastIndex=null;closeEditor();showView('splits',false);}
+  lastButtons='';
+}
+function assistNames(flags){
+  return ['state load','rewind','speed change','turbo','cheats','run-ahead','frame advance','emulator pause'].filter((_,i)=>(flags&(1<<i))!==0);
+}
+function time(value){
+  if(value==null)return '—';
+  const negative=value<0,cs=Math.round(Math.abs(value)*100),s=Math.floor(cs/100),h=Math.floor(s/3600),m=Math.floor(s/60)%60;
+  return (negative?'−':'')+(h?h+':'+String(m).padStart(2,'0')+':':m?m+':':'')+(h||m?String(s%60).padStart(2,'0'):s)+'.'+String(cs%100).padStart(2,'0');
+}
+function label(button,text){
+  if(button.textContent!==text)button.textContent=text;
+}
+function buttons(){
+  if(!state)return;
+  const idle=state.phase===0,ended=state.phase===2,paused=state.phase===3,auto=state.autosplitter;
+  const autoBlocked=!auto||(!auto.enabled&&auto.split_count!=null&&auto.split_count!==state.segments.length);
+  const communityBusy=!!community?.busy;
+  const key=JSON.stringify([pending,state.phase,state.index,state.segments.length,autoBlocked,communityBusy,downloadBusy,!!state.profile_link,!!community?.view?.board,!!account?.busy,!!linked?.busy,!!state.completed,state.timing_method,state.game_time_ready]);
+  if(key===lastButtons)return;lastButtons=key;
+  const disabled={split:ended||paused||(idle&&state.timing_method==='game_time'&&!state.game_time_ready),pause:idle||ended,reset:idle,runMode:!idle,undo:idle||!state.index,skip:idle||ended||state.index>=state.segments.length-1,edit:!idle,import:!idle,autoToggle:autoBlocked,
+    profileCreate:!idle,profileRename:!idle,profileUnlink:!idle,profileBrowse:communityBusy||!state.profile_link,
+    communityCreateProfile:!idle||!community?.view?.board,communityLinkProfile:!idle||!community?.view?.board,
+    importFile:!idle||downloadBusy,importUrl:!idle||downloadBusy,cancelImport:!downloadBusy,linkedRefresh:!!linked?.busy,reviewRefresh:!!linked?.busy,reviewExport:!!linked?.busy};
+  for(const button of document.querySelectorAll('button')){
+    const blocked=!!pending||!!disabled[button.id]||(!idle&&!!button.closest('#editor'))||(communityBusy&&!!button.closest('#community')&&!button.closest('#accountSettings'))||(!!account?.busy&&!!button.closest('#accountSettings'));
+    if(button.disabled!==blocked)button.disabled=blocked;
+  }
+  for(const control of $('community').querySelectorAll('select,input')){
+    const blocked=!!pending||(control.closest('#accountSettings')?!!account?.busy:communityBusy);if(control.disabled!==blocked)control.disabled=blocked;
+  }
+  for(const control of $('reviewForm').querySelectorAll('select,input,textarea')){
+    const blocked=!!pending||!!linked?.busy||control.dataset.pinned==='true';if(control.disabled!==blocked)control.disabled=blocked;
+  }
+  $('profileSelect').disabled=!!pending||!idle;
+  $('timingMethod').disabled=!!pending||!idle;
+  $('profileName').disabled=!!pending||!idle;
+  $('splitUrl').disabled=!!pending||!idle||downloadBusy;$('routeOnly').disabled=!!pending||!idle||downloadBusy;
+  $('cancelImport').hidden=!downloadBusy;
+  if(!importConfirm)label($('importUrl'),downloadBusy?'Downloading…':'Download');
+  label($('split'),idle?'Start':'Split');label($('pause'),paused?'Resume':'Pause');
+}
+function toggleEditor(){
+  if(!state||state.phase!==0)return;
+  editing=!editing;$('editor').hidden=!editing||!$('community').hidden;$('edit').textContent=editing?'Done':'Edit Splits';
+  if(editing)loadInputs();drawRows();
+}
+function loadInputs(){
+  gameInput.value=state.game;categoryInput.value=state.category;splitInput.value=state.segments[selected]?.name||'';
+}
+function drawRows(){
+  const key=JSON.stringify([state.index,state.segments,editing,selected]);
+  if(key===lastRows)return;lastRows=key;
+  const body=$('splits');body.replaceChildren();
+  state.segments.forEach((s,i)=>{
+    const row=body.insertRow();row.classList.toggle('current',i===state.index);row.classList.toggle('selected',editing&&i===selected);
+    const name=row.insertCell();name.textContent=s.name;name.title='Best segment '+time(s.best);
+    const delta=row.insertCell();delta.textContent=s.delta;const gold=s.color==='BestSegment';delta.className=gold?'gold':s.color.startsWith('Ahead')?'ahead':s.color.startsWith('Behind')?'behind':'';
+    const result=row.insertCell();result.textContent=s.time||'—';if(state.index==null||i>=state.index)result.className='muted';else if(gold)result.className='gold';
+    if(editing)row.onclick=()=>{selected=i;loadInputs();drawRows();};
+    if(i===state.index&&state.index!==lastIndex&&!$('splitView').hidden){
+      const main=body.closest('main');
+      const bounds=row.getBoundingClientRect(),viewport=main.getBoundingClientRect();
+      if(bounds.top<viewport.top)main.scrollTop-=viewport.top-bounds.top;
+      else if(bounds.bottom>viewport.bottom)main.scrollTop+=bounds.bottom-viewport.bottom;
+    }
+  });
+  lastIndex=state.index;
+}
+function drawAutosplitter(){
+  const auto=state.autosplitter;
+  const key=JSON.stringify([auto,state.segments.length]);
+  if(key===lastAuto)return;lastAuto=key;
+  $('autoSummary').textContent=auto?(auto.enabled?'Autosplitter · Enabled':'Autosplitter · Disabled'):'Autosplitter';
+  $('autoName').textContent=auto?auto.name+(auto.game_time?' · Game time counter':''):'Choose a Zaza autosplitter JSON file.';
+  const mismatch=auto&&auto.split_count!=null&&auto.split_count!==state.segments.length;
+  const compatibility=auto?{compatible:'Compatible ROM',mismatch:'ROM mismatch — you can still enable it.',unknown:'Unknown ROM compatibility — you can still enable it.'}[auto.compatibility]:'';
+  $('autoMatch').textContent=compatibility+(mismatch?' Requires '+auto.split_count+' timer splits.':'');
+  $('autoMatch').classList.toggle('warning',!!auto&&(auto.compatibility!=='compatible'||mismatch));
+  $('autoToggle').hidden=!auto;
+  $('autoToggle').textContent=auto?.enabled?'Disable':'Enable';
+}
+function options(select,items,chosen,placeholder,display=item=>item.name){
+  select.replaceChildren(new Option(placeholder,''));
+  for(const item of items)select.append(new Option(display(item),item.id));
+  select.value=chosen||'';
+  if(!select.value)select.selectedIndex=0;
+}
+const timingNames={realtime:'Real time',realtime_noloads:'Real time without loads',ingame:'Game time'};
+function recordTime(value){
+  const ms=Math.round(value*1000),s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor(s/60)%60;
+  const base=(h?h+':'+String(m).padStart(2,'0')+':':m?m+':':'')+(h||m?String(s%60).padStart(2,'0'):s);
+  return base+(ms%1000?'.'+String(ms%1000).padStart(3,'0'):'');
+}
+function updateCommunity(next){
+  if(!next)return;
+  const previous=community?.view;community=next;const v=next.view;
+  if(!previous||previous.query!==v.query)$('communityQuery').value=v.query;
+  $('communityStatus').textContent=next.busy?'Loading Speedrun.com…':next.status||(v.searched&&!v.matches.length?'No matching games found on Speedrun.com.':'');
+  $('communityMatchesLabel').hidden=!v.matches.length;
+  options($('communityMatches'),v.matches,v.game?.id,'Choose a game',item=>item.name+(item.year?' ('+item.year+')':'')+(item.platforms.length?' · '+item.platforms.join(', '):''));
+  $('communityTitle').hidden=!v.game;$('communityTitle').textContent=v.game?.name||'';
+  $('communityCategoryLabel').hidden=!v.game||!v.categories.length;
+  options($('communityCategory'),v.categories,v.category?.id,'Choose a category',item=>item.name+(item.per_level?' · Individual level':'')+(item.miscellaneous?' · Misc.':''));
+  $('communityLevelLabel').hidden=!v.category?.per_level;
+  options($('communityLevel'),v.levels,v.level?.id,'Choose a level');
+  const filters=$('communityFilters');filters.replaceChildren();
+  const rules=[];
+  if(v.category?.rules)rules.push(v.category.rules);
+  if(v.level?.rules)rules.push(v.level.name+'\n'+v.level.rules);
+  for(const variable of v.board?.variables||[]){
+    if(!variable.choices.length)continue;
+    const filter=v.filters.find(item=>item.id===variable.id),choice=variable.choices.find(c=>c.id===filter?.value);
+    const label=document.createElement('label');label.textContent=variable.name;
+    const select=document.createElement('select');options(select,variable.choices,filter?.value,'All values',item=>item.label);
+    select.onchange=()=>send('community_filter',{text:variable.id,value:select.value});label.append(select);filters.append(label);
+    if(choice?.rules)rules.push(variable.name+' · '+choice.label+'\n'+choice.rules);
+  }
+  const timing=v.board?.timing||v.game?.default_time;
+  const eligibility=v.game?.emulators_allowed===false?' · Emulators disallowed':v.game?.emulators_allowed===true?' · Check category emulator rules':'';
+  $('communityTiming').hidden=!v.game;$('communityTiming').textContent=(timingNames[timing]||'Timing method unavailable')+eligibility;
+  $('communityRulesSection').hidden=!rules.length;$('communityRules').textContent=rules.join('\n\n');
+  $('communityWebsite').hidden=!v.game;$('communityRefresh').hidden=!v.board;
+  $('communityProfileActions').hidden=!v.board||!v.category;
+  const profileSuggestion=v.category?[v.category.name,v.level?.name,...v.filters.map(f=>v.board?.variables.find(variable=>variable.id===f.id)?.choices.find(choice=>choice.id===f.value)?.label)].filter(Boolean).join(' · '):'';
+  if(profileSuggestion!==lastCommunityProfile){lastCommunityProfile=profileSuggestion;$('communityProfileName').value=profileSuggestion.slice(0,128);}
+  $('communityRecords').hidden=!v.board;
+  const rows=$('communityRecordRows');rows.replaceChildren();
+  for(const result of v.board?.records||[]){const row=rows.insertRow();row.insertCell().textContent=result.place;row.insertCell().textContent=result.players;row.insertCell().textContent=recordTime(result.seconds);}
+  if(v.board&&!v.board.records.length){const cell=rows.insertRow().insertCell();cell.colSpan=3;cell.textContent='No runs found for these filters.';}
+  $('communityUpdated').hidden=!v.fetched_at;
+  $('communityUpdated').textContent=v.fetched_at?'Fetched '+new Date(v.fetched_at*1000).toLocaleString():'';
+  lastButtons='';
+}
+$('communitySearch').onsubmit=event=>{event.preventDefault();send('community_search',{text:$('communityQuery').value});};
+$('communityMatches').onchange=()=>{if($('communityMatches').value)send('community_game',{text:$('communityMatches').value});};
+$('communityCategory').onchange=()=>{if($('communityCategory').value)send('community_category',{text:$('communityCategory').value});};
+$('communityLevel').onchange=()=>{if($('communityLevel').value)send('community_level',{text:$('communityLevel').value});};
+function showCommunity(visible,requestState=true){showView(visible?'community':'splits',requestState);}
+function showView(view,requestState=true){
+  const splits=view==='splits',communityVisible=view==='community',reviewVisible=view==='review';
+  managingProfiles=view==='profiles';importing=view==='import';
+  $('splitView').hidden=!splits;$('summaryFooter').hidden=!splits;$('routeTools').hidden=!splits;
+  $('autosplitter').hidden=!splits;$('editor').hidden=!splits||!editing;$('profileBar').hidden=communityVisible||reviewVisible;
+  $('profileEditor').hidden=!managingProfiles;$('importPanel').hidden=!importing;$('reviewPanel').hidden=!reviewVisible;
+  label($('profileManage'),managingProfiles?'Done':'Manage…');
+  if(managingProfiles)$('profileName').value=state.profiles.find(p=>p.id===state.active_profile)?.name||'';
+  if(!importing)resetImportConfirmation();
+  $('community').hidden=!communityVisible;$('communityTools').hidden=splits;
+  if(communityVisible&&requestState&&!community)send('community_show');
+  if(splits){lastIndex=null;lastRows='';if(state)drawRows();}
+}
+
+function update(next,status,ack,communityUpdate,busy,accountUpdate,linkedUpdate){
+  const completed=pending&&ack>=pending;
+  if(completed){pending=0;if(document.title.startsWith('speedrun:'))document.title='Speedrun Timer';}
+  state=next;downloadBusy=!!busy;selected=Math.min(selected,state.segments.length-1);
+  drawProfiles();
+  if(completed)$('profileSelect').value=String(state.active_profile);
+  if(editing&&state.phase!==0){editing=false;$('editor').hidden=true;$('edit').textContent='Edit Splits';}
+  if(completed&&editing)loadInputs();
+  $('game').textContent=state.game||'Untitled game';$('categoryName').textContent=state.category||'Uncategorized';$('attempts').textContent='Attempt '+state.attempts;
+  $('clock').textContent=time(state.elapsed);
+  $('timingMethod').value=state.timing_method;
+  $('phase').textContent=state.timing_method==='game_time'&&state.phase===0&&!state.game_time_ready?'Enable game-time autosplitter':state.effective_timing_method!==state.timing_method?'Real time fallback · '+['Ready','Running','Finished','Paused'][state.phase]:['Ready','Running','Finished','Paused'][state.phase];
+  label($('runMode'),state.run_mode?'Run mode: On':'Run mode: Off');
+  $('assistStatus').hidden=!state.run_mode;
+  const assists=assistNames(state.assist_flags);
+  $('assistStatus').textContent=assists.length?'Assists recorded: '+assists.join(', '):'No emulator assists recorded';
+  $('pb').textContent=time(state.pb);$('sum').textContent=time(state.sum);
+  if(!importConfirm)$('status').textContent=status||'';
+  drawRows();drawAutosplitter();updateCommunity(communityUpdate);updateAccount(accountUpdate);updateLinked(linkedUpdate);updateReview();buttons();
+  if(!$('community').hidden&&!community&&!pending)send('community_show');
+}
+</script>

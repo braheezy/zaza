@@ -21,8 +21,9 @@ automatic sign-in. If the credential store is unavailable, you can still
 sign in for the current game. Zaza keeps credentials out of settings,
 backups and recordings.
 
-The **In-game overlay** shows active challenges, measured progress and
-unlocks in the upper-left corner, below any speed or save-state notices.
+The **In-game overlay** briefly shows newly active challenges, measured progress and
+unlocks in the upper-left corner, below any speed or save-state notices. Challenge
+notifications expire after four seconds, even when the challenge remains active.
 Turn it off in the achievement window to hide notices
 without stopping tracking. The overlay stays out of video recordings.
 
@@ -295,6 +296,8 @@ Choose **Settings → Input → Configure Input…** or **Help → Configure Inp
 
 **Turbo A** and **Turbo B** start unassigned for both devices. Assign a spare key or controller button, then hold it for about ten presses per second at normal speed. Each press lasts three emulated frames with three frames between presses. Regular A and B still work for taps and holds. To remove a turbo binding, select it and press Delete in the keyboard editor or choose **Clear binding** in the controller editor.
 
+The **Speedrun shortcuts** section assigns Start / Split, Reset timer, Undo split, Skip split, Pause / Resume timer, Show timer and Reset and retry on either device. The default keyboard assignments are 1, 0, 2, 3, 4 and 5, with Reset and retry unassigned. Controller assignments start unassigned. These shortcuts operate while the game window has focus, and each controller press triggers the timer action once. Reset and retry also restarts the current cartridge. See [Desktop speedrunning](./speedrunning.md#try-the-timer).
+
 The window has a fixed 720 × 480 point content area (3× the GBA display).
 Escape closes the player by default. Losing focus releases all keys.
 
@@ -540,7 +543,7 @@ A cartridge with only an RTC writes v3, which appends the battery settings, cale
 
 Mid-frame states with live affine origins that differ from the values projected from line zero use v14. The wiring byte uses bit 5 for Gate presence, and the payload appends four signed 32-bit origin corrections in BG2 X, BG2 Y, BG3 X, BG3 Y order. Earlier states reconstruct the origins from their saved display registers and scanline.
 
-States with an armed DMA3 video capture use v16. The version records the capture latch, and bit 6 of the wiring byte identifies an e-Reader payload when present. States through v15 restore the latch cleared. Ordinary states retain their previous encoding. States with a pending IRQ assertion through IE or IME use v17. Bit 7 records the video capture latch, and the payload appends the remaining IRQ activation delay (one or two clocks). Earlier states restore with no pending register-induced IRQ assertion. States with pending display DMA requests use v18. The IRQ activation delay can be zero, and an appended byte contains the four-bit channel request mask. Channel deadlines and the earliest DMA deadline remain in the common payload. Earlier states restore with no pending display requests. States with an in-flight IRQ deassertion use v19, which appends one byte containing a three-bit CPU IRQ release mask. Bit 0 represents the current clock and bits 1–2 the following clocks. The display DMA mask may be zero in v19. Older states restore with the release mask cleared. States with a started or paused cartridge prefetch stream use v20. An appended byte stores the full-buffer pause flag in bit 0 and the active-stream flag in bit 1. The IRQ release mask may be zero in v20. Older states infer a started stream from nonzero prefetch progress and a full-buffer pause from eight buffered halfwords. States with a nonzero IWRAM bus latch or an active DMA-visible CPU data latch use v21. The payload appends the 32-bit IWRAM latch followed by an optional 32-bit CPU data latch. The prefetch flags may be zero in v21. Earlier states restore the IWRAM latch as zero and the CPU data latch as absent. States with a DMA completion request still propagating toward IF use v22. An appended byte records the four channel bits in the completion stage before the existing peripheral IRQ latch. Earlier states restore this stage cleared. States with writes to OAM or sprite evaluation control during an active evaluation interval use v23. The payload appends the relative evaluation start clock, slot and object indices, current fetch/setup stage, latched geometry, last bus access and history flag. The DMA completion mask may be zero in v23. Earlier states reconstruct sprite evaluation from current OAM and display control. States with a pending timer restart overflow use v24. The timer startup byte uses 0 for no startup clock, 1 for the regular startup clock, and 2 for startup with the extra overflow pulse. V24 includes the preceding sprite timing extension, which may be empty when sprite history is absent. Other states retain their preceding encoding.
+States with an armed DMA3 video capture use v16. The version records the capture latch, and bit 6 of the wiring byte identifies an e-Reader payload when present. States through v15 restore the latch cleared. Ordinary states retain their previous encoding. States with a pending IRQ assertion through IE or IME use v17. Bit 7 records the video capture latch, and the payload appends the remaining IRQ activation delay (one or two clocks). Earlier states restore with no pending register-induced IRQ assertion. States with pending display DMA requests use v18. The IRQ activation delay can be zero, and an appended byte contains the four-bit channel request mask. Channel deadlines and the earliest DMA deadline remain in the common payload. Earlier states restore with no pending display requests. States with an in-flight IRQ deassertion use v19, which appends one byte containing a three-bit CPU IRQ release mask. Bit 0 represents the current clock and bits 1–2 the following clocks. The display DMA mask may be zero in v19. Older states restore with the release mask cleared. States with a started or paused cartridge prefetch stream use v20. An appended byte stores the full-buffer pause flag in bit 0 and the active-stream flag in bit 1. The IRQ release mask may be zero in v20. Older states infer a started stream from nonzero prefetch progress and a full-buffer pause from eight buffered halfwords. States with a nonzero IWRAM bus latch or an active DMA-visible CPU data latch use v21. The payload appends the 32-bit IWRAM latch followed by an optional 32-bit CPU data latch. The prefetch flags may be zero in v21. Earlier states restore the IWRAM latch as zero and the CPU data latch as absent. States with a DMA completion request still propagating toward IF use v22. An appended byte records the four channel bits in the completion stage before the existing peripheral IRQ latch. Earlier states restore this stage cleared. States with writes to OAM or sprite evaluation control during an active evaluation interval use v23. The payload appends the relative evaluation start clock, slot and object indices, current fetch/setup stage, latched geometry, last bus access and history flag. The DMA completion mask may be zero in v23. Earlier states reconstruct sprite evaluation from current OAM and display control. States with a pending timer restart overflow use v24. The timer startup byte uses 0 for no startup clock, 1 for the regular startup clock, and 2 for startup with the extra overflow pulse. V24 includes the preceding sprite timing extension, which may be empty when sprite history is absent. States with a suspended DMA grant or interrupted CPU instruction use v25. The sprite timing extension may be empty and the timer startup byte may encode an extra overflow pulse. The payload appends the optional grant (including its pending channels, beat progress, and preempted transfers) and the optional instruction access log. The grant resumes before the CPU, and completed instruction reads and writes are replayed without repeating their bus effects. Runtime frame deadlines are rebuilt on each frame. Earlier states restore without a suspended grant or instruction. Other states retain their preceding encoding.
 
 ## Portable backups
 
@@ -588,8 +591,8 @@ The example game ID stands for the 64 lowercase hex digits of the BLAKE3 hash of
 | `audio_filter` | Playback low-pass filter. 0 = Off (default), 1 = Light, 2 = Strong. |
 | `muted_channels` | Bit mask 0–63. Bits 0–5 mute Square 1, Square 2, Wave, Noise, Direct Sound A and Direct Sound B. |
 | `audio_output` | Global output device UID encoded in hexadecimal. Omit to follow the system default. |
-| `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B, Cheat button order. Use `none` for an unassigned optional key. Ten- and twelve-key layouts retain their bindings. |
-| `controller` | A bracketed list of seventeen decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, Turbo B, and Cheat button. A zero mask leaves an optional control unassigned. Eleven-, fourteen-, and sixteen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
+| `keyboard` | Comma-separated physical keys in A, B, Select, Start, Right, Left, Up, Down, R, L, Turbo A, Turbo B, Cheat button order, followed by Start / Split, Reset timer, Undo split, Skip split, Pause / Resume timer and Show timer. Use `none` for an unassigned optional key. Ten-, twelve- and thirteen-key layouts retain their bindings. |
+| `controller` | A bracketed list of twenty-three decimal masks. The ten GBA buttons use the keyboard order, followed by Open library, Fast-forward, Quick save, Quick load, Turbo A, Turbo B, Cheat button and the six speedrun actions in the keyboard order above. A zero mask leaves an optional control unassigned. Eleven-, fourteen-, sixteen- and seventeen-mask layouts keep their bindings. Bits 0–23 represent buttons 1–24. Bits 24–27 represent D-pad Right, Left, Up, Down, and bits 28–31 the corresponding stick directions. |
 | `pause_unfocused` | Global only. 0 keeps playing in the background (default), 1 pauses on focus loss. |
 | `interface_size`, `dock_icon`, `resume_on_launch` | Global only. Interface size 100, 125 or 150. Dock icon 0 Cobalt, 1 Onyx, 2 Platinum, 3 Sunset (default). Resume 0 off, 1 on. |
 
@@ -1441,6 +1444,66 @@ zaza-cli replay-bundle SMA4.zip --rom game.gba --image ending.png
 The 39,433 input frames end at the castle door. The additional 1,367 idle
 frames show the rescue and thank-you message. This reproduces the route
 in Zaza without establishing identical hardware timing.
+
+## Importing BizHawk GBA movies
+
+Open a frame-aligned GBA `.bk2` directly through **File → Open Replay…**,
+or drop it onto the desktop player. Zaza searches the library by the
+movie's ROM SHA-1 and prompts for the exact ROM when needed. The player
+shows the recording's core and firmware match, allows selection of a local
+BIOS, and plays the movie in an isolated session. BK2 playback has no
+source endpoint digest, so finishing playback does not establish synchronization.
+
+To verify reproducibility headlessly, convert the movie to a native Zaza replay
+ZIP using the exact local ROM revision identified by the movie's SHA-1.
+The conversion uses a fresh isolated starting state and never opens the
+cartridge's normal battery save for writing. It preserves the source author,
+core, emulator version, sync settings, firmware fingerprints and frame count
+in the replay's diagnostic metadata.
+
+```sh
+zig-out/bin/zaza-cli bundle-bk2 game.gba movie.bk2 watch.zip
+zig-out/bin/zaza-cli inspect-replay watch.zip --details
+zig-out/bin/zaza-cli replay-bundle watch.zip --rom game.gba --image last.png
+```
+
+The importer reads `Header.txt`, `Input Log.txt` and optional
+`SyncSettings.json` directly from the ZIP. It uses `LogKey` to map the ten
+GBA buttons, regardless of their column order, and preserves every original
+frame including idle input. This supports ordinary power-on, frame-aligned
+GBA movies recorded with VBA-Next and mGBA. Up to one million frames are
+supported, and `--frames <count>` selects a prefix without changing its
+input timing. `--bios <file>` selects the locally supplied BIOS and warns
+if its SHA-1 differs from the source firmware. An explicit `--save <file>`
+loads starting battery data read-only, and `--save-type` and `--rtc-start`
+can override the detected save kind and deterministic RTC seed.
+
+The default boot mode follows `SkipBios` for VBA-Next. Modern mGBAHawk
+forces BIOS startup for deterministic recordings even when its ordinary
+Skip BIOS setting is enabled. Use `--boot` before `bundle-bk2` to force BIOS
+startup or `--skip-bios` after the output path for cartridge entry. The
+actual selected boot mode and BIOS are recorded in the output. See the
+[BizHawk mGBA core](https://github.com/TASEmulators/BizHawk/blob/master/src/BizHawk.Emulation.Cores/Consoles/Nintendo/GBA/MGBAHawk.cs)
+for recording-specific settings. For RTC cartridges, movie time is used as
+a deterministic seed. A historical wall-clock recording may require an
+explicit `--rtc-start` value.
+
+Movies anchored to a foreign savestate or embedded SaveRAM, power-button
+resets, subframe input, and cartridges with active tilt, gyro or solar
+sensors require additional compatibility work and are rejected. Numeric
+sensor columns are validated and can be ignored for cartridges without
+those sensors. Source synchronization is explicitly marked unverified in
+all converted ZIPs. The native replay digest verifies reproducibility in
+Zaza. Establish source-core synchronization separately using comparable
+framebuffer or guest-state checkpoints with matching initial settings.
+The [Land Before Time investigation](profiling.md#bizhawk-movie-synchronization)
+identified a frame scheduling bug when a long DMA crossed multiple VBlanks.
+The core now suspends these grants between transfer units at a frame boundary,
+resumes them before CPU execution, and supplies the next input row for the
+next display frame. Other timing differences can still cause source
+desynchronization. Any deliberate source-emulator compatibility mode must
+be explicitly selected for movie playback, with hardware-accurate behavior
+as the default.
 
 ## Verifiable input movies
 

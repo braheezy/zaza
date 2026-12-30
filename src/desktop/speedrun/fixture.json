@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Zaza autosplitter demo",
+  "rom": { "game_code": "ZAS1", "revision": 0 },
+  "start": { "address": "0x02000000", "type": "u8", "mask": 1, "equals": 1 },
+  "splits": [
+    { "address": "0x02000000", "type": "u8", "mask": 2, "equals": 2 },
+    { "address": "0x02000000", "type": "u8", "mask": 4, "equals": 4 }
+  ]
+}

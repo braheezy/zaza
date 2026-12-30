@@ -106,6 +106,10 @@ fn stepFn(comptime is_thumb: bool, comptime opcode: u16) Step {
     return &struct {
         fn run(ctx: *Context, word: u32) callconv(.c) void {
             const m = ctx.m;
+            if (m.needsBoundedDma()) {
+                ctx.stopped = true;
+                return;
+            }
             const bus = &m.bus;
             const before_bus = bus.bus_cycles;
             const before_cpu = m.cpu.internal_cycles;

@@ -17,6 +17,7 @@ const Config = @import("desktop_config.zig");
 const Controller = @import("windows/controller_settings.zig");
 const Gamepad = @import("gamepad.zig");
 const ControllerGestures = @import("controller_gestures.zig");
+const Speedrun = @import("speedrun_controls.zig");
 const objc = @import("objc");
 const GameplayInput = @import("gameplay_input.zig");
 const Keyboard = @import("windows/keyboard_window.zig");
@@ -24,6 +25,7 @@ const GameSession = @import("game_session.zig");
 const AudioSettings = @import("audio_settings.zig");
 const Diagnostic = @import("diagnostic.zig");
 const Replay = @import("shared_replay.zig");
+const ReplaySource = @import("replay_source.zig");
 const Backup = @import("portable_backup.zig");
 const Prefs = @import("preferences.zig");
 const Settings = @import("scoped_settings.zig");
@@ -87,11 +89,13 @@ pub fn play(init: std.process.Init, options: cartridge.Options, path: ?[]const u
     app.* = .{ .profile_lock = profile_lock, .new_window = new_window, .launch = launch, .finder_allocator = init.gpa, .storage = storage, .options = options, .audio = null, .config = config, .bindings = .{} };
     defer app.video_thread.deinit();
     defer app.closeAudio();
-    if (path) |initial| if (std.ascii.endsWithIgnoreCase(initial, ".zip")) {
+    if (path) |initial| if (ReplaySource.isReplayPath(initial)) {
+        if (options.save.path != null) return error.ReplayRequiresIsolatedSave;
         app.replay_path = initial;
     } else {
         if (Game.load(init.gpa, init.io, .{ .path = initial }, null, options, null, storage, config.rewind_seconds, null, &Prefs.user)) |loaded| {
             app.game = loaded.game;
+            loaded.game.session.bindRunMonitor(&app.speedrun_panel.monitor, false);
             app.initial_rom = initial;
         } else |err| {
             app.open_failure = .{ .path = initial, .reason = err };
@@ -217,6 +221,7 @@ const Game = struct {
 
     fn togglePause(self: *Game) void {
         self.paused = !self.paused;
+        if (self.paused) self.session.noteAssist(.emulator_pause);
         if (!self.paused) self.frames_to_advance = 0;
         if (self.paused and self.session.run_ahead != null) self.refresh_frame = true;
     }
@@ -284,6 +289,8 @@ const App = struct {
     tilt_pad: ?TiltPad = null,
     idle_account: ?*@import("achievements.zig") = null,
     achievement_panel: @import("windows/achievements.zig").Panel = .{},
+    speedrun_panel: @import("windows/speedrun.zig").Panel = .{},
+    speedrun_closing: std.atomic.Value(bool) = .init(false),
     tilt_rom: ?[32]u8 = null,
     tilt_input: std.atomic.Value(u16) = .init(0),
     menu: Menu = undefined,
@@ -507,7 +514,7 @@ const App = struct {
             app.core.events_ready.set(app.core.io);
         }
         defer {
-            const fast = visible and app.player_focused and (app.controller_device != null or app.tilt_pad != null);
+            const fast = app.speedrun_panel.focused() or (visible and app.player_focused and (app.controller_device != null or app.tilt_pad != null));
             if (fast != app.fast_controller_timer) {
                 objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
                 app.controller_timer = Gamepad.startPolling(app, pollController, fast);
@@ -515,6 +522,8 @@ const App = struct {
             }
         }
         if (app.reporting_recovery or app.quick_open) return;
+        app.speedrun_panel.poll(app.core.io, std.Io.Clock.awake.now(app.core.io).nanoseconds);
+        if (app.speedrun_panel.takeRetryRequest()) app.speedrunControl(.retry);
         if (app.game_mutex.tryLock()) {
             if (app.game) |*game| {
                 app.achievement_panel.poll(game.session, std.Io.Clock.awake.now(app.core.io).nanoseconds);
@@ -644,6 +653,13 @@ const App = struct {
         }
         const pad: GameplayInput.Pad = .{ .buttons = state.buttons, .turbo = state.turbo, .cheat_button = state.cheat_button };
         app.controller_buttons.store(@bitCast(pad), .release);
+        if (gesture.speedrun & Speedrun.Action.retry.mask() != 0) {
+            app.speedrunControl(.retry);
+            return;
+        }
+        for (std.enums.values(Speedrun.Action)) |control| {
+            if (gesture.speedrun & control.mask() != 0) app.speedrunControl(control);
+        }
         switch (gesture.action) {
             .save => app.performCommand(.save_state, 0),
             .load => app.performCommand(.load_state, 0),
@@ -720,11 +736,11 @@ const App = struct {
 
     fn openFromFinder(app: *App, path: []const u8) bool {
         // AppKit also offers file-valued command-line options such as --save and --bios.
-        const zip = std.ascii.endsWithIgnoreCase(path, ".zip");
-        if (!zip and !std.ascii.endsWithIgnoreCase(path, ".gba")) return false;
+        const replay = ReplaySource.isReplayPath(path);
+        if (!replay and !std.ascii.endsWithIgnoreCase(path, ".gba")) return false;
         if (app.replay_path) |opening| {
             if (std.mem.eql(u8, path, opening)) return true;
-            if (!zip) return false;
+            if (!replay) return false;
         }
         // AppKit can deliver the initial document before Mach creates the player window.
         if (!app.finder_ready) {
@@ -734,7 +750,7 @@ const App = struct {
             app.pending_finder_rom = owned;
             return true;
         }
-        if (zip) {
+        if (replay) {
             Players.launchWindow(app.core.io, app.finder_allocator, path) catch |err| {
                 Menu.showError("Couldn’t open replay", path, err);
                 return false;
@@ -966,13 +982,13 @@ const App = struct {
     }
 
     fn launchFromLibrary(app: *App, a: std.mem.Allocator, launch: @import("../library/library_window.zig").Launch, reading: *Source) !void {
-        const hash = launch.resume_hash orelse return app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, reading);
+        const hash = launch.resume_hash orelse return app.openRecipe(.{ .sources = launch.sources, .options = app.options }, null, reading, false);
         const path = try LastSession.gamePath(a, app.storage.root, hash, .zaza);
         const saved = try LastSession.readPath(a, app.core.io, path);
         var recipe = saved.meta.cartridge;
         // Follow moved ROMs. A patched session retains its entire patch chain.
         if (recipe.sources.len == 1) recipe.sources = launch.sources;
-        try app.openRecipe(recipe, saved, reading);
+        try app.openRecipe(recipe, saved, reading, false);
     }
 
     fn quickMenu(app: *App) !void {
@@ -1020,16 +1036,44 @@ const App = struct {
         app.handleCommand(action, slot) catch |err| Menu.showError("Couldn’t save settings", "zaza.ini", err);
     }
 
+    fn speedrunControl(app: *App, control: Speedrun.Action) void {
+        if (app.game == null or app.replay_path != null) return;
+        switch (control) {
+            .retry => app.performCommand(.speedrun_retry, 0),
+            .show => app.performCommand(.speedrun_timer, 0),
+            else => app.speedrun_panel.action(app.core.io, control.timerAction().?),
+        }
+    }
+
+    const PendingSpeedrun = struct { app: *App, generation: u64, control: Speedrun.Action };
+
+    // Keyboard events arrive on the emulation thread. Dispatch immediately to
+    // the same main thread that owns the timer and its web view.
+    fn enqueueSpeedrun(app: *App, generation: u64, control: Speedrun.Action) void {
+        if (app.speedrun_closing.load(.acquire)) return;
+        const request = std.heap.page_allocator.create(PendingSpeedrun) catch return;
+        request.* = .{ .app = app, .generation = generation, .control = control };
+        objc.system.dispatch_async_f(&objc.system._dispatch_main_q, request, deliverSpeedrun);
+    }
+
+    fn deliverSpeedrun(context: ?*anyopaque) callconv(.c) void {
+        const request: *PendingSpeedrun = @ptrCast(@alignCast(context.?));
+        defer std.heap.page_allocator.destroy(request);
+        const app = request.app;
+        if (app.speedrun_closing.load(.acquire) or app.cartridge_generation != request.generation) return;
+        app.speedrunControl(request.control);
+    }
+
     fn startReplay(app: *App, path: []const u8) !bool {
         const io = app.core.io;
         app.replay_arena = std.heap.ArenaAllocator.init(app.finder_allocator);
         const a = app.replay_arena.?.allocator();
-        const bundle = try Replay.Bundle.open(a, io, path);
-        const manifest = bundle.manifest;
+        const source = try ReplaySource.File.open(a, io, path);
+        const info = source.info();
         const window = @import("../library/library_window.zig");
         var image: ?[]const u8 = null;
         if (window.libraryFolder()) |folder| {
-            image = @import("../library/replay_match.zig").find(app.finder_allocator, io, manifest, folder, try window.cacheRoot(a)) catch |err| missing: {
+            image = @import("../library/replay_match.zig").find(app.finder_allocator, io, info.identity, folder, try window.cacheRoot(a)) catch |err| missing: {
                 std.log.warn("matching replay against library: {s}", .{@errorName(err)});
                 break :missing null;
             };
@@ -1037,9 +1081,9 @@ const App = struct {
         const matched = image;
         defer if (matched) |bytes| app.finder_allocator.free(bytes);
         if (matched) |bytes| image = try a.dupe(u8, bytes);
-        const title = try a.dupeZ(u8, manifest.title);
-        const seconds = bundle.frames *| @as(u64, @intCast(frame_period_ns)) / std.time.ns_per_s;
-        const detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s{s}", .{ manifest.game, seconds / 60, seconds % 60, @as([]const u8, if (image == null) "\nChoose the matching ROM, including any patches used for this recording." else "") }, 0);
+        const title = try a.dupeZ(u8, info.title);
+        const seconds = info.frames *| @as(u64, @intCast(frame_period_ns)) / std.time.ns_per_s;
+        const detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s{s}", .{ info.game, seconds / 60, seconds % 60, @as([]const u8, if (image == null) "\nChoose the matching ROM, including any patches used for this recording." else "") }, 0);
         if (image == null) {
             if (!Menu.replayPrompt(title, detail, "Locate ROM…")) return false;
             while (true) {
@@ -1049,18 +1093,37 @@ const App = struct {
                     continue;
                 };
                 defer app.finder_allocator.free(candidate);
-                if (manifest.matches(candidate)) {
+                if (info.identity.matches(candidate)) {
                     image = try a.dupe(u8, candidate);
                     break;
                 }
                 Menu.showError("Different ROM revision", rom_path, error.ReplayRomMismatch);
             }
         }
-        const playback_detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s", .{ manifest.game, seconds / 60, seconds % 60 }, 0);
-        if (!Menu.replayPrompt(title, playback_detail, "Play Replay")) return false;
+        const digest = GameSession.imageHash(image.?);
         var options = app.options;
+        if (source == .movie) {
+            options = try @import("bios_settings.zig").resolve(a, app.storage.root, &Prefs.user, digest, options);
+            // The recorded movie determines boot mode, irrespective of the player's
+            // normal per-game startup preference.
+            options.boot = app.options.boot;
+            while (true) {
+                const firmware = source.firmwareNotice(a, io, options) catch "The selected BIOS could not be read. Choose a BIOS or cancel.";
+                const playback_detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s\nBizHawk · {s}\n{s}\nSource synchronization is unverified. Playback uses an isolated game state.", .{ info.game, seconds / 60, seconds % 60, info.core, firmware }, 0);
+                switch (Menu.moviePrompt(title, playback_detail)) {
+                    .cancel => return false,
+                    .bios => {
+                        options.bios_path = try a.dupe(u8, Menu.chooseFile(.replay_bios) orelse return false);
+                    },
+                    .play => break,
+                }
+            }
+        } else {
+            const playback_detail = try std.fmt.allocPrintSentinel(a, "{s} · {d}m {d}s", .{ info.game, seconds / 60, seconds % 60 }, 0);
+            if (!Menu.replayPrompt(title, playback_detail, "Play Replay")) return false;
+        }
         while (true) {
-            const player = Replay.Player.init(a, bundle, image.?, try options.emulatorOptions(io, a)) catch |err| {
+            const player = source.player(a, io, image.?, options, if (source == .native) try options.emulatorOptions(io, a) else .{}) catch |err| {
                 if (err != error.DifferentCartridge) return err;
                 if (!Menu.replayPrompt(title, "This recording used a different BIOS. Choose the matching BIOS to play it.", "Locate BIOS…")) return false;
                 options.bios_path = try a.dupe(u8, Menu.chooseFile(.replay_bios) orelse return false);
@@ -1069,17 +1132,15 @@ const App = struct {
             app.replay = player;
             break;
         }
-        var digest: [32]u8 = undefined;
-        _ = try std.fmt.hexToBytes(&digest, manifest.image);
         var settings = Settings.load(digest);
-        if (manifest.display) |display| try display.apply(&settings);
+        if (info.display) |display| try display.apply(&settings);
         app.video_thread.configure(app.core.io, app.core.allocator, settings, app.launch);
         app.applyDisplayLocked(settings);
         app.replay_title = title;
         app.menu.updateSpeed(true, app.replay_speed);
         app.core.windows.lock();
         defer app.core.windows.unlock();
-        try app.core.fmtTitle(app.window_id, "{s} · Replay", .{title});
+        try app.core.fmtTitle(app.window_id, "{s} · {s}", .{ title, @as([]const u8, if (source == .movie) "BK2 Replay" else "Replay") });
         Players.publishTitle(title);
         return true;
     }
@@ -1157,7 +1218,8 @@ const App = struct {
                     if (app.audio) |audio| audio.buffer.discardQueued();
                     app.core.windows.lock();
                     defer app.core.windows.unlock();
-                    try app.core.fmtTitle(app.window_id, "{s} · {s} · {s}", .{ app.replay_title, @as([]const u8, if (app.replay_paused) "Paused" else "Replay"), app.replay_speed.label() });
+                    const label = if (app.replay_paused) "Paused" else if (ReplaySource.isMoviePath(app.replay_path.?)) "BK2 Replay" else "Replay";
+                    try app.core.fmtTitle(app.window_id, "{s} · {s} · {s}", .{ app.replay_title, label, app.replay_speed.label() });
                 },
                 else => {},
             }
@@ -1166,7 +1228,9 @@ const App = struct {
         switch (action) {
             .retry_audio => unreachable,
             .close_window => {
-                if (app.achievement_panel.visible and objc.objc.msgSend(app.achievement_panel.native.panel, "isKeyWindow", bool, .{})) {
+                if (app.speedrun_panel.visible and objc.objc.msgSend(app.speedrun_panel.native.panel, "isKeyWindow", bool, .{})) {
+                    app.speedrun_panel.close();
+                } else if (app.achievement_panel.visible and objc.objc.msgSend(app.achievement_panel.native.panel, "isKeyWindow", bool, .{})) {
                     app.achievement_panel.close();
                 } else app.core.exit();
             },
@@ -1275,6 +1339,17 @@ const App = struct {
                 app.menu.checkMeters(app.show_meters);
             },
             .achievements => app.achievements() catch |err| Menu.showError("Couldn’t update RetroAchievements", "RetroAchievements", err),
+            .speedrun_timer => {
+                const game = app.game orelse return;
+                const title = if (std.mem.startsWith(u8, game.title, "Zaza — ")) game.title["Zaza — ".len..] else game.title;
+                app.speedrun_panel.open(app.player_window, app.core.io, app.storage.root, game.session.rom_identity, title) catch |err| Menu.showError("Couldn’t open timer", "Speedrun Timer", err);
+            },
+            .speedrun_split => app.speedrun_panel.action(app.core.io, .split),
+            .speedrun_reset => app.speedrun_panel.action(app.core.io, .reset),
+            .speedrun_undo => app.speedrun_panel.action(app.core.io, .undo),
+            .speedrun_skip => app.speedrun_panel.action(app.core.io, .skip),
+            .speedrun_pause => app.speedrun_panel.action(app.core.io, .pause),
+            .speedrun_retry => if (app.speedrun_panel.canRetry()) app.restartGame(true) catch |err| Menu.showError("Couldn’t restart the game", "Reset and Retry", err),
             .cheats => app.editCheats() catch |err| Menu.showError("Couldn’t save cheats", "Cheats", err),
             .import_mgba => app.importMgba() catch |err| Menu.showError("Couldn’t import the mGBA state", "Save state", err),
             .manage_states => app.manageStates() catch |err| Menu.showError("Couldn’t manage save states", "Save states", err),
@@ -1290,7 +1365,7 @@ const App = struct {
                 const stopped = app.stopGame() catch |err| return Menu.showError("Couldn’t stop the game", "Current session", err);
                 if (stopped) app.openLibrary(if (slot == 1) .controller else .desktop);
             },
-            .restart_game => app.restartGame() catch |err| Menu.showError("Couldn’t restart the game", "Current cartridge", err),
+            .restart_game => app.restartGame(false) catch |err| Menu.showError("Couldn’t restart the game", "Current cartridge", err),
             .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
                 Menu.showError("Couldn’t open a player window", "Zaza", err),
             .resume_last => app.resumeLast(false) catch |err| Menu.showError("Couldn’t resume the last session", LastSession.filename, err),
@@ -1548,6 +1623,7 @@ const App = struct {
     }
 
     fn didLoadState(app: *App, game: *Game) void {
+        game.session.noteAssist(.state_load);
         app.rumble_until.store(0, .release);
         app.syncSunlightLocked();
         game.fault = null;
@@ -1753,6 +1829,7 @@ const App = struct {
         }
         app.flushPlaytimeLocked();
         app.achievement_panel.close();
+        app.speedrun_panel.finishGame(app.core.io);
         app.idle_account = game.session.takeAccount(core.io);
         game.deinit(core.io);
         app.game = null;
@@ -1773,7 +1850,7 @@ const App = struct {
         return true;
     }
 
-    fn restartGame(app: *App) !void {
+    fn restartGame(app: *App, retry: bool) !void {
         const game = if (app.game) |*g| g else return;
         var arena = std.heap.ArenaAllocator.init(app.core.allocator);
         defer arena.deinit();
@@ -1783,7 +1860,7 @@ const App = struct {
         const last = sources.len - 1;
         const copy = try LastSession.Cartridge.capture(arena.allocator(), app.core.io, sources[0..last], sources[last], recipe.options);
         var reading: Source = undefined;
-        try app.openRecipe(copy, null, &reading);
+        try app.openRecipe(copy, null, &reading, retry);
     }
 
     fn resumeLast(app: *App, automatic: bool) !void {
@@ -1793,10 +1870,10 @@ const App = struct {
         const session = try LastSession.read(arena.allocator(), core.io, app.storage.root);
         var reading: Source = undefined;
         if (automatic and session.meta.stopped) return;
-        try app.openRecipe(session.meta.cartridge, session, &reading);
+        try app.openRecipe(session.meta.cartridge, session, &reading, false);
     }
 
-    fn openRecipe(app: *App, saved: LastSession.Cartridge, session: ?LastSession, reading: *Source) !void {
+    fn openRecipe(app: *App, saved: LastSession.Cartridge, session: ?LastSession, reading: *Source, retry: bool) !void {
         const core = app.core;
         const sources = saved.sources;
         const base = if (sources.len > 1) try saved.readPatchBase(core.allocator, core.io, reading) else null;
@@ -1805,6 +1882,11 @@ const App = struct {
         defer app.game_mutex.unlock(core.io);
         reading.* = sources[sources.len - 1];
         try app.replaceCartridgeLocked(reading.*, base, saved.options, session);
+        if (retry) {
+            app.fast_forward_key = null;
+            app.rewind_key = null;
+            app.speedrun_panel.didRetry(core.io);
+        }
     }
 
     fn replaceCartridgeLocked(app: *App, source: Source, patch_base: ?Game.PatchBase, options: cartridge.Options, session: ?LastSession) !void {
@@ -1866,6 +1948,7 @@ const App = struct {
         }
         app.flushPlaytimeLocked();
         if (app.game) |*current| {
+            if (!std.mem.eql(u8, &current.session.rom_hash, &next.session.rom_hash)) app.speedrun_panel.finishGame(app.core.io) else app.speedrun_panel.rebaseline(core.io);
             current.session.switchAchievements(core.io, next.session);
             if (next.session.achievements == null) app.achievement_panel.close();
             current.deinit(core.io);
@@ -1878,6 +1961,8 @@ const App = struct {
         app.clear_frame = false;
         app.bindings_changed = true;
         app.game = next;
+        next.session.bindRunMonitor(&app.speedrun_panel.monitor, session != null);
+        if (next.paused) next.session.noteAssist(.emulator_pause);
         app.releaseController();
         Players.publishTitle(next.title["Zaza — ".len..]);
         next.indexGame(core.io, app.storage, next.session.states.identity);
@@ -2015,7 +2100,7 @@ const App = struct {
     }
 
     pub fn pollInput(app: *App, core: *mach.Core) void {
-        const bindings, const idle = blk: {
+        const bindings, const idle, const generation = blk: {
             app.game_mutex.lockUncancelable(core.io);
             defer app.game_mutex.unlock(core.io);
             if (app.game) |*game| {
@@ -2026,10 +2111,10 @@ const App = struct {
                 app.bindings_changed = false;
             }
             const idle = if (core.graphics_failed.load(.acquire)) true else if (app.replay_path != null) app.replay_paused or app.replay_done else if (app.game) |*game|
-                app.quick_open or (app.background and app.pause_unfocused) or app.managing_states or game.fault != null or game.session.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
+                app.quick_open or (app.background and app.pause_unfocused and !app.speedrun_panel.monitor.enabled.load(.acquire)) or app.managing_states or game.fault != null or game.session.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
             else
                 true;
-            break :blk .{ app.bindings, idle };
+            break :blk .{ app.bindings, idle, app.cartridge_generation };
         };
         // Native input and menu actions wake this wait. A bounded timeout also
         // services overlay expiry, controller rewind and background maintenance.
@@ -2065,6 +2150,7 @@ const App = struct {
                 .key_repeat => |key| _ = app.browseRewind(key.key),
                 .key_press => |key| {
                     if (app.browseRewind(key.key)) continue;
+                    const speedrun = if (!key.mods.super and !key.mods.control and !key.mods.alt) bindings.speedrunAction(physicalKey(key.key)) else null;
                     if (shortcutAction(&app.config, key.key, key.mods)) |action| {
                         switch (action) {
                             .recordSession => app.toggleRecording() catch |err| {
@@ -2075,6 +2161,8 @@ const App = struct {
                             .quit => core.exit(),
                             .showFps => _ = app.fps_enabled.fetchXor(1, .monotonic),
                         }
+                    } else if (speedrun) |control| {
+                        app.enqueueSpeedrun(generation, control);
                     } else if (bindings.button(physicalKey(key.key))) |button| {
                         app.keys.buttons.press(button);
                     } else if (bindings.turboButton(physicalKey(key.key))) |button| {
@@ -2186,7 +2274,7 @@ const App = struct {
                 app.replay_done = true;
                 core.windows.lock();
                 defer core.windows.unlock();
-                core.fmtTitle(app.window_id, "{s} · Replay finished", .{app.replay_title}) catch {};
+                core.fmtTitle(app.window_id, "{s} · {s}", .{ app.replay_title, @as([]const u8, if (replay.hasEndpointDigest()) "Replay finished" else "BK2 playback finished") }) catch {};
             }
             if (!visible) {
                 app.pending = null;
@@ -2224,7 +2312,8 @@ const App = struct {
             app.pending_state_notice = .{ .kind = .stopped };
             return;
         }
-        if (app.quick_open or (app.background and app.pause_unfocused)) {
+        if (app.quick_open or (app.background and app.pause_unfocused and !app.speedrun_panel.monitor.enabled.load(.acquire))) {
+            game.session.noteAssist(.emulator_pause);
             game.playtime.sample(now_ns, false);
             return;
         }
@@ -2258,6 +2347,7 @@ const App = struct {
         if (game.paused) {
             if (game.frames_to_advance == 0) return;
             game.frames_to_advance -= 1;
+            game.session.noteAssist(.frame_advance);
         }
         if (game.first_frame) {
             app.keys = .{};
@@ -2267,6 +2357,7 @@ const App = struct {
         if (game.session.clock_path != null and game.recording == null) game.session.syncWallClock(io);
         if (!game.paused) app.pending_period_ns = if (speed == .half) 2 * frame_period_ns else frame_period_ns;
         const frames = speed.framesPerTick();
+        if (speed != .normal) game.session.noteAssist(.speed);
         if (app.audio) |audio| audio.buffer.setSourceRate(speed.audioRate());
 
         defer machine.setAudioCapture(if (app.liveAudio()) |audio| &audio.capture else null);
@@ -2282,6 +2373,7 @@ const App = struct {
             const offset = if (live) |audio| audio.pcm.written().len else 0;
             if (live == null) machine.setAudioCapture(if (game.movie != null and !game.movie_interrupted) &capture else null);
             const pad: GameplayInput.Pad = @bitCast(app.controller_buttons.load(.acquire));
+            if (app.keys.turboActive(pad)) game.session.noteAssist(.turbo);
             const buttons = app.keys.sample(pad);
             const cheat_button = app.keys.sampleCheatButton(pad);
             if (machine.machine.bus.gyro) |*gyro| {
@@ -2303,6 +2395,7 @@ const App = struct {
             }
             const present = visible and index + 1 == frames;
             const predict = present and speed == .normal and !game.paused and game.session.run_ahead != null;
+            if (predict) game.session.noteAssist(.run_ahead);
             const enhanced = app.affineCapture(present);
             machine.machine.affine_output = if (predict) null else enhanced;
             defer machine.machine.affine_output = null;
@@ -2323,6 +2416,7 @@ const App = struct {
                     game.video_indicator.set(.failed);
                 }
             };
+            app.speedrun_panel.observe(io, machine, game.session.observation_epoch);
             if (machine.machine.bus.rumble) |r| {
                 if (r.active() or r.starts != rumble_starts) app.rumble_until.store(@intCast(now_ns + 50 * std.time.ns_per_ms), .release);
             }
@@ -2566,9 +2660,11 @@ const App = struct {
     }
 
     pub fn deinit(app: *App, io: std.Io) !void {
+        app.speedrun_closing.store(true, .release);
         app.rumble.close();
         app.motion.stop();
         app.achievement_panel.close();
+        app.speedrun_panel.finish(app.core.io);
         if (app.tilt_pad) |*panel| panel.close();
         objc.objc.msgSend(app.controller_timer, "invalidate", void, .{});
         defer Players.forgetTitle();

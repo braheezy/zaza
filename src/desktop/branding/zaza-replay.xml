@@ -13,4 +13,10 @@
       </match>
     </magic>
   </mime-type>
+  <mime-type type="application/x-bizhawk-movie">
+    <comment>BizHawk movie</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.bk2"/>
+    <icon name="zaza"/>
+  </mime-type>
 </mime-info>

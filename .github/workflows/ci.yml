@@ -16,6 +16,7 @@ on:
       - test/accuracy.py
       - test/web_cli.py
       - test/gbi_cli.py
+      - test/bk2_cli.py
       - test/session_cli.py
       - test/wait.movie
       - test/link_checkpoint.py
@@ -86,6 +87,9 @@ jobs:
 
       - name: Build desktop, CLI, libretro and web player
         run: zig build desktop cli libretro web
+
+      - name: Test desktop LiveSplit timer
+        run: zig build test-speedrun
 
       - name: Package and test the static and shared C libraries
         run: bash .github/scripts/check-native.sh c-lib "$RUNNER_TEMP"

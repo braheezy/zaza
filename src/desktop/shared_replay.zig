@@ -36,6 +36,26 @@ pub const Display = struct {
     }
 };
 
+/// Native replays identify the exact image by BLAKE3. A foreign movie may
+/// supply only the source ROM SHA-1. Keep the two match rules explicit.
+pub const Identity = struct {
+    image: ?[]const u8 = null,
+    source: []const u8,
+    playable_sha1: ?[]const u8 = null,
+    base: ?[]const u8 = null,
+
+    pub fn matches(self: Identity, rom: []const u8) bool {
+        if (self.image) |expected| {
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.Blake3.hash(rom, &digest, .{});
+            return std.ascii.eqlIgnoreCase(expected, &std.fmt.bytesToHex(digest, .lower));
+        }
+        var digest: [20]u8 = undefined;
+        std.crypto.hash.Sha1.hash(rom, &digest, .{});
+        return std.ascii.eqlIgnoreCase(self.playable_sha1 orelse self.source, &std.fmt.bytesToHex(digest, .lower));
+    }
+};
+
 pub const Manifest = struct {
     version: u8 = 1,
     game: []const u8,
@@ -62,9 +82,11 @@ pub const Manifest = struct {
     }
 
     pub fn matches(self: Manifest, rom: []const u8) bool {
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.Blake3.hash(rom, &digest, .{});
-        return std.ascii.eqlIgnoreCase(self.image, &std.fmt.bytesToHex(digest, .lower));
+        return self.identity().matches(rom);
+    }
+
+    pub fn identity(self: Manifest) Identity {
+        return .{ .image = self.image, .source = self.source, .playable_sha1 = self.playable_sha1, .base = self.base };
     }
 };
 
@@ -202,7 +224,7 @@ pub const Bundle = struct {
 
 pub const Player = struct {
     machine: *zaza.Emulator,
-    lines: std.mem.SplitIterator(u8, .scalar),
+    input: union(enum) { transcript: std.mem.SplitIterator(u8, .scalar), frames: []const zaza.input.Buttons },
     frame: u64 = 0,
     patches: Operation.RomPatches = .{},
     cheats_changed: bool = false,
@@ -220,11 +242,27 @@ pub const Player = struct {
         machine.saveMemory().kind = std.meta.stringToEnum(zaza.SaveMemory.Kind, kind[10..]) orelse return error.InvalidReplay;
         try Store.decodeWithHardware(a, Store.cartridgeIdentity(machine, machine.saveMemory().kind), machine, bundle.state, true);
         if (machine.machine.bus.rtc) |*rtc| rtc.host_driven = false;
-        return .{ .allocator = a, .machine = machine, .lines = lines };
+        return .{ .allocator = a, .machine = machine, .input = .{ .transcript = lines } };
+    }
+
+    pub fn fromMovie(a: Allocator, machine: *zaza.Emulator, frames: []const zaza.input.Buttons) Player {
+        return .{ .allocator = a, .machine = machine, .input = .{ .frames = frames } };
+    }
+
+    pub fn hasEndpointDigest(self: *const Player) bool {
+        return self.input == .transcript;
     }
 
     pub fn next(self: *Player) !bool {
-        while (self.lines.next()) |line| {
+        if (self.input == .frames) {
+            const frames = self.input.frames;
+            if (self.frame >= frames.len) return false;
+            try self.machine.runFrame(frames[@intCast(self.frame)]);
+            self.frame += 1;
+            return true;
+        }
+        const lines = &self.input.transcript;
+        while (lines.next()) |line| {
             if (line.len > 4096 or self.ops.items.len > 65536) return error.InvalidReplay;
             if (try session.applyRecordedSensor(self.machine, line)) continue;
             if (try session.RecordedClock.apply(self.machine, line)) continue;
@@ -236,7 +274,7 @@ pub const Player = struct {
                 var pixels: zaza.video.Frame = undefined;
                 var buf: [128]u8 = undefined;
                 const result = try session.transcriptFooter(&buf, self.frame, session.frameDigest(self.machine, &pixels));
-                if (!eql(u8, line, result) or self.lines.next() != null) return error.TranscriptResultMismatch;
+                if (!eql(u8, line, result) or lines.next() != null) return error.TranscriptResultMismatch;
                 return false;
             }
             if (!std.mem.startsWith(u8, line, "step 1 ")) return error.InvalidTranscriptCommand;
@@ -331,10 +369,10 @@ test "shared replay round trips a patched cartridge and verifies the final frame
     try cli.execute(init, .{}, &.{ zip_arg, "--rom", try a.dupeZ(u8, result.rom.path), "--patch", try a.dupeZ(u8, result.library_patch.path) }, &output.writer);
     const find = @import("../library/replay_match.zig").find;
     const cache = try std.fs.path.join(a, &.{ root, "cache" });
-    const matched = (try find(a, io, bundle.manifest, root, cache)).?;
-    try std.testing.expectEqualSlices(u8, matched, (try find(a, io, bundle.manifest, root, cache)).?);
+    const matched = (try find(a, io, bundle.manifest.identity(), root, cache)).?;
+    try std.testing.expectEqualSlices(u8, matched, (try find(a, io, bundle.manifest.identity(), root, cache)).?);
     try tmp.dir.rename("Base.gba", tmp.dir, "Moved.gba", io);
-    try std.testing.expectEqualSlices(u8, matched, (try find(a, io, bundle.manifest, root, cache)).?);
+    try std.testing.expectEqualSlices(u8, matched, (try find(a, io, bundle.manifest.identity(), root, cache)).?);
     try std.testing.expectError(error.ReplayRomMismatch, Player.init(a, bundle, rom, .{}));
     var player = try Player.init(a, bundle, matched, .{});
     const bus = &player.machine.machine.bus;

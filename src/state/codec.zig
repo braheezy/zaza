@@ -87,7 +87,7 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
     // requires a nonzero flag byte. V21 also represents an unstarted stream
     // with a partly or fully buffered initial halfword and zero flags.
     const initial_prefetch = bus.cartridge_prefetch.progress != 0 and !bus.cartridge_prefetch.started;
-    const version: u8 = if (bus.timers.hasStartupOverflow()) 24 else if (bus.sprite_timing.history) 23 else if (bus.dma_irq_pending != 0) 22 else if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
+    const version: u8 = if (bus.dma_grant != null or machine.machine.dma_instruction != null) 25 else if (bus.timers.hasStartupOverflow()) 24 else if (bus.sprite_timing.history) 23 else if (bus.dma_irq_pending != 0) 22 else if (bus.iwram_bus_word != 0 or bus.cpu_data_latch != null or initial_prefetch) 21 else if (prefetch_flags != 0) 20 else if (bus.irq_release_mask != 0) 19 else if (bus.display_dma_requests != 0) 18 else if (bus.irq_assert_delay != 0) 17 else if (bus.video_dma_armed) 16 else if (bus.e_reader != null) 15 else if (raster_origin) 14 else if (bus.serial.gate) |gate| (if (gate.kind == .original) @as(u8, 12) else 13) else if (bus.gyro != null) 11 else if (custom) 10 else if (bus.rumble != null)
         (if (bus.rtc != null) @as(u8, 9) else 8)
     else if (bus.tilt != null)
         (if (bus.rtc != null) @as(u8, 7) else 6)
@@ -138,6 +138,10 @@ pub fn encode(data: *std.Io.Writer.Allocating, identity: [32]u8, machine: *Emula
         var evaluation = if (bus.sprite_timing.history) bus.sprite_timing else @as(@TypeOf(bus.sprite_timing), .{});
         try transfer(writer, &evaluation);
     }
+    if (version >= 25) {
+        try transfer(writer, &bus.dma_grant);
+        try transfer(writer, &machine.machine.dma_instruction);
+    }
     const bytes = data.written();
     Hash.hash(bytes[digest_offset + 32 ..], bytes[digest_offset..][0..32], .{});
 }
@@ -161,7 +165,7 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
     var reader = std.Io.Reader.fixed(data);
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.UnsupportedStateVersion;
     const version = try reader.takeByte();
-    if (version < 1 or version > 24) return error.UnsupportedStateVersion;
+    if (version < 1 or version > 25) return error.UnsupportedStateVersion;
     if (!std.mem.eql(u8, try reader.take(32), &identity)) return error.DifferentCartridge;
     const expected = try reader.take(32);
     var digest: [32]u8 = undefined;
@@ -317,8 +321,15 @@ pub fn decodeWithHardware(gpa: std.mem.Allocator, identity: [32]u8, machine: *Em
             return error.InvalidState;
         }
     }
-    if (bus.timers.hasStartupOverflow() != (version == 24)) return error.InvalidState;
-    if (version == 24 and (bus.timers.pending_cycles != 0 or bus.timers.cyclesUntilOverflow() != 1)) return error.InvalidState;
+    if (version < 25 and bus.timers.hasStartupOverflow() != (version == 24)) return error.InvalidState;
+    if (bus.timers.hasStartupOverflow() and (bus.timers.pending_cycles != 0 or bus.timers.cyclesUntilOverflow() != 1)) return error.InvalidState;
+    if (version >= 25) {
+        try transfer(&reader, &bus.dma_grant);
+        try transfer(&reader, &next.machine.dma_instruction);
+        if (bus.dma_grant == null and next.machine.dma_instruction == null) return error.InvalidState;
+        if (!bus.validDmaGrant()) return error.InvalidState;
+        if (next.machine.dma_instruction) |replay| if (!replay.valid()) return error.InvalidState;
+    }
     if (version == 1 and next.machine.bus.power_mode == .stop) return error.InvalidState;
     if (reader.seek != data.len) return error.InvalidState;
     const old = machine.saveMemory();
@@ -366,6 +377,15 @@ pub fn linkDigest(allocator: std.mem.Allocator, cable: *gba.LinkCable) ![32]u8 {
             if (eval.history) try transfer(writer, eval);
         }
     }
+    const has_dma = for (cable.players[0..2]) |player| {
+        if (player.machine.bus.dma_grant != null or player.machine.dma_instruction != null) break true;
+    } else false;
+    if (has_dma) {
+        for (cable.players[0..2]) |player| {
+            try transfer(writer, &player.machine.bus.dma_grant);
+            try transfer(writer, &player.machine.dma_instruction);
+        }
+    }
     var digest: [32]u8 = undefined;
     Hash.hash(data.written(), &digest, .{});
     return digest;
@@ -409,6 +429,10 @@ fn transfer(stream: anytype, value: anytype) !void {
                 if (reading) value.affine_output = null;
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "irq_cache")) {
                 if (reading) value.irq_cache = .{};
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "frame_deadline")) {
+                if (reading) value.frame_deadline = std.math.maxInt(u64);
+            } else if (comptime T == Machine and std.mem.eql(u8, f.name, "dma_instruction")) {
+                if (reading) value.dma_instruction = null; // Version 25 appends a suspended CPU access.
             } else if (comptime T == Machine and std.mem.eql(u8, f.name, "scanline_cache")) {
                 // The wire format carries the completed RGB rows. Rebuild reuse data on demand.
                 if (reading) value.scanline_cache = .{};
@@ -428,6 +452,10 @@ fn transfer(stream: anytype, value: anytype) !void {
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_irq_pending")) {
                 // Version 22 appends the DMA completion request stage.
                 if (reading) value.dma_irq_pending = 0;
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_grant")) {
+                if (reading) value.dma_grant = null; // Version 25 appends the live DMA grant.
+            } else if (comptime T == Bus and std.mem.eql(u8, f.name, "dma_stop_at")) {
+                if (reading) value.dma_stop_at = std.math.maxInt(u64);
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "iwram_bus_word")) {
                 if (reading) value.iwram_bus_word = 0; // Version 21 appends the bus latches.
             } else if (comptime T == Bus and std.mem.eql(u8, f.name, "cpu_data_latch")) {
@@ -550,6 +578,88 @@ test "desktop state data excludes runtime caches and the cartridge execution pro
     try std.testing.expectEqual(@as(u64, 0), emulator.machine.bus.irq_access_deadline);
     try std.testing.expect(!emulator.machine.bus.input_polled);
     try std.testing.expectEqual(null, emulator.machine.bus.observed_read);
+}
+
+test "long DMA advances one video frame at a time and resumes a portable checkpoint" {
+    const a = std.testing.allocator;
+    // DMA3: 65,536 words from fixed IWRAM to EWRAM, then branch to self.
+    const code = [_]u32{
+        0xe59f0018, 0xe59f1018, 0xe5801000, 0xe59f1014,
+        0xe5801004, 0xe59f1010, 0xe5801008, 0xeafffffe,
+        0x040000d4, 0x03000000, 0x02000000, 0xc5000000,
+    };
+    const rom = std.mem.asBytes(&code);
+    const player = try a.create(Emulator);
+    defer a.destroy(player);
+    const restored = try a.create(Emulator);
+    defer a.destroy(restored);
+    try player.init(rom, .{});
+    try restored.init(rom, .{});
+    const bus = &player.machine.bus;
+    std.mem.writeInt(u32, bus.iwram[0..4], 0x12345678, .little);
+    std.mem.writeInt(u32, bus.iwram[4..8], 0xfeedbeef, .little);
+    // A higher-priority VBlank DMA becomes ready while DMA3 is paused.
+    bus.writeData(u32, 0x040000b0, 0x03000004);
+    bus.writeData(u32, 0x040000b4, 0x03000008);
+    bus.writeData(u32, 0x040000b8, 0xd4000001);
+    @memset(&bus.ewram, 0xa5);
+
+    try player.runFrame(0);
+    try std.testing.expect(player.machine.elapsed_cycles >= 197120 and player.machine.elapsed_cycles < 197120 + 36);
+    const first = bus.dma_grant.?.progress[3].?.remaining;
+    try std.testing.expect(first > 0 and first < 65536);
+    const boundary = (65536 - first) * 4;
+    try std.testing.expectEqual(@as(u32, 0x12345678), std.mem.readInt(u32, bus.ewram[boundary - 4 ..][0..4], .little));
+    try std.testing.expectEqual(@as(u32, 0xa5a5a5a5), std.mem.readInt(u32, bus.ewram[boundary..][0..4], .little));
+    try std.testing.expectEqual(@as(u16, 0), bus.irq_flags & 0x0800);
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, bus.iwram[8..12], .little));
+    const saved = try StateCodec.init(player).saveAlloc(a);
+    defer a.free(saved);
+    try std.testing.expectEqual(@as(u8, 25), saved[magic.len]);
+    try StateCodec.init(restored).load(a, saved);
+
+    try player.runFrame(0);
+    try restored.runFrame(0);
+    try std.testing.expect(player.machine.elapsed_cycles >= 478016 and player.machine.elapsed_cycles < 478016 + 36);
+    try std.testing.expect(bus.dma_grant.?.progress[3].?.remaining < first);
+    try std.testing.expectEqual(@as(u32, 0xfeedbeef), std.mem.readInt(u32, bus.iwram[8..12], .little));
+    try std.testing.expectEqual(@as(u16, 0x0100), bus.irq_flags & 0x0100);
+    try std.testing.expectEqualSlices(u8, &bus.ewram, &restored.machine.bus.ewram);
+    try std.testing.expectEqualDeep(bus.dma_grant, restored.machine.bus.dma_grant);
+
+    try player.runFrame(0);
+    try restored.runFrame(0);
+    try std.testing.expect(player.machine.elapsed_cycles >= 758912 and player.machine.elapsed_cycles < 758912 + 36);
+    try std.testing.expectEqual(null, bus.dma_grant);
+    try std.testing.expectEqual(null, player.machine.dma_instruction);
+    try std.testing.expectEqual(@as(u16, 0x0800), bus.irq_flags & 0x0800);
+    for (0..65536) |index| try std.testing.expectEqual(@as(u32, 0x12345678), std.mem.readInt(u32, bus.ewram[index * 4 ..][0..4], .little));
+    const final = try StateCodec.init(player).saveAlloc(a);
+    defer a.free(final);
+    const replayed = try StateCodec.init(restored).saveAlloc(a);
+    defer a.free(replayed);
+    try std.testing.expectEqualSlices(u8, final, replayed);
+}
+
+test "long DMA samples fresh keypad input when the next frame resumes" {
+    const code = [_]u32{
+        0xe59f0018, 0xe59f1018, 0xe5801000, 0xe59f1014,
+        0xe5801004, 0xe59f1010, 0xe5801008, 0xeafffffe,
+        0x040000d4, 0x04000130, 0x02000000, 0x81000000,
+    };
+    var player: Emulator = undefined;
+    try player.init(std.mem.asBytes(&code), .{});
+    try player.runFrame(1);
+    const bus = &player.machine.bus;
+    const remaining = bus.dma_grant.?.progress[3].?.remaining;
+    try std.testing.expect(remaining > 0 and remaining < 65536);
+    const boundary = (65536 - remaining) * 2;
+    try std.testing.expectEqual(@as(u16, 0x03fe), std.mem.readInt(u16, bus.ewram[boundary - 2 ..][0..2], .little));
+    try std.testing.expect(player.inputPolled());
+    try player.runFrame(2);
+    try std.testing.expectEqual(@as(u16, 0x03fd), std.mem.readInt(u16, bus.ewram[boundary..][0..2], .little));
+    try std.testing.expectEqual(@as(u16, 0x03fe), std.mem.readInt(u16, bus.ewram[boundary - 2 ..][0..2], .little));
+    try std.testing.expect(player.inputPolled());
 }
 
 test "IME activation delay survives portable states with optional video capture" {

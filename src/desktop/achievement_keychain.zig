@@ -1,8 +1,25 @@
-//! Login and per-account pending awards use separate OS vault entries.
+//! OS vault entries for desktop accounts and pending achievement awards.
 const std = @import("std");
 const Job = @This();
 const a = std.heap.page_allocator;
-const service = "com.github.braheezy.zaza.RetroAchievements";
+pub const Service = enum {
+    retro_achievements,
+    speedrun,
+
+    fn identifier(self: Service) [:0]const u8 {
+        return switch (self) {
+            .retro_achievements => "com.github.braheezy.zaza.RetroAchievements",
+            .speedrun => "com.github.braheezy.zaza.SpeedrunCom",
+        };
+    }
+
+    fn label(self: Service) [:0]const u8 {
+        return switch (self) {
+            .retro_achievements => "Zaza RetroAchievements",
+            .speedrun => "Zaza Speedrun.com",
+        };
+    }
+};
 
 pub const Operation = enum { read, save, remove };
 pub const Backend = *const fn (*Job) anyerror!void;
@@ -12,6 +29,7 @@ pub const system = switch (@import("builtin").os.tag) {
     else => @compileError("Unsupported desktop platform"),
 };
 
+service: Service = .retro_achievements,
 entry: [:0]const u8 = "RetroAchievements",
 op: Operation,
 io: std.Io,
@@ -53,7 +71,7 @@ pub fn deinit(self: *Job) void {
 }
 
 pub fn copy(self: *Job, bytes: []const u8) !void {
-    const limit: usize = if (std.mem.eql(u8, self.entry, "RetroAchievements")) 4096 else 256 * 1024;
+    const limit: usize = if (self.service == .speedrun or std.mem.eql(u8, self.entry, "RetroAchievements")) 4096 else 256 * 1024;
     if (bytes.len > limit or std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidLogin;
     self.data = try a.dupeZ(u8, bytes);
 }
@@ -90,7 +108,7 @@ const Mac = struct {
 
     fn perform(job: *Job) !void {
         const not_found = -25300;
-        const name = CFStringCreateWithCString(null, service, 0x08000100) orelse return error.OutOfMemory;
+        const name = CFStringCreateWithCString(null, job.service.identifier(), 0x08000100) orelse return error.OutOfMemory;
         defer CFRelease(name);
         const key = CFStringCreateWithCString(null, job.entry.ptr, 0x08000100) orelse return error.OutOfMemory;
         defer CFRelease(key);
@@ -164,7 +182,7 @@ const Linux = struct {
     fn perform(job: *Job) !void {
         const lib = try load(job.io);
         const end: ?Str = null;
-        const schema = lib.secret_schema_new(service, 0, @as(Str, "account"), @as(c_int, 0), end) orelse return error.OutOfMemory;
+        const schema = lib.secret_schema_new(job.service.identifier(), 0, @as(Str, "account"), @as(c_int, 0), end) orelse return error.OutOfMemory;
         defer lib.secret_schema_unref(schema);
         var err: ?Ref = null;
         defer if (err) |failure| lib.g_error_free(failure);
@@ -177,7 +195,7 @@ const Linux = struct {
                 try job.copy(std.mem.span(password));
             },
             .save => {
-                if (lib.secret_password_store_sync(schema, null, "Zaza RetroAchievements", job.data.?, null, &err, @as(Str, "account"), @as(Str, job.entry.ptr), end) == 0)
+                if (lib.secret_password_store_sync(schema, null, job.service.label(), job.data.?, null, &err, @as(Str, "account"), @as(Str, job.entry.ptr), end) == 0)
                     return error.KeychainWriteFailed;
             },
             .remove => {

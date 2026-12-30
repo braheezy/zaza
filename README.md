@@ -79,6 +79,7 @@ The [Mach engine](https://machengine.org/) is used for window, rendering, and in
 - Fullscreen, always on top, pause on focus loss, FPS counter, and custom themes
 - Original and processed PNG screenshots, plus QuickTime video recording
 - Input recording, shareable replays, and a rolling 30-second capture for bug reports
+- LiveSplit-compatible speedrun timer with split editing and per-ROM attempt history
 
 </details>
 
@@ -97,6 +98,10 @@ On Linux, use a Vulkan driver and a Wayland or X11 session. The game library and
 zig build desktop -Doptimize=ReleaseFast
 ./zig-out/bin/zaza
 ```
+
+The [desktop speedrun timer](agents/speedrunning.md) is included in the
+desktop build. Zig downloads the pinned LiveSplit core release for your
+platform.
 
 To start a game directly, run `./zig-out/bin/zaza path/to/game.gba`. The desktop build also places a launcher and icon under `zig-out/share`. To install them for your account, use `zig build desktop -Doptimize=ReleaseFast --prefix "$HOME/.local"`. The launcher needs `zaza` on your desktop session’s `PATH`.
 

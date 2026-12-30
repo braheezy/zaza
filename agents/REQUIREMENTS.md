@@ -870,3 +870,5 @@ The [spectator log and publisher](./input.md#publishing-and-replaying-a-spectato
 Users shall be able to import frame-aligned GBI inputs, package them with the required starting state and watch the game run in Zaza through Open Replay.
 
 The [GBI playback guide](./input.md#importing-frame-aligned-gbi-inputs) documents the supported timing and the tested Super Mario Advance 4 route. Hardware verification applies to the original run. Further TAS support is ongoing. A desktop timeline editor for inspecting lag frames, editing inputs, rerecording and comparing branches is deferred.
+
+Foreign movie compatibility must preserve hardware-accurate default emulation. Any deliberate deviation to reproduce a source emulator's behavior requires an explicitly selected compatibility mode, scoped to the movie session and recorded in its replay metadata. Hardware measurements determine changes to the default core.

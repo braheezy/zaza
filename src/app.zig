@@ -43,9 +43,9 @@ pub fn main(init: std.process.Init) !void {
         if (args.len == 2 and std.mem.eql(u8, args[0], "--export-backup")) return linux.backup(init, args[1], false);
         if (args.len == 3 and std.mem.eql(u8, args[0], "--restore-backup") and std.mem.eql(u8, args[2], "--replace")) return linux.backup(init, args[1], true);
         if (args.len == 1 and std.mem.eql(u8, args[0], "--settings")) return linux.settingsWindow(init);
-        const bundle = args.len == 1 and std.ascii.endsWithIgnoreCase(args[0], ".zip");
+        const bundle = args.len == 1 and @import("desktop/replay_source.zig").isReplayPath(args[0]);
         if ((bundle and options.save.path != null) or (replay != null and (args.len != 1 or options.save.path != null)) or args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-")) or (args.len == 0 and options.save.path != null)) {
-            std.debug.print("Usage: zaza [--new-window] [--threaded-video] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba | replay.zip]\n       zaza --replay replay.zip game.gba\n       zaza --resume-last\n       zaza --settings\n       zaza --export-backup backup.zip\n       zaza --restore-backup backup.zip --replace\n", .{});
+            std.debug.print("Usage: zaza [--new-window] [--threaded-video] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [--audio-stats] [game.gba | replay.zip | movie.bk2]\n       zaza --replay replay.zip|movie.bk2 game.gba\n       zaza --resume-last\n       zaza --settings\n       zaza --export-backup backup.zip\n       zaza --restore-backup backup.zip --replace\n", .{});
             if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
             if (args.len == 0) std.debug.print("--save requires a game path. Each library game uses its own save.\n", .{});
             return error.InvalidArguments;
@@ -54,7 +54,7 @@ pub fn main(init: std.process.Init) !void {
         return linux.play(init, options, if (args.len == 0) null else args[0], launch, audio_stats, replay, if (new_window) .library else .automatic);
     }
     if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
-        std.debug.print("Usage: zaza [--new-window] [--threaded-video] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip]\n", .{});
+        std.debug.print("Usage: zaza [--new-window] [--threaded-video] [--bios file] [--boot] [--save file] [--save-type type] [--rtc on|off] [--rtc-start seconds] [--mute | --volume 0..100] [game.gba | replay.zip | movie.bk2]\n", .{});
         if (args.len == 1 and std.mem.eql(u8, args[0], "--help")) return;
         return error.InvalidArguments;
     }

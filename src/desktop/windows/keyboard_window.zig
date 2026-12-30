@@ -4,6 +4,8 @@ const Config = @import("../desktop_config.zig");
 const Button = @import("libzaza").input.Button;
 const Key = Config.Key;
 const buttons = std.meta.tags(Button);
+const Speedrun = @import("../speedrun_controls.zig");
+const speedrun_start: usize = 3;
 
 pub const Bindings = struct {
     keys: std.EnumArray(Button, Key) = .init(.{
@@ -19,7 +21,15 @@ pub const Bindings = struct {
         .right = .right,
     }),
 
-    optional_keys: [3]?Key = @splat(null), // Turbo A, Turbo B, cheat-device button.
+    // Turbo A, Turbo B, cheat-device button, then speedrun actions.
+    optional_keys: [speedrun_start + std.meta.tags(Speedrun.Action).len]?Key = .{ null, null, null, .one, .zero, .two, .three, .four, .five, null },
+
+    pub fn speedrunAction(self: Bindings, key: Key) ?Speedrun.Action {
+        for (std.enums.values(Speedrun.Action)) |control| {
+            if (self.optional_keys[speedrun_start + @as(usize, @intFromEnum(control))] == key) return control;
+        }
+        return null;
+    }
 
     pub fn turboButton(self: Bindings, key: Key) ?Button {
         for (self.optional_keys[0..2], [_]Button{ .a, .b }) |assigned, tag| {
@@ -57,18 +67,32 @@ pub const Bindings = struct {
             result.keys.set(tag, key);
             seen.insert(key);
         }
-        // Older layouts end after the ten GBA buttons.
-        if (tokens.peek() == null) return result;
-        for (&result.optional_keys, 0..) |*slot, index| {
-            if (index == 2 and tokens.peek() == null) break; // Layout saved before the cheat button.
-            const token = tokens.next() orelse return error.InvalidBindings;
-            if (std.mem.eql(u8, token, "none")) continue;
+        // Older layouts end after the GBA buttons, turbo buttons, or cheat button.
+        var index: usize = 0;
+        while (tokens.next()) |token| : (index += 1) {
+            if (index >= result.optional_keys.len) return error.InvalidBindings;
+            const slot = &result.optional_keys[index];
+            if (std.mem.eql(u8, token, "none")) {
+                slot.* = null;
+                continue;
+            }
             const key = std.meta.stringToEnum(Key, token) orelse return error.InvalidBindings;
             if (key == .unknown or seen.contains(key)) return error.InvalidBindings;
             seen.insert(key);
             slot.* = key;
         }
-        if (tokens.next() != null) return error.InvalidBindings;
+        switch (index) {
+            0, 2, speedrun_start => {
+                // Preserve the user's older assignments when adding defaults.
+                for (result.optional_keys[speedrun_start..]) |*slot| {
+                    if (slot.*) |key| {
+                        if (seen.contains(key)) slot.* = null else seen.insert(key);
+                    }
+                }
+            },
+            speedrun_start + 6, result.optional_keys.len => {},
+            else => return error.InvalidBindings,
+        }
         return result;
     }
 };
@@ -119,4 +143,25 @@ test "cheat button keyboard binding preserves turbo layouts and rejects collisio
     var buf: [512]u8 = undefined;
     try std.testing.expectEqual(layout, try Bindings.decode(layout.encode(&buf)));
     try std.testing.expectError(error.InvalidBindings, Bindings.decode(old ++ ",c"));
+}
+
+test "speedrun keyboard defaults and migrated bindings avoid game input collisions" {
+    const bindings: Bindings = .{};
+    try std.testing.expectEqual(Speedrun.Action.split, bindings.speedrunAction(.one).?);
+    try std.testing.expectEqual(Speedrun.Action.reset, bindings.speedrunAction(.zero).?);
+    try std.testing.expectEqual(null, bindings.speedrunAction(.x));
+    const legacy = "one,z,left_shift,enter,right,left,up,down,s,a,none,none,two";
+    const migrated = try Bindings.decode(legacy);
+    try std.testing.expectEqual(Button.a, migrated.button(.one).?);
+    try std.testing.expectEqual(null, migrated.speedrunAction(.one));
+    try std.testing.expectEqual(null, migrated.speedrunAction(.two));
+    try std.testing.expectEqual(Speedrun.Action.skip, migrated.speedrunAction(.three).?);
+    const previous = legacy ++ ",none,zero,none,three,four,five";
+    var retry = try Bindings.decode(previous);
+    try std.testing.expectEqual(null, retry.speedrunAction(.six));
+    retry.optional_keys[retry.optional_keys.len - 1] = .six;
+    try std.testing.expectEqual(Speedrun.Action.retry, retry.speedrunAction(.six).?);
+    var buf: [512]u8 = undefined;
+    try std.testing.expectEqual(migrated, try Bindings.decode(migrated.encode(&buf)));
+    try std.testing.expectEqual(retry, try Bindings.decode(retry.encode(&buf)));
 }

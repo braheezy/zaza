@@ -12,7 +12,7 @@ pub const Kind = enum { rom, replay };
 pub fn kind(path: []const u8) ?Kind {
     if (!std.fs.path.isAbsolute(path) or std.mem.indexOfScalar(u8, path, 0) != null) return null;
     if (std.ascii.endsWithIgnoreCase(path, ".gba")) return .rom;
-    if (std.ascii.endsWithIgnoreCase(path, ".zip")) return .replay;
+    if (std.ascii.endsWithIgnoreCase(path, ".zip") or std.ascii.endsWithIgnoreCase(path, ".bk2")) return .replay;
     return null;
 }
 
@@ -73,6 +73,7 @@ test "Linux drops accept one local cartridge or replay and decode file URLs once
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("/tmp/a +%23.GBA", decode("# note\r\nfile:///tmp/a%20+%2523.GBA\r\n", &buf).?);
     try std.testing.expectEqualStrings("/a#b.ZIP", decode("file://localhost/a%23b.ZIP", &buf).?);
+    try std.testing.expectEqualStrings("/a b.BK2", decode("file:///a%20b.BK2", &buf).?);
     for ([_][]const u8{ "", "https://host/a.zip", "file://host/a.gba", "file:///a.gba\nfile:///b.gba", "file:/x.ips", "file:/a%00.gba", "file:/a%zz.gba", "file:/a.gba?x.zip", "file:/a.gba/" }) |bad|
         try std.testing.expect(decode(bad, &buf) == null);
     try std.testing.expect(decode("file:/long.gba", buf[0..4]) == null);

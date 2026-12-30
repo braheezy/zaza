@@ -149,7 +149,7 @@ fn resolve(init: std.process.Init, args: Arguments, manifest: Replay.Manifest) !
     const absolute = try std.Io.Dir.cwd().realPathFileAlloc(init.io, folder, a);
     var scan = std.heap.ArenaAllocator.init(init.gpa);
     defer scan.deinit();
-    const match = try Matcher.locate(scan.allocator(), init.gpa, init.io, manifest, absolute, try cacheRoot(init)) orelse {
+    const match = try Matcher.locate(scan.allocator(), init.gpa, init.io, manifest.identity(), absolute, try cacheRoot(init)) orelse {
         std.debug.print("No matching ROM in {s}. Expected BLAKE3 {s}. Supply --rom <file> and any --patch <file> arguments in application order.\n", .{ absolute, manifest.image });
         return error.ReplayRomNotFound;
     };

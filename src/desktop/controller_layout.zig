@@ -4,16 +4,19 @@ const std = @import("std");
 const input = @import("libzaza").input;
 const Button = input.Button;
 const Layout = @This();
+const Speedrun = @import("speedrun_controls.zig");
 
 const legacy_count = 11;
-pub const Masks = [17]u32;
-// GBA buttons, library, fast-forward, quick save, quick load, turbo A, turbo B, cheat button.
+const speedrun_start: usize = 17;
+pub const Masks = [speedrun_start + std.meta.tags(Speedrun.Action).len]u32;
+// GBA buttons, library, fast-forward, quick save, quick load, turbo A, turbo B, cheat button, speedrun actions.
 masks: Masks = .{
     face(1),            face(2),           face(9) | face(3), face(10),
     directions(.right), directions(.left), directions(.up),   directions(.down),
     face(6),            face(5),           face(4),           face(7),
     face(8),            face(12),          0,                 0,
-    0,
+    0,                  0,                 0,                 0,
+    0,                  0,                 0,                 0,
 },
 
 pub fn face(number: u32) u32 {
@@ -47,12 +50,17 @@ pub const State = struct {
     fast: bool = false,
     save: bool = false,
     load: bool = false,
+    speedrun: Speedrun.Mask = 0,
 };
 
 pub fn map(self: Layout, physical: u32) State {
     var buttons: input.Buttons = 0;
     for (std.enums.values(Button)) |button| {
         if (self.masks[@intFromEnum(button)] & physical != 0) buttons |= button.mask();
+    }
+    var speedrun: Speedrun.Mask = 0;
+    for (std.enums.values(Speedrun.Action)) |control| {
+        if (self.masks[speedrun_start + @as(usize, @intFromEnum(control))] & physical != 0) speedrun |= control.mask();
     }
     return .{
         .buttons = buttons,
@@ -63,11 +71,12 @@ pub fn map(self: Layout, physical: u32) State {
         .fast = self.masks[11] & physical != 0,
         .save = self.masks[12] & physical != 0,
         .load = self.masks[13] & physical != 0,
+        .speedrun = speedrun,
     };
 }
 
 pub fn decode(json: []const u8) !Layout {
-    var storage: [1024]u8 = undefined;
+    var storage: [2048]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&storage);
     const masks = try std.json.parseFromSliceLeaky([]const u32, fba.allocator(), json, .{});
     var layout: Layout = .{};
@@ -78,12 +87,36 @@ pub fn decode(json: []const u8) !Layout {
             for (masks) |mask| used |= mask;
             for (layout.masks[legacy_count..]) |*shortcut| shortcut.* &= ~used;
         },
-        14, 16 => @memcpy(layout.masks[0..masks.len], masks),
+        14, 16, speedrun_start, speedrun_start + 6 => @memcpy(layout.masks[0..masks.len], masks),
         layout.masks.len => @memcpy(&layout.masks, masks),
         else => return error.InvalidControllerLayout,
     }
     if (!layout.valid()) return error.InvalidControllerLayout;
     return layout;
+}
+
+test "controller speedrun bindings migrate without assigning existing physical controls" {
+    var layout: Layout = .{};
+    const a = std.testing.allocator;
+    const old = try std.json.Stringify.valueAlloc(a, layout.masks[0..speedrun_start], .{});
+    defer a.free(old);
+    try std.testing.expectEqual(layout, try decode(old));
+    layout.masks[speedrun_start + @intFromEnum(Speedrun.Action.split)] = face(11);
+    layout.masks[speedrun_start + @intFromEnum(Speedrun.Action.reset)] = face(13);
+    try std.testing.expect(layout.valid());
+    const state = layout.map(face(11) | face(1));
+    try std.testing.expectEqual(Speedrun.Action.split.mask(), state.speedrun);
+    try std.testing.expectEqual(Button.a.mask(), state.buttons);
+    const before_retry = try std.json.Stringify.valueAlloc(a, layout.masks[0 .. layout.masks.len - 1], .{});
+    defer a.free(before_retry);
+    try std.testing.expectEqual(layout, try decode(before_retry));
+    layout.masks[speedrun_start + @intFromEnum(Speedrun.Action.retry)] = face(14);
+    try std.testing.expectEqual(Speedrun.Action.retry.mask(), layout.map(face(14)).speedrun);
+    const encoded = try std.json.Stringify.valueAlloc(a, layout.masks, .{});
+    defer a.free(encoded);
+    try std.testing.expectEqual(layout, try decode(encoded));
+    layout.masks[speedrun_start + @intFromEnum(Speedrun.Action.reset)] = face(11);
+    try std.testing.expect(!layout.valid());
 }
 
 test "controller layout swaps face buttons, preserves independent aliases, and rejects overlapping bindings" {

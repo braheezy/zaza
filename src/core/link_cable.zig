@@ -202,7 +202,7 @@ pub fn runPlayersFrame(self: *Cable, buttons: []const Buttons) !void {
         if (self.clocks[i] >= self.target) break;
         const m = &self.players[i].machine;
         const before = m.elapsed_cycles;
-        try m.stepTimed();
+        try m.stepTimedUntil(before + self.target - self.clocks[i]);
         const port = &m.bus.serial.link.?;
         if (port.changed) {
             port.changed = false;

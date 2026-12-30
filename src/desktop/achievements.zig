@@ -35,7 +35,7 @@ banner: ?Notice = null,
 notices: [8]Notice = undefined,
 notice_count: usize = 0,
 notice_until: i96 = 0,
-challenges: std.ArrayList(struct { id: u32, notice: Notice }) = .empty,
+challenges: std.ArrayList(struct { id: u32, notice: Notice, until: i96 }) = .empty,
 until: i96 = 0,
 rewind: std.AutoHashMapUnmanaged(*const gba.Emulator.Checkpoint, []u8) = .empty,
 saves: [32]?Snapshot = @splat(null),
@@ -398,7 +398,9 @@ pub fn overlay(self: *Client, now: i96) ?Notice {
     }
     if (now < self.until) return self.banner;
     if (self.boards.tracker(self.handle)) |live| return live;
-    if (self.challenges.items.len != 0) return self.challenges.items[0].notice;
+    for (self.challenges.items) |entry| {
+        if (now < entry.until) return entry.notice;
+    }
     return null;
 }
 
@@ -440,7 +442,11 @@ fn event(e: [*c]const c.rc_client_event_t, handle: Handle) callconv(.c) void {
             var notice: Notice = .{ .kind = .challenge };
             Notice.label(&notice.title, std.mem.span(ach.*.title));
             Notice.label(&notice.detail, "Challenge active");
-            self.challenges.append(self.http.allocator, .{ .id = ach.*.id, .notice = notice }) catch {};
+            self.challenges.append(self.http.allocator, .{
+                .id = ach.*.id,
+                .notice = notice,
+                .until = std.Io.Clock.awake.now(self.http.io).nanoseconds + 4 * std.time.ns_per_s,
+            }) catch {};
         },
         c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE => {
             for (self.challenges.items, 0..) |entry, i| {
@@ -479,6 +485,51 @@ test "RetroAchievements client identity and casual-only registration" {
     try std.testing.expectEqualStrings("Zaza/" ++ version ++ " (" ++ @tagName(@import("builtin").os.tag) ++ ") rcheevos/12.5", agent);
     const prefs: @import("preferences.zig") = .{ .io = std.testing.io, .allocator = std.testing.allocator, .path = "", .text = "[defaults]\nachievement_hardcore=1\n" };
     try std.testing.expect(!prefs.hardcore());
+}
+
+test "RetroAchievements challenge notifications expire without ending tracking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const machine = try a.create(gba.Emulator);
+    defer a.destroy(machine);
+    try machine.init(&.{ 0xfe, 0xff, 0xff, 0xea, 0, 0, 0, 0 }, .{});
+    const client = try create(a, io, machine);
+    defer client.destroy();
+    var achievement = std.mem.zeroes(c.rc_client_achievement_t);
+    achievement.id = 1;
+    achievement.title = "Challenge";
+    var e = std.mem.zeroes(c.rc_client_event_t);
+    e.achievement = &achievement;
+    e.type = c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW;
+    event(&e, client.handle);
+    const deadline = client.challenges.items[0].until;
+    try std.testing.expectEqual(.challenge, client.overlay(deadline - 1).?.kind);
+    try std.testing.expect(client.overlay(deadline) == null);
+    try std.testing.expectEqual(@as(usize, 1), client.challenges.items.len);
+    // Repeated show events for the same active challenge cannot renew the toast.
+    event(&e, client.handle);
+    try std.testing.expectEqual(deadline, client.challenges.items[0].until);
+    try std.testing.expect(client.overlay(deadline) == null);
+    // A different challenge can display even if the first is still active.
+    achievement.id = 2;
+    event(&e, client.handle);
+    const second_deadline = client.challenges.items[1].until;
+    try std.testing.expectEqual(.challenge, client.overlay(second_deadline - 1).?.kind);
+    try std.testing.expect(client.overlay(second_deadline) == null);
+    e.type = c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE;
+    event(&e, client.handle);
+    try std.testing.expectEqual(@as(usize, 1), client.challenges.items.len);
+    achievement.id = 1;
+    event(&e, client.handle);
+    try std.testing.expectEqual(@as(usize, 0), client.challenges.items.len);
+    // The challenge can announce a fresh activation and disappear immediately on hide.
+    e.type = c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_SHOW;
+    event(&e, client.handle);
+    const fresh_deadline = client.challenges.items[0].until;
+    try std.testing.expectEqual(.challenge, client.overlay(fresh_deadline - 1).?.kind);
+    e.type = c.RC_CLIENT_EVENT_ACHIEVEMENT_CHALLENGE_INDICATOR_HIDE;
+    event(&e, client.handle);
+    try std.testing.expect(client.overlay(fresh_deadline - 1) == null);
 }
 
 const Request = struct {

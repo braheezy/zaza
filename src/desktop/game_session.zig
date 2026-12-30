@@ -15,6 +15,8 @@ const Named = @import("../state/named_states.zig");
 const History = @import("../state/rewind.zig");
 const Achievements = @import("achievements.zig");
 const Keychain = @import("achievement_keychain.zig");
+const RomIdentity = @import("speedrun/autosplitter.zig").Identity;
+const RunMonitor = @import("speedrun/monitor.zig");
 achievements: ?*Achievements = null,
 data_root: ?[]const u8 = null,
 keychain_job: ?*Keychain = null,
@@ -28,6 +30,9 @@ gpa: Allocator,
 machine: *gba.Emulator,
 boot: gba.Options,
 rom_hash: [32]u8,
+rom_identity: RomIdentity,
+observation_epoch: u64 = 0,
+run_monitor: ?*RunMonitor = null,
 states: @import("../state/state_file.zig"),
 save: ?Battery.Session = null,
 clock_path: ?[]const u8 = null,
@@ -71,6 +76,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: std.Io, start: Startup) !*Se
         .machine = machine,
         .boot = boot,
         .rom_hash = start.digest,
+        .rom_identity = RomIdentity.fromRom(start.digest, start.rom),
         .states = try .init(arena, io, start.paths.states, machine, memory.kind),
         .cheat_path = try std.fmt.allocPrint(arena, "{s}/{x}.json", .{ start.paths.cheats, &start.digest }),
         .cheats = Cheats.empty(gpa),
@@ -144,6 +150,17 @@ pub fn allowAssist(self: *Session) bool {
     }
     self.hardcore_boot = false;
     return true;
+}
+
+pub fn bindRunMonitor(self: *Session, monitor: *RunMonitor, resumed: bool) void {
+    self.run_monitor = monitor;
+    monitor.boot();
+    if (resumed) monitor.note(.state_load);
+    if (self.cheats.active.len != 0) monitor.note(.cheats);
+}
+
+pub fn noteAssist(self: *Session, assist: RunMonitor.Assist) void {
+    if (self.run_monitor) |monitor| monitor.note(assist);
 }
 
 pub fn deinit(self: *Session, io: std.Io) void {
@@ -263,6 +280,7 @@ pub fn loadCheats(self: *Session, io: std.Io, sha1: ?*const [40]u8) !void {
     self.cheats.deinit();
     self.cheats = loaded;
     self.catalog_loaded = true;
+    if (self.cheats.active.len != 0) self.noteAssist(.cheats);
 }
 
 /// Takes ownership only after both the patched image and the file are ready.
@@ -273,6 +291,7 @@ pub fn replaceCheats(self: *Session, io: std.Io, edited: *Cheats) !void {
     self.cheats.deinit();
     self.cheats = edited.*;
     self.catalog_loaded = true;
+    if (self.cheats.active.len != 0) self.noteAssist(.cheats);
 }
 
 pub fn canRewind(self: *Session) bool {
@@ -282,6 +301,7 @@ pub fn canRewind(self: *Session) bool {
 pub fn beginRewind(self: *Session, automatic_start_ns: ?i96) void {
     if (!self.allowAssist()) return;
     self.history.begin(self.machine);
+    if (self.history.cursor != null) self.noteAssist(.rewind);
     self.next_rewind_ns = if (automatic_start_ns) |now| now + 350 * std.time.ns_per_ms else null;
 }
 
@@ -404,6 +424,7 @@ pub fn disconnect(self: *Session) void {
 }
 
 pub fn finishRewind(self: *Session) void {
+    if (self.history.cursor != null) self.observation_epoch +%= 1;
     if (self.achievements) |client| {
         if (self.history.cursor) |pos| {
             if (pos < self.history.count) client.restoreRewind(&self.history.slots[(self.history.oldest + pos) % self.history.slots.len]);
@@ -414,12 +435,14 @@ pub fn finishRewind(self: *Session) void {
 }
 
 pub fn clearHistory(self: *Session) void {
+    self.observation_epoch +%= 1;
     if (self.achievements) |client| client.clearRewind();
     self.history.clear();
     self.next_rewind_ns = null;
 }
 
 pub fn runFrame(self: *Session, buttons: gba.input.Buttons, cheat_button: bool) !void {
+    if (self.cheats.active.len != 0) self.noteAssist(.cheats);
     const machine = self.machine;
     const checkpoint = self.history.frames_until_capture == 0;
     self.history.beforeFrame(machine, .{
@@ -467,6 +490,7 @@ pub fn applyStateChoice(self: *Session, arena: Allocator, io: std.Io, entries: [
         .save_slot => try self.states.saveSlot(arena, io, choice.row, self.machine, if (choice.row == 0 or choice.replace) .replace else .exclusive),
         .delete_slot => try self.states.remove(io, choice.row),
     }
+    if (choice.action == .load or choice.action == .load_slot) self.noteAssist(.state_load);
     if (self.achievements) |client| switch (choice.action) {
         .create, .save_slot => client.rememberSave(),
         .load, .load_slot => client.restoreSave(),
@@ -486,7 +510,7 @@ fn testSession(a: Allocator, root: []const u8) !*Session {
     });
 }
 
-test "desktop session saves, loads and deletes numbered slots independently of named states" {
+test "desktop session saves, loads and deletes numbered slots independently of named states and records speedrun assists" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -495,11 +519,15 @@ test "desktop session saves, loads and deletes numbered slots independently of n
     const a = arena.allocator();
     const session = try testSession(a, try tmp.dir.realPathFileAlloc(io, ".", a));
     defer session.deinit(io);
+    var monitor: RunMonitor = .{};
+    session.bindRunMonitor(&monitor, false);
+    monitor.begin();
     try session.runFrame(0, false);
     const cycles = session.machine.machine.elapsed_cycles;
     try session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = 2, .name = "" });
     try session.runFrame(0, false);
     try session.applyStateChoice(a, io, &.{}, .{ .action = .load_slot, .row = 2, .name = "" });
+    try std.testing.expectEqual(RunMonitor.Assist.state_load.mask(), monitor.flags(false));
     try std.testing.expectEqual(cycles, session.machine.machine.elapsed_cycles);
     try std.testing.expectError(error.InvalidStateSelection, session.applyStateChoice(a, io, &.{}, .{ .action = .save_slot, .row = session.states.occupied.len, .name = "" }));
     try std.testing.expectError(error.InvalidStateSelection, session.applyStateChoice(a, io, &.{}, .{ .action = .delete_slot, .row = 0, .name = "" }));

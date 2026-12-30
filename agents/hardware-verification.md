@@ -328,6 +328,50 @@ The [GBAHawk prefetch research code](https://github.com/alyosha-tas/GBAHawk/blob
 
 The existing portable-state flag represents establishment once an opcode has used any prefetched clocks or the stream has progressed past its initial halfword. The v21 state format preserves an unestablished stream with nonzero buffered progress without introducing another wire format. Older states retain their recorded or previously inferred active-stream flag. Timing calls in the optimized ARM and Thumb execution paths and linked-block cost models use the same prefetch rules. The full ReleaseFast suite passes 569 tests with two skipped, including normal-bus and portable-state checks, and all five linked-block checks pass. The integrated sweep and traces are staged in `zig-out/hw-community/prefetch-ppu/research/integrated-sweep.log`. All 18 original prefetch ROMs now pass through the normal ReleaseFast CLI, including the five boundary ROMs. The mixed-width ROM reproduces all 24 photographed table cells with identical direct-entry and emibios-boot screens. The other 17 prefetch screens, all six CPU/DMA open-bus screens, and the five FIFO/IRQ/HALT diagnostic screens remain pixel-identical to the preceding build. The 40,800-frame SMA4 replay verifies its expected final digest. Final screenshots and the replay log are staged in `zig-out/hw-community/prefetch-ppu/history-final/`.
 
+### Thumb block transfer probe
+
+The Land Before Time startup trace identifies a repeated Thumb ROM-to-IWRAM
+copy with one-register LDMIA and STMIA instructions as one source of the
+timer phase difference between Zaza and mGBA. The [startup trace comparison](profiling.md)
+describes the difference before Timer 1 is enabled.
+
+The [prefetchblock.gba source](../test/hardware/prefetchblock.s) measures
+64 iterations of that loop using Timer 0, then isolates the load and store
+operations, internal memory transfers, stack transfers and execution from
+IWRAM. All measurements run three times with interrupts disabled,
+WAITCNT 0014 (OFF) and 4014 (ON). The build at
+`test/hardware/zig-out/pending/prefetchblock.gba` has SHA-256
+`7217dc3c30762a5d76b33a5506e11c73061a81e258d5b51ae52f2188f680380d`.
+
+| Case | Hardware, Zaza and NBA OFF | Hardware, Zaza and NBA ON | mGBA OFF | mGBA ON |
+| --- | ---: | ---: | ---: | ---: |
+| BASE | 896 | 892 | 896 | 892 |
+| COPY ROM | 1664 | 1470 | 1408 | 1212 |
+| LDM ROM | 1472 | 1470 | 1216 | 1212 |
+| STM RAM | 1088 | 892 | 1088 | 892 |
+| COPY RAM | 1344 | 894 | 1344 | 892 |
+| PUSH/POP | 1856 | 1405 | 1856 | 892 |
+| IWRAM CODE | 897 | 897 | 641 | 641 |
+
+Zaza (ReleaseFast CLI, direct entry and emibios boot) and NanoBoyAdvance
+v1.8.3 agree on all 14 readings, and all three cores report zero
+inconsistent repeats. The 256-clock difference in ROM LDM timing with
+prefetch disabled is four clocks per iteration. In mGBA 0.11.0,
+`GBALoadMultiple` initializes its wait adjustment as sequential minus
+nonsequential although subsequent accesses use sequential wait states.
+Reversing that adjustment for ROM loads in a temporary comparison harness
+adds four clocks per iteration. It yields 1664/1468 for COPY ROM,
+1472/1468 for LDM ROM and 897/897 for IWRAM CODE. The small remaining
+prefetch-enabled differences and the larger stack-transfer difference
+involve mGBA's distinct `GBAMemoryStall` approximation.
+
+The screen and raw EWRAM result table agree in Zaza, with identical
+DONE screenshots for both boot paths. The [December 29 hardware capture](../test/hardware/prefetchblock.jpg)
+matches all 14 Zaza and NanoBoyAdvance timer intervals, including COPY ROM
+1664/1470, PUSH/POP 1856/1405 and zero inconsistent repeats. mGBA matches
+six of the 14 intervals. This confirms the ROM load and prefetch timing
+differences on physical hardware. Retain the current Zaza model.
+
 ### Video memory contention probe
 
 The [RAM access timing research](https://github.com/nba-emu/hw-test/tree/master/ppu/ram-access-timing) uses HBlank IRQ callbacks and NOP delays to measure individual memory accesses across a scanline. The new [ppubus.gba source](../test/hardware/ppubus.zig) uses this measurement approach across fourteen configurations automatically. It first calibrates the VCOUNT transition in visible lines and VBlank, then checks a known slower EWRAM access and repeats every phase on adjacent lines to detect instability. The rows cover forced blank, VBlank, tiled and affine backgrounds, all bitmap modes, palette memory, the three VRAM address ranges and sprite memory. The three objects span the measured lines, and tile and bitmap data are uniform.
@@ -418,6 +462,63 @@ Timed tracing shows that CpuSet enables DMA0, which becomes ready before the Thu
 The [console capture](#original-gba-console-batch-2026-12-27) contains four distinct VCOUNT/resume-offset pairs: 9F00, 9F06, A002 and A004. In a temporary timed-core harness, begin at the existing probe's Thumb load at 08000122 with R4=159 and R5=VCOUNT. Sweep 64 starting phases before the VBlank edge for delivery delays of 4–12 clocks. With WAITCNT=0000, each delay from four through eight clocks can produce all four observed pairs at some phase. At nine or more clocks the 9F06 pair is absent. With WAITCNT=4014 or 4317, 9F06 is absent throughout the tested range. These outcomes are individual possible observations. Matching the eight successive rows also requires matching the preceding BIOS handler, cartridge timing and instruction phase. The seven-clock delivery boundary stays unchanged. The timed sweep and HALT operand harness are saved as `zig-out/hw-community/irq-halt/irq_phase_sweep.zig.inc`. A diagnostic CLI phase override and register trace at IRQ entry would make this experiment reproducible through the regular headless runner.
 
 The [Alyosha HALT IRQ probes](https://github.com/alyosha-tas/gba-tests/tree/master/Interactions) supply additional timing readings, but their original BIOS return-link values differ from emibios. With the baseline cartridge entry phase, Halt_IRQ and Halt_DMA_IRQ respectively measure timer values 53 and 83 hexadecimal against 55 and 87 on hardware. Both expect a saved IRQ link ending in 74; emibios interrupts at 000001B4 with saved link ending B8. The [timer HALT probes](https://github.com/alyosha-tas/gba-tests/tree/master/irq) likewise show BIOS-dependent return addresses. A phase-controlled probe that measures IRQ entry with minimal IWRAM work and separately measures HALT wake with IME disabled would distinguish the remaining CPU and BIOS timing questions. The [VBlank/timer synchronization report](https://github.com/mgba-emu/mgba/issues/2413) also documents a hardware-specific phase relation between these IRQ sources.
+
+### BIOS IntrWait lost-wake probe
+
+The [BizHawk replay investigation](profiling.md#bizhawk-movie-synchronization)
+found a missed input poll when a Timer 1 wake overlaps emibios VBlankIntrWait.
+The original movie identifies firmware SHA-1
+`300c20df6731a33952ded8c436f7f186d25d3492`. The bundled emibios image
+used for comparisons has SHA-1 `02b9cddc48d0f0def8fdcc56b4d74ea0594ec0c3`.
+A matching original BIOS image was unavailable locally. Skipping the
+startup animation still leaves the game's SWI calls and IRQ dispatcher
+dependent on the selected BIOS.
+
+In emibios the retry reads the software interrupt flags with IME disabled,
+tests the target mask, enables IME and branches back to HALTCNT if the
+test was zero. If the target IRQ is serviced and acknowledged after
+the test and before HALT, the handler sets the software flag but the
+retry still follows the prior zero condition. The next enabled IRQ
+must wake the CPU before the software flag is tested again.
+
+The [intrwaitrace.gba source](../test/hardware/intrwaitrace.s) isolates
+this sequence with two independent timers and the BIOS SWI 04 entry.
+Timer 0 produces a non-target IRQ 512 clocks after enable. Timer 1's
+initial countdown is 512 plus a programmable phase from 0 through 191;
+its enable store follows Timer 0's, so the actual interrupt spacing also
+includes that fixed instruction latency. The IWRAM callback counts each
+observed IRQ, sets the corresponding BIOS software flag and acknowledges
+IF. The non-target timer is reloaded with zero, while the target repeats
+2048 clocks later to recover from a lost wake. Timer 2 measures the
+return interval. Three repeats per phase give the following results.
+The emulator runs use the same bundled emibios.
+
+| Core or BIOS | Phases requiring second target IRQ | Phase 0 elapsed | Phase 191 elapsed | Inconsistent / invalid |
+| --- | --- | ---: | ---: | ---: |
+| Original GBA hardware | 79–92 | 662 | 842 | 0 / 0 |
+| Zaza | 79–92 | 662 | 842 | 0 / 0 |
+| NanoBoyAdvance 1.8.3 | 79–92 | 662 | 842 | 0 / 0 |
+| mGBA 0.11.0 | 76–91 | 661 | 841 | 0 / 0 |
+
+Zaza and NanoBoyAdvance agree on all 192 return intervals and IRQ counts.
+Their saved first-target IRQ links differ only at phase 90 (000017AC
+in Zaza, 000017E8 in NanoBoyAdvance). For phase 79 in Zaza, the first
+target IRQ interrupts the retry branch and the SWI returns at Timer 2
+value 2770, after the target's second overflow. Phases 78 and 93 return
+after the first target IRQ. Both direct entry and emibios startup
+produce identical raw records and DONE screenshots in Zaza.
+
+The staged build `test/hardware/zig-out/pending/intrwaitrace.gba` has
+SHA-256 `fa5162f2a1615f94bd8c53d691fdf09ee00f9a87adfb928c8a1a75dd9548d44a`.
+The [December 29 original GBA capture](../test/hardware/intrwaitrace.jpg)
+shows D0 E0, seven dots followed by fourteen Xs and three dots in row
+072, and dots in every other row. The T0 and T191 readings are 662 and
+842. Zaza with emibios and NanoBoyAdvance match all 192 classifications
+and both elapsed controls. mGBA differs at phases 76–78 and 92, and its
+elapsed controls are each one clock shorter. This confirms that the
+original BIOS exhibits the same lost-wake interval as emibios for this
+probe. The photograph establishes the displayed classifications and
+elapsed controls. BIOS code and emulator IRQ timing remain as before.
 
 ### FIFO arbitration reference comparison
 
@@ -600,8 +701,8 @@ The immediate DMA sample was one clock late because Zaza only overlapped a CPU l
 | Question | Evidence and next action |
 | --- | --- |
 | IRQ propagation during DMA stalls (REQ-019, REQ-021, REQ-024) | The December 28 capture matches all 120 cells of the paused-synchronizer model. The corrected core and 90-trial regression match hardware. |
-| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The corrected first-halfword restart model passes all 18 prefetch ROMs and all 77 short timer readings, plus all 24 console table cells. The separate video-memory contention sweep now matches all fourteen cases. |
-| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The integrated HALT wake overlap and delayed DMA completion IF reproduce every measured `haltphase.gba` value and all seven HALT rows in `wakefifo.gba`. The remaining BIOS-dependent IRQ entry and one-clock CpuSet DMA/HALTCNT difference are deferred pending a concrete compatibility issue. |
+| DMA prefetch and open bus (REQ-017, REQ-018, REQ-019) | The corrected first-halfword restart model passes all 18 prefetch ROMs and all 77 short timer readings, plus all 24 mixed-width console table cells. The December 29 Thumb block-transfer probe also matches all 14 hardware readings. The separate video-memory contention sweep now matches all fourteen cases. |
+| HALT and HBlank/VBlank IRQ delivery (REQ-021, REQ-024, REQ-028) | The integrated HALT wake overlap and delayed DMA completion IF reproduce every measured `haltphase.gba` value and all seven HALT rows in `wakefifo.gba`. The intrwaitrace.gba capture matches all 192 lost-wake classifications and both elapsed controls using emibios. The remaining BIOS-dependent IRQ entry and one-clock CpuSet DMA/HALTCNT difference are deferred pending a concrete compatibility issue. |
 | PPU memory contention and mid-scanline effects (REQ-017, REQ-018, REQ-028) | All fourteen `ppubus.gba` CRCs and reconstructed phase arrays match after integrating background, primary indexed-palette, OBJ VRAM and OAM contention. Defer further timing work until a concrete discrepancy is identified. |
 | Stereo FIFO phase 22 (REQ-019, REQ-040) | The timer restart overflow correction reproduces all 54 original readings, the 63 follow-up controls, all twelve history rows and all 48 combined-probe FIFO phase cells. The measured discrepancy is resolved. |
 | Reserved Thumb branch (REQ-015) | Existing DE01 capture contradicts generated vectors. Sweep only if evidence suggests the remaining offsets or flags behave differently. |
@@ -651,3 +752,8 @@ The new photographs use the same apparent original GBA and flashcart setup as th
 - [Mixed-width prefetch](../test/hardware/prefetchmix.jpg), `prefetchmix.gba`, SHA-256 `4552e232ec4472225a06b29cfc6e29d161500bfb819c8db45b3b56dc08166913`. Zero inconsistent repeats. History with prefetch on gives 38 ARM and 30 Thumb, both four clocks above the preceding Zaza model. All 24 cells now match the integrated initial-halfword restart correction.
 - [HALT and FIFO context](../test/hardware/wakefifo.jpg), `wakefifo.gba`, SHA-256 `a846b444e0866e635da9160adef45f31fb925b86dca3210fd605023c97f4d240`. E1 D0 BASE26 PH+5. The observed HALT and FIFO values are recorded in the [combined probe section](#halt-wake-and-fifo-history-probe).
 - PPU memory contention, initial `ppubus.gba`, SHA-256 `9e1b830e70c4e8234987a322092a90fd017ffc54522605266ae6688b96788e00`. The user reported a mostly black display and occasional flashing line. No completed table was captured. The revised build is documented in the [contention probe section](#video-memory-contention-probe).
+
+## Original GBA console batch, 2026-12-29
+
+- [Thumb block transfers](../test/hardware/prefetchblock.jpg), `prefetchblock.gba`, SHA-256 `7217dc3c30762a5d76b33a5506e11c73061a81e258d5b51ae52f2188f680380d`. The photographed original GBA displays DONE with zero inconsistent repeats. All 14 cells match Zaza and NanoBoyAdvance. See the [comparison table](#thumb-block-transfer-probe). The full-resolution evidence copy omits camera metadata.
+- [BIOS IntrWait lost wake](../test/hardware/intrwaitrace.jpg), `intrwaitrace.gba`, SHA-256 `fa5162f2a1615f94bd8c53d691fdf09ee00f9a87adfb928c8a1a75dd9548d44a`. D0 E0, retry phases 79–92, T0 662 and T191 842. Zaza with emibios and NanoBoyAdvance match all displayed readings. See the [comparison table](#bios-intrwait-lost-wake-probe). The full-resolution evidence copy omits camera metadata.

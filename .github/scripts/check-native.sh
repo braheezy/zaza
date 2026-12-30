@@ -18,7 +18,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 check_integrations() {
-    for test in gbi_cli session_cli spectator_cli link_checkpoint spectator_relay; do
+    for test in gbi_cli bk2_cli session_cli spectator_cli link_checkpoint spectator_relay; do
         echo "Checking $test"
         python3 "test/$test.py" "$prefix/bin/zaza-cli"
     done

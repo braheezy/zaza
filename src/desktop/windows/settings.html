@@ -72,6 +72,10 @@ nav label:has(input:focus-visible){outline:2px solid var(--focus)}nav input{posi
 <div id="controller-bindings">
   <div class="console" role="group" aria-label="Game Boy Advance buttons"><div class="screen"></div></div>
   <div class="extras" role="group" aria-label="Extra actions"></div>
+  <div class="speedrun-shortcuts" role="group" aria-labelledby="speedrun-bindings-label">
+    <h2 id="speedrun-bindings-label">Speedrun shortcuts</h2>
+    <div class="speedrun-bindings" role="group" aria-label="Speedrun shortcuts"></div>
+  </div>
 </div>
 <p id="capture-status" role="status"></p>
 <footer><button id="controller-restore">Restore Defaults</button><button id="controller-clear" hidden>Clear binding</button><button id="controller-swap" hidden></button><button id="controller-cancel">Cancel</button><button id="controller-done">Done</button></footer>

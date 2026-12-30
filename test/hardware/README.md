@@ -1,8 +1,10 @@
 # GBA hardware probes
 
-Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fiforoute.gba`, `fifostate.gba`, `haltphase.gba`, `irqdma.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
+Run `sh test/hardware/build.sh` with Zig 0.17.0 and the sibling ziggba checkout. The build places `fifoedge.gba`, `fiforoute.gba`, `fifostate.gba`, `haltphase.gba`, `intrwaitrace.gba`, `irqdma.gba`, `prefetchblock.gba`, `prefetchmix.gba`, `ppubus.gba`, `savebus.gba`, `sweep.gba` and `wakefifo.gba` in `test/hardware/zig-out/pending/`. Use the checklist to decide which builds need a console run. The save bus timing and byte captures, FIFO edge table, and eight-row VBlank capture are complete. Keep the sweep available for follow-up on reserved Thumb branches.
 
 The December 28 console sessions captured `irqdma.gba`, `prefetchmix.gba`, `wakefifo.gba`, revised `ppubus.gba`, `fifostate.gba`, `haltphase.gba` and `fiforoute.gba`. All seven captures are recorded in the checklist. The reconstructed PPU wait arrays match all fourteen photographed CRCs; the raw `ppubus` SRAM file remains an optional independent check if available.
+
+The December 29 console session captured `prefetchblock.gba` and `intrwaitrace.gba`. All 14 block-transfer readings and all 192 IntrWait retry classifications plus both elapsed controls match Zaza and NanoBoyAdvance with zero inconsistent repeats.
 
 For reproduction, `sh test/hardware/build.sh --archive` builds the full collection in `zig-out` with clang and includes the local sm64-gba benchmark when available. The table is a reference for interpreting captures. [Hardware checklist](../../agents/hardware-verification.md)
 
@@ -10,6 +12,8 @@ For reproduction, `sh test/hardware/build.sh --archive` builds the full collecti
 | --- | --- |
 | irqdma | [Hardware capture](irqdma.jpg) selected the paused CPU IRQ synchronizer model across all 120 cells. [Predicted readings](../../agents/hardware-verification.md#phase-controlled-dma-and-irq-probe) |
 | prefetchmix | [Hardware capture](prefetchmix.jpg) matches all 24 readings after the initial-halfword restart correction. [Predicted readings](../../agents/hardware-verification.md#mixed-width-prefetch-probe) |
+| prefetchblock | [Hardware capture](prefetchblock.jpg) matches all 14 Zaza and NanoBoyAdvance readings. [Observed readings](../../agents/hardware-verification.md#thumb-block-transfer-probe) |
+| intrwaitrace | [Hardware capture](intrwaitrace.jpg) matches all 192 retry classifications and both elapsed controls in Zaza with emibios. [Comparison](../../agents/hardware-verification.md#bios-intrwait-lost-wake-probe) |
 | ppubus | [Hardware capture](ppubus.jpg) establishes the contention phase ranges and CRCs for fourteen configurations. [Observed readings](../../agents/hardware-verification.md#video-memory-contention-probe) |
 | wakefifo | [Hardware capture](wakefifo.jpg) confirms the preceding-trial FIFO difference and constrains HALT/DMA wake timing. [Predicted readings](../../agents/hardware-verification.md#halt-wake-and-fifo-history-probe) |
 | haltphase | [Hardware capture](haltphase.jpg) verifies delayed completion IF and the two-clock timer-wake release overlap. [Observed readings](../../agents/hardware-verification.md#halt-restart-and-dma-completion-irq-timing) |
@@ -50,6 +54,18 @@ The title shows D for inconsistent repeats at LCD lines 0, 79 and 160, and E for
 ## Reading prefetchmix.gba
 
 The table gives timer intervals in CPU clocks. OFF uses WAITCNT 0014 and ON uses 4014. ARM and THB identify the target instruction set. Before samples the interval immediately before the branch. Head reaches the address after the old ARM pipeline fetch; Ahead4 and Ahead20 skip that head by four and twenty bytes. Each target executes one NOP before reading the timer. Ahead4 0 removes that NOP. History repeats the Ahead4 case after an ARM-to-Thumb transition, two EWRAM loads and a Thumb-to-ARM transition. Inconsistent repeats should be zero.
+
+## Reading prefetchblock.gba
+
+Each cell gives the timer interval in CPU clocks for 64 iterations. OFF uses WAITCNT 0014 and ON uses 4014. BASE is a four-instruction loop without memory transfers. COPY ROM loads one word from Game Pak ROM with LDMIA and stores it to IWRAM with STMIA. LDM ROM and STM RAM isolate one transfer each. COPY RAM uses an IWRAM source and destination. PUSH/POP transfers five stack words in each direction. IWRAM CODE repeats COPY ROM using instructions located in IWRAM. Inconsistent repeats should be zero.
+
+The completed table is also available in EWRAM, beginning with the ASCII magic `PBLK`, followed by fourteen little-endian u32 timings in screen order and the inconsistent-repeat count as a final u32.
+
+## Reading intrwaitrace.gba
+
+Each row shows 24 consecutive programmed target-timer delays starting at the decimal phase on the left. A dot means IntrWait returned after the first target IRQ. X means it slept until the second target IRQ, which is scheduled 2048 clocks later. A question mark means an invalid IRQ count or timer sample. D counts inconsistent repeats and E counts invalid trials. The T0 and T191 values are elapsed Timer 2 clocks at return for phases zero and 191.
+
+The completed EWRAM data begins with ASCII `IWRC`, followed by the little-endian u32 inconsistent and invalid counts. Each of the 192 records contains four u32 values in order (non-target IRQ count, target IRQ count, elapsed Timer 2 clocks, first target's saved IRQ link address).
 
 ## Reading ppubus.gba
 

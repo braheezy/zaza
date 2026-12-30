@@ -3,11 +3,13 @@ const std = @import("std");
 const Layout = @import("controller_layout.zig");
 const Button = @import("libzaza").input.Button;
 const Gestures = @This();
+const Speedrun = @import("speedrun_controls.zig");
 
 mode: enum { play, rewind, wait_for_release } = .play,
 save_hold: union(enum) { idle, waiting_until_ns: i96, fired } = .idle,
 library_since: ?i96 = null,
 load_down: bool = false,
+speedrun_down: Speedrun.Mask = 0,
 direction: ?Action = null,
 next_repeat_ns: i96 = 0,
 
@@ -16,11 +18,14 @@ pub const Output = struct {
     action: Action = .none,
     fast: bool = false,
     capture_input: bool = false,
+    speedrun: Speedrun.Mask = 0,
 };
 
 pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
     const load_pressed = state.load and !self.load_down;
     self.load_down = state.load;
+    const speedrun_pressed = state.speedrun & ~self.speedrun_down;
+    self.speedrun_down = state.speedrun;
     if (self.mode == .wait_for_release) {
         if (std.meta.eql(state, Layout.State{})) self.* = .{};
         return .{ .capture_input = true };
@@ -69,14 +74,34 @@ pub fn sample(self: *Gestures, state: Layout.State, now_ns: i96) Output {
             .idle => self.save_hold = .{ .waiting_until_ns = now_ns + 500 * std.time.ns_per_ms },
             .waiting_until_ns => |deadline| if (now_ns >= deadline) {
                 self.save_hold = .fired;
-                return .{ .action = .save };
+                return .{ .action = .save, .speedrun = speedrun_pressed };
             },
             .fired => {},
         }
     } else {
         self.save_hold = .idle;
     }
-    return .{ .action = if (load_pressed and !state.save and !state.fast) .load else .none, .fast = state.fast };
+    return .{ .action = if (load_pressed and !state.save and !state.fast) .load else .none, .fast = state.fast, .speedrun = speedrun_pressed };
+}
+
+test "controller speedrun actions fire once per press without capturing gameplay" {
+    var gestures: Gestures = .{};
+    const split = Speedrun.Action.split.mask();
+    const reset = Speedrun.Action.reset.mask();
+    const first = gestures.sample(.{ .buttons = Button.a.mask(), .speedrun = split }, 0);
+    try std.testing.expectEqual(split, first.speedrun);
+    try std.testing.expect(!first.capture_input);
+    try std.testing.expectEqual(@as(Speedrun.Mask, 0), gestures.sample(.{ .speedrun = split }, 1).speedrun);
+    try std.testing.expectEqual(reset, gestures.sample(.{ .speedrun = split | reset }, 2).speedrun);
+    _ = gestures.sample(.{}, 3);
+    try std.testing.expectEqual(split, gestures.sample(.{ .speedrun = split }, 4).speedrun);
+    gestures = .{ .mode = .wait_for_release };
+    try std.testing.expectEqual(@as(Speedrun.Mask, 0), gestures.sample(.{ .speedrun = split }, 5).speedrun);
+    _ = gestures.sample(.{}, 6);
+    try std.testing.expectEqual(split, gestures.sample(.{ .speedrun = split }, 7).speedrun);
+    const retry = Speedrun.Action.retry.mask();
+    try std.testing.expectEqual(retry, gestures.sample(.{ .speedrun = retry }, 8).speedrun);
+    try std.testing.expectEqual(@as(Speedrun.Mask, 0), gestures.sample(.{ .speedrun = retry }, 9).speedrun);
 }
 
 test "controller gestures distinguish quick save, quick load, and held fast-forward" {

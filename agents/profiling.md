@@ -537,6 +537,154 @@ pairs and separate framebuffer checks. Where a route has a long setup,
 checkpoint it before timing Zaza and use the corresponding frame window
 in mGBA.
 
+### BizHawk movie synchronization
+
+The June 2016 *The Land Before Time Game Complete WIP* BK2 declares BizHawk
+1.11.6 with VBA-Next, 29,129 frames and `SkipBios=true`. The exact USA ROM
+has SHA-1 `e546d90befc9fefc0dce4b72890791263ed40284`. The imported replay
+reproduces its endpoint in Zaza. The source firmware SHA-1 differs from
+bundled emibios, so this verifies the conversion and Zaza determinism.
+
+A local mGBA 0.11.0 comparison used identical input masks, cartridge-entry
+boot and emibios on both cores. Selected displayed frames at 800, 2,000,
+10,000 and 10,200 match pixel-for-pixel. By displayed frame 10,772 in World
+1-2, Zaza lands on a platform and mGBA remains airborne just short of its
+edge. Subsequent inputs reach different gameplay states.
+
+Comparing work RAM, background scroll and keypad polls narrowed this to
+input frame 10,388 (one-based). At the end of that frame both cores report
+BG0 scroll (104, 337), but Zaza reads KEYINPUT during the frame and mGBA
+reports zero reads through its `keysRead` callback. On frame 10,389 Zaza's
+BG0 moves to (106, 337) while mGBA's stays at (104, 337). The two- to
+three-pixel horizontal lead persists through the landing.
+
+For diagnosis, remove only input row 10,388 from a temporary copy of the
+input mask stream. The adjacent rows also hold Right+R. Compare Zaza frame
+N−1 with mGBA frame N. BG0 scroll matches at frames 10,389, 10,400, 10,690,
+10,769, 10,772 and 10,784, and the displayed pixels match exactly at the
+last three checkpoints. The original movie's input rows are preserved.
+
+Instruction traces at frames 10,384–10,391 established the immediate
+cause. Both cores execute the same emibios IntrWait routine. In mGBA,
+Timer 1's IRQ handler is returning when VBlank arrives at the end of
+frame 10,387. The BIOS tests its software interrupt flags at
+`0x000017B8` before the VBlank handler sets the flag at `0x03007FF8`.
+It then writes HALTCNT at `0x000017A8`. The trace advances 249,297
+clocks from that store to the next Timer 1 IRQ vector. The missed input
+poll follows. Zaza normally receives the timer IRQ earlier and wakes
+for VBlank. Timed single stepping reproduces both cores' respective
+lag behavior.
+
+At the end of input frame 10,383, Timer 1 has reload `F000` and control
+`00C1` on both cores. Its period is 262,144 clocks, with a 64-clock
+prescaler. Zaza's counter is `FD3C`, mGBA's `FC32`. In a temporary
+checkpoint, adding 265 ticks to mGBA's counter advances its next IRQ by
+16,960 clocks and eliminates the missed poll. In Zaza, subtracting 266
+ticks delays the IRQ by 17,024 clocks and recreates the missed poll at
+10,388, including the following BG0 scroll positions. A sweep of delays
+240–290 ticks reproduces that lag only at 266. Both cores can therefore
+exhibit the race. The experiment does not establish either behavior
+as a match for the original GBA BIOS or VBA-Next.
+
+The phase difference starts during game initialization. The original Zaza baseline begins
+cartridge entry at absolute clock 156,122 (line 126), but the first
+`runFrame` returns at 615,155 (line 43). A DMA3 fixed-source word fill
+(`SAD=03007EA8`, `DAD=02000000`, `CNT_L=0000`, `CNT_H=8500`)
+transfers 65,536 words to EWRAM. The timed CPU step at ROM address
+`0800C8C2` progresses from clock 156,399 to 615,155 as the DMA owns
+the bus. The first `runFrame` therefore crosses two VBlanks, at
+197,120 and 478,016, in both batched and timed execution.
+The second call ends at 758,912. mGBA returns separately at its first
+two VBlanks and reaches the corresponding third VBlank after three
+inputs. Zaza is consequently one LCD frame ahead by input row two.
+At the same physical third VBlank, Timer 1 already has a smaller
+approximately 1,765-clock phase discrepancy. One additional 280,896-clock
+LCD frame advances Timer 1 by 293 ticks modulo its 4,096-tick reload
+period, accounting for most of the later 266-tick difference.
+
+The frame delivery problem also reproduces without the commercial ROM.
+Initialize an emulator in cartridge-entry mode with the following
+48-byte ROM (little-endian ARM words). It programs DMA3 for a fixed
+IWRAM-source fill of EWRAM and then branches to itself.
+
+```text
+E59F0018 E59F1018 E5801000 E59F1014
+E5801004 E59F1010 E5801008 EAFFFFFE
+040000D4 03000000 02000000 85000000
+```
+
+In the original baseline, one `runFrame(0)` returned at clock 614,991
+on line 43, spanning both VBlank boundaries. Timed stepping gave the same
+endpoint.
+
+The corrected frame runner pauses a long DMA grant between read-write
+units at the first VBlank, then resumes its partially completed fill at
+the next call. Higher-priority requests can preempt it while suspended.
+If an instruction has already performed bus accesses, their recorded
+results allow it to finish after DMA without issuing the same accesses
+again. Portable states preserve suspended grants and instructions in v25.
+The synthetic regression checks partial RAM contents, IRQ delivery,
+keypad sampling after the next input, and a save-state round trip.
+The frame-sliced transfer also matches the uninterrupted timed path's
+elapsed clocks, CPU registers, DMA registers and completed RAM contents.
+
+With the original BK2 inputs and bundled emibios, the first four Zaza
+input polls now read `0, 0, 1, 0`, matching mGBA. The difference at
+input frame 10,388 still occurs. A fresh conversion verifies all 29,129
+input rows through the native replay endpoint, and the preceding converted
+ZIP still verifies.
+
+The startup instruction traces agree on PC and opcode for the first
+31,860 instructions. Times below are clocks relative to cartridge entry
+with bundled emibios and no keys pressed. Timer 1 starts with the same
+reload and control on both cores, but the instruction reaching that write
+at 08015626 retires 1,726 clocks later in Zaza. The first differing branch
+at 0800F144 depends on a timer reading.
+
+| Timer 1 write | Zaza | mGBA 0.11.0 | Difference |
+| --- | ---: | ---: | ---: |
+| F267 / 00C1 | 578805 | 577079 | 1726 |
+| F000 / 00C1 (restart) | 801777 | 800012 | 1765 |
+
+The difference accumulates before the timer is enabled. At 080152FE
+the startup code contains a 109-iteration Thumb ROM-to-IWRAM copy loop
+with WAITCNT 4014. Zaza takes 9, 5, 1 and 8 clocks for LDMIA, STMIA,
+CMP and BLO respectively. mGBA takes 7, 2, 2 and 8. The four-clock
+loop difference accounts for 436 clocks. In mGBA 0.11.0,
+`GBALoadMultiple` adjusts the sequential wait by subtracting the
+nonsequential wait, while a first nonsequential access requires the
+opposite adjustment. With the game's wait setting this undercounts a
+ROM load by four clocks. A temporary mGBA comparison harness adding
+that correction to ROM LDMs delays the first Timer 1 enable to 577831
+and the restart to 800778, closing 752 and 766 clocks of the respective
+differences. The first differing branch still occurs. The remaining
+differences include prefetch accounting around internal memory transfers.
+
+The isolated [Thumb block transfer probe](hardware-verification.md#thumb-block-transfer-probe)
+produces identical results between Zaza, NanoBoyAdvance v1.8.3 and the
+December 29 original GBA capture in all 14 cells. This confirms the
+isolated timing differences in mGBA. The existing Zaza timings remain
+the default.
+
+The movie declares firmware SHA-1 `300c20df6731a33952ded8c436f7f186d25d3492`,
+while bundled emibios has SHA-1 `02b9cddc48d0f0def8fdcc56b4d74ea0594ec0c3`.
+The firmware still handles SWIs and interrupts when startup is skipped.
+The [BIOS IntrWait lost-wake probe](hardware-verification.md#bios-intrwait-lost-wake-probe)
+reproduces the race independently of the game. With emibios, Zaza and
+NanoBoyAdvance require a second target IRQ at programmed phases 79–92,
+and mGBA at phases 76–91. Zaza and NanoBoyAdvance agree on all 192 return
+intervals and IRQ counts. The December 29 original GBA capture matches
+all 192 retry classifications and both elapsed-time controls with Zaza
+and emibios, confirming the lost-wake behavior for the isolated case.
+The timing phase at which the game's VBlank arrives is still dependent
+on the preceding emulation and firmware execution. The next comparison
+should use the movie's recorded BIOS and VBA-Next reference checkpoints.
+Keep any source-specific compatibility explicit and isolated from
+ordinary emulation.
+
+Matching the original VBA-Next movie still requires its starting firmware
+and reference checkpoints. The movie and converted replay stay local.
+
 ### Gameplay inputs
 
 Pairs below give a duration in display frames and the buttons held during that

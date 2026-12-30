@@ -123,8 +123,8 @@ pub const Emulator = struct {
         defer m.bus.oam_latch = .untracked;
         const target = m.elapsed_cycles + timing.cyclesUntil(m.elapsed_cycles % timing.cycles_per_frame, timing.vblank_start, timing.cycles_per_frame);
         for (0..timing.cycles_per_frame) |_| {
-            if (self.instructionAddress() == address and m.bus.power_mode == .running and m.dma_cycles_pending == 0 and !(m.bus.irqLine() and !m.cpu.irqMasked())) handler(context, self, buttons);
-            try self.stepTimed();
+            if (self.instructionAddress() == address and m.bus.power_mode == .running and m.dma_cycles_pending == 0 and m.bus.dma_grant == null and m.dma_instruction == null and !(m.bus.irqLine() and !m.cpu.irqMasked())) handler(context, self, buttons);
+            try m.stepTimedUntil(target);
             if (m.elapsed_cycles >= target or m.bus.waitingInStop()) {
                 if (m.bus.audio.capture) |sink| if (sink.failure) |err| return err;
                 return;

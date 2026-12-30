@@ -142,7 +142,7 @@ pub fn folder(a: std.mem.Allocator, parent: ?O) !?[]const u8 {
     return choose(a, parent, "Choose your game folder", .folder);
 }
 
-pub const FileKind = enum { rom, patch, replay, backup, bios, mgba, movie, screenshot, background, card, wav, copy, folder };
+pub const FileKind = enum { rom, patch, replay, backup, bios, mgba, movie, screenshot, background, card, wav, lss, autosplitter, run_draft, copy, folder };
 
 fn filter(dialog: O, label: Str, suffixes: []const Str) void {
     const item = api.gtk_file_filter_new();
@@ -182,9 +182,12 @@ fn picker(a: std.mem.Allocator, parent: ?O, title: Str, kind: FileKind, name: ?S
     switch (kind) {
         .rom => filter(dialog, "Game Boy Advance ROMs (*.gba)", &.{"gba"}),
         .patch => filter(dialog, "ROM patches (*.ips, *.ups, *.bps, *.xdelta)", &.{ "ips", "ups", "bps", "xdelta" }),
-        .replay => filter(dialog, "Zaza replays (*.zip)", &.{"zip"}),
+        .replay => if (name == null) filter(dialog, "Replays (*.zip, *.bk2)", &.{ "zip", "bk2" }) else filter(dialog, "Zaza replays (*.zip)", &.{"zip"}),
         .backup => filter(dialog, "Zaza backups (*.zip)", &.{"zip"}),
         .wav => filter(dialog, "WAV audio (*.wav)", &.{"wav"}),
+        .lss => filter(dialog, "LiveSplit splits (*.lss)", &.{"lss"}),
+        .autosplitter => filter(dialog, "Zaza autosplitter (*.json)", &.{"json"}),
+        .run_draft => filter(dialog, "Speedrun draft (*.json)", &.{"json"}),
         .card => filter(dialog, "e-Reader strip (*.raw, *.bmp)", &.{ "raw", "bmp" }),
         .background => filter(dialog, "Images (*.png, *.jpg, *.jpeg)", &.{ "png", "jpg", "jpeg" }),
         .screenshot => filter(dialog, "Screenshots (*.png)", &.{"png"}),

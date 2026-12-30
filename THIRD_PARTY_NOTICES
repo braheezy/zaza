@@ -6,6 +6,22 @@ the source tree and dependencies whose packages omit their license text.
 The build copies the ini, rarz and rcheevos licenses from their packages
 separately where applicable.
 
+LiveSplit core
+--------------
+
+livesplit-core 0.13.0 — speedrun timer, comparison history and LiveSplit
+splits file parser (Rust, desktop build)
+MIT or Apache-2.0. Source: https://github.com/LiveSplit/livesplit-core/tree/v0.13.0
+Zig fetches and verifies the platform archives from the v0.13.0 release.
+The upstream archives contain the prebuilt static libraries and C bindings.
+They omit a complete transitive dependency manifest and license bundle.
+The desktop build installs the collected upstream and identifiable
+dependency notices under licenses/speedrun/LICENSES.txt.
+The library is statically linked; macOS links the Carbon framework and
+libiconv in addition to the existing desktop system frameworks. Linux uses
+the Rust standard library's GNU/Linux system linkage. Building and running
+Zaza's desktop timer requires only the existing Zaza build toolchain.
+
 rcheevos
 --------
 
