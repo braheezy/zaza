@@ -214,6 +214,7 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     _ = addCommand(backup_menu, target, action, .restore_backup, "Restore Backup…", "");
     const patch_item = addCommand(file_menu, target, action, .apply_patch, "Apply ROM Patch…", "");
     separator(file_menu);
+    const stop_item = addCommand(file_menu, target, action, .stop_game, "Power Off", ".");
     _ = addCommand(file_menu, target, action, .close_window, "Close Window", "w");
     // Leave targets unset so AppKit routes shortcuts to the focused editor,
     // including the secure field in the RetroAchievements modal.
@@ -232,7 +233,6 @@ pub fn install(context: anytype, comptime perform: fn (@TypeOf(context), Action,
     send(emulation, "setAutoenablesItems:", void, .{false});
     const pause_item = addCommand(emulation, target, action, .toggle_pause, "Pause", "p");
     const restart_item = addCommand(emulation, target, action, .restart_game, "Restart Game", "r");
-    const stop_item = addCommand(emulation, target, action, .stop_game, "Stop Game", ".");
     separator(emulation);
     var fast_forward_item = addCommand(emulation, target, action, .toggle_fast_forward, "Cycle Fast Forward", "f");
     var half_speed_item = addCommand(emulation, target, action, .toggle_half_speed, "Half Speed", "j");

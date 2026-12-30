@@ -5,7 +5,7 @@ const Settings = @This();
 pub const Background = @import("background_path.zig");
 
 // Adding a field includes it in disk lookup, draft validation, inheritance and save.
-pub const Field = enum { profile, affine_2x, threaded_video, scaling, vsync, filtering, pixel_grid, sharpness, volume, muted, muted_channels, audio_filter, audio_latency, run_ahead };
+pub const Field = enum { profile, affine_2x, threaded_video, scaling, vsync, filtering, pixel_grid, power_off_fade, sharpness, volume, muted, muted_channels, audio_filter, audio_latency, run_ahead };
 const Spec = struct { max: u8, initial: u8 = 0 };
 const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .profile = .{ .max = 2 },
@@ -15,6 +15,7 @@ const specs = std.enums.EnumFieldStruct(Field, Spec, null){
     .scaling = .{ .max = 1 },
     .filtering = .{ .max = @intFromEnum(@import("../media/processed_screenshot.zig").Filter.mmpx) },
     .pixel_grid = .{ .max = 2 },
+    .power_off_fade = .{ .max = 1, .initial = 1 },
     .sharpness = .{ .max = 2 },
     .volume = .{ .max = 100, .initial = 30 },
     .muted = .{ .max = 1 },
@@ -142,7 +143,7 @@ pub fn appendChanges(before: Settings, after: Settings, rom: ?[32]u8, a: std.mem
     }
 }
 
-test "desktop audio filter, run-ahead, threaded video and VSync defaults and overrides" {
+test "LCD power-off, desktop audio filter, run-ahead, threaded video and VSync defaults and overrides" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -154,6 +155,13 @@ test "desktop audio filter, run-ahead, threaded video and VSync defaults and ove
         Prefs.user = undefined;
     }
     const game = [_]u8{1} ** 32;
+    try std.testing.expectEqual(1, load(game).effective(.power_off_fade));
+    try store(.power_off_fade, null, 0);
+    try std.testing.expectEqual(0, load(game).effective(.power_off_fade));
+    try store(.power_off_fade, game, 1);
+    try std.testing.expectEqual(1, load(game).effective(.power_off_fade));
+    try store(.power_off_fade, game, null);
+    try std.testing.expectEqual(0, load(game).effective(.power_off_fade));
     var video: @import("video_thread.zig") = .{};
     defer video.deinit();
     try std.testing.expectEqual(0, load(game).effective(.threaded_video));

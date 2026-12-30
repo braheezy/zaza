@@ -610,7 +610,12 @@ const App = struct {
                     Menu.showError(err) catch std.log.err("Player command failed ({s})", .{@errorName(err)});
                     break :blk false;
                 };
-                if (done) return;
+                if (done) {
+                    if (app.next == .stop and app.settings.effective(.power_off_fade) != 0 and app.renderer != null)
+                        app.powerOff(core, cm, io) catch |err|
+                            std.log.warn("Skipping LCD fade ({s})", .{@errorName(err)});
+                    return;
+                }
                 shown_speed = null;
                 bindings = Keyboard.effective(session.rom_hash);
                 const updated_layout = Layout.effective(session.rom_hash);
@@ -770,6 +775,22 @@ const App = struct {
             starting = false;
         }
     }
+    fn powerOff(app: *App, core: *mach.Core, cm: mach.Mod(mach.Core), io: std.Io) !void {
+        const Shutdown = @import("lcd_shutdown.zig");
+        var lcd: Shutdown = undefined;
+        lcd.start(&app.frame, std.Io.Clock.awake.now(io).nanoseconds);
+        while (true) {
+            var events = core.events(.poll);
+            while (events.next()) |event| if (event == .close) return;
+            const now = std.Io.Clock.awake.now(io).nanoseconds;
+            if (now - lcd.start_ns >= Shutdown.duration_ns) return;
+            lcd.draw(&app.frame, now);
+            try core.tick(cm, io);
+            const remaining = now + gba.frame_period_ns - std.Io.Clock.awake.now(io).nanoseconds;
+            if (remaining > 0) try io.sleep(.fromNanoseconds(remaining), .awake);
+        }
+    }
+
     fn indexGame(app: *App, io: std.Io) void {
         const session = app.session;
         const files: @import("../library/game_files.zig").Location = .{ .root = app.capture.root, .image = session.rom_hash };
@@ -1234,6 +1255,12 @@ const App = struct {
         const game_width = app.motion_pad.layout(window.width, window.height);
         const pixels = @as(u64, game_width) * window.framebuffer_width / window.width;
         app.viewport = @import("viewport.zig").fit(@intCast(pixels), window.framebuffer_height, app.settings.effective(.scaling) != 0);
+        if (app.next == .stop) return app.renderer.?.draw(window, app.viewport, &app.frame, null, .{
+            .meters = null,
+            .fps = null,
+            .capture = .{},
+            .notice = null,
+        });
         app.renderer.?.draw(window, app.viewport, &app.frame, app.affine, .{
             .pad = if (app.motion_pad.visible) &app.motion_pad else null,
             .meters = if (app.audio) |audio| if (audio.capture.peaks) |peaks| .{ .peaks = peaks, .muted = audio.capture.muted_channels } else null else null,

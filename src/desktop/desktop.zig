@@ -3,6 +3,8 @@ const mach = @import("mach");
 const gpu = mach.gpu;
 const cartridge = @import("../cartridge/cartridge.zig");
 const video = @import("libzaza").video;
+const Shutdown = @import("lcd_shutdown.zig");
+const LibraryMode = @import("../library/folder_picker.zig").Mode;
 const Outputs = @import("macos_audio_outputs.zig");
 const Playback = @import("desktop_audio.zig");
 const VideoThread = @import("video_thread.zig");
@@ -340,6 +342,8 @@ const App = struct {
     background: bool = false,
     quick_open: bool = false,
     clear_frame: bool = false,
+    shutdown: Shutdown = undefined,
+    library_after_shutdown: ?LibraryMode = null,
     managing_states: bool = false,
     game_mutex: std.Io.Mutex = .init,
     core: *mach.Core = undefined,
@@ -485,6 +489,12 @@ const App = struct {
 
     // AppKit delivers this timer and all modal commands on the main thread.
     fn pollController(app: *App) void {
+        // The library is modal. Keep AppKit responsive while Mach presents the fade.
+        if (app.library_after_shutdown) |mode| {
+            if (std.Io.Clock.awake.now(app.core.io).nanoseconds - app.shutdown.start_ns >= Shutdown.duration_ns)
+                app.openLibrary(mode);
+            return;
+        }
         if (app.core.graphics_failed.load(.acquire)) {
             if (!app.graphics_warning_shown) {
                 if (!app.game_mutex.tryLock()) return;
@@ -959,9 +969,15 @@ const App = struct {
         };
     }
 
-    fn openLibrary(app: *App, mode: @import("../library/folder_picker.zig").Mode) void {
+    fn openLibrary(app: *App, mode: LibraryMode) void {
         app.playtime_focused.store(false, .monotonic);
         app.game_mutex.lockUncancelable(app.core.io);
+        if (app.library_after_shutdown != null) {
+            app.library_after_shutdown = null;
+            app.clear_frame = true;
+            app.syncSettingsLocked();
+            app.core.events_ready.set(app.core.io);
+        }
         app.drainPlaytimeAndUnlock();
         app.releaseController();
         defer app.releaseController();
@@ -1362,8 +1378,9 @@ const App = struct {
             },
             .quit => app.core.exit(),
             .stop_game => {
-                const stopped = app.stopGame() catch |err| return Menu.showError("Couldn’t stop the game", "Current session", err);
-                if (stopped) app.openLibrary(if (slot == 1) .controller else .desktop);
+                const mode: LibraryMode = if (slot == 1) .controller else .desktop;
+                const stopped = app.stopGame(mode) catch |err| return Menu.showError("Couldn’t stop the game", "Current session", err);
+                if (stopped and app.library_after_shutdown == null) app.openLibrary(mode);
             },
             .restart_game => app.restartGame(false) catch |err| Menu.showError("Couldn’t restart the game", "Current cartridge", err),
             .new_player => Players.launch(app.core.io, app.core.allocator) catch |err|
@@ -1812,7 +1829,7 @@ const App = struct {
         try LastSession.writeGame(app.core.allocator, app.core.io, app.storage.root, &game.library_hash, meta, game.session.states, game.session.machine, reason != .switch_game);
     }
 
-    fn stopGame(app: *App) !bool {
+    fn stopGame(app: *App, mode: LibraryMode) !bool {
         const core = app.core;
         app.game_mutex.lockUncancelable(core.io);
         defer app.game_mutex.unlock(core.io);
@@ -1830,19 +1847,27 @@ const App = struct {
         app.flushPlaytimeLocked();
         app.achievement_panel.close();
         app.speedrun_panel.finishGame(app.core.io);
+        const fade = Settings.load(game.session.rom_hash).effective(.power_off_fade) != 0 and
+            app.window_visible.load(.acquire) and !core.graphics_failed.load(.acquire);
         app.idle_account = game.session.takeAccount(core.io);
         game.deinit(core.io);
         app.game = null;
         app.cartridge_generation +%= 1;
         app.releaseController();
         app.bindings_changed = true;
-        app.clear_frame = true;
+        app.clear_frame = !fade;
         app.rumble_until.store(0, .release);
         if (app.audio) |audio| audio.buffer.discardQueued();
         app.menu.updateStates(null);
         app.menu.updateGameControls(false, false, .normal);
         app.menu.enableResume(app.sessionAvailable());
-        app.syncSettingsLocked();
+        if (fade) {
+            // Use the last presented image, including any run-ahead prediction.
+            core.render_mu.lockUncancelable(core.io);
+            defer core.render_mu.unlock(core.io);
+            app.shutdown.start(&app.frame, std.Io.Clock.awake.now(core.io).nanoseconds);
+            app.library_after_shutdown = mode;
+        } else app.syncSettingsLocked();
         Players.publishTitle("Empty Player");
         core.windows.lock();
         defer core.windows.unlock();
@@ -1958,6 +1983,7 @@ const App = struct {
         }
         app.cartridge_generation +%= 1;
         app.rumble_until.store(0, .release);
+        app.library_after_shutdown = null;
         app.clear_frame = false;
         app.bindings_changed = true;
         app.game = next;
@@ -2113,7 +2139,7 @@ const App = struct {
             const idle = if (core.graphics_failed.load(.acquire)) true else if (app.replay_path != null) app.replay_paused or app.replay_done else if (app.game) |*game|
                 app.quick_open or (app.background and app.pause_unfocused and !app.speedrun_panel.monitor.enabled.load(.acquire)) or app.managing_states or game.fault != null or game.session.history.cursor != null or (game.paused and game.frames_to_advance == 0 and !game.refresh_frame)
             else
-                true;
+                app.library_after_shutdown == null;
             break :blk .{ app.bindings, idle, app.cartridge_generation };
         };
         // Native input and menu actions wake this wait. A bounded timeout also
@@ -2299,6 +2325,13 @@ const App = struct {
         app.pending_capture = .{};
         app.pending_state_notice = null;
         app.pending_achievement = null;
+        if (app.library_after_shutdown != null) {
+            app.pending = @as(video.Frame, undefined);
+            app.shutdown.draw(&app.pending.?, now_ns);
+            app.pending_affine = false;
+            app.pending_speed_notice = null;
+            return;
+        }
         if (app.clear_frame) {
             app.pending = @splat(@splat(black));
             app.pending_affine = false;

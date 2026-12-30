@@ -31,7 +31,7 @@ pub fn render(a: std.mem.Allocator, options: Options) ![:0]u8 {
         try w.writeAll(
             \\<button value=library>Game Library…</button>
             \\<button value=restart_game>Restart Game</button>
-            \\<button value=stop_game>Stop Game</button>
+            \\<button value=stop_game>Power Off</button>
         );
     }
     return std.fmt.allocPrintSentinel(a, @embedFile("quick_menu.html"), .{ buttons.written(), options.hint }, 0);

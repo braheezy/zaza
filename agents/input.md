@@ -162,7 +162,7 @@ Press Escape or close the game window to write battery memory. Zaza returns to t
 
 When you close a game, Zaza saves the current frame, pause state and speed. Start Zaza without a ROM to resume the last game you closed. Pass a ROM path to start that game normally, or use `zaza --new-window` to open the library.
 
-Choose Sessions in the library or press F1 and choose Sessions during play. Open Recent lists the last ten standalone ROMs, newest first. Turn off Resume on Launch to start in the library. F1 → Stop Game also skips automatic resume for that session. Choose Resume Last Session or run `zaza --resume-last` to restore it. Keep the ROM, archives, patches and custom BIOS at their original paths.
+Choose Sessions in the library or press F1 and choose Sessions during play. Open Recent lists the last ten standalone ROMs, newest first. Turn off Resume on Launch to start in the library. F1 → Power Off also skips automatic resume for that session. Choose Resume Last Session or run `zaza --resume-last` to restore it. Keep the ROM, archives, patches and custom BIOS at their original paths.
 
 Zaza also saves a checkpoint and preview for each game, including games you launch from the command line. Choose Continue to restore the game, pause state and speed. Choose Play game for a fresh start. If the battery file changed since the checkpoint, Zaza refuses to restore it.
 
@@ -219,8 +219,12 @@ Keep the original ROM, archives, patches, and any custom BIOS at their original
 paths. If the cartridge's battery save has changed since quitting, Zaza leaves
 that save intact. Open the ROM normally to play from it.
 
-**Emulation → Stop Game** (⌘.) finishes recordings, flushes the cartridge save,
-releases the cartridge and opens the game library. Dismiss the library to keep
+**File → Power Off** (⌘.) finishes recordings, flushes the cartridge save,
+releases the cartridge and opens the game library. The last image loses color and fades
+with horizontal streaks over roughly three seconds. Turn off **Settings → Display → LCD power-off fade** for
+all games or a single game to skip it. The effect approximates charge decay
+and different residual voltages along LCD rows. Timing and tint are estimates.
+Closing a window or quitting skips the fade. Dismiss the library to keep
 an empty player. **File → Resume Last Session** can still restore the stopped
 game. Launching Zaza will skip a deliberately stopped session, even with
 **Resume on Launch** enabled. **Emulation → Restart Game** (⌘R) boots the
@@ -557,7 +561,7 @@ On macOS, choose **File → Backup → Export Backup…** to save a ZIP. You can
 
 The ZIP includes battery saves and cartridge clocks, quick and named states, replay bundles, cheats, and global and per-game settings from `zaza.ini`. It also carries favorites, play history, ROM-hack matches, cover selections, patch/base pairings, and available screenshots, movies, and custom saves linked in Game Details. ROMs, patch files, custom BIOS files, and artwork stored beside your ROMs travel with your ROM folder. The automatic last-session checkpoint and rebuildable catalog caches stay on the original machine.
 
-On the destination Mac, open an empty player and choose **File → Backup → Restore Backup…**. If a game is open, choose **Emulation → Stop Game** and dismiss the library. Confirm replacement of matching files and settings. Zaza keeps unrelated games and restores linked files inside its own data folder. Choose your ROM folder in **Game Library** and open the same cartridge or patched revision. In-game saves work normally, and the States menu can load restored checkpoints.
+On the destination Mac, open an empty player and choose **File → Backup → Restore Backup…**. If a game is open, choose **File → Power Off** and dismiss the library. Confirm replacement of matching files and settings. Zaza keeps unrelated games and restores linked files inside its own data folder. Choose your ROM folder in **Game Library** and open the same cartridge or patched revision. In-game saves work normally, and the States menu can load restored checkpoints.
 
 A single backup supports up to 32,000 ZIP members and a total archive size below 4 GiB.
 
